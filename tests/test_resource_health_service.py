@@ -5,6 +5,8 @@ from __future__ import annotations
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
+
 from intelligence.health.service import ResourceHealthService, _cpu_status
 
 
@@ -33,6 +35,121 @@ def _vm_row(name="vm-1", resource_type="microsoft.compute/virtualmachines"):
         "subscriptionId": "sub-1",
         "resourceGroup": "rg",
     }
+
+
+def _inventory_vm_row(
+    name="vm-1",
+    *,
+    resource_id="/subscriptions/Sub-1/resourceGroups/Rg/providers/Microsoft.Compute/virtualMachines/Vm-1",
+    resource_type="microsoft.compute/virtualmachines",
+    subscription_id="sub-1",
+):
+    return {
+        "resource_id": resource_id,
+        "resource_name": name,
+        "resource_type": resource_type,
+        "subscription_id": subscription_id,
+        "resource_group": "Rg",
+    }
+
+
+def test_snapshot_resource_normalizes_inventory_row_without_listing_resources():
+    connection = _connection(subscription_id="sub-1")
+    canonical_id = (
+        "/subscriptions/Sub-1/resourceGroups/Rg/providers/"
+        "Microsoft.Compute/virtualMachines/Vm-1"
+    )
+    queried: list[str] = []
+
+    class _CaptureMetricsClient:
+        def query_resource_metrics(self, resource_id: str) -> dict:
+            queried.append(resource_id)
+            return {"Percentage CPU": {"value": 42.0}}
+
+    service = ResourceHealthService(
+        connections=lambda: [connection],
+        resource_lister=lambda _conn: pytest.fail(
+            "single-resource health must not list resources"
+        ),
+        metrics_client_factory=lambda _conn: _CaptureMetricsClient(),
+    )
+
+    snapshot = service.snapshot_resource(
+        _inventory_vm_row(resource_id=canonical_id),
+        subscription_ids=["sub-1"],
+    )
+
+    assert queried == [canonical_id]
+    resource = snapshot.resources[0]
+    assert resource.resource_id == canonical_id
+    assert resource.resource_name == "vm-1"
+    assert resource.resource_type == "microsoft.compute/virtualmachines"
+    assert resource.subscription_id == "sub-1"
+    assert resource.resource_group == "Rg"
+    assert resource.cpu_percent == 42.0
+    assert snapshot.to_dict()["unavailable_metrics"] == [
+        "memory_percent",
+        "disk_free_percent",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("row", "subscription_ids"),
+    [
+        (
+            _inventory_vm_row(resource_type="microsoft.network/virtualnetworks"),
+            ["sub-1"],
+        ),
+        (_inventory_vm_row(subscription_id="other-sub"), ["sub-1"]),
+    ],
+)
+def test_snapshot_resource_rejects_unsupported_or_out_of_scope_rows(
+    row, subscription_ids
+):
+    service = ResourceHealthService(
+        connections=lambda: [_connection()],
+        resource_lister=lambda _conn: pytest.fail("resource listing is forbidden"),
+        metrics_client_factory=lambda _conn: pytest.fail(
+            "metrics must not be constructed for an invalid identity"
+        ),
+    )
+
+    with pytest.raises(LookupError):
+        service.snapshot_resource(row, subscription_ids=subscription_ids)
+
+
+def test_snapshot_resource_requires_an_active_matching_connection():
+    service = ResourceHealthService(
+        connections=lambda: [_connection(is_active=False)],
+        resource_lister=lambda _conn: pytest.fail("resource listing is forbidden"),
+        metrics_client_factory=lambda _conn: pytest.fail(
+            "metrics must not be constructed without an active connection"
+        ),
+    )
+
+    with pytest.raises(LookupError):
+        service.snapshot_resource(
+            _inventory_vm_row(),
+            subscription_ids=["sub-1"],
+        )
+
+
+def test_snapshot_resource_isolates_a_metrics_failure():
+    service = ResourceHealthService(
+        connections=lambda: [_connection()],
+        resource_lister=lambda _conn: pytest.fail("resource listing is forbidden"),
+        metrics_client_factory=lambda _conn: _FakeMetricsClient(
+            error=RuntimeError("Monitor Metrics 429")
+        ),
+    )
+
+    snapshot = service.snapshot_resource(
+        _inventory_vm_row(),
+        subscription_ids=["sub-1"],
+    )
+
+    assert snapshot.resources[0].status == "unknown"
+    assert snapshot.resources[0].error == "Monitor Metrics 429"
 
 
 def test_cpu_status_thresholds():
@@ -485,4 +602,3 @@ def test_snapshot_mixes_vms_and_container_apps():
         "memory_percent",
         "disk_free_percent",
     ]
-
