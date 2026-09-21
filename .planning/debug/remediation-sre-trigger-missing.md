@@ -1,8 +1,8 @@
 ---
-status: awaiting_deployment
+status: diagnosed
 trigger: "Check the deployed remediation workflow and determine why it is not triggering the SRE Agent."
 created: "2026-09-20T23:47:00-07:00"
-updated: "2026-09-21T02:17:00-07:00"
+updated: "2026-09-21T02:58:00-07:00"
 ---
 
 # Debug Session: Remediation SRE Trigger Missing
@@ -16,6 +16,28 @@ updated: "2026-09-21T02:17:00-07:00"
 - Reproduction: Open `https://aiops-dev-web.greenpond-732382e3.australiaeast.azurecontainerapps.io/remediation`, select a fix, review impact, approve if eligible, choose Run, and trace the browser request through execution persistence and SRE provider submission.
 
 ## Current Focus
+
+reasoning_checkpoint:
+  hypothesis: "Fresh SRE thread 601b494d-d62e-4ad3-a645-c717971bd984 blocked because the repo submitted an SRE install envelope based on vulnerability/open-finding evidence, while the only layer enforcing Azure Update Manager patch-assessment freshness is the downstream SRE read skill. The repo's live patch acquisition reads softwarePatch rows and normalizes their provider lastModifiedDateTime into vulnerability observed_at, but planning/available-patch projection drops the parent patchAssessmentResults/latest timestamp/activity/reboot evidence; approval snapshots hash only target_id, patch_ids, target_kind, operation, and action_version; execute revalidates the same incomplete snapshot and dispatches to SRE. Therefore a >24h AUM assessment can remain approvable/executable until SRE blocks."
+  confirming_evidence:
+    - "Live API accepted POST /execute at 2026-09-21T08:28:41Z and persisted new execution RME-D09A275607546DDE with provider=sre-agent, provider_submitted=true, thread 601b494d-d62e-4ad3-a645-c717971bd984, target Arc vm1, patch_ids=[5122874], snapshot hash 1e47ba23."
+    - "SRE thread 601b... lastMessage at 2026-09-21T08:29:45Z is blocked_no_action: KB5122874 assessment is 405,313 seconds old, exceeds 24h, no install command presented/submitted; provider_operation and approval are null."
+    - "SRE read skill source defines maximum_age_seconds=86400 and computes age_seconds from PatchAssessmentResources parent assessment_last_modified_at; this policy is in infra/sre-agent/skills/aiops-read-patch-applicability-v1/SKILL.md, not this repo's planner/execute code."
+    - "Source trace: collect_live_patch_snapshot queries only /softwarepatches rows; normalization preserves provider lastModifiedDateTime as finding observed_at, but VulnerabilityIntelligenceService.asset_exposures does not project assessment timestamp/activity/reboot fields; PatchingService falls back to AvailablePatch(source='derived:open-findings'); build_execution_snapshot includes available_patches but snapshot_hash excludes them and approval/execute gates do not validate assessment freshness."
+  falsification_test: "The diagnosis would be false if preview/workflow/approval/execute had a blocker using parent PatchAssessmentResources/latest lastModifiedDateTime/activity/reboot_pending <=24h, or if the submitted execution snapshot carried fresh authoritative assessment evidence. Source and live payloads show neither."
+  fix_rationale: "The minimal safe fix is to carry authoritative assessment freshness evidence from acquisition into PatchTarget/AvailablePatch and enforce a fail-closed blocker before approval and again at execute-time from a fresh snapshot. This prevents SRE submission on stale evidence and avoids TOCTOU between approval and execute."
+  blind_spots: "The SRE service does not expose the full structured read-skill JSON through the thread summary read; the exact stale parent timestamp is inferred from the SRE message time minus 405,313s (~2026-09-16T15:54:32Z) and the locked read-skill query semantics. I did not mutate Azure or source."
+  candidate_causes:
+    - "code: repo loses/ignores AUM assessment parent timestamp/activity/reboot freshness between ARG acquisition and remediation planning/approval/execute."
+    - "data: vm1 had an applicable KB5122874 open finding, but its parent AUM assessment evidence was older than SRE's PT24H policy when dispatched."
+    - "environment/provider: SRE read skill correctly blocks stale PatchAssessmentResources evidence; current Azure now shows an Arc assessment InProgress after 08:31Z, but that started after the 08:28Z execute/08:29Z SRE block and does not retroactively validate the submitted run."
+  and_gate: "Yes: the stale Azure assessment alone is safe if the repo gates it; the repo's missing freshness gate alone is latent until assessment age exceeds 24h. The live failure required both stale parent evidence and missing repo-side defense-in-depth."
+
+bug_class: "Bohrbug: deterministic stale-evidence gating failure; the fresh SRE read skill blocks on an explicit 24h assessment-age rule while remediation planning/execution previously treated vulnerability-observation freshness as sufficient."
+hypothesis: "Confirmed: planning/approval/execute submitted SRE based on selected-KB open-finding evidence without a repo-side AUM assessment-freshness gate; SRE enforced PT24H and blocked."
+test: "Completed against Unified source, deployed env/logs, live API execution RME-D09A275607546DDE, SRE thread 601b494d-d62e-4ad3-a645-c717971bd984, ARG/az read-only data, and installed az help."
+expecting: "Satisfied: the first authoritative timestamp layer is AUM PatchAssessmentResources/latest in the SRE read skill query; every repo layer before SRE either drops or ignores it."
+next_action: "Implement proposed source fix on a clean branch only after approval: add patch assessment metadata/freshness projection and enforce stale_patch_assessment blockers at planner/list/workflow, preview/approval snapshot, and execute-time revalidation; add focused tests listed in Resolution.latest_tests."
 
 reasoning_checkpoint:
   hypothesis: "RME-EE42F88F105C9A73 remains running because the verifier equates a reachable composite thread with blank incident status to provider_active forever; the SRE deadline branch deliberately preserves provider-active threads, and every resulting no-op poll is persisted. That stale active record then deduplicates a newly approved same-snapshot execute request before provider dispatch."
@@ -265,6 +287,61 @@ reasoning_checkpoint:
   found: "The latest post-deployment approver decision at 2026-09-21T00:58:38-07:00 is approved for action_version 38837016a9eb5fc1 and binds patch_ids=[5122874] with snapshot hash 1e47ba23.... The live default preview binds no explicit selection, includes [5122874,5123099], and hashes to e409befb.... The workflow is approval.current=false/stale_evidence_snapshot, its Run step is complete because an older execution exists, its Verify step is current, and its blocker is provider_not_cancellable. The deployed web `runPlan` checks `workflow.approval.current` before revalidation and execute; false returns without issuing an execute request."
   implication: "The latest user flow never crossed the API execute/provider boundary. The exact root cause is fresh UI/API state widening the approved patch subset after approval; the old running SRE execution is a secondary lifecycle blocker, not a missing new trigger."
 
+- timestamp: "2026-09-21T02:35:00-07:00"
+  checked: "Scope against .planning/STATE.md and current worktrees"
+  found: "Phase 03.2-03.6 remediation identity/governance/execution work is completed scope in STATE.md, and this continuation is read-only diagnosis plus fix design for a live remediation governance defect. Primary checkout is dirty and intentionally not touched for source; Unified comparison branch /private/tmp/azure-aiops-unified-remediation-sre-recovery is clean enough for source reads and is at fix/unified-remediation-sre-recovery."
+  implication: "Proceeding with debug-file updates and read-only source/Azure inspection is in scope; source mutation is deferred."
+
+- timestamp: "2026-09-21T02:39:00-07:00"
+  checked: "Unified source: live patch evidence acquisition and normalization"
+  found: "`src/semantic/live_operations.py` collects request-time ARG `patchassessmentresources` rows only where `type endswith '/softwarepatches'` and projects `observed_at=now()`; `_patch_finding` normalizes each softwarePatch row. `src/intelligence/vulnerability/normalization.py` maps `properties.lastModifiedDateTime` to `provider_event_time`/`observed_at` for the normalized exposure row."
+  implication: "The first repo layer that can see provider-owned patch row timestamps is acquisition/normalization, but it is child softwarePatch evidence, not the parent `patchAssessmentResults/latest` assessment freshness SRE later requires."
+
+- timestamp: "2026-09-21T02:41:00-07:00"
+  checked: "Unified source: vulnerability asset exposure and patch target projection"
+  found: "`VulnerabilityIntelligenceService.asset_exposures()` groups active findings by server and projects `missing_kbs`, CVEs, scores, and finding IDs, but does not project AUM parent assessment timestamp, assessmentActivityId, rebootPending, or assessment status. `PatchingService._available_patches()` therefore either uses injected `patch_assessments` rows when provided, or falls back to `AvailablePatch(source='derived:open-findings')` from `missing_kbs`; live runtime path supplies no parent assessment rows."
+  implication: "Authoritative assessment freshness is lost before remediation candidate/available-patch derivation. The current execution snapshot's `available_patches[].source='derived:open-findings'` confirms the live path executed on derived vulnerability evidence rather than observed fresh assessment evidence."
+
+- timestamp: "2026-09-21T02:43:00-07:00"
+  checked: "Unified source: approval snapshot, workflow, and execute gates"
+  found: "`build_execution_snapshot()` includes `target_id`, `patch_ids`, `target_kind`, `operation`, `action_version`, and `available_patches`, but `execution_snapshot_hash()` hashes only target_id/patch_ids/target_kind/operation/action_version. `preview_plan()` and `plan_workflow()` call the snapshot builder and approval gate without an assessment freshness blocker. `execute_plan()` delegates to `RemediationExecutionService.execute()`, which revalidates the same approval/snapshot and then calls `PatchingService.trigger()`; neither layer checks assessment age before SRE submission."
+  implication: "Planning/list projection, preview/approval snapshot, and execute-time revalidation all currently allow a stale patch assessment through if the selected KB is still present as an open finding."
+
+- timestamp: "2026-09-21T02:45:00-07:00"
+  checked: "SRE contract and 24h policy source"
+  found: "`src/operations/patching/sre_agent_adapter.py` declares `SRE_PATCH_APPLICABILITY_MAXIMUM_AGE = 'PT24H'` and includes it in the outbound skill contract. `infra/sre-agent/skills/aiops-read-patch-applicability-v1/SKILL.md` line 91 sets `maximum_age_seconds = 86400`, line 92 computes `age_seconds` from `observed_at` and `assessment_last_modified_at`, line 93 returns `blocked_stale` when age is outside 0..86400, and lines 116-120 require PT24H freshness. The trigger definition repeats PT24H freshness and no-action-on-stale policy."
+  implication: "The exact 24h policy is SRE read-skill/trigger contract, not a planner policy in the repo. The `405,313 seconds` value is computed by the SRE read skill's fixed KQL/result handling, not by remediation planner/execute code."
+
+- timestamp: "2026-09-21T02:47:00-07:00"
+  checked: "Live deployment and logs"
+  found: "aiops-dev-api receives 100% traffic on revision `aiops-dev-api--pr262-421f3f9e-r1`, `AIOPS_SOURCE_REVISION=421f3f9e6...`, `AIOPS_PATCH_EXECUTION=sre-agent`, SRE endpoint/trigger/subscription/target-prefix populated. Logs show GET workflow for `live-patch-32c8caf536ce9e7f?patch_id=5122874`, then `POST /api/v1/remediation/plans/live-patch-32c8caf536ce9e7f/execute` returned 202 at 2026-09-21T08:28:41Z, followed by GETs for `RME-D09A275607546DDE`."
+  implication: "This new failure is not a client-side or approval-only refusal; the API submitted a fresh SRE execution and accepted it as provider-submitted."
+
+- timestamp: "2026-09-21T02:49:00-07:00"
+  checked: "Live execution RME-D09A275607546DDE via API"
+  found: "Execution is running, provider=sre-agent, provider_submitted=true, provider_job_id points to SRE thread `601b494d-d62e-4ad3-a645-c717971bd984`, created 2026-09-21T08:28:36.979Z. Snapshot binds Arc-enabled vm1, patch_ids=[5122874], action_version 38837016a9eb5fc1, snapshot_hash 1e47ba23..., but `available_patches` entries are `source='derived:open-findings'` and have empty `published_at`; no assessment_last_modified_at, assessment_activity_id, reboot_pending, or assessment_fresh_until field is present."
+  implication: "The persisted provider submission proves stale assessment evidence passed every repo-side gate. The snapshot shape proves the missing fields needed to defend against SRE's stale-assessment block."
+
+- timestamp: "2026-09-21T02:50:00-07:00"
+  checked: "SRE thread 601b494d-d62e-4ad3-a645-c717971bd984"
+  found: "Thread read returns lastMessage by SREAgent at 2026-09-21T08:29:45.5898024Z: `blocked_no_action` — KB `5122874` assessment is stale: 405,313 seconds old, exceeding the 24-hour limit. No patch installation command was presented or submitted. `approval`, `provider_operation`, and tool execution fields are null; lastMessage.isComplete=true."
+  implication: "SRE behaved correctly and did not execute a mutating install. 405,313 seconds before the message time is approximately 2026-09-16T15:54:32Z, confirming the failure is stale assessment freshness, not stale vulnerability-observation freshness."
+
+- timestamp: "2026-09-21T02:51:00-07:00"
+  checked: "Read-only Azure resource and patch assessment state"
+  found: "ARG shows both Compute VM1 and HybridCompute vm1; the target used by the execution is `/subscriptions/a87a8e64-a52a-4aa8-a760-5e8919d23cd1/resourcegroups/aiops-demo-rg/providers/microsoft.hybridcompute/machines/vm1`, and the HybridCompute machine is Connected/Succeeded. ARG now shows `.../Microsoft.HybridCompute/machines/vm1/patchAssessmentResults/latest` status InProgress with lastModifiedDateTime 2026-09-21T08:31:40.729Z; this is after the 08:28 execute and 08:29 SRE stale block."
+  implication: "A refresh/assessment was started by some other actor after the failed SRE run; it does not validate the run. It does show the current governed Azure API state and that vm1 resource group/subscription are `aiops-demo-rg` / `a87a8e64-a52a-4aa8-a760-5e8919d23cd1`."
+
+- timestamp: "2026-09-21T02:52:00-07:00"
+  checked: "Installed az CLI help for Arc assessment command"
+  found: "`az connectedmachine assess-patches` exists and is described as `Assess patches on an Azure Arc-Enabled Server`; help accepts `--ids` or `--resource-group --name --subscription`, plus optional `--no-wait`. `az connectedmachine install-patches` is the separate mutating install path and requires maximum duration/reboot/windows parameters."
+  implication: "The governed Azure command to trigger a fresh assessment without installing is `az connectedmachine assess-patches`, but it is still a mutating command and was not run."
+
+- timestamp: "2026-09-21T02:53:00-07:00"
+  checked: "Repo search for governed assessment refresh endpoint/job"
+  found: "No API endpoint or job exposes a governed `assess-patches`/fresh-assessment operation. Existing repo references are the SRE read skill, query catalog/onboarding read validation, and patch assessment read models; mutation endpoints cover remediation execute/retry/cancel/supersede and patch install via SRE, not assessment refresh."
+  implication: "There is no safer in-repo governed refresh mechanism to prefer today. The runbook must label raw `az connectedmachine assess-patches` as MUTATING / DO NOT RUN unless an authorized writer session executes it."
+
 ## Eliminated
 
 - hypothesis: "The deployed API revision has no SRE Agent integration configuration."
@@ -290,6 +367,18 @@ reasoning_checkpoint:
 - hypothesis: "No post-PR execute request reached the API."
   evidence: "Replica access logs show POST execute returned 202 at 2026-09-21T07:59:27Z immediately after the fresh approval."
   timestamp: "2026-09-21T01:45:00-07:00"
+
+- hypothesis: "The fresh 601b SRE failure was caused by a missing SRE trigger or SRE provider outage."
+  evidence: "Execution RME-D09A275607546DDE persisted provider=sre-agent, provider_submitted=true, and SRE thread 601b... exists/readable. SRE produced a precise blocked_no_action message and no provider_operation."
+  timestamp: "2026-09-21T02:54:00-07:00"
+
+- hypothesis: "The repo already has a governed refresh/assessment endpoint or job that should have been used instead of raw Azure CLI."
+  evidence: "Search found SRE read skill/query catalog/read validation and install execution paths, but no API route/job for `assess-patches` or HybridCompute patchAssessmentResults beginAssessment."
+  timestamp: "2026-09-21T02:54:00-07:00"
+
+- hypothesis: "The 405,313-second stale age was computed by remediation planner/approval/execute code."
+  evidence: "The only code containing the PT24H/86400 age computation is the SRE read skill fixed KQL and trigger contract; repo planner/execute persisted no assessment timestamp fields and does not compute assessment age."
+  timestamp: "2026-09-21T02:54:00-07:00"
 
 - timestamp: "2026-09-21T02:17:00-07:00"
   checked: "Active checkout against the immutable deployed source lineage and the candidate SRE maintenance branch"
@@ -327,3 +416,19 @@ reasoning_checkpoint:
 - deployment_status: "not deployed"
 - recovery_runbook: "After the focused patch is deployed and its regression suite is green: (1) precondition: capture the execution ID, revision/history count, thread ID, approval decision ID, snapshot hash, and current read-only thread/approval evidence; confirm the thread still has no typed terminal, approval_pending, or provider_operation signal. (2) Using an authorized read principal, call GET /remediation/executions/RME-EE42F88F105C9A73 (or allow the durable verification coordinator to poll once); this governed service operation must append exactly one terminal transition with status=failed, outcome=unknown, failure_class=verification_timed_out, verified_state=verification_deadline_exceeded, and the stale-thread failure detail. (3) read the execution again and preserve its audit event; do not edit execution-store JSON. (4) verify the old record is no longer queued/running/retrying and that the same-snapshot active guard no longer returns it. (5) create or confirm a current governed approval for the intended exact patch snapshot, then use POST /remediation/plans/live-patch-32c8caf536ce9e7f/execute under the ordinary operate authorization. Expected result: a fresh execution ID is created and claimable/provider-dispatched; verify its distinct provider thread/evidence through GET /executions/{new_id}. If no governed deployment exposes the GET polling route, ship a bounded, audited admin migration command that accepts exactly one execution ID, requires a dry-run and expected revision/status, verifies the stale typed-evidence predicate, performs the same service transition, emits the normal immutable audit event, and refuses every other record."
 - deferred_items: "Return explicit reused_active_execution/claimed=false semantics from POST execute rather than a generic 202; remove lifecycle mutation from GET /plans/{plan_id}/workflow and retain it only in the durable coordinator; separately decide whether schedule-only changes are audit-significant enough to retain as poll telemetry rather than immutable execution transitions."
+- latest_root_cause: "Fresh live failure 601b494d-d62e-4ad3-a645-c717971bd984: remediation planning/approval/execute gates treat vulnerability/open-finding freshness as sufficient and lose/ignore Azure Update Manager parent assessment freshness. The authoritative AUM parent assessment timestamp/activity/reboot data first exists in PatchAssessmentResources/latest as used by the SRE read skill, but the repo's live acquisition only feeds softwarePatch findings into vulnerability exposure; `asset_exposures` and `PatchingService` project `AvailablePatch(source='derived:open-findings')` without assessment_last_modified_at/assessment_activity_id/reboot_pending/fresh_until; `execution_snapshot_hash` ignores available_patches; preview/workflow/approval/execute have no stale-assessment blocker; execute submitted to SRE. SRE correctly enforced PT24H and blocked_no_action with age 405,313 seconds, no install command."
+- latest_fix_design: "Add defense-in-depth assessment freshness gating before SRE submission. Minimal safe source shape: carry AUM parent assessment evidence into the patch target/read model (`assessment_last_modified_at`, `assessment_activity_id`, `assessment_status`, `reboot_pending`, `assessment_age_seconds` or `assessment_fresh_until`, source='azure_update_manager_assessment') and distinguish it from vulnerability observation freshness. Add a closed blocker code such as `stale_patch_assessment` (or `patch_assessment_stale`) plus details `{target_id, patch_ids, assessment_last_modified_at, maximum_age_seconds: 86400, age_seconds, refresh_command_hint}`. Gate in three layers: (1) planner/list/workflow projection marks the plan non-executable and adds blocker when selected/all candidate patches lack a fresh parent assessment; (2) preview/approval snapshot includes immutable assessment freshness fields and refuses approval when stale/missing, so approved snapshots cannot omit the freshness proof; (3) `RemediationExecutionService.execute()` rebuilds the current snapshot and refuses with the same blocker immediately before `PatchingService.trigger()` to avoid approval-to-execute TOCTOU. Keep SRE read skill as final defense."
+- latest_command_runbook: "Read-only inspect latest Arc assessment: `az graph query -q \"PatchAssessmentResources | where id =~ '/subscriptions/a87a8e64-a52a-4aa8-a760-5e8919d23cd1/resourceGroups/aiops-demo-rg/providers/Microsoft.HybridCompute/machines/vm1/patchAssessmentResults/latest' or id startswith '/subscriptions/a87a8e64-a52a-4aa8-a760-5e8919d23cd1/resourceGroups/aiops-demo-rg/providers/Microsoft.HybridCompute/machines/vm1/patchAssessmentResults/latest/softwarePatches' | project id,name,type,properties | order by type asc, id asc\" --subscriptions a87a8e64-a52a-4aa8-a760-5e8919d23cd1 -o json --only-show-errors`. MUTATING / DO NOT RUN without explicit approval: `az connectedmachine assess-patches --ids /subscriptions/a87a8e64-a52a-4aa8-a760-5e8919d23cd1/resourceGroups/aiops-demo-rg/providers/Microsoft.HybridCompute/machines/vm1 --no-wait true --only-show-errors -o json`. Equivalent mutating syntax from az help: `az connectedmachine assess-patches --resource-group aiops-demo-rg --name vm1 --subscription a87a8e64-a52a-4aa8-a760-5e8919d23cd1 --no-wait true --only-show-errors -o json`."
+- latest_tests: "Add backend tests before source change: (1) `tests/test_api_remediation_approvals.py` or new `tests/test_remediation_patch_assessment_freshness.py`: stale assessment metadata (>86400s) makes preview/workflow return conflict/blocker `stale_patch_assessment`, approval.current false/refused, no decision snapshot can be recorded. (2) Same file: fresh assessment metadata (<=86400s, matching activity/timestamps, reboot_pending=false) permits preview and snapshot includes assessment fields; snapshot hash changes when assessment generation/timestamp changes enough to affect freshness proof. (3) `tests/test_api_remediation_execution.py` / `tests/test_remediation_execution_service.py`: execute revalidates after approval; if target assessment becomes stale between approval and execute, provider adapter is not called, execution fails/pre-submit with provider_submitted=false and failure_class=target_precondition/internal_validation plus blocker reason. (4) `tests/test_api_remediation_router.py`: plan list/workflow projects non-executable/degradation/blockers for stale assessment separately from vulnerability evidence freshness. (5) Extend `tests/test_patching_sre_agent_adapter.py`/`tests/test_sre_agent_patch_skills.py` only to assert contract constant alignment (`PT24H`/86400) remains the final SRE defense; do not move SRE-only policy out of skill tests. (6) Web `web/src/app/remediation/page.test.tsx`: stale_patch_assessment blocker renders refresh guidance and Run is unavailable."
+- latest_files_involved:
+  - "src/semantic/live_operations.py:185-194 and 213-220 — collects softwarePatch rows for findings; parent PatchAssessmentResources/latest freshness is not carried into remediation planner."
+  - "src/intelligence/vulnerability/normalization.py:327-337 — normalizes row lastModifiedDateTime into exposure observed_at, conflating child/vulnerability evidence freshness with parent assessment freshness."
+  - "src/intelligence/vulnerability/service.py:540-610 — `asset_exposures()` drops assessment timestamp/activity/reboot fields."
+  - "src/operations/patching/service.py:84-175 — `PatchingService` can accept patch_assessments but live path falls back to derived open findings; no freshness gate."
+  - "src/operations/patching/models.py:70-170 — `AvailablePatch`/`PatchTarget` lack assessment freshness fields."
+  - "src/intelligence/remediation/approval_decisions.py:21-37 and 92-150 — snapshot hash excludes `available_patches`; snapshot lacks freshness proof contract."
+  - "src/api/routers/remediation.py:435-520, 711-930, 1066-1092 — preview/workflow/execute do not gate stale patch assessment."
+  - "src/operations/patching/sre_agent_adapter.py:34-53, 80-145, 500-650 — SRE payload declares PT24H read-skill contract but cannot prevent repo-side stale submissions until downstream SRE blocks."
+  - "infra/sre-agent/skills/aiops-read-patch-applicability-v1/SKILL.md:63-96 and 116-120 — authoritative fixed query computes `age_seconds` and blocks >86400s."
+  - "infra/sre-agent/patch-trigger.v1.json:43 — trigger prompt requires PT24H freshness and blocked_no_action on stale evidence."
+- latest_verification: "Diagnosis-only. Ran read-only source inspection, az help, ARG/resource/log/API/SRE GETs. Did not run assessment/install/deployment/source mutation. Azure mutation command identified but not executed."
