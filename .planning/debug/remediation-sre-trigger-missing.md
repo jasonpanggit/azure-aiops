@@ -2,7 +2,7 @@
 status: diagnosed
 trigger: "Check the deployed remediation workflow and determine why it is not triggering the SRE Agent."
 created: "2026-09-20T23:47:00-07:00"
-updated: "2026-09-21T01:11:00-07:00"
+updated: "2026-09-21T01:53:00-07:00"
 ---
 
 # Debug Session: Remediation SRE Trigger Missing
@@ -18,24 +18,26 @@ updated: "2026-09-21T01:11:00-07:00"
 ## Current Focus
 
 reasoning_checkpoint:
-  hypothesis: "The new post-PR #262 report is caused by a deployed revision/source/config or latest execution-path change distinct from the previously diagnosed client-side approval snapshot mismatch."
+  hypothesis: "RME-EE42F88F105C9A73 remains running because the verifier equates a reachable composite thread with blank incident status to provider_active forever; the SRE deadline branch deliberately preserves provider-active threads, and every resulting no-op poll is persisted. That stale active record then deduplicates a newly approved same-snapshot execute request before provider dispatch."
   confirming_evidence:
-    - "The user reports a new live execution attempt after PR #262 deployment."
-    - "The prior session's deployed evidence predates the requested PR #262 correlation and cannot establish the latest attempt's path."
-  falsification_test: "If the latest attempt's immutable deployed revision, API logs, and persisted execution state show the same pre-PR client-side refusal with no execute POST, then the new report is not a distinct post-PR provider failure."
-  fix_rationale: "No fix will be applied; investigation must first identify the exact deployed revision and latest attempt boundary."
-  blind_spots: "The latest execution ID, exact user timestamp, and post-PR revision are not yet correlated; cloud evidence must be queried read-only."
+    - "2683 persisted verifier events occur after the durable deadline; all are running/In Progress and the dominant interval is 55-75 seconds."
+    - "The real thread has not changed since 2026-09-17T07:01:59Z, has blank incident status, no action flags, no provider_operation, and zero approvals."
+    - "The deployed verifier maps that exact shape to running/provider_active=true, and poll_verification preserves an active SRE thread after deadline."
+    - "A fresh approval at 07:58:38Z exactly matches the old snapshot; execute returned 202 at 07:59:27Z, while create_or_get's active same-snapshot guard returned the old record and execute exits before dispatch."
+  falsification_test: "The diagnosis would be false if the thread had typed pending/submitted/terminal evidence, if a post-deadline event terminalized the record, if the fresh approval snapshot differed, or if a new execution/thread existed after the 07:59Z POST; none is observed."
+  fix_rationale: "A safe fix must distinguish provider reachability from recent typed activity, terminalize stale no-evidence threads through the existing timeout/unknown recovery path, and stop persisting unchanged polls; once terminal, the existing fresh-approval identity path can create a new request without weakening active-execution safety."
+  blind_spots: "The provider contract does not expose an explicit generic terminal state for this blank-status shape; the exact inactivity threshold and use of modified/evaluated timestamps require product-policy confirmation. No mutation was performed to prove the post-terminal retry path live."
   candidate_causes:
-    - "code: PR #262 changed the remediation submission or SRE adapter path."
-    - "config: PR #262 deployed an API/web revision with changed effective SRE routing or auth configuration."
-    - "data: the latest attempt was blocked by stale/expired approval or persisted an execution without provider submission."
-  and_gate: "Unknown until the latest attempt and deployed revision are correlated; both a workflow gate and a deployment change could contribute."
+    - "code: verifier treats blank composite status as active forever, deadline preserves provider_active threads, transitions append unchanged polls, and active same-snapshot dedup returns the old record."
+    - "data: the SRE thread is reachable but quiescent with no typed terminal, pending approval, or submitted-operation evidence."
+    - "environment: one process-local coordinator polls against durable state; current replica count is one, so replica multiplication is eliminated as primary."
+  and_gate: "Yes for the missing 07:59Z request: stale provider data plus the verifier's unbounded active classification keeps the record active, and the active same-snapshot dedup then suppresses dispatch. Cancel absence follows independently from missing approval_pending evidence; event growth additionally requires unconditional transition persistence."
 
-bug_class: "Bohrbug pending correlation: deterministic deployed workflow or configuration mismatch."
-hypothesis: "The new post-PR #262 report is caused by a deployed revision/source/config or latest execution-path change distinct from the previously diagnosed client-side approval snapshot mismatch."
-test: "Identify PR #262 merge/deployment commit and exact live revisions, then correlate the latest remediation execution, API logs, and SRE provider evidence by timestamps and IDs."
-expecting: "A distinct root cause will be established only if the latest attempt reaches or bypasses the known approval gate and shows a new failure boundary."
-next_action: "Stop investigation and report the confirmed pre-submit approval snapshot mismatch; do not implement a fix."
+bug_class: "Bohrbug: deterministic state-machine/liveness classification defect with deterministic poll amplification."
+hypothesis: "Confirmed: stale blank-status SRE liveness is preserved indefinitely, amplifies no-op history, and blocks same-snapshot dispatch."
+test: "Completed against immutable deployed source, full persisted state, replica logs, deployment scale, and live SRE read model."
+expecting: "Satisfied: all observations match the code path and competing provider/config/multi-replica explanations are eliminated."
+next_action: "Return diagnosis only; no source or cloud mutation."
 
 reasoning_checkpoint:
   hypothesis: "A fresh browser resets an approved explicit patch subset to null/all, so its first workflow GET widens the execution snapshot, marks approval stale, and makes canRun false before remediationApi.execute; deployed blocker suppression obscures that refusal."
@@ -57,6 +59,71 @@ reasoning_checkpoint:
 - next_action: "After an authorized deployment, reload vm1 remediation and confirm the browser restores patch 5122874, projects approval.current=true, and offers the governed Run confirmation without recording a new approval."
 
 ## Evidence
+
+- timestamp: "2026-09-21T01:15:00-07:00"
+  checked: "User-provided screenshot of RME-EE42F88F105C9A73"
+  found: "The execution is Running on Attempt 1 with provider state In Progress, Pending outcome, 2 attempts remaining, 1 submitted attempt, expired verification deadline 2026-09-16 23:49:52 local, next automatic check `this minute`, 2691 collapsed events, and no visible Cancel request control."
+  implication: "The continuation must distinguish an overdue lifecycle/transition-amplification defect and cancellation projection from the already-confirmed absence of a new execute request."
+
+- timestamp: "2026-09-21T01:24:00-07:00"
+  checked: "Exact deployed PR #262 `poll_verification` and SRE verifier source"
+  found: "The nominal deadline-first branch explicitly excludes every running SRE execution with a provider_job_id. After polling, deadline expiry terminalizes only when the provider is unavailable or does not prove `provider_active`; a valid composite nonterminal status maps to running/In Progress with provider_active=true and therefore remains running indefinitely."
+  implication: "The expired deadline is not ignored by parsing or reset; deployed code deliberately converts it from a hard SRE deadline into a liveness-dependent deadline, allowing a reachable but stale In Progress thread to survive forever."
+
+- timestamp: "2026-09-21T01:24:00-07:00"
+  checked: "Exact deployed state-store transition and coordinator scheduling source"
+  found: "Every transition call appends an immutable history event and increments the record revision even when status remains running. Each still-running verifier result calls running→running transition, updates verified_state/evidence/attempt count/next_verification_at, and uses capped 60-second backoff. Every API process starts its own 10-second process-local coordinator, while due eligibility is durable in next_verification_at and writes use file-lock plus revision/status CAS."
+  implication: "One unchanged poll necessarily creates one event. Durable scheduling limits ordinary success to roughly one accepted write per minute, but every replica independently scans and request-path polling may add extra CAS winners."
+
+- timestamp: "2026-09-21T01:24:00-07:00"
+  checked: "Exact deployed cancellation eligibility and UI contract"
+  found: "A running SRE execution is cancellable only when persisted verification_evidence has approval_pending=true and no provider_operation. Composite In Progress has neither, so execution_view sets cancellable=false and ineligibility_reason=provider_not_cancellable; the UI only renders Cancel request when cancellable is true."
+  implication: "The absent Cancel control is a deterministic server-derived consequence of the provider read model, not a missing button rendering defect."
+
+- timestamp: "2026-09-21T01:31:00-07:00"
+  checked: "Exact deployed workflow route and browser polling source"
+  found: "Every GET `/plans/{plan_id}/workflow` synchronously calls `poll_verification` whenever the latest execution is running, regardless of durable `next_verification_at`. The browser's bounded automatic loop uses GET `/executions/{id}` instead, which only reads; workflow GETs occur on selection/refresh/revalidation and can therefore append out-of-cadence events."
+  implication: "Transition amplification has two writers: due background coordinators and any workflow projection read. The workflow GET violates read-only projection semantics and can amplify lifecycle history beyond the durable scheduler."
+
+- timestamp: "2026-09-21T01:31:00-07:00"
+  checked: "Exact deployed create-or-get and new-run eligibility source"
+  found: "Execution identity includes plan, snapshot hash, action version, and approval decision ID, but a second guard returns an existing related record when the same approved snapshot has any queued/running/retrying execution. The UI also withholds Start a new run for running records, and running records are not supersedable."
+  implication: "The stale running execution independently prevents a same-snapshot new execution even if a fresh approval gets past the UI. It does not explain the observed zero execute request, which was already caused by stale_evidence_snapshot, but it would become the next blocker for the exact old snapshot."
+
+- timestamp: "2026-09-21T01:45:00-07:00"
+  checked: "Full live persisted state for RME-EE42F88F105C9A73"
+  found: "The record has revision 2719/2720 history events, 2717 verifier attempts at capture, one attempt containing the entire history, status running, verified_state In Progress, deadline 2026-09-17T06:49:52Z, and 2683 events after that deadline. Exactly 2717 events are actor execution-verifier and In Progress; no terminal event exists."
+  implication: "The 2691-event screenshot is deterministic poll-transition amplification, not thousands of provider actions. Each no-op verification poll is persisted as a full audit event."
+
+- timestamp: "2026-09-21T01:45:00-07:00"
+  checked: "Persisted event timing distribution"
+  found: "2719 verifier events span 97.88 hours. The last 24 hours contain 1406 events (58.58/hour); 2541 inter-event gaps are 55-75 seconds, matching the 60-second durable cap. Only 100 gaps are under 30 seconds and 145 under 55 seconds, consistent with extra workflow-GET polls/restarts around the base scheduler. The active deployment has exactly one API replica, ruling out current multi-replica multiplication."
+  implication: "Primary amplification is one persisted no-op per minute indefinitely. Read-triggered workflow polls and restarts account for bounded extra events; current replica concurrency is not the principal cause."
+
+- timestamp: "2026-09-21T01:45:00-07:00"
+  checked: "Actual SRE thread and approval read models"
+  found: "Thread 752e837a-4cc6-4240-9bb4-985fe9593e61 was created 2026-09-17T06:19:52Z and last modified/evaluated 2026-09-17T07:01:59Z. It has lastMessage.isComplete=true, blank incident status, no critical/warning actions, no provider_operation, no wait reason/deadline, and GET approvals returns an empty list."
+  implication: "The provider is reachable but has been quiescent for roughly four days. The verifier incorrectly treats structural reachability plus an empty nonterminal incident status as proof of ongoing activity."
+
+- timestamp: "2026-09-21T01:45:00-07:00"
+  checked: "Current API replica access logs after PR #262"
+  found: "At 07:58:38Z a new approval decision was POSTed; at 07:59:27Z the browser POSTed `/remediation/plans/live-patch-32c8caf536ce9e7f/execute` and received 202. No API errors occurred. The execution list still contains only the prior 8 records and no new SRE thread."
+  implication: "The latest run did cross the execute API boundary. The earlier conclusion that all post-PR attempts stopped client-side is disproven for this 07:59Z attempt."
+
+- timestamp: "2026-09-21T01:45:00-07:00"
+  checked: "Old execution snapshot versus latest post-PR approval"
+  found: "The old running execution binds approval RMD-61FC68304A621087 from 2026-09-17, snapshot hash 1e47ba23..., patch_ids=[5122874], action_version 38837016a9eb5fc1. The 2026-09-21T07:58:38Z approval has a new decision ID but the exact same snapshot hash, patch set, and action version."
+  implication: "The deployed `_blocks_new_approval_execution` same-snapshot active guard necessarily returned RME-EE42F88F105C9A73 with claimed=false; `execute` then returned it before provider dispatch. This stale execution directly explains the missing new SRE request for the 07:59Z run."
+
+- timestamp: "2026-09-21T01:53:00-07:00"
+  checked: "Deployed regression tests for SRE deadline/liveness and active dedup"
+  found: "Tests explicitly require any provider_active SRE review thread to remain running past the local deadline and require a message-complete, blank-incident-status composite to set provider_active=true. Separate tests require a fresh same-snapshot approval to return the existing queued/running/retrying execution and not submit again."
+  implication: "The failure is an uncovered boundary between individually intentional rules: blank status is treated as active without freshness, active status bypasses timeout, and active dedup suppresses the new request. No test covers a reachable but unchanged blank-status thread days past deadline."
+
+- timestamp: "2026-09-21T01:53:00-07:00"
+  checked: "Next automatic check UI projection"
+  found: "Each running poll writes next_verification_at=now+60s; the UI renders this durable timestamp through minute-rounded relative time. Therefore a continuously refreshed record naturally displays `this minute` on every view."
+  implication: "The label is not process-local scheduler state; it truthfully reflects a durable timestamp that is perpetually advanced by the defective running loop."
 
 - timestamp: "2026-09-21T00:01:00-07:00"
   checked: "Git working tree and origin/main lineage"
@@ -216,9 +283,17 @@ reasoning_checkpoint:
   evidence: "Execution creation and SRE thread creation differ by about one second for both latest records, and all persisted SRE thread URLs are unique across the two plans."
   timestamp: "2026-09-21T01:24:00-07:00"
 
+- hypothesis: "The screenshot's thousands of events were caused primarily by multiple API replicas racing."
+  evidence: "The live revision has maxReplicas=1 and exactly one ready replica; 2541 event intervals are 55-75 seconds, matching one coordinator's 60-second capped backoff."
+  timestamp: "2026-09-21T01:45:00-07:00"
+
+- hypothesis: "No post-PR execute request reached the API."
+  evidence: "Replica access logs show POST execute returned 202 at 2026-09-21T07:59:27Z immediately after the fresh approval."
+  timestamp: "2026-09-21T01:45:00-07:00"
+
 ## Resolution
 
-- root_cause: "After PR #262 deployment, the approved vm1 snapshot remained explicitly scoped to patch 5122874 (hash 1e47ba23...), but the fresh live workflow request widened selection to all available patches 5122874 and 5123099 (hash e409befb...). The server therefore returned stale_evidence_snapshot and the deployed web runPlan refused to call execute because approval.current was false. No new SRE Agent trigger was created. The already-running 2026-09-16 execution additionally projected provider_not_cancellable because its polled SRE thread had no approval_pending/provider_operation evidence, but that is a secondary verify-state blocker."
-- fix: "Not implemented per diagnosis-only request. Minimal next action: preserve/reconstruct the approved patch subset before the workflow revalidation, without weakening server approval or run gates."
-- verification: "Root cause established by timestamped read-only live API state, immutable PR #262 deployment metadata, persisted approval snapshots, persisted execution history, and deployed source inspection. No cloud mutation, execution, retry, cancellation, approval, build, or source change was performed."
+- root_cause: "(A) Stale lifecycle: the SRE verifier maps a reachable message-complete composite with blank incident status and no action/submission evidence to running/provider_active=true. `poll_verification` deliberately exempts provider-active SRE threads from the expired deadline, so this quiescent thread can never terminalize; every poll calls running→running transition and appends an immutable event. (B) Cancel absence: cancellation is deliberately eligible only for typed approval_pending=true with no provider_operation. This thread has zero approvals and no pending-action flags, so the server projects provider_not_cancellable and the UI correctly omits Cancel. (C) Missing new request: the fresh 07:58Z approval exactly matches the old execution snapshot; the 07:59Z execute POST reached the API, but `create_or_get` returned the still-running related execution with claimed=false and `execute` returned before provider dispatch. Thus A directly caused C for that attempt. Separately, fresh default UI state can still widen patch selection and cause stale_evidence_snapshot before execute, as previously established."
+- fix: "Not implemented per diagnosis-only/read-only constraints. Smallest safe directions: require recent typed provider activity (pending approval, submitted operation, nonblank active incident state, or bounded fresh provider modification) rather than reachability alone before extending an SRE execution past its deadline; route stale no-evidence threads through verification_timed_out/unknown; do not append a transition when status/evidence/schedule meaningfully did not change (or store poll telemetry separately); remove the mutation from GET workflow and let only the durable coordinator poll; preserve the approved patch subset in fresh UI state. Keep same-snapshot active dedup and cancellation fail-closed, but return an explicit existing_execution_active response instead of a misleading 202-as-new-submission."
+- verification: "Diagnosis verified read-only against deployed commit 421f3f9e, 2720-event persisted execution state, event timing distribution, one-replica deployment, API access logs, exact approval/execution snapshot correlation, actual SRE thread and approvals GETs, and deployed tests. No source change, build, deployment, approval, execute/retry/supersede/cancel, traffic change, or SRE mutation was performed."
 - files_changed: []
