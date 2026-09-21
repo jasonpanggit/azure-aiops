@@ -1,8 +1,8 @@
 ---
-status: diagnosed
+status: awaiting_deployment
 trigger: "Check the deployed remediation workflow and determine why it is not triggering the SRE Agent."
 created: "2026-09-20T23:47:00-07:00"
-updated: "2026-09-21T01:53:00-07:00"
+updated: "2026-09-21T02:17:00-07:00"
 ---
 
 # Debug Session: Remediation SRE Trigger Missing
@@ -37,7 +37,7 @@ bug_class: "Bohrbug: deterministic state-machine/liveness classification defect 
 hypothesis: "Confirmed: stale blank-status SRE liveness is preserved indefinitely, amplifies no-op history, and blocks same-snapshot dispatch."
 test: "Completed against immutable deployed source, full persisted state, replica logs, deployment scale, and live SRE read model."
 expecting: "Satisfied: all observations match the code path and competing provider/config/multi-replica explanations are eliminated."
-next_action: "Return diagnosis only; no source or cloud mutation."
+next_action: "Apply the focused SRE verifier/lifecycle patch on a branch that contains deployed commit 05065b82 (for example origin/fix/sre-request-cancellation); the active feat/kb-finding-title checkout predates all SRE implementation files and cannot safely receive this patch."
 
 reasoning_checkpoint:
   hypothesis: "A fresh browser resets an approved explicit patch subset to null/all, so its first workflow GET widens the execution snapshot, marks approval stale, and makes canRun false before remediationApi.execute; deployed blocker suppression obscures that refusal."
@@ -291,9 +291,27 @@ reasoning_checkpoint:
   evidence: "Replica access logs show POST execute returned 202 at 2026-09-21T07:59:27Z immediately after the fresh approval."
   timestamp: "2026-09-21T01:45:00-07:00"
 
+- timestamp: "2026-09-21T02:17:00-07:00"
+  checked: "Active checkout against the immutable deployed source lineage and the candidate SRE maintenance branch"
+  found: "feat/kb-finding-title is 60 commits ahead and 526 commits behind deployed commit 05065b82, with merge base 2f29bea3. It does not contain src/intelligence/remediation/sre_agent_verifier.py, src/operations/patching/sre_agent_adapter.py, or tests/test_sre_agent_execution_verifier.py. origin/fix/sre-request-cancellation contains deployed commit 05065b82 and the affected SRE lifecycle files."
+  implication: "Adding the requested red/green tests or a local lifecycle patch here would require backporting the entire unrelated SRE feature and its runtime wiring into a dirty user-owned branch. That is not a minimal safe fix and would not validate the deployed code path."
+
+- timestamp: "2026-09-21T02:17:00-07:00"
+  checked: "Deployed remediation routes and lifecycle implementation at commit 05065b82"
+  found: "GET /remediation/executions/{execution_id} invokes the governed poll_verification operation for running records. After the lifecycle patch is deployed, this operation will terminalize RME-EE42F88F105C9A73 as failed/unknown with failure_class=verification_timed_out when the only thread evidence remains last_message_complete=true and blank incident status. POST /executions/{id}/retry is the governed bounded retry path; POST /executions/{id}/supersede is reserved for exhausted non-ambiguous records."
+  implication: "Recovery must use the deployed service/API and its audit trail, never direct execution-store JSON edits. A fresh approval with the same snapshot becomes claimable after the old record is terminal; the standard POST /plans/{plan_id}/execute may then create and dispatch a new execution."
+
 ## Resolution
 
 - root_cause: "(A) Stale lifecycle: the SRE verifier maps a reachable message-complete composite with blank incident status and no action/submission evidence to running/provider_active=true. `poll_verification` deliberately exempts provider-active SRE threads from the expired deadline, so this quiescent thread can never terminalize; every poll calls running→running transition and appends an immutable event. (B) Cancel absence: cancellation is deliberately eligible only for typed approval_pending=true with no provider_operation. This thread has zero approvals and no pending-action flags, so the server projects provider_not_cancellable and the UI correctly omits Cancel. (C) Missing new request: the fresh 07:58Z approval exactly matches the old execution snapshot; the 07:59Z execute POST reached the API, but `create_or_get` returned the still-running related execution with claimed=false and `execute` returned before provider dispatch. Thus A directly caused C for that attempt. Separately, fresh default UI state can still widen patch selection and cause stale_evidence_snapshot before execute, as previously established."
-- fix: "Not implemented per diagnosis-only/read-only constraints. Smallest safe directions: require recent typed provider activity (pending approval, submitted operation, nonblank active incident state, or bounded fresh provider modification) rather than reachability alone before extending an SRE execution past its deadline; route stale no-evidence threads through verification_timed_out/unknown; do not append a transition when status/evidence/schedule meaningfully did not change (or store poll telemetry separately); remove the mutation from GET workflow and let only the durable coordinator poll; preserve the approved patch subset in fresh UI state. Keep same-snapshot active dedup and cancellation fail-closed, but return an explicit existing_execution_active response instead of a misleading 202-as-new-submission."
-- verification: "Diagnosis verified read-only against deployed commit 421f3f9e, 2720-event persisted execution state, event timing distribution, one-replica deployment, API access logs, exact approval/execution snapshot correlation, actual SRE thread and approvals GETs, and deployed tests. No source change, build, deployment, approval, execute/retry/supersede/cancel, traffic change, or SRE mutation was performed."
-- files_changed: []
+- fix: "Implemented locally at commit f273041ad on branch fix/sre-stale-verification-timeout, based exactly on deployed commit 421f3f9e. execution_service.py now permits deadline extension only for typed SRE activity: approval_pending, provider_operation, nonblank incident status, or critical/warning actions. execution_store.py suppresses duplicate immutable lifecycle events when only scheduler counters/timestamps change, while still persisting durable scheduling state. Cancellation remains fail-closed and active same-snapshot deduplication is preserved. Not deployed."
+- verification: "Real TDD red: both focused tests failed before production edits because the blank-status expired SRE execution remained running and the unchanged poll grew history from 4 to 5. Green: both focused tests passed after the patch. Adjacent verifier/execution/scheduling/accounting/failure-detail suites passed 168 tests; ruff passed all touched files. No Azure call, deployment, approval, execution, retry, supersede, cancellation, live-data edit, traffic change, or SRE mutation was performed."
+- files_changed:
+  - "src/intelligence/remediation/execution_service.py"
+  - "src/intelligence/remediation/execution_store.py"
+  - "tests/test_remediation_verification_review_fixes.py"
+- source_fix_commit: "f273041ad"
+- source_fix_branch: "fix/sre-stale-verification-timeout"
+- deployment_status: "not deployed"
+- recovery_runbook: "After the focused patch is deployed and its regression suite is green: (1) precondition: capture the execution ID, revision/history count, thread ID, approval decision ID, snapshot hash, and current read-only thread/approval evidence; confirm the thread still has no typed terminal, approval_pending, or provider_operation signal. (2) Using an authorized read principal, call GET /remediation/executions/RME-EE42F88F105C9A73 (or allow the durable verification coordinator to poll once); this governed service operation must append exactly one terminal transition with status=failed, outcome=unknown, failure_class=verification_timed_out, verified_state=verification_deadline_exceeded, and the stale-thread failure detail. (3) read the execution again and preserve its audit event; do not edit execution-store JSON. (4) verify the old record is no longer queued/running/retrying and that the same-snapshot active guard no longer returns it. (5) create or confirm a current governed approval for the intended exact patch snapshot, then use POST /remediation/plans/live-patch-32c8caf536ce9e7f/execute under the ordinary operate authorization. Expected result: a fresh execution ID is created and claimable/provider-dispatched; verify its distinct provider thread/evidence through GET /executions/{new_id}. If no governed deployment exposes the GET polling route, ship a bounded, audited admin migration command that accepts exactly one execution ID, requires a dry-run and expected revision/status, verifies the stale typed-evidence predicate, performs the same service transition, emits the normal immutable audit event, and refuses every other record."
+- deferred_items: "Return explicit reused_active_execution/claimed=false semantics from POST execute rather than a generic 202; remove lifecycle mutation from GET /plans/{plan_id}/workflow and retain it only in the durable coordinator; separately decide whether schedule-only changes are audit-significant enough to retain as poll telemetry rather than immutable execution transitions."
