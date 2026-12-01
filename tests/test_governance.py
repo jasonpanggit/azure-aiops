@@ -20,6 +20,7 @@ from api.app import create_app
 from api.auth import StaticTokenAuthenticator
 from api.dependencies import ApiContext
 from api.governance_snapshot import GovernanceSnapshot
+from api.providers import ProviderRuntime, ProviderSpec
 from api.rbac import Authorizer, Grant, Principal
 from api.scope import Scope
 from api.telemetry import ApiTelemetry
@@ -1402,6 +1403,101 @@ def test_active_empty_governance_generation_is_not_reported_as_unsynced(
     assert [row["connection_id"] for row in snapshot.connections] == ["conn-a"]
 
 
+def test_governance_aggregate_reuses_bounded_scoped_reader_without_mapping(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+) -> None:
+    home = tmp_path / "connections"
+    connection = {
+        **_connection("a", expires_at=None),
+        "metadata": {
+            "business": {"business_service": "payments", "environment": "production"}
+        },
+    }
+    _publish_governance_generation(
+        home,
+        connection,
+        {
+            **{
+                f"entities/{name}": []
+                for name in api_runtime._GOVERNANCE_ENTITY_DATASETS
+            },
+            "entities/AdvisorRecommendation": [_advisor_row("/disks/orphan")],
+            "entities/Unrelated": [{"id": "not-governance"}],
+        },
+    )
+    store = DatasetStore(api_runtime._connection_dataset_dir(str(home), "conn-a"))
+    (Path(store.current_generation()) / "entities/Unrelated.jsonl").unlink()
+    monkeypatch.setenv(api_runtime.ENV_CONNECTION_HOME, str(home))
+    monkeypatch.setattr(api_runtime, "aiops_home", lambda: tmp_path / "unrelated-home")
+    monkeypatch.setattr(api_runtime, "_governance_connections", lambda: [connection])
+    monkeypatch.setattr(
+        api_runtime,
+        "_load_ontology_rows",
+        lambda: pytest.fail("aggregate must not load the mapped ontology"),
+    )
+    monkeypatch.setattr(
+        api_runtime,
+        "InventoryDatasetMapper",
+        lambda: pytest.fail("governance must not construct the full mapper"),
+    )
+    scope = Scope({
+        "subscription_connection": {"conn-a"},
+        "subscription": {"sub-a"},
+        "business_service": {"payments"},
+        "environment": {"production"},
+    })
+
+    aggregate = api_runtime._load_governance_snapshot()
+    scoped = api_runtime._load_governance_generation_snapshot(scope)
+
+    assert aggregate is not None and scoped is not None
+    assert aggregate.scoped(scope).rows("AdvisorRecommendation") == scoped.rows(
+        "AdvisorRecommendation"
+    )
+    assert scoped.rows("AdvisorRecommendation")[0]["targetResourceId"] == "/disks/orphan"
+    assert aggregate.rows("Unrelated") == []
+    assert aggregate.warnings == scoped.warnings
+
+
+def test_governance_aggregate_preserves_verified_empty_and_last_known_good(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+) -> None:
+    home = tmp_path / "connections"
+    connection = _connection("a", expires_at=None)
+    _publish_governance_generation(
+        home,
+        connection,
+        {
+            f"entities/{name}": []
+            for name in api_runtime._GOVERNANCE_ENTITY_DATASETS
+        },
+    )
+    monkeypatch.setenv(api_runtime.ENV_CONNECTION_HOME, str(home))
+    monkeypatch.setattr(api_runtime, "_governance_connections", lambda: [connection])
+    providers = ProviderRuntime({
+        "governance": ProviderSpec(loader=api_runtime._load_governance_snapshot)
+    })
+    providers.refresh(force=True)
+    snapshot = providers.get("governance")
+    assert snapshot is not None and snapshot.generation_available
+    assert snapshot.rows("RoleAssignment") == []
+    store = DatasetStore(api_runtime._connection_dataset_dir(str(home), "conn-a"))
+    (Path(store.current_generation()) / "entities/RoleAssignment.jsonl").write_text(
+        '{"id":"injected"}\n', encoding="utf-8"
+    )
+
+    providers.refresh(force=True)
+
+    assert providers.get("governance") is snapshot
+    assert providers.health(refresh=False)["providers"]["governance"]["state"] == "degraded"
+    assert api_runtime._load_governance_generation_snapshot(
+        Scope.unrestricted(),
+        aggregate_provider=lambda: providers.get("governance", optional=True),
+    ) is snapshot
+
+
 def test_missing_governance_dataset_declarations_are_unavailable(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path,
@@ -2027,12 +2123,29 @@ def test_default_runtime_wires_connection_scoped_governance_reader(
         ),
     )
 
+    aggregate = GovernanceSnapshot([])
+    providers = ProviderRuntime({
+        "governance": ProviderSpec(loader=lambda: aggregate)
+    })
+    providers.refresh(force=True)
+    monkeypatch.setattr(api_runtime, "_build_provider_runtime", lambda _: providers)
+    calls = []
+
+    def scoped_reader(scope):
+        calls.append(scope)
+        assert not scope.is_unrestricted(), "request must not rebuild the aggregate"
+        return GovernanceSnapshot([])
+
+    monkeypatch.setattr(
+        api_runtime, "_build_governance_generation_snapshot", scoped_reader
+    )
     context = api_runtime.build_context()
 
-    assert (
-        context.governance_generation_provider
-        is api_runtime._load_governance_generation_snapshot
-    )
+    assert context.governance_generation_provider(Scope.unrestricted()) is aggregate
+    assert calls == []
+    scope = Scope({"subscription": {"sub-a"}})
+    assert context.governance_generation_provider(scope) is not aggregate
+    assert calls == [scope]
 
 
 @pytest.mark.parametrize(

@@ -2,10 +2,10 @@
 gsd_state_version: 1.0
 milestone: v1.0
 milestone_name: milestone
-current_plan: Phase 4 planning (Phase 03.1 closed; 23 plans executed and 2 accepted with Phase 4 deferrals; 25/25 summaries)
-status: ready
-stopped_at: Phase 03.1 accepted and closed; Phase 4 exact container evidence gate retained
-last_updated: "2026-09-12T09:28:01Z"
+current_plan: "Phase 4 milestone target; active work is Fabric publication and reader prerequisite repair"
+status: in_progress
+stopped_at: "Gold hashing repair published to main; bounded governance reader integration and inventory SQL cutover remain open"
+last_updated: "2026-12-01T14:24:00Z"
 progress:
   total_phases: 17
   completed_phases: 11
@@ -16,7 +16,31 @@ current_phase_name: Domain Coverage and Operational Twin
 
 # Phase 4: Domain Coverage and Operational Twin
 
-## Current Status
+## Current delivery checkpoint (2026-12-01)
+
+**Milestone position:** integrated domain coverage and operational-twin
+validation (Phase 4), followed by controlled pilot readiness (Phase 5).
+**Active engineering work:** the Fabric publication/read-path prerequisite
+repair referred to as Phase 03.7 in the older working branch. These are not
+claims that Phase 4 or the pilot is complete.
+
+| Work item | Confirmed state | Completion condition |
+|---|---|---|
+| Publisher recovery | Deployed and manually run successfully: inventory, 204 broad-domain tables, shared-home Gold activation, and graph refresh completed. | Achieved for that execution, not a general scale qualification. |
+| Gold hashing memory | Published to `main` as `460ebd87a`; canonical identity is unchanged and the publisher regression suite passes. | Achieved for the narrow memory fix. |
+| Governance source reader | A bounded scoped reader is present in the serving image; checkout reconciliation has focused passing tests. | Preserve newer main behavior and publish only demonstrated missing behavior. |
+| Inventory SQL read path | Local scoped-query/read-port tests pass; production cutover is not established by publisher success. | Verify actual scoped API reads against the intended SQL product and complete any missing rollout. |
+| Compatibility retirement | Not complete. | Migrate remaining consumers before disabling mapping or retiring aliases; preserve domain outputs. |
+
+The user-owned working checkout was 998 commits behind and 66 commits
+divergent from current `main` before this repair. Completed fixes are being
+ported narrowly onto current `main`, not delivered by merging that checkout
+or overwriting newer source. The historical phase/plan counters below have
+not been recomputed and must not be presented as a current completion
+percentage. Older deployment and permission claims require current behavior
+evidence; they are not automatically outstanding blockers.
+
+## Historical Phase 4 handoff
 
 **Active Phase:** Phase 4 (Domain Coverage and Operational Twin)
 **Wave:** Planning<br>

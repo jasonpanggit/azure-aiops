@@ -4,6 +4,25 @@
 
 This milestone turns the existing Azure and Fabric foundations into a controlled vertical MVP: operators detect and investigate cross-domain situations, receive evidence-backed recommendations, approve bounded actions, and observe durable execution and verification. Domain coverage and pilot readiness follow only after the core safety and audit loop is proven.
 
+## Current position (2026-12-01)
+
+**Milestone target: Phase 4, integrated domain coverage and the operational
+twin. Active work: Fabric publication and reader prerequisite repair** (called
+Phase 03.7 in the older working branch). Phase 5 controlled pilot readiness
+remains downstream; neither phase is declared complete by a publisher repair.
+
+The corrected publisher has completed a manual live run, including inventory,
+all 204 broad-domain tables, shared-home Exposure Gold activation, and graph
+refresh. The canonical-identity-preserving Gold memory fix is published to
+`main` as `460ebd87a`.
+
+The remaining sequence is concrete: reconcile the bounded governance reader
+with current main, complete and verify the production scoped SQL inventory
+read path, then retire remaining compatibility consumers without dropping
+domain outputs. Publisher success does not prove reader cutover or close
+scale/rollback qualification. See the current checkpoint in `STATE.md`;
+historical checkboxes are not a reconciled completion percentage.
+
 ## Phases
 
 - [x] **Phase 1: Evidence and Situation Foundation** - Establish durable situations, governed evidence, source quality, authorization, and audit primitives.

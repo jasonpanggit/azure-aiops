@@ -503,9 +503,13 @@ def _governance_connection_home() -> str:
 
 def _load_governance_generation_snapshot(
     scope: Scope,
+    *,
+    aggregate_provider: Callable[[], GovernanceSnapshot | None] | None = None,
 ) -> GovernanceSnapshot | None:
-    """Reuse one aggregate generation snapshot for concurrent unrestricted reads."""
+    """Use the managed aggregate when supplied, retaining standalone read caching."""
 
+    if scope.is_unrestricted() and aggregate_provider is not None:
+        return aggregate_provider()
     if not scope.is_unrestricted():
         return _build_governance_generation_snapshot(scope)
 
@@ -4450,32 +4454,13 @@ def _load_patching_service(vulnerability_loader: Callable[[], Any]) -> Any | Non
 
 
 def _load_governance_snapshot() -> GovernanceSnapshot | None:
-    """Build the scoped governance view from synced ontology rows.
+    """Refresh the aggregate with the same bounded reader as scoped requests.
 
-    Returns None when nothing has been synced, so the governance routes report
-    the capability as unavailable rather than returning empty results a UI
-    would render as "no cost waste and no privileged access".
+    ProviderRuntime owns refresh caching and retains its last good snapshot when
+    no generation is available. Verified empty generations remain available.
     """
-    cache_key = (str(aiops_home()), ("legacy",))
-
-    def build() -> GovernanceSnapshot | None:
-        entities, _relationships, freshness = _load_ontology_rows()
-        if not entities:
-            return None
-        return GovernanceSnapshot(
-            entities,
-            observed_at=freshness,
-            connections=_governance_connections(),
-        )
-
-    return _ttl_cached_value(
-        _governance_snapshot_cache,
-        cache_key,
-        ttl_seconds=_SNAPSHOT_TABLES_CACHE_TTL_SECONDS,
-        now=time.time(),
-        build=build,
-        completion_clock=time.time,
-    )
+    snapshot = _build_governance_generation_snapshot(Scope.unrestricted())
+    return snapshot if snapshot is not None and snapshot.generation_available else None
 
 
 def _governance_connections() -> list[dict[str, Any]]:
@@ -5880,7 +5865,10 @@ def build_context() -> ApiContext:
         patching_provider=lambda: providers.get("patching", optional=True),
         change_provider=lambda: providers.get("change", optional=True),
         governance_provider=lambda: providers.get("governance", optional=True),
-        governance_generation_provider=_load_governance_generation_snapshot,
+        governance_generation_provider=lambda scope: _load_governance_generation_snapshot(
+            scope,
+            aggregate_provider=lambda: providers.get("governance", optional=True),
+        ),
         settings_store=_settings_store(),
         retained_audit_export_store=_retained_audit_export_store(),
         access_campaign_store=_access_campaign_store(),
