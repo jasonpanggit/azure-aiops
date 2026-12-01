@@ -4,8 +4,8 @@ milestone: v1.0
 milestone_name: milestone
 current_plan: "Phase 4 milestone target; active work is Fabric publication and reader prerequisite repair"
 status: in_progress
-stopped_at: "Gold hashing repair published to main; bounded governance reader integration and inventory SQL cutover remain open"
-last_updated: "2026-12-01T14:24:00Z"
+stopped_at: "Governance deployed and live 503 responses resolved; scoped SQL inventory migration remains before compatibility retirement"
+last_updated: "2026-12-01"
 progress:
   total_phases: 17
   completed_phases: 11
@@ -28,8 +28,9 @@ claims that Phase 4 or the pilot is complete.
 |---|---|---|
 | Publisher recovery | Deployed and manually run successfully: inventory, 204 broad-domain tables, shared-home Gold activation, and graph refresh completed. | Achieved for that execution, not a general scale qualification. |
 | Gold hashing memory | Published to `main` as `460ebd87a`; canonical identity is unchanged and the publisher regression suite passes. | Achieved for the narrow memory fix. |
-| Governance source reader | A bounded scoped reader is present in the serving image; checkout reconciliation has focused passing tests. | Preserve newer main behavior and publish only demonstrated missing behavior. |
-| Inventory SQL read path | Local scoped-query/read-port tests pass; production cutover is not established by publisher success. | Verify actual scoped API reads against the intended SQL product and complete any missing rollout. |
+| Governance source reader | Published as `3a3a4d1c`; deployed revision `aiops-dev-api--govagg-20261201-01` serves 100%. The explicit registry root, bounded aggregate reader and managed provider resolve real aggregate/scoped HTTP 503 responses to HTTP 200. | Achieved for this reader repair; rollback revisions remain healthy. |
+| Delta compatibility | Published as `85699f841`: streaming history and required-schema replay repair for pre-existing Delta 1.7 failures. The 324-test scoped selection passes on Delta 1.7.0 and 1.6.2; full main CI run `46673125734` passed. | Achieved for the demonstrated compatibility failures. |
+| Inventory SQL read path | Scoped resource, OS and software APIs return HTTP 200, but the exact serving loader still uses a snapshot/Delta-backed `InventoryService`. The live SQL catalog contains all five generation-qualified `inventory_*_product_v1` relations. This is not yet SQL reader cutover. | Integrate the scoped SQL adapter and generation contracts onto current main, qualify the active publication and scoped results, then complete and verify the reader rollout. |
 | Compatibility retirement | Not complete. | Migrate remaining consumers before disabling mapping or retiring aliases; preserve domain outputs. |
 
 The user-owned working checkout was 998 commits behind and 66 commits

@@ -16,11 +16,20 @@ all 204 broad-domain tables, shared-home Exposure Gold activation, and graph
 refresh. The canonical-identity-preserving Gold memory fix is published to
 `main` as `460ebd87a`.
 
-The remaining sequence is concrete: reconcile the bounded governance reader
-with current main, complete and verify the production scoped SQL inventory
-read path, then retire remaining compatibility consumers without dropping
-domain outputs. Publisher success does not prove reader cutover or close
-scale/rollback qualification. See the current checkpoint in `STATE.md`;
+The governance repair is now published and deployed: the explicit durable
+registry root and bounded managed aggregate resolve real aggregate/scoped
+HTTP 503 responses to HTTP 200. Revision `aiops-dev-api--govagg-20261201-01`
+serves 100%, with healthy rollback revisions retained. The pre-existing Delta
+1.7 compatibility failures are separately repaired on main as `85699f841`,
+and its full CI run `46673125734` passed.
+
+The remaining sequence is concrete: integrate the scoped SQL inventory
+adapter and generation contracts onto current main, qualify the actual
+published SQL product, complete the reader rollout, then retire remaining
+compatibility consumers without dropping domain outputs. Existing scoped
+inventory HTTP 200 responses still come from the snapshot/Delta-backed
+service and do not prove SQL cutover or close scale/rollback qualification.
+See the current checkpoint in `STATE.md`;
 historical checkboxes are not a reconciled completion percentage.
 
 ## Phases
@@ -32,7 +41,7 @@ historical checkboxes are not a reconciled completion percentage.
 - [ ] **Phase 5: Controlled Pilot Readiness** - Validate failure behavior, stale sources, authorization boundaries, rollout controls, and operator readiness.
 - [x] **Phase 6: Software and OS Inventory Visibility** - Deliver scoped, evidence-backed OS and installed-software inventory with lifecycle risk and export.
 - [ ] **Phase 7: Unified Resource Inventory** - Establish Fabric/OneLake-backed inventory as the unified data platform for every resource family including PaaS, consumed by the semantic graph and other subsystems rather than owned by them.
-- [x] **Phase 8: Resource Identity Plane** - Extend inventory to own complete resource identity — all types, containment hierarchy, raw properties, and watermarks — so Hermes stops querying ARG for resource identity and consumes inventory for graph construction, relationship modelling, and semantic traversal.
+- [x] **Phase 8: Resource Identity Plane** - Extend inventory to own complete resource identity — all types, containment hierarchy, raw properties, and watermarks — so semantic consumers stop querying ARG for resource identity and consume inventory for graph construction, relationship modelling, and semantic traversal.
 - [x] **Phase 9: Consumer Pivot** - Repoint API providers, agent queries, and affected web pages at the inventory read port so the UI is powered by unified inventory.
 
 ## Phase Details
