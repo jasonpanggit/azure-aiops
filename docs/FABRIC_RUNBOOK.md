@@ -129,6 +129,21 @@ Current-state Delta tables compare `resource_id` and `change_version`, skip unch
 
 ## Common failures
 
+### Gold generation hashing memory
+
+Gold generation identity hashes canonical projection inputs one row at a time
+instead of materializing and JSON-serializing a second copy of the complete
+snapshot. The generation ID, row ordering, source-status filtering, and
+volatile-field exclusions are unchanged; existing pointers remain compatible.
+The publisher still retains its input rows and sorts row references, so this
+is a reduction in hashing overhead, not a fully streaming ingestion pipeline.
+
+The regression suite checks canonical identity parity, including Unicode and
+reordered inputs, and limits additional hashing allocations to less than
+8 MiB for 2,000 observations with 8 KiB payloads. An exit code of 137 alone
+does not establish an out-of-memory kill; correlate it with memory metrics
+and the last completed publication stage before diagnosing a failed run.
+
 | Symptom | Action |
 |---|---|
 | Workspace/Lakehouse not found | Confirm configured immutable IDs and identity workspace role. |

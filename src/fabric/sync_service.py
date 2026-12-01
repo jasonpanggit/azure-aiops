@@ -4733,6 +4733,8 @@ def _exposure_gold_generation_id(
     datasets: Mapping[str, list[dict[str, Any]]],
 ) -> str:
     """Bind Gold identity to every deterministic projection input."""
+    import hashlib
+
     source_coordinates = {
         (
             str(row.get("connection_id") or "").casefold(),
@@ -4754,13 +4756,17 @@ def _exposure_gold_generation_id(
         "silver_exposure_enrichment",
         "silver_defender_secure_scores",
     )
-    snapshot = {
-        table_name: sorted(
+    # Preserve the canonical identity without serializing the whole snapshot.
+    digest = hashlib.sha256()
+    digest.update(b'{"projection_inputs":{')
+    for table_index, table_name in enumerate(sorted(input_tables)):
+        if table_index:
+            digest.update(b",")
+        digest.update(json.dumps(table_name).encode())
+        digest.update(b":[")
+        ordered_rows = sorted(
             (
-                _stable_exposure_input_row(
-                    row,
-                    table_name=table_name,
-                )
+                row
                 for row in datasets.get(table_name, ())
                 if table_name != "metadata_source_status"
                 or (
@@ -4771,19 +4777,25 @@ def _exposure_gold_generation_id(
                     in source_coordinates
                 )
             ),
-            key=_hash_json,
+            key=lambda row: _hash_json(
+                _stable_exposure_input_row(row, table_name=table_name)
+            ),
         )
-        for table_name in input_tables
-    }
-    return (
-        "exposure-gold-"
-        + _hash_json(
-            {
-                "source_run_id": source_run_id,
-                "projection_inputs": snapshot,
-            }
-        )[:24]
-    )
+        for row_index, row in enumerate(ordered_rows):
+            if row_index:
+                digest.update(b",")
+            digest.update(
+                json.dumps(
+                    _stable_exposure_input_row(row, table_name=table_name),
+                    sort_keys=True,
+                    separators=(",", ":"),
+                ).encode()
+            )
+        digest.update(b"]")
+    digest.update(b'},"source_run_id":')
+    digest.update(json.dumps(source_run_id).encode())
+    digest.update(b"}")
+    return "exposure-gold-" + digest.hexdigest()[:24]
 
 
 def _stable_exposure_input_row(
