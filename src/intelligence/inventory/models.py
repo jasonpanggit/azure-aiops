@@ -19,6 +19,18 @@ SOURCE_STATES = frozenset({"ready", "partial", "stale", "degraded", "unavailable
 NARRATIVE_CONFIDENCE_LEVELS = frozenset({"high", "medium", "low", "unknown"})
 
 
+def resource_payload_hash(tags_json: str, provider_payload_json: str) -> str:
+    """Hash the exact JSON strings exposed by the inventory SQL reader."""
+    if not isinstance(tags_json, str) or not isinstance(provider_payload_json, str):
+        raise TypeError("Inventory resource JSON payloads must be strings")
+    encoded = json.dumps(
+        [tags_json, provider_payload_json],
+        ensure_ascii=False,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
 def _text(value: Any, default: str = "") -> str:
     return str(value).strip() if value is not None and str(value).strip() else default
 

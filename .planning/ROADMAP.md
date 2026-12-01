@@ -23,12 +23,20 @@ serves 100%, with healthy rollback revisions retained. The pre-existing Delta
 1.7 compatibility failures are separately repaired on main as `85699f841`,
 and its full CI run `46673125734` passed.
 
-The remaining sequence is concrete: integrate the scoped SQL inventory
-adapter and generation contracts onto current main, qualify the actual
-published SQL product, complete the reader rollout, then retire remaining
-compatibility consumers without dropping domain outputs. Existing scoped
-inventory HTTP 200 responses still come from the snapshot/Delta-backed
-service and do not prove SQL cutover or close scale/rollback qualification.
+The additive read-only inventory foundation now verifies the actual active
+product, all five Delta tables and its complete 55-dataset source generation
+without publisher authority. Its 114-test selection preserves main's newer
+inventory behavior. The subscription-scoped SQL resource page exactly matches
+all 131 serving rows across all seven public fields. Connection-only `demo`
+requests return zero from the legacy API; HTTP 200 was not sufficient
+qualification for that path.
+
+The remaining sequence is concrete: adapt the staged SQL inventory reader to
+main's newer filters, facets and scope semantics, deploy and verify supported
+routing, resolve connection/business scopes, then retire remaining
+compatibility consumers without dropping domain outputs. Serving inventory
+still uses the snapshot/Delta-backed service; source parity alone does not
+prove SQL cutover or close scale/rollback qualification.
 See the current checkpoint in `STATE.md`;
 historical checkboxes are not a reconciled completion percentage.
 

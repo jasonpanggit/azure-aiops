@@ -154,6 +154,39 @@ and the last completed publication stage before diagnosing a failed run.
 | Delta conflict/transient 429/5xx | The writer retries bounded transient failures; investigate persistent concurrent writers or throttling. |
 | State says `started` after interruption | Run refresh. The same source is idempotent; a new completed or failed run is appended. |
 
+## Read-only inventory product qualification
+
+`InventoryProductAuthority` in `intelligence.inventory.product_authority`
+reads the existing generation-qualified inventory product without importing
+or constructing a publisher. Supply `<AIOPS_HOME>/inventory-products`; OneLake
+also requires the same lakehouse's explicit `Tables` root and authenticated
+Delta storage options. It does not create generations, acquire leases, change
+pointers, write sidecars, or migrate table schemas.
+
+Call `read_pointer()` to qualify the active pointer against its exact promotion
+receipt, then `read_manifest(pointer.active_generation)` to verify all five
+declared Delta tables, schemas, row counts and canonical content hashes.
+An absent pointer is distinct from invalid evidence; invalid evidence raises
+`ProductReadError`, with the underlying failure retained as its cause.
+`InventoryStatusStore` and `InventoryPayloadStore` independently verify their
+sidecars against the declared digests. Neither exposes staging methods.
+
+Document reads default to a hard 4 MiB limit and remote reads are ETag-pinned.
+Complete Delta verification defaults to acceptance limits of 50,000 rows and
+128 MiB across the product; callers can supply explicit budgets. Batches are
+small, but these acceptance limits do not bound Delta's internal decoding
+memory or establish production-scale qualification.
+`read_bounded_verified_generation()` applies a caller-supplied cumulative byte
+budget to main's existing complete source verifier. Its `required_datasets`
+argument asserts presence; it does not skip integrity checks on other declared
+artifacts, and `expected_run_id` retains its existing meaning.
+
+This boundary is preparation for the SQL reader migration, not API cutover.
+SQL schema/count visibility must still be verified, and runtime integration
+must preserve filters, facets, scope qualification and unsupported operations.
+The existing product supports subscription scope only: do not discard
+connection or business scope constraints to obtain SQL results.
+
 ## Scheduling
 
 Use the existing AIOps script-only cron framework. Create a wrapper under `$AIOPS_HOME/scripts/fabric-inventory-sync.sh`:

@@ -16,6 +16,11 @@ import pyarrow as pa
 
 from .models import SOURCE_STATES
 
+INVENTORY_PRODUCT_GENERATION_FIELD = "product_generation_id"
+INVENTORY_SUBSCRIPTION_SCOPE_FIELD = "subscription_scope_key"
+INVENTORY_RESOURCE_PAYLOAD_HASH_FIELD = "resource_payload_hash"
+INVENTORY_PRODUCT_SCHEMA_VERSION = "inventory-product/v1"
+
 
 @dataclass(frozen=True)
 class InventoryFabricContract:
@@ -286,6 +291,43 @@ INVENTORY_FABRIC_SCHEMAS_BY_TABLE = {
     contract.table_name: contract.schema
     for contract in INVENTORY_FABRIC_CONTRACTS.values()
 }
+
+
+def generation_qualified_inventory_contracts() -> dict[str, InventoryFabricContract]:
+    """Describe the five already-published product relations without changing legacy schemas."""
+    scoped = {
+        "inventory/os_observations",
+        "inventory/software_observations",
+        "inventory/resource_observations",
+    }
+    shadow_names = {
+        contract.table_name: f"{contract.table_name}_product_v1"
+        for contract in INVENTORY_FABRIC_CONTRACTS.values()
+    }
+    result: dict[str, InventoryFabricContract] = {}
+    for logical_name, contract in INVENTORY_FABRIC_CONTRACTS.items():
+        extra = [INVENTORY_PRODUCT_GENERATION_FIELD]
+        if logical_name in scoped:
+            extra.append(INVENTORY_SUBSCRIPTION_SCOPE_FIELD)
+        if logical_name == "inventory/resource_observations":
+            extra.append(INVENTORY_RESOURCE_PAYLOAD_HASH_FIELD)
+        identity = contract.identity_fields
+        if logical_name in {"inventory/source_status", "inventory/software_source_status"}:
+            identity = ("source_type", "requested_scope")
+        result[logical_name] = InventoryFabricContract(
+            logical_name=logical_name,
+            table_name=shadow_names[contract.table_name],
+            schema=pa.schema([
+                *contract.schema,
+                *(pa.field(name, pa.string(), nullable=False) for name in extra),
+            ]),
+            required_fields=(*contract.required_fields, *extra),
+            identity_fields=(INVENTORY_PRODUCT_GENERATION_FIELD, *identity),
+            source_status_table=(
+                shadow_names[contract.source_status_table] if contract.source_status_table else ""
+            ),
+        )
+    return result
 
 
 def contract_for_logical_name(logical_name: str) -> InventoryFabricContract:
