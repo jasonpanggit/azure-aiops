@@ -216,6 +216,21 @@ oracles. Connection-only `demo` currently returns zero on legacy and is not
 qualified parity. Retire compatibility consumers only after their operations
 and scopes genuinely migrate.
 
+Deployment checkpoint (2026-12-01): staged main integration `82b6f441f` passed
+full CI `46692499134`. Serving-compatible candidate
+`aiops-dev-api--invsql-20261201-02` uses immutable API image
+`sha256:ae766c5c4e2339c82cf038b9f6af8a53d40236ce9ebd0b37b60d6d2f03995638`.
+It passed actual SQL selection, expected 131 resource IDs and pinned
+generations, unauthenticated 401, and retained governance checks once. After a
+node-limit-constrained restart and recycle, its fresh replica cannot connect
+to OneLake; readiness fails and no traffic was switched. The approved F8
+resume is complete and capacity is active. Identical TCP checks succeed on
+the serving revision, and the subnet has no custom NSG deny rules; the
+replica-specific network cause remains unproven. Keep
+`aiops-dev-api--govagg-20261201-01` at 100% until fresh qualification succeeds.
+Do not treat the earlier successful probe as proof for the replacement
+replica or remove required provider readiness to move traffic.
+
 ## Scheduling
 
 Use the existing AIOps script-only cron framework. Create a wrapper under `$AIOPS_HOME/scripts/fabric-inventory-sync.sh`:

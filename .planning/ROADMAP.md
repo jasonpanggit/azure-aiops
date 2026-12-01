@@ -29,6 +29,16 @@ verifies the actual active product, all five Delta tables and its complete
 managed runtime and HTTP route now preserve main's filters, facets, scope and
 observation semantics; 193 focused tests pass. Actual SQL independently matches
 all 132 main OS-plus-provider observations. The default stage remains off.
+The staged integration is published as `82b6f441f`, with green full CI
+`46692499134`, including backend, frontend and security.
+
+Serving-compatible candidate `invsql-20261201-02` passed actual authenticated
+SQL selection and all retained endpoint checks after the explicitly approved
+F8 capacity resume. A rolling restart then hit the D4 node limit. Its recycled
+replica now times out connecting to OneLake while the serving revision can
+connect; capacity remains active and no NSG outbound deny was found. The fresh
+candidate is unqualified and still receives zero traffic. Recover and
+requalify it before cutover; do not request the capacity-resume approval again.
 
 The separately qualified older serving projection contains 131 deduplicated
 resources; it is not main's observation-count oracle. Connection-only `demo`
