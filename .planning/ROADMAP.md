@@ -23,20 +23,21 @@ serves 100%, with healthy rollback revisions retained. The pre-existing Delta
 1.7 compatibility failures are separately repaired on main as `85699f841`,
 and its full CI run `46673125734` passed.
 
-The additive read-only inventory foundation now verifies the actual active
-product, all five Delta tables and its complete 55-dataset source generation
-without publisher authority. Its 114-test selection preserves main's newer
-inventory behavior. The subscription-scoped SQL resource page exactly matches
-all 131 serving rows across all seven public fields. Connection-only `demo`
-requests return zero from the legacy API; HTTP 200 was not sufficient
-qualification for that path.
+The read-only inventory foundation (`9c032aea`, green full CI `46682980729`)
+verifies the actual active product, all five Delta tables and its complete
+55-dataset source without publisher authority. The staged resource-page adapter,
+managed runtime and HTTP route now preserve main's filters, facets, scope and
+observation semantics; 193 focused tests pass. Actual SQL independently matches
+all 132 main OS-plus-provider observations. The default stage remains off.
 
-The remaining sequence is concrete: adapt the staged SQL inventory reader to
-main's newer filters, facets and scope semantics, deploy and verify supported
-routing, resolve connection/business scopes, then retire remaining
-compatibility consumers without dropping domain outputs. Serving inventory
-still uses the snapshot/Delta-backed service; source parity alone does not
-prove SQL cutover or close scale/rollback qualification.
+The separately qualified older serving projection contains 131 deduplicated
+resources; it is not main's observation-count oracle. Connection-only `demo`
+returns zero from legacy and is not qualified parity. The remaining sequence
+is concrete: qualify supported serving canary routing, migrate remaining
+operations and connection/business scopes, then retire compatibility consumers
+without dropping domain outputs. The staged reader retains bounded verified
+source metadata; it is not complete SQL-only metadata architecture or
+scale/rollback qualification.
 See the current checkpoint in `STATE.md`;
 historical checkboxes are not a reconciled completion percentage.
 

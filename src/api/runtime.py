@@ -3998,13 +3998,17 @@ def _build_provider_runtime(
         if provider_runtime is None:
             return None
         return _load_inventory_read_port(
-            provider_runtime.get("inventory", optional=True)
+            provider_runtime.get("inventory", optional=True), runtime_provider=fabric
         )
 
     specs["inventory_read_port"] = ProviderSpec(
         loader=load_inventory_read_port,
         configured=True,
         required=False,
+        cache_key=(
+            (lambda: fabric_provider_cache_key("inventory"))
+            if use_fabric else None
+        ),
     )
     specs["exposure_read_port"] = ProviderSpec(
         loader=_load_exposure_read_port,
@@ -4819,11 +4823,80 @@ def _load_inventory_service() -> Any:
     )
 
 
-def _load_inventory_read_port(service: Any) -> Any:
-    """Build the internal identity contract over the active inventory."""
-    from intelligence.inventory.read_port import InventoryReadPort
+def _inventory_reader_selector() -> Any:
+    """Parse only the existing deployment-owned inventory stage and canary settings."""
+    from intelligence.inventory.rollout import (
+        InventoryReaderSelector,
+        InventoryReaderStage,
+    )
 
-    return InventoryReadPort(service) if service is not None else None
+    stage = InventoryReaderStage(
+        os.environ.get("AIOPS_INVENTORY_READER_STAGE", "default-off").strip().casefold()
+    )
+    raw = os.environ.get("AIOPS_INVENTORY_CANARY_SCOPES", "").strip()
+    values = json.loads(raw) if raw else []
+    if not isinstance(values, list) or any(
+        not isinstance(value, str) or not value.strip() or value.strip() == "*"
+        for value in values
+    ):
+        raise ValueError("AIOPS_INVENTORY_CANARY_SCOPES must contain subscription IDs")
+    subscriptions = frozenset(value.strip().casefold() for value in values)
+    if stage is InventoryReaderStage.CANARY and not subscriptions:
+        raise ValueError("AIOPS_INVENTORY_CANARY_SCOPES is required for canary")
+    return InventoryReaderSelector(stage=stage, canary_subscriptions=subscriptions)
+
+
+def _load_inventory_read_port(
+    service: Any, *, runtime_provider: Callable[[], FabricRuntime | None] | None = None
+) -> Any:
+    """Build staged identity reads without eagerly initializing Fabric when default-off."""
+    from functools import cache
+
+    from intelligence.inventory.read_port import InventoryReadPort
+    from intelligence.inventory.rollout import (
+        InventoryReaderStage,
+        StagedInventoryReadPort,
+    )
+
+    if service is None:
+        return None
+    local = InventoryReadPort(service)
+    selector = _inventory_reader_selector()
+    if selector.stage is InventoryReaderStage.DEFAULT_OFF:
+        return local
+
+    @cache
+    def initialize() -> Callable[[], Any]:
+        from fabric.auth import build_credential, build_delta_storage_options
+        from intelligence.inventory.product_authority import InventoryProductAuthority
+        from intelligence.inventory.product_reader import inventory_product_provider
+        from intelligence.inventory.query_adapter import InventoryQueryUnavailableError
+        from storage.fs import ONELAKE_HOST, is_onelake_uri
+
+        runtime = (runtime_provider or _fabric_runtime_from_environment)()
+        root = aiops_home()
+        if runtime is None or not is_onelake_uri(root):
+            raise InventoryQueryUnavailableError("Inventory SQL product runtime is unavailable")
+        table_root = (
+            f"abfss://{runtime.workspace['id']}@{ONELAKE_HOST}/"
+            f"{runtime.lakehouse['id']}/Tables"
+        )
+        if schema := runtime.config.table_schema.strip():
+            table_root = f"{table_root}/{schema}"
+        credential = build_credential(runtime.config.auth)
+        authority = InventoryProductAuthority(
+            f"{str(root).rstrip('/')}/inventory-products", table_root=table_root,
+            storage_options_provider=lambda: build_delta_storage_options(credential),
+        )
+        return inventory_product_provider(
+            authority, runtime.service.sql_reader, source_root=root, legacy=service
+        )
+
+    return StagedInventoryReadPort(
+        selector=selector, local=local,
+        product_provider=lambda: initialize()(),
+        report_unavailable=lambda: _LOGGER.warning("Inventory shadow comparison is unavailable"),
+    )
 
 
 def _load_exposure_read_port() -> ExposureReadPort | None:

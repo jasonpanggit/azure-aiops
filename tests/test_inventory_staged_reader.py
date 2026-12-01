@@ -1,0 +1,440 @@
+"""Executable SQL and API regression coverage for main's bounded inventory stages."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+from dataclasses import replace
+from types import SimpleNamespace
+
+import pyarrow as pa
+import pytest
+from deltalake import write_deltalake
+from fastapi.testclient import TestClient
+from test_inventory_product_read_foundation import _manifest, _write
+from test_inventory_product_read_foundation import product as foundation_product
+
+from api.app import create_app
+from api.auth import StaticTokenAuthenticator
+from api.dependencies import ApiContext
+from api.rbac import Authorizer, Grant, Principal
+from api.runtime import _inventory_reader_selector, _load_inventory_read_port
+from api.scope import Scope
+from api.telemetry import ApiTelemetry
+from fabric.product_manifest import ProductTable
+from intelligence.inventory.product_authority import InventoryProductAuthority
+from intelligence.inventory.product_reader import inventory_product_provider
+from intelligence.inventory.query_adapter import InventoryQueryUnavailableError
+from intelligence.inventory.read_port import InventoryReadPort
+from intelligence.inventory.rollout import (
+    InventoryReaderSelector,
+    InventoryReaderStage,
+    StagedInventoryReadPort,
+)
+from intelligence.inventory.service import InventoryService
+from onboarding.service import SubscriptionOnboardingService
+from storage.datasets import DatasetStore
+
+SCOPE = Scope.from_mapping({"subscription": ["sub-a"]})
+TOKEN = "staged-inventory-test-token"
+product = foundation_product
+
+
+class SqliteInventoryReader:
+    """Execute the adapted production SQL against all five exact product schemas."""
+
+    def __init__(self, tables):
+        self.endpoint = SimpleNamespace(schema="dbo")
+        self.connection = sqlite3.connect(":memory:", check_same_thread=False)
+        self.connection.row_factory = sqlite3.Row
+        self.connection.execute("ATTACH DATABASE ':memory:' AS dbo")
+        self.columns = {}
+        self.calls = []
+        self.failure = None
+        for table in tables:
+            fields = [
+                field for field in table.schema
+                if not (pa.types.is_list(field.type) or pa.types.is_struct(field.type))
+            ]
+            self.columns[table.physical_name] = {field.name for field in fields}
+            declarations = ", ".join(
+                f'"{field.name}" {"INTEGER" if pa.types.is_integer(field.type) else "TEXT"}'
+                for field in fields
+            )
+            self.connection.execute(f'CREATE TABLE dbo."{table.physical_name}" ({declarations})')
+            for row in table.rows():
+                names = ", ".join(f'"{field.name}"' for field in fields)
+                self.connection.execute(
+                    f'INSERT INTO dbo."{table.physical_name}" ({names}) '
+                    f'VALUES ({", ".join("?" for _ in fields)})',
+                    tuple(row[field.name] for field in fields),
+                )
+
+    def column_names(self, table):
+        return self.columns[table]
+
+    def query(self, sql, parameters=(), *, max_rows=None):
+        self.calls.append((sql, tuple(parameters), max_rows))
+        if self.failure:
+            raise self.failure
+        translated = sql.replace("COUNT_BIG(", "COUNT(")
+        translated = translated.replace("COLLATE Latin1_General_100_BIN2_UTF8", "COLLATE BINARY")
+        if "OFFSET ? ROWS FETCH NEXT ? ROWS ONLY" in translated:
+            translated = translated.replace("OFFSET ? ROWS FETCH NEXT ? ROWS ONLY", "LIMIT ? OFFSET ?")
+            parameters = (*parameters[:-2], parameters[-1], parameters[-2])
+        rows = [dict(row) for row in self.connection.execute(translated, parameters)]
+        assert max_rows is not None and len(rows) <= max_rows
+        return rows
+
+
+@pytest.fixture
+def readers(product, tmp_path, request):
+    source_root = tmp_path / "source"
+    tables = []
+    for table in product.tables:
+        rows = table.rows()
+        if table.logical_name == "inventory/resource_observations":
+            rows[0].update(
+                observed_at="2026-12-01T14:30:40+00:00",
+                ingestion_run_id="source-run", query_version="inventory-main-v1",
+            )
+            if getattr(request, "param", False):
+                rows[0]["resource_type"] = "microsoft.compute/virtualmachines"
+        if table.logical_name == "inventory/os_observations" and getattr(request, "param", False):
+            rows = [{
+                field.name: ("" if pa.types.is_string(field.type) else False
+                             if pa.types.is_boolean(field.type) else None)
+                for field in table.schema
+            }]
+            rows[0].update(
+                product_generation_id=product.generation, subscription_scope_key="sub-a",
+                resource_id="/subscriptions/sub-a/providers/Microsoft.Web/sites/site",
+                machine_name="machine", subscription_id="sub-a", source_type="azure_vm",
+                resource_group="rg",
+                source_status="ready", observed_at="2026-12-01T14:30:40+00:00",
+                os_name="Windows", os_version="2022", query_version="inventory-main-v1",
+            )
+        replacement = ProductTable.from_rows(
+            logical_name=table.logical_name, physical_name=table.physical_name,
+            schema=table.schema, rows=rows,
+        )
+        tables.append(replacement)
+        write_deltalake(
+            str(product.root / "tables" / table.physical_name),
+            pa.Table.from_pylist(replacement.rows(), schema=table.schema), mode="overwrite",
+        )
+    product.tables = tables
+    product.manifest = replace(product.manifest, tables=tuple(
+        replace(entry, content_hash=table.content_hash, row_count=len(table.canonical_rows))
+        for entry, table in zip(product.manifest.tables, tables, strict=True)
+    ))
+    product.manifest = replace(product.manifest, product_hash=product.manifest.computed_hash())
+    _manifest(product.root, product.manifest)
+    receipt = json.loads((product.root / product.receipt).read_text())
+    _write(product.root, product.receipt, {**receipt, "product_hash": product.manifest.product_hash})
+    datasets = {
+        table.logical_name: [
+            {key: value for key, value in row.items()
+             if key not in {"product_generation_id", "subscription_scope_key", "resource_payload_hash"}}
+            for row in table.rows()
+        ]
+        for table in product.tables
+    }
+    store = DatasetStore(source_root)
+    store.publish(
+        datasets, {},
+        {"runId": "source-run", "status": "completed", "queryVersion": "inventory-main-v1",
+         "startedAt": "2026-12-01T14:30:40+00:00"},
+        ontology={},
+    )
+    legacy = InventoryService.from_store(store)
+    assert legacy is not None
+    sql = SqliteInventoryReader(product.tables)
+    provider = inventory_product_provider(
+        InventoryProductAuthority(product.root), sql, source_root=source_root, legacy=legacy
+    )
+    return SimpleNamespace(
+        legacy=legacy, local=InventoryReadPort(legacy), sql=sql, provider=provider,
+        product=product, source_root=source_root,
+    )
+
+
+def _staged(readers, stage=InventoryReaderStage.CANARY, provider=None):
+    return StagedInventoryReadPort(
+        InventoryReaderSelector(stage, frozenset({"sub-a"})),
+        readers.local, provider or readers.provider, lambda: None,
+    )
+
+
+@pytest.mark.parametrize("options", [
+    {}, {"limit": 1}, {"offset": 1, "limit": 1}, {"family": "paas"},
+    {"family": "software"}, {"resource_type": "MICROSOFT.WEB/SITES"},
+    {"family": "unknown"},
+])
+def test_selected_subscription_pages_use_sql_and_preserve_every_main_field(readers, options):
+    expected = readers.local.list_resources(SCOPE, **options)
+    result = _staged(readers).list_resources(SCOPE, **options)
+    assert {key: result[key] for key in expected} == expected
+    assert result["generation_id"] == "source-run"
+    assert result["product_generation_id"] == readers.product.generation
+    assert result["source_engine"].endswith("FabricSqlInventoryQueryAdapter")
+    assert any("OFFSET ? ROWS" in call[0] for call in readers.sql.calls)
+    assert result["facets"] == expected["facets"]
+    assert result["groups"] == expected["groups"]
+
+
+@pytest.mark.parametrize("readers", [True], indirect=True)
+def test_main_keeps_os_and_provider_observations_instead_of_importing_old_dedup(readers):
+    expected = readers.local.list_resources(SCOPE)
+    assert readers.provider().adapter.list_resources(SCOPE).resources == expected["resources"]
+    result = _staged(readers).list_resources(SCOPE)
+    assert result["total"] == expected["total"] == 2
+    assert result["resources"] == expected["resources"]
+    for family in ("os", "paas", "software"):
+        page = _staged(readers).list_resources(SCOPE, family=family)
+        expected = readers.local.list_resources(SCOPE, family=family)
+        assert {key: page[key] for key in expected} == expected
+
+
+def test_default_on_eligible_page_uses_selected_source_metadata_not_stale_legacy(readers):
+    readers.legacy.snapshot = replace(readers.legacy.snapshot, generation_id="stale")
+    result = _staged(readers, InventoryReaderStage.DEFAULT_ON).list_resources(SCOPE)
+    assert result["generation_id"] == "source-run"
+    assert result["product_generation_id"] == readers.product.generation
+    assert result["observed_at"] == "2026-12-01T14:30:40+00:00"
+    assert readers.sql.calls
+
+
+@pytest.mark.parametrize("options,scope", [
+    ({"query": "site"}, SCOPE), ({"resource_group": "rg"}, SCOPE), ({"limit": None}, SCOPE),
+    ({"resource_type": "microsoft.example/K"}, SCOPE),
+    ({}, Scope.from_mapping({"subscription": ["sub-a"], "subscription_connection": ["demo"]})),
+    ({}, Scope.from_mapping({"environment": ["prod"]})),
+])
+@pytest.mark.parametrize("stage", [InventoryReaderStage.CANARY, InventoryReaderStage.DEFAULT_ON])
+def test_unsupported_operations_and_scopes_keep_legacy_without_loading_product(
+    readers, options, scope, stage
+):
+    def forbidden():
+        raise AssertionError("Ineligible request reached the product")
+
+    result = _staged(readers, stage, forbidden).list_resources(scope, **options)
+    assert result == readers.local.list_resources(scope, **options)
+    assert not readers.sql.calls
+
+
+def test_canary_is_complete_server_owned_scope_and_other_operations_remain_legacy(readers):
+    def forbidden():
+        raise AssertionError("Non-canary scope reached product")
+
+    port = _staged(readers, provider=forbidden)
+    for scope in (Scope(), Scope.from_mapping({"subscription": ["sub-a", "sub-b"]})):
+        assert port.list_resources(scope) == readers.local.list_resources(scope)
+    resource_id = readers.local.list_resources(SCOPE)["resources"][0]["resource_id"]
+    assert port.get_resource(SCOPE, resource_id) == readers.local.get_resource(SCOPE, resource_id)
+    assert port.list_containment(SCOPE) == readers.local.list_containment(SCOPE)
+
+
+def test_selected_failures_and_same_generation_mismatches_never_fallback(readers):
+    port = _staged(readers)
+    assert port.list_resources(SCOPE)["total"] == 1
+    readers.sql.failure = OSError("SQL unavailable")
+    with pytest.raises(InventoryQueryUnavailableError):
+        port.list_resources(SCOPE)
+    readers.sql.failure = None
+    assert port.list_resources(SCOPE)["total"] == 1
+    readers.legacy.snapshot = replace(readers.legacy.snapshot, generation_id="different-source")
+    with pytest.raises(InventoryQueryUnavailableError, match="generation or projection"):
+        port.list_resources(SCOPE)
+
+
+def test_direct_sql_adapter_cannot_drop_an_unsupported_effective_scope(readers):
+    adapter = readers.provider().adapter
+    readers.sql.calls.clear()
+    with pytest.raises(InventoryQueryUnavailableError, match="scope dimensions"):
+        adapter.list_resources(Scope.from_mapping({
+            "subscription": ["sub-a"], "subscription_connection": ["demo"]
+        }))
+    assert not readers.sql.calls
+
+
+@pytest.mark.parametrize("fault", ["schema", "count", "page", "source"])
+def test_sql_visibility_and_pinned_source_faults_are_explicit(readers, fault):
+    if fault == "schema":
+        name = readers.product.tables[0].physical_name
+        readers.sql.columns[name] = {"wrong"}
+    elif fault == "count":
+        readers.sql.connection.execute(
+            f'DELETE FROM dbo."{readers.product.tables[4].physical_name}"'
+        )
+    elif fault == "page":
+        original = readers.sql.query
+
+        def short(sql, parameters=(), *, max_rows=None):
+            rows = original(sql, parameters, max_rows=max_rows)
+            return [] if "OFFSET ? ROWS" in sql else rows
+
+        readers.sql.query = short
+    else:
+        path = readers.source_root / "generations/source-run/inventory/resource_observations.jsonl"
+        path.write_text('{"tampered":true}\n')
+    with pytest.raises(InventoryQueryUnavailableError):
+        _staged(readers).list_resources(SCOPE)
+
+
+def test_shadow_returns_legacy_without_waiting_and_does_not_hide_selected_errors(readers):
+    entered, finish = threading.Event(), threading.Event()
+    errors = []
+
+    def slow():
+        entered.set()
+        assert finish.wait(5)
+        raise InventoryQueryUnavailableError("shadow unavailable")
+
+    port = StagedInventoryReadPort(
+        InventoryReaderSelector(InventoryReaderStage.SHADOW), readers.local, slow,
+        lambda: errors.append("unavailable"),
+    )
+    try:
+        assert port.list_resources(SCOPE) == readers.local.list_resources(SCOPE)
+        assert entered.wait(5)
+        assert port.list_resources(SCOPE) == readers.local.list_resources(SCOPE)
+        assert errors == ["unavailable"]
+    finally:
+        finish.set()
+        from intelligence.inventory.rollout import _shadow_executor
+
+        # Drain the single worker and callback before another test uses it.
+        _shadow_executor().submit(lambda: None).result(timeout=5)
+    assert errors == ["unavailable", "unavailable"]
+
+
+def _client(readers, port):
+    context = ApiContext(
+        onboarding=SubscriptionOnboardingService(readers.source_root / "onboarding"),
+        authenticator=StaticTokenAuthenticator({
+            TOKEN: Principal(subject="reader", grants=(
+                Grant("reader", Scope.from_mapping({"subscription": ["sub-a"]})),
+            )),
+        }),
+        authorizer=Authorizer(), telemetry=ApiTelemetry(),
+        inventory_provider=lambda: readers.legacy,
+        inventory_read_port_provider=lambda: port,
+    )
+    return TestClient(create_app(context), raise_server_exceptions=False)
+
+
+def test_real_api_routes_eligible_page_to_sql_and_keeps_scope_and_metadata(readers):
+    client = _client(readers, _staged(readers))
+    response = client.get(
+        "/api/v1/inventory/resources?subscription=sub-a&limit=1",
+        headers={"Authorization": f"Bearer {TOKEN}"},
+    )
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert len(payload["data"]["resources"]) == 1
+    assert payload["pagination"]["total"] == 1
+    assert payload["data"]["generation_id"] == "source-run"
+    assert payload["data"]["product_generation_id"] == readers.product.generation
+    assert payload["data"]["facets"]["family"] == [{"value": "paas", "count": 1}]
+    assert "FabricSqlInventoryQueryAdapter" in str(payload["evidence"])
+    assert "generations/source-run/inventory" in str(payload["evidence"])
+    assert "2026-12-01T14:30:40+00:00" in str(payload["evidence"])
+    assert readers.sql.calls
+    readers.sql.calls.clear()
+    unsupported = client.get(
+        "/api/v1/inventory/resources?subscription=sub-a&subscription_connection=demo",
+        headers={"Authorization": f"Bearer {TOKEN}"},
+    )
+    assert unsupported.status_code == 200
+    assert unsupported.json()["data"]["scope_qualification"]["status"] == "unsupported"
+    assert not readers.sql.calls
+    denied = client.get(
+        "/api/v1/inventory/resources?subscription=sub-b",
+        headers={"Authorization": f"Bearer {TOKEN}"},
+    )
+    assert denied.status_code == 403
+    assert not readers.sql.calls
+
+
+def test_api_selected_sql_failure_is_503_not_legacy_200(readers):
+    readers.sql.failure = OSError("do not expose this endpoint detail")
+    response = _client(readers, _staged(readers)).get(
+        "/api/v1/inventory/resources?subscription=sub-a",
+        headers={"Authorization": f"Bearer {TOKEN}"},
+    )
+    assert response.status_code == 503
+    assert "do not expose" not in response.text
+
+
+def test_api_configured_port_unavailable_cannot_silently_construct_legacy(readers):
+    response = _client(readers, None).get(
+        "/api/v1/inventory/resources?subscription=sub-a",
+        headers={"Authorization": f"Bearer {TOKEN}"},
+    )
+    assert response.status_code == 503
+
+
+def test_runtime_canary_factory_is_lazy_and_reaches_the_real_sql_adapter(readers, monkeypatch):
+    import api.runtime as runtime_module
+    import fabric.auth as auth_module
+    import intelligence.inventory.product_authority as authority_module
+    import intelligence.inventory.product_reader as product_module
+
+    root = "abfss://workspace@onelake.dfs.fabric.microsoft.com/lakehouse/Files/context"
+    monkeypatch.setenv("AIOPS_INVENTORY_READER_STAGE", "canary")
+    monkeypatch.setenv("AIOPS_INVENTORY_CANARY_SCOPES", '["sub-a"]')
+    monkeypatch.setattr(runtime_module, "aiops_home", lambda: root)
+    monkeypatch.setattr(auth_module, "build_credential", lambda auth: object())
+    calls = []
+
+    def authority(product_root, **kwargs):
+        calls.append((product_root, kwargs["table_root"]))
+        return InventoryProductAuthority(readers.product.root)
+
+    original_provider = product_module.inventory_product_provider
+
+    def provider(authority, raw_reader, *, source_root, legacy):
+        assert source_root == root
+        return original_provider(
+            authority, raw_reader, source_root=readers.source_root, legacy=legacy
+        )
+
+    monkeypatch.setattr(authority_module, "InventoryProductAuthority", authority)
+    monkeypatch.setattr(product_module, "inventory_product_provider", provider)
+    runtime = SimpleNamespace(
+        workspace={"id": "workspace"}, lakehouse={"id": "lakehouse"},
+        config=SimpleNamespace(table_schema="dbo", auth=object()),
+        service=SimpleNamespace(sql_reader=readers.sql),
+    )
+    port = _load_inventory_read_port(readers.legacy, runtime_provider=lambda: runtime)
+    assert not calls
+    assert port.list_resources(SCOPE, query="site") == readers.local.list_resources(SCOPE, query="site")
+    assert not calls
+    assert port.list_resources(SCOPE)["source_engine"].endswith("FabricSqlInventoryQueryAdapter")
+    assert calls == [(
+        f"{root}/inventory-products",
+        "abfss://workspace@onelake.dfs.fabric.microsoft.com/lakehouse/Tables/dbo",
+    )]
+
+
+def test_runtime_default_off_is_lazy_and_existing_stage_settings_are_validated(readers, monkeypatch):
+    monkeypatch.delenv("AIOPS_INVENTORY_READER_STAGE", raising=False)
+    monkeypatch.delenv("AIOPS_INVENTORY_CANARY_SCOPES", raising=False)
+
+    def forbidden():
+        raise AssertionError("Default-off initialized Fabric")
+
+    assert type(_load_inventory_read_port(
+        readers.legacy, runtime_provider=forbidden
+    )) is InventoryReadPort
+    monkeypatch.setenv("AIOPS_INVENTORY_READER_STAGE", "canary")
+    with pytest.raises(ValueError, match="required"):
+        _inventory_reader_selector()
+    monkeypatch.setenv("AIOPS_INVENTORY_CANARY_SCOPES", '["SUB-A"]')
+    selector = _inventory_reader_selector()
+    assert selector.is_canary(SCOPE)
+    monkeypatch.setenv("AIOPS_INVENTORY_CANARY_SCOPES", '["*"]')
+    with pytest.raises(ValueError):
+        _inventory_reader_selector()

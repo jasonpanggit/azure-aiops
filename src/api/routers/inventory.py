@@ -477,16 +477,46 @@ def inventory_resources(
 ) -> dict[str, Any]:
     """Filter the complete authorized published projection before pagination."""
     service = _service(context)
-    result = InventoryReadPort(service).list_resources(
-        scope,
-        offset=page.offset,
-        limit=page.limit,
-        family=family,
-        resource_type=resource_type,
-        resource_group=resource_group,
-        query=q,
+    from intelligence.inventory.query_adapter import InventoryQueryUnavailableError
+
+    port = (
+        context.inventory_read_port()
+        if context.provider_runtime is not None or context.inventory_read_port_provider is not None
+        else InventoryReadPort(service)
     )
+    try:
+        result = port.list_resources(
+            scope,
+            offset=page.offset,
+            limit=page.limit,
+            family=family,
+            resource_type=resource_type,
+            resource_group=resource_group,
+            query=q,
+        )
+    except InventoryQueryUnavailableError as exc:
+        raise ApiError(
+            ErrorCode.PROVIDER_UNAVAILABLE, "The selected inventory SQL page is unavailable",
+            {"capability": "inventory", "provider_state": "unavailable"},
+        ) from exc
     family_counts = {item["value"]: item["count"] for item in result["facets"]["family"]}
+    resource_evidence = Evidence(
+        source_engine=result.get("source_engine", "intelligence.inventory.InventoryService"),
+        source_table=result.get("source_table", "inventory/resource_observations"),
+        timestamp=result.get("observed_at", service.observed_at),
+        confidence="high",
+    )
+    evidence: Evidence | list[Evidence] = resource_evidence
+    if "product_generation_id" in result:
+        evidence = [
+            resource_evidence,
+            Evidence(
+                source_engine="intelligence.inventory.InventoryService",
+                source_table=f"generations/{result['generation_id']}/inventory",
+                timestamp=result["observed_at"],
+                confidence="high",
+            ),
+        ]
     return envelope(
         {
             "resources": [_public_asset(row) for row in result["resources"]],
@@ -496,15 +526,17 @@ def inventory_resources(
             },
             "requested_scope": scope.to_dict(),
             "scope_qualification": result["scope_qualification"],
-            "query_version": service.query_version,
-            "generation_id": service.generation_id,
+            "query_version": result.get("query_version", service.query_version),
+            "generation_id": result.get("generation_id", service.generation_id),
+            **({"product_generation_id": result["product_generation_id"]}
+               if "product_generation_id" in result else {}),
             "facets": result["facets"],
             "represented_count": result["represented_count"],
             "aggregate_basis": "authorized_published_observations",
         },
-        evidence=_resource_evidence(service),
+        evidence=evidence,
         scope=scope.to_dict(),
-        knowledge_version=service.query_version,
+        knowledge_version=result.get("query_version", service.query_version),
         warnings=result["warnings"],
         pagination=page.to_dict(result["total"]),
     )

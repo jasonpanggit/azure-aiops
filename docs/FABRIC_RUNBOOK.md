@@ -181,11 +181,40 @@ budget to main's existing complete source verifier. Its `required_datasets`
 argument asserts presence; it does not skip integrity checks on other declared
 artifacts, and `expected_run_id` retains its existing meaning.
 
-This boundary is preparation for the SQL reader migration, not API cutover.
-SQL schema/count visibility must still be verified, and runtime integration
-must preserve filters, facets, scope qualification and unsupported operations.
-The existing product supports subscription scope only: do not discard
-connection or business scope constraints to obtain SQL results.
+### Staged subscription resource pages
+
+The managed inventory read port supports the existing
+`AIOPS_INVENTORY_READER_STAGE` setting: `default-off` (the default), `shadow`,
+`canary`, or `default-on`. Canary requires a nonempty JSON array of subscription
+IDs in `AIOPS_INVENTORY_CANARY_SCOPES`; every requested subscription must belong
+to that server-owned set. Default-off and ineligible requests do not initialize
+the product runtime.
+
+Eligible bounded resource pages execute parameterized SQL count/page queries.
+The reader verifies the qualified product, SQL visibility of all five tables,
+sidecars, and the complete bounded source generation. Returned rows and total
+must match that source's main-compatible projection exactly. Facets, grouping,
+warnings and family status metadata come from the verified same-generation
+source, not a mutable current pointer. Canary also requires the current legacy
+snapshot to match the selected source. Selected-reader failures remain errors;
+the HTTP resource route reports sanitized 503 responses, never a successful
+legacy fallback.
+
+Supported SQL pages have subscription-only scopes, limits 1..10000, nonnegative
+offsets, and optional family or printable ASCII resource-type filters.
+Connection/business/environment scopes, text/resource-group filters,
+unsupported slicing, lookup/containment, and OS/software group endpoints remain
+explicitly legacy. Shadow keeps legacy authoritative and admits only one
+nonblocking comparison per process. Never drop scope constraints to use SQL.
+
+This is a bounded hybrid reader, not complete SQL-only metadata or scale
+qualification. Main preserves both OS and provider observations; the live
+selected source yields 132 observations, independently matching actual SQL.
+The older serving projection deduplicates overlapping VMs and yields 131
+resources; those counts are different contracts, not interchangeable parity
+oracles. Connection-only `demo` currently returns zero on legacy and is not
+qualified parity. Retire compatibility consumers only after their operations
+and scopes genuinely migrate.
 
 ## Scheduling
 

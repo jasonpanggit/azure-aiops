@@ -1,0 +1,140 @@
+"""Server-owned inventory stages with explicit operation and scope eligibility."""
+
+from __future__ import annotations
+
+import threading
+from collections.abc import Callable, Mapping
+from concurrent.futures import Future, ThreadPoolExecutor
+from dataclasses import dataclass
+from enum import StrEnum
+from functools import cache
+from typing import Any
+
+from api.scope import Scope
+
+from .product_reader import InventorySqlReadPort
+from .query_adapter import InventoryQueryUnavailableError
+from .read_port import InventoryReadPort
+
+_SHADOW_ADMISSION = threading.Lock()
+
+
+@cache
+def _shadow_executor() -> ThreadPoolExecutor:
+    return ThreadPoolExecutor(max_workers=1, thread_name_prefix="inventory-shadow")
+
+
+class InventoryReaderStage(StrEnum):
+    """Existing independently configured inventory query reader rollout stages."""
+
+    DEFAULT_OFF = "default-off"
+    SHADOW = "shadow"
+    CANARY = "canary"
+    DEFAULT_ON = "default-on"
+
+
+@dataclass(frozen=True)
+class InventoryReaderSelector:
+    """Select canaries from server-owned subscription IDs, never request flags."""
+
+    stage: InventoryReaderStage
+    canary_subscriptions: frozenset[str] = frozenset()
+
+    def is_canary(self, scope: Scope) -> bool:
+        """Require the complete satisfiable subscription scope to belong to the canary."""
+        subscriptions = scope.values("subscription")
+        return (
+            self.stage is InventoryReaderStage.CANARY and scope.is_satisfiable()
+            and bool(subscriptions) and subscriptions <= self.canary_subscriptions
+        )
+
+
+def inventory_sql_page_eligible(scope: Scope, options: Mapping[str, Any]) -> bool:
+    """Keep unsupported filters, scopes and unbounded consumers explicitly on legacy."""
+    if not isinstance(scope, Scope):
+        raise TypeError("Inventory rollout requires a server-derived Scope")
+    limit, offset = options.get("limit", 100), options.get("offset", 0)
+    resource_type = options.get("resource_type")
+    return (
+        scope.is_satisfiable() and not (set(scope.dimensions) - {"subscription"})
+        and not options.get("query") and not options.get("resource_group")
+        and type(limit) is int and 1 <= limit <= 10_000
+        and type(offset) is int and offset >= 0
+        and (not resource_type or (
+            isinstance(resource_type, str)
+            and resource_type.isascii() and resource_type.isprintable()
+        ))
+    )
+
+
+@dataclass(frozen=True)
+class StagedInventoryReadPort:
+    """Serve eligible SQL pages without changing main's other identity operations."""
+
+    selector: InventoryReaderSelector
+    local: InventoryReadPort
+    product_provider: Callable[[], InventorySqlReadPort]
+    report_unavailable: Callable[[], None]
+
+    def _read(
+        self, scope: Scope, options: dict[str, Any], *, compare_local: bool,
+        snapshot: Any = None,
+    ) -> dict[str, Any]:
+        if snapshot is None:
+            snapshot = self.local.service.snapshot
+        product = self.product_provider()
+        if compare_local and snapshot != product.source.service.snapshot:
+            raise InventoryQueryUnavailableError(
+                "Inventory canary source generation or projection does not match legacy"
+            )
+        result = product.list_resources(scope, **options)
+        if compare_local and self.local.service.snapshot is not snapshot:
+            raise InventoryQueryUnavailableError("Inventory snapshot changed during comparison")
+        return result
+
+    def list_resources(self, scope: Scope, **kwargs: Any) -> dict[str, Any]:
+        """Use SQL for eligible selected pages; never catch selected SQL errors as fallback."""
+        stage = self.selector.stage
+        if stage is InventoryReaderStage.DEFAULT_OFF or not inventory_sql_page_eligible(scope, kwargs):
+            return self.local.list_resources(scope, **kwargs)
+        if stage is InventoryReaderStage.SHADOW:
+            snapshot = self.local.service.snapshot
+            result = self.local.list_resources(scope, **kwargs)
+            if self.local.service.snapshot is not snapshot:
+                self.report_unavailable()
+                return result
+            if not _SHADOW_ADMISSION.acquire(blocking=False):
+                self.report_unavailable()
+                return result
+            captured_scope = Scope.from_mapping(scope.to_dict())
+            try:
+                future = _shadow_executor().submit(
+                    self._read, captured_scope, dict(kwargs), compare_local=True, snapshot=snapshot
+                )
+            except (OSError, RuntimeError):
+                _SHADOW_ADMISSION.release()
+                self.report_unavailable()
+                return result
+
+            def finish(completed: Future[dict[str, Any]]) -> None:
+                try:
+                    if completed.cancelled() or completed.exception() is not None:
+                        self.report_unavailable()
+                finally:
+                    _SHADOW_ADMISSION.release()
+
+            future.add_done_callback(finish)
+            return result
+        if stage is InventoryReaderStage.DEFAULT_ON or self.selector.is_canary(scope):
+            return self._read(
+                scope, dict(kwargs), compare_local=stage is InventoryReaderStage.CANARY
+            )
+        return self.local.list_resources(scope, **kwargs)
+
+    def get_resource(self, scope: Scope, resource_id: str) -> dict[str, Any] | None:
+        """Keep exact-identity operations on their existing authorized legacy path."""
+        return self.local.get_resource(scope, resource_id)
+
+    def list_containment(self, scope: Scope) -> list[dict[str, Any]]:
+        """Keep containment on its existing complete legacy projection."""
+        return self.local.list_containment(scope)
