@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pyarrow as pa
 import pytest
 from deltalake import DeltaTable
 
@@ -102,7 +103,14 @@ def test_invalid_or_conflicting_scalar_scope_is_rejected(tmp_path, delta, error)
         _map(tmp_path, [_source(**delta)])
 
 
-@pytest.mark.parametrize("sources", [[], [_source()]])
+@pytest.mark.parametrize("sources", [
+    [],
+    [_source()],
+    [_source(properties={
+        "image": {"digest": "sha256:example", "tags": ["prod", "reviewed"]},
+        "findings": [{"severity": "high", "evidence": {"scanner": "native"}}],
+    })],
+])
 def test_native_exposure_delta_and_empty_shape_keep_ontology_metadata(tmp_path, sources):
     rows = _map(tmp_path, sources)[TABLE]
     schema = schema_for(TABLE)
@@ -118,9 +126,14 @@ def test_native_exposure_delta_and_empty_shape_keep_ontology_metadata(tmp_path, 
     materialized = DeltaTable(str(target)).to_pyarrow_table()
     assert materialized.schema.names == schema.names
     assert materialized.to_pylist() == rows
+    assert pa.schema(DeltaTable(str(target)).schema().to_arrow()).equals(
+        schema, check_metadata=True,
+    )
+    version = writer.version(target)
     replay = writer.write(str(target), rows, mode="overwrite", schema=schema)
     if rows:
         assert replay.skipped
+        assert replay.version == version == writer.version(target)
 
 
 def test_typed_schema_requires_both_additive_scalar_columns(tmp_path):

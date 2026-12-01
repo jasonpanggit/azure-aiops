@@ -139,19 +139,22 @@ def test_append_skip_still_enforces_publication_version_fence(
         )
 
 
+@pytest.mark.parametrize("streaming", [False, True])
 def test_committed_transaction_reports_saturated_history_as_truncated(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    streaming: bool,
 ) -> None:
     class _SaturatedTable:
         def __init__(self, *_args, **_kwargs) -> None:
             pass
 
         def history(self, *, limit):
-            return [
+            entries = [
                 {"version": index, "operation": "WRITE"}
                 for index in range(limit)
             ]
+            return iter(entries) if streaming else entries
 
     writer = DeltaWriter()
     monkeypatch.setattr(writer, "exists", lambda _uri: True)
@@ -166,6 +169,70 @@ def test_committed_transaction_reports_saturated_history_as_truncated(
             transaction_id="a" * 64,
             transaction_digest="b" * 64,
         )
+
+
+@pytest.mark.parametrize("outcome", ["absent", "matched", "wrong-digest"])
+def test_committed_transaction_consumes_generator_evidence_once(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    outcome: str,
+) -> None:
+    class _StreamingTable:
+        def __init__(self, *_args, **_kwargs) -> None:
+            pass
+
+        def history(self, *, limit):
+            assert limit == delta_writer_module._PUBLICATION_HISTORY_LIMIT
+            yield {"version": 2, "operation": "WRITE"}
+            if outcome != "absent":
+                yield {
+                    "version": 1,
+                    "fabric_publication_intent_id": "a" * 64,
+                    "fabric_publication_outcome_digest": (
+                        "b" if outcome == "matched" else "c"
+                    ) * 64,
+                    "fabric_publication_rows_processed": "7",
+                }
+                raise AssertionError("Matched evidence must stop the history scan")
+
+    writer = DeltaWriter()
+    monkeypatch.setattr(writer, "exists", lambda _uri: True)
+    monkeypatch.setattr(delta_writer_module, "DeltaTable", _StreamingTable)
+    if outcome == "wrong-digest":
+        with pytest.raises(RuntimeError, match="digest does not match"):
+            writer.committed_transaction(
+                tmp_path / "table",
+                transaction_id="a" * 64,
+                transaction_digest="b" * 64,
+            )
+    else:
+        result = writer.committed_transaction(
+            tmp_path / "table",
+            transaction_id="a" * 64,
+            transaction_digest="b" * 64,
+        )
+        assert result == (
+            DeltaWriteResult(rows_processed=7, version=1)
+            if outcome == "matched" else None
+        )
+
+
+def test_explicit_overwrite_schema_retains_unlisted_existing_fields(tmp_path: Path) -> None:
+    target = tmp_path / "schema-superset"
+    writer = DeltaWriter()
+    writer.write(
+        target, [{**REQUIRED, "existing_field": "keep-schema"}], mode="overwrite",
+    )
+    schema = pa.schema(
+        [pa.field(column, pa.string()) for column in REQUIRED]
+        + [pa.field("new_field", pa.string(), nullable=False)]
+    )
+    writer.write(
+        target, [{**REQUIRED, "new_field": "added"}],
+        mode="overwrite", schema=schema,
+    )
+    assert "existing_field" in DeltaTable(str(target)).schema().to_arrow().names
+    assert writer.read(target)[0]["new_field"] == "added"
 
 
 def test_delta_writer_reads_exact_historical_version(tmp_path: Path) -> None:

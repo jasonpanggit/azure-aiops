@@ -815,7 +815,9 @@ class DeltaWriter:
             return None
         table = DeltaTable(str(table_uri), storage_options=self.storage_options)
         history = table.history(limit=_PUBLICATION_HISTORY_LIMIT)
+        history_count = 0
         for commit in history:
+            history_count += 1
             if commit.get(_PUBLICATION_INTENT_ID) != transaction_id:
                 continue
             if commit.get(_PUBLICATION_OUTCOME_DIGEST) != transaction_digest:
@@ -830,7 +832,7 @@ class DeltaWriter:
                 rows_processed=rows_processed,
                 version=version,
             )
-        if len(history) == _PUBLICATION_HISTORY_LIMIT:
+        if history_count == _PUBLICATION_HISTORY_LIMIT:
             raise DeltaHistoryTruncatedError(
                 "Delta publication history is truncated before the transaction "
                 "could be reconciled; verify the table head and explicitly "
@@ -966,14 +968,22 @@ class DeltaWriter:
             )
 
         previous_count = 0
+        schema_mode = "merge"
         if table is not None:
             previous_count = table.count()
+            if schema is not None and set(
+                pa.schema(table.schema().to_arrow()).names
+            ) <= set(schema.names):
+                # Delta schema merging can make added required fields nullable.
+                # Honor the explicit replacement contract without dropping any
+                # existing columns when the caller supplied only a partial schema.
+                schema_mode = "overwrite"
         write_deltalake(
             table if table is not None else uri,
             source,
             mode="overwrite",
             partition_by=list(partition_by) or None,
-            schema_mode="merge",
+            schema_mode=schema_mode,
             storage_options=self.storage_options,
             commit_properties=CommitProperties(custom_metadata=dict(commit_metadata))
             if commit_metadata
