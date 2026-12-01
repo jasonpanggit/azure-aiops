@@ -4,7 +4,7 @@ milestone: v1.0
 milestone_name: milestone
 current_plan: "Phase 4 milestone target; active work is Fabric publication and reader prerequisite repair"
 status: in_progress
-stopped_at: "Inventory staged integration published with green CI; fresh serving canary has OneLake connectivity failure and retains zero traffic"
+stopped_at: "Qualified serving candidate is live for staged subscription resource pages; migrate remaining operations and scopes before compatibility retirement"
 last_updated: "2026-12-01"
 progress:
   total_phases: 17
@@ -30,7 +30,7 @@ claims that Phase 4 or the pilot is complete.
 | Gold hashing memory | Published to `main` as `460ebd87a`; canonical identity is unchanged and the publisher regression suite passes. | Achieved for the narrow memory fix. |
 | Governance source reader | Published as `3a3a4d1c`; deployed revision `aiops-dev-api--govagg-20261201-01` serves 100%. The explicit registry root, bounded aggregate reader and managed provider resolve real aggregate/scoped HTTP 503 responses to HTTP 200. | Achieved for this reader repair; rollback revisions remain healthy. |
 | Delta compatibility | Published as `85699f841`: streaming history and required-schema replay repair for pre-existing Delta 1.7 failures. The 324-test scoped selection passes on Delta 1.7.0 and 1.6.2; full main CI run `46673125734` passed. | Achieved for the demonstrated compatibility failures. |
-| Inventory SQL read path | Staged integration `82b6f441f` has green full CI `46692499134`; the foundation's CI also passed. Actual SQL matches all 132 main observations and main pagination/filter metadata. Main defaults off. Serving-compatible candidate `invsql-20261201-02` passed actual SQL 131-resource and retained endpoint checks once, but its recycled replica cannot connect to OneLake and remains at zero traffic. Fabric F8 was resumed with explicit approval and is active. | Recover and requalify the fresh candidate before switching traffic; then migrate remaining operations/scopes and qualify scale/rollback before compatibility retirement. |
+| Inventory SQL read path | Staged integration `82b6f441f` has green full CI `46692499134`; documentation receipt `73eae4214` has green CI `46713869765`. Main SQL matches all 132 observations and page/filter metadata; main default remains off. Serving-compatible candidate `invsql-20261201-02` is healthy at 100% ingress and passes the fresh seven-path serving probe. Subscription resource pages select Fabric SQL and return the expected 131 IDs/pinned generation. Unsupported connection/business scopes and other inventory operations remain legacy; connection-only `demo` returns zero and is not a parity oracle. F8 is active after the explicitly approved resume. | Migrate and qualify remaining inventory operations/scopes, then complete scale/rollback qualification before compatibility retirement. |
 | Compatibility retirement | Not complete. | Migrate remaining consumers before disabling mapping or retiring aliases; preserve domain outputs. |
 
 The user-owned working checkout was 998 commits behind and 66 commits

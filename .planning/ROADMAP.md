@@ -32,13 +32,22 @@ all 132 main OS-plus-provider observations. The default stage remains off.
 The staged integration is published as `82b6f441f`, with green full CI
 `46692499134`, including backend, frontend and security.
 
-Serving-compatible candidate `invsql-20261201-02` passed actual authenticated
-SQL selection and all retained endpoint checks after the explicitly approved
-F8 capacity resume. A rolling restart then hit the D4 node limit. Its recycled
-replica now times out connecting to OneLake while the serving revision can
-connect; capacity remains active and no NSG outbound deny was found. The fresh
-candidate is unqualified and still receives zero traffic. Recover and
-requalify it before cutover; do not request the capacity-resume approval again.
+Serving-compatible candidate `invsql-20261201-02` is now healthy and receives
+100% ingress. After the explicitly approved F8 capacity resume, the fresh
+candidate passed `/health`, `/ready`, unauthenticated 401, and authenticated
+SQL resource-page qualification: all 131 expected IDs and the pinned product
+generation matched, with `FabricSqlInventoryQueryAdapter` evidence. The
+connection-only `demo` request remains on the legacy route and its zero rows
+are not a parity oracle. Aggregate/scoped FinOps and scoped identity
+governance also passed after cutover. The older `govagg` revision remains
+available as an inactive traffic rollback; original rollback revisions were
+preserved.
+
+This is the supported subscription-scoped resource-page stage only, not a
+full inventory SQL migration. Other operations and unsupported
+connection/business scopes remain legacy; migrate and qualify them before
+retiring compatibility readers. Do not request the already-completed capacity
+resume approval again.
 
 The separately qualified older serving projection contains 131 deduplicated
 resources; it is not main's observation-count oracle. Connection-only `demo`

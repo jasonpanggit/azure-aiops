@@ -217,19 +217,23 @@ qualified parity. Retire compatibility consumers only after their operations
 and scopes genuinely migrate.
 
 Deployment checkpoint (2026-12-01): staged main integration `82b6f441f` passed
-full CI `46692499134`. Serving-compatible candidate
+full CI `46692499134`; roadmap/runbook receipt `73eae4214` passed CI
+`46713869765`. Serving-compatible candidate
 `aiops-dev-api--invsql-20261201-02` uses immutable API image
 `sha256:ae766c5c4e2339c82cf038b9f6af8a53d40236ce9ebd0b37b60d6d2f03995638`.
-It passed actual SQL selection, expected 131 resource IDs and pinned
-generations, unauthenticated 401, and retained governance checks once. After a
-node-limit-constrained restart and recycle, its fresh replica cannot connect
-to OneLake; readiness fails and no traffic was switched. The approved F8
-resume is complete and capacity is active. Identical TCP checks succeed on
-the serving revision, and the subnet has no custom NSG deny rules; the
-replica-specific network cause remains unproven. Keep
-`aiops-dev-api--govagg-20261201-01` at 100% until fresh qualification succeeds.
-Do not treat the earlier successful probe as proof for the replacement
-replica or remove required provider readiness to move traffic.
+After a node-limit-constrained restart and recycle, the fresh candidate passed
+the complete authenticated endpoint probe. Its SQL resource page returns the
+expected 131 IDs and pinned generation with
+`FabricSqlInventoryQueryAdapter` provenance; readiness and retained governance
+paths pass. The candidate is healthy and receives 100% ingress. The healthy
+`aiops-dev-api--govagg-20261201-01` remains an explicit rollback revision, and
+the original rollback revisions are retained.
+
+This live change qualifies subscription-scoped resource pages only.
+Connection-only `demo` stays on legacy and zero rows are not qualified parity;
+other inventory operations and unsupported connection/business scopes stay
+legacy. Do not retire compatibility readers until those consumers migrate and
+are qualified.
 
 ## Scheduling
 
