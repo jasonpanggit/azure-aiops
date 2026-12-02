@@ -60,7 +60,8 @@ class SqliteInventoryReader:
             ]
             self.columns[table.physical_name] = {field.name for field in fields}
             declarations = ", ".join(
-                f'"{field.name}" {"INTEGER" if pa.types.is_integer(field.type) else "TEXT"}'
+                f'"{field.name}" '
+                f'{"INTEGER" if pa.types.is_integer(field.type) else "REAL" if pa.types.is_floating(field.type) else "TEXT"}'
                 for field in fields
             )
             self.connection.execute(f'CREATE TABLE dbo."{table.physical_name}" ({declarations})')
@@ -116,6 +117,45 @@ def readers(product, tmp_path, request):
                 source_status="ready", observed_at="2026-12-01T14:30:40+00:00",
                 os_name="Windows", os_version="2022", query_version="inventory-main-v1",
             )
+        if (
+            table.logical_name == "inventory/software_observations"
+            and getattr(request, "param", None) == "software"
+        ):
+            rows = []
+            for subscription, machine in (("sub-a", "one"), ("sub-a", "two"), ("sub-b", "three")):
+                row = {
+                    field.name: (
+                        "" if pa.types.is_string(field.type)
+                        else 0 if pa.types.is_integer(field.type)
+                        else 0.0 if pa.types.is_floating(field.type)
+                        else None
+                    )
+                    for field in table.schema
+                }
+                row.update(
+                    product_generation_id=product.generation,
+                    subscription_scope_key=subscription,
+                    subscription_id=subscription,
+                    software_name="Example App", software_version="1.0",
+                    canonical_name="Example App", canonical_version="1.0",
+                    canonical_identity="Example App|1.0",
+                    raw_software_name="Example App", raw_software_version="v1.0",
+                    resource_id=f"/subscriptions/{subscription}/machines/{machine}",
+                    machine_name=machine, computer=machine,
+                    source_computer_id=machine, source_type="arc",
+                    join_status="linked", resource_join_status="linked",
+                    resource_group="rg", environment="prod", publisher="Example",
+                    observed_at="2026-12-01T14:30:40+00:00",
+                    time_generated="2026-12-01T14:30:40+00:00",
+                    raw_identity={"name": "Example App", "version": "v1.0"},
+                    evidence=[{
+                        "source_engine": "logs", "source_table": "ConfigurationData",
+                        "observed_at": "2026-12-01T14:30:40+00:00",
+                        "source_id": machine, "query_version": "v1",
+                    }],
+                    mapping_provenance=None,
+                )
+                rows.append(row)
         replacement = ProductTable.from_rows(
             logical_name=table.logical_name, physical_name=table.physical_name,
             schema=table.schema, rows=rows,
@@ -362,6 +402,146 @@ def test_unselected_os_detail_keeps_legacy_without_loading_product(readers):
             group_key, scope, offset=0, limit=10
         )
         assert result == readers.legacy.detail(group_key, scope, offset=0, limit=10)
+    assert not readers.sql.calls
+
+
+@pytest.mark.parametrize("readers", ["software"], indirect=True)
+def test_selected_software_detail_preserves_scoped_pages_and_missing_groups(readers):
+    port = _staged(readers)
+    for offset in (0, 1, 2):
+        result = port.software_detail("Example App", "1.0", SCOPE, offset=offset, limit=1)
+        expected = readers.legacy.software_detail(
+            "Example App", "1.0", SCOPE, offset=offset, limit=1
+        )
+        assert result["data"] == expected["data"]
+        assert result["total"] == expected["total"] == 2
+        assert result["product_generation_id"] == readers.product.generation
+        assert result["source_table"].startswith("inventory_software_observations")
+    assert any(
+        "Example App" in params and "1.0" in params and "sub-a" in params
+        for _, params, _ in readers.sql.calls
+    )
+    assert port.software_detail("Missing", "1.0", SCOPE) is None
+
+
+@pytest.mark.parametrize("readers", ["software"], indirect=True)
+def test_software_detail_parameterizes_group_identity(readers):
+    name = "Example' OR 1=1 --"
+    assert _staged(readers).software_detail(name, "1.0", SCOPE) is None
+    queries = [call for call in readers.sql.calls if name in call[1]]
+    assert len(queries) == 2
+    assert all(name not in sql for sql, _, _ in queries)
+
+
+@pytest.mark.parametrize("readers", ["software"], indirect=True)
+def test_software_detail_preserves_approved_mapping_on_legacy(readers):
+    repository = readers.legacy.mapping_repository
+    mapping = repository.suggest(
+        raw_name="Example App", raw_version="v1.0", publisher="Example",
+        canonical_name="Renamed App", canonical_version="2.0",
+        method="operator", confidence=1.0, source_timestamp="2026-12-01T14:30:40+00:00",
+    )
+    repository.decide(
+        mapping.mapping_id, decision="approved", expected_revision=mapping.revision,
+        actor="test", scope_snapshot={},
+    )
+
+    def forbidden():
+        raise AssertionError("Mapped software reached the SQL product")
+
+    result = _staged(readers, provider=forbidden).software_detail(
+        "Renamed App", "2.0", SCOPE
+    )
+    assert result == readers.legacy.software_detail("Renamed App", "2.0", SCOPE)
+    assert result["total"] == 2
+    assert not readers.sql.calls
+
+
+@pytest.mark.parametrize("readers", ["software"], indirect=True)
+@pytest.mark.parametrize("decision", ["suggested", "rejected"])
+def test_software_detail_keeps_nonapproved_mappings_on_legacy(readers, decision):
+    repository = readers.legacy.mapping_repository
+    mapping = repository.suggest(
+        raw_name="Example App", raw_version="v1.0", publisher="Example",
+        canonical_name="Renamed App", canonical_version="2.0",
+        source_timestamp="2026-12-01T14:30:40+00:00",
+    )
+    if decision == "rejected":
+        repository.decide(
+            mapping.mapping_id, decision="rejected", expected_revision=mapping.revision,
+            actor="test", scope_snapshot={},
+        )
+
+    def forbidden():
+        raise AssertionError("Mapped software reached the SQL product")
+
+    result = _staged(readers, provider=forbidden).software_detail(
+        "Example App", "1.0", SCOPE
+    )
+    assert result == readers.legacy.software_detail("Example App", "1.0", SCOPE) is None
+    assert not readers.sql.calls
+
+
+@pytest.mark.parametrize("readers", ["software"], indirect=True)
+def test_software_detail_default_off_and_noncanary_use_legacy(readers):
+    def forbidden():
+        raise AssertionError("Unselected software detail reached the SQL product")
+
+    for stage, scope in (
+        (InventoryReaderStage.DEFAULT_OFF, SCOPE),
+        (InventoryReaderStage.CANARY, Scope.from_mapping({"subscription": ["sub-b"]})),
+    ):
+        result = _staged(readers, stage=stage, provider=forbidden).software_detail(
+            "Example App", "1.0", scope
+        )
+        assert result == readers.legacy.software_detail("Example App", "1.0", scope)
+    assert not readers.sql.calls
+
+
+@pytest.mark.parametrize("readers", ["software"], indirect=True)
+def test_software_detail_rejects_mapping_change_during_sql_query(readers):
+    port = _staged(readers)
+    readers.provider()
+    original = readers.sql.query
+    changed = False
+
+    def change_mapping(sql, parameters=(), *, max_rows=None):
+        nonlocal changed
+        rows = original(sql, parameters, max_rows=max_rows)
+        if "inventory_software_observations_product_v1" in sql and not changed:
+            readers.legacy.mapping_repository.suggest(
+                raw_name="Example App", raw_version="v1.0", publisher="Example",
+                canonical_name="Renamed App", canonical_version="2.0",
+                source_timestamp="2026-12-01T14:30:40+00:00",
+            )
+            changed = True
+        return rows
+
+    readers.sql.query = change_mapping
+    with pytest.raises(InventoryQueryUnavailableError, match="mappings changed"):
+        port.software_detail("Example App", "1.0", SCOPE)
+
+
+@pytest.mark.parametrize("readers", ["software"], indirect=True)
+def test_software_detail_rejects_sql_mismatch_and_keeps_ineligible_scopes_legacy(readers):
+    port = _staged(readers)
+    table = next(
+        table.physical_name for table in readers.product.tables
+        if table.logical_name == "inventory/software_observations"
+    )
+    readers.sql.connection.execute(
+        f'UPDATE dbo."{table}" SET publisher = ? WHERE subscription_id = ?',
+        ("Tampered", "sub-a"),
+    )
+    with pytest.raises(InventoryQueryUnavailableError, match="differs"):
+        port.software_detail("Example App", "1.0", SCOPE)
+    readers.sql.calls.clear()
+    scope = Scope.from_mapping({
+        "subscription": ["sub-a"], "subscription_connection": ["demo"]
+    })
+    assert port.software_detail("Example App", "1.0", scope) == (
+        readers.legacy.software_detail("Example App", "1.0", scope)
+    )
     assert not readers.sql.calls
 
 
@@ -652,6 +832,38 @@ def test_real_os_detail_route_uses_sql_and_qualifies_not_found(readers):
     )
     assert missing.status_code == 404, missing.text
     assert readers.sql.calls
+
+
+@pytest.mark.parametrize("readers", ["software"], indirect=True)
+def test_real_software_detail_route_returns_sql_provenance_and_sanitized_failure(readers):
+    client = _client(readers, _staged(readers))
+    headers = {"Authorization": f"Bearer {TOKEN}"}
+    path = "/api/v1/inventory/software/Example%20App%7C1.0?subscription=sub-a&limit=1"
+    response = client.get(path, headers=headers)
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload["pagination"]["total"] == 2
+    assert payload["data"]["machines"] == readers.legacy.software_detail(
+        "Example App", "1.0", SCOPE, limit=1
+    )["data"]["machines"]
+    assert payload["data"]["product_generation_id"] == readers.product.generation
+    assert "FabricSqlInventoryQueryAdapter" in str(payload["evidence"])
+    assert "generations/source-run/inventory" in str(payload["evidence"])
+
+    missing = client.get(
+        "/api/v1/inventory/software/Missing%7C1.0?subscription=sub-a", headers=headers
+    )
+    assert missing.status_code == 404, missing.text
+    readers.sql.calls.clear()
+    denied = client.get(
+        "/api/v1/inventory/software/Example%20App%7C1.0?subscription=sub-b", headers=headers
+    )
+    assert denied.status_code == 403
+    assert not readers.sql.calls
+    readers.sql.failure = OSError("private SQL error")
+    response = client.get(path, headers=headers)
+    assert response.status_code == 503
+    assert "private SQL error" not in response.text
 
 
 def test_real_paas_collection_route_uses_sql_only_for_unfiltered_canary(readers):

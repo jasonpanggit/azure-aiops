@@ -31,6 +31,13 @@ _SQL_FIELDS = (
     *_RESOURCE_FIELDS, "environment", "tags_json", "provider_payload_json",
     "ordering_source_type", "row_origin", "resource_payload_hash",
 )
+SOFTWARE_SQL_FIELDS = (
+    "software_name", "software_version", "raw_software_name", "raw_software_version",
+    "canonical_identity", "resource_id", "machine_name", "source_computer_id",
+    "source_type", "join_status", "subscription_id", "resource_group", "environment",
+    "publisher", "software_type", "observed_at", "mapping_id", "mapping_status",
+    "mapping_revision", "mapping_method", "mapping_confidence", "mapping_source_timestamp",
+)
 
 
 class InventoryQueryUnavailableError(RuntimeError):
@@ -80,6 +87,15 @@ class InventoryResourcePage:
     has_more: bool
     family_availability: Mapping[str, Any] | None = None
     warnings: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class InventorySoftwarePage:
+    """A bounded page of SQL software observations from one product generation."""
+
+    observations: list[dict[str, Any]]
+    total: int
+    generation_id: str
 
 
 def _identifier(value: str) -> str:
@@ -299,3 +315,56 @@ class FabricSqlInventoryQueryAdapter:
             family_availability=availability,
             warnings=tuple(_status_warnings(dict(availability))),
         )
+
+    def list_software(
+        self, scope: Scope, *, name: str, version: str, offset: int = 0, limit: int = 100
+    ) -> InventorySoftwarePage:
+        """Read an exact software group, scoped and bounded before pagination."""
+        _require_scope(scope)
+        _validate_page(offset, limit)
+        if not all(
+            isinstance(value, str) and value and value.isascii() and value.isprintable()
+            for value in (name, version)
+        ):
+            raise InventoryQueryUnavailableError("SQL cannot represent this software group")
+        contract = generation_qualified_inventory_contracts()["inventory/software_observations"]
+        table = (
+            f"{_identifier(self._reader.endpoint.schema or 'dbo')}."
+            f"{_identifier(contract.table_name)}"
+        )
+        conditions = [f"[product_generation_id] COLLATE {_COLLATION} = ?"]
+        parameters: list[Any] = [self.generation]
+        if not scope.is_satisfiable():
+            conditions.append("1 = 0")
+        elif subscriptions := sorted(scope.values("subscription")):
+            conditions.append(
+                f"[subscription_scope_key] COLLATE {_COLLATION} IN "
+                f"({', '.join('?' for _ in subscriptions)})"
+            )
+            parameters.extend(subscriptions)
+        conditions.extend((
+            f"[software_name] COLLATE {_COLLATION} = ?",
+            f"[software_version] COLLATE {_COLLATION} = ?",
+        ))
+        parameters.extend((name, version))
+        where = " WHERE " + " AND ".join(conditions)
+        count = self._reader.query(
+            f"SELECT COUNT_BIG(*) AS [total_count] FROM {table}{where}",
+            tuple(parameters), max_rows=1,
+        )
+        total = count[0].get("total_count") if len(count) == 1 else None
+        if type(total) is not int or total < 0:
+            raise InventoryQueryUnavailableError("Inventory SQL software count is invalid")
+        projection = ", ".join(f"[{field}]" for field in SOFTWARE_SQL_FIELDS)
+        rows = self._reader.query(
+            f"SELECT {projection} FROM {table}{where} "
+            f"ORDER BY LOWER([resource_id]) COLLATE {_COLLATION}, "
+            f"LOWER([machine_name]) COLLATE {_COLLATION} "
+            "OFFSET ? ROWS FETCH NEXT ? ROWS ONLY",
+            (*parameters, offset, limit + 1), max_rows=limit + 1,
+        )
+        if len(rows) != min(limit + 1, max(0, total - offset)):
+            raise InventoryQueryUnavailableError(
+                "Inventory SQL software page does not match captured count"
+            )
+        return InventorySoftwarePage(rows[:limit], total, self.generation)

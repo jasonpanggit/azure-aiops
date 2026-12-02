@@ -234,6 +234,25 @@ class StagedInventoryReadPort:
             )
         return self.local.service.detail(key, scope, offset=offset, limit=limit)
 
+    def software_detail(
+        self, name: str, version: str, scope: Scope, *, offset: int = 0, limit: int = 100
+    ) -> dict[str, Any] | None:
+        """Use SQL for eligible software detail without live mapping decisions."""
+        selected = (
+            self.selector.stage is InventoryReaderStage.DEFAULT_ON
+            or self.selector.is_canary(scope)
+        )
+        options = {"offset": offset, "limit": limit}
+        key = f"{name}|{version}"
+        if selected and inventory_sql_os_detail_eligible(scope, key, options):
+            mapping = self.local.service.mapping_repository.read()
+            if not mapping.mappings:
+                return self.product_provider().software_detail(
+                    name, version, scope, offset=offset, limit=limit,
+                    mapping_revision=mapping.repository_revision,
+                )
+        return self.local.software_detail(name, version, scope, offset=offset, limit=limit)
+
     def paas_detail(
         self, key: str, scope: Scope, *, offset: int = 0, limit: int = 100
     ) -> dict[str, Any] | None:

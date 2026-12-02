@@ -17,6 +17,7 @@ from .fabric_contracts import generation_qualified_inventory_contracts
 from .payload_store import InventoryPayloadStore
 from .product_authority import InventoryProductAuthority
 from .query_adapter import (
+    SOFTWARE_SQL_FIELDS,
     FabricSqlInventoryQueryAdapter,
     InventoryQueryUnavailableError,
     InventorySqlReader,
@@ -198,6 +199,60 @@ class InventorySqlReadPort:
             "product_generation_id": page.generation_id,
             "source_engine": "intelligence.inventory.FabricSqlInventoryQueryAdapter",
             "source_table": self._source_table({"family": "os"}),
+        }
+
+    def software_detail(
+        self, name: str, version: str, scope: Any, *, offset: int = 0,
+        limit: int = 100, mapping_revision: int,
+    ) -> dict[str, Any] | None:
+        """Return a software detail page when SQL matches the unmapped source projection."""
+        repository = self.source.service.mapping_repository
+        mapping = repository.read()
+        if mapping.repository_revision != mapping_revision or mapping.mappings:
+            raise InventoryQueryUnavailableError("Inventory software mappings changed")
+        expected = self.source.service.software_detail(
+            name, version, scope, offset=offset, limit=limit
+        )
+        try:
+            page = self.adapter.list_software(
+                scope, name=name, version=version, offset=offset, limit=limit
+            )
+        except (AzureError, ProductReadError, OSError) as exc:
+            raise InventoryQueryUnavailableError(
+                "Inventory SQL software detail is unavailable"
+            ) from exc
+        current = repository.read()
+        if current.repository_revision != mapping_revision or current.mappings:
+            raise InventoryQueryUnavailableError("Inventory software mappings changed")
+        if expected is None:
+            if page.total:
+                raise InventoryQueryUnavailableError(
+                    "Inventory SQL software group differs from its verified source projection"
+                )
+            return None
+        source_rows = expected["data"]["machines"]
+        if (
+            page.total != expected["total"]
+            or page.observations != [
+                {field: row[field] for field in SOFTWARE_SQL_FIELDS}
+                for row in source_rows
+            ]
+        ):
+            raise InventoryQueryUnavailableError(
+                "Inventory SQL software detail differs from its verified source projection"
+            )
+        machines = [
+            {**source_row, **sql_row}
+            for source_row, sql_row in zip(source_rows, page.observations, strict=True)
+        ]
+        return {
+            **expected,
+            "data": {**expected["data"], "machines": machines},
+            "product_generation_id": page.generation_id,
+            "source_engine": "intelligence.inventory.FabricSqlInventoryQueryAdapter",
+            "source_table": generation_qualified_inventory_contracts()[
+                "inventory/software_observations"
+            ].table_name,
         }
 
     def paas_detail(

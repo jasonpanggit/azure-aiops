@@ -1060,24 +1060,62 @@ def software_inventory_detail(
         raise ApiError(ErrorCode.INVALID_REQUEST, "Invalid software inventory key")
     software_name, software_version = software_key.split("|", 1)
     service = _service(context)
-    result = service.software_detail(
-        software_name,
-        software_version,
-        scope,
-        offset=page.offset,
-        limit=page.limit,
+    from intelligence.inventory.query_adapter import InventoryQueryUnavailableError
+
+    port_configured = (
+        context.provider_runtime is not None or context.inventory_read_port_provider is not None
     )
+    port = context.inventory_read_port() if port_configured else None
+    if port_configured and port is None:
+        raise ApiError(
+            ErrorCode.PROVIDER_UNAVAILABLE,
+            "The configured inventory read port is unavailable",
+            {"capability": "inventory", "provider_state": "unavailable"},
+        )
+    try:
+        result = (
+            port.software_detail(
+                software_name, software_version, scope, offset=page.offset, limit=page.limit
+            )
+            if port_configured
+            else service.software_detail(
+                software_name, software_version, scope, offset=page.offset, limit=page.limit
+            )
+        )
+    except InventoryQueryUnavailableError as exc:
+        raise ApiError(
+            ErrorCode.PROVIDER_UNAVAILABLE,
+            "The selected inventory SQL software detail is unavailable",
+            {"capability": "inventory", "provider_state": "unavailable"},
+        ) from exc
     if result is None:
         raise ApiError(
             ErrorCode.NOT_FOUND,
             "No installed software and version matches this scope",
             _scope_error_details(service, scope),
         )
+    data = result["data"]
+    if "product_generation_id" in result:
+        data = {**data, "product_generation_id": result["product_generation_id"]}
+        observed_at = str(data["observed_at"])
+        evidence = [
+            Evidence(
+                source_engine=result["source_engine"], source_table=result["source_table"],
+                timestamp=observed_at, confidence="high",
+            ),
+            Evidence(
+                source_engine="intelligence.inventory.InventoryService",
+                source_table=f"generations/{data['generation_id']}/inventory",
+                timestamp=observed_at, confidence="high",
+            ),
+        ]
+    else:
+        evidence = _software_evidence(service)
     return envelope(
-        result["data"],
-        evidence=_software_evidence(service),
+        data,
+        evidence=evidence,
         scope=scope.to_dict(),
-        knowledge_version=result["data"]["query_version"],
+        knowledge_version=data["query_version"],
         warnings=result["warnings"],
         pagination=page.to_dict(result["total"]),
     )
