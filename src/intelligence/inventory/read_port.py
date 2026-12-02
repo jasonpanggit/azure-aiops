@@ -132,6 +132,15 @@ class InventoryReadPort:
             generation_id=self.service.generation_id,
         )
 
+    def os_collection(
+        self, scope: Any, *, offset: int = 0, limit: int | None = 100,
+        query: str = "", filters: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        """Return the existing grouped OS projection."""
+        return self.service.collection(
+            scope, offset=offset, limit=limit, query=query, filters=filters
+        )
+
     def list_containment(self, scope: Any) -> list[dict[str, Any]]:
         """Return management-group/subscription/resource-group rows derived
         in-process from existing observation data (no separate ResourceContainers

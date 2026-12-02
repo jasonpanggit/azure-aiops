@@ -80,6 +80,21 @@ def inventory_sql_asset_eligible(scope: Scope, resource_id: str) -> bool:
     )
 
 
+def inventory_sql_os_collection_eligible(
+    scope: Scope, options: Mapping[str, Any]
+) -> bool:
+    """Keep OS grouping filters on legacy until SQL can qualify their semantics."""
+    filters = options.get("filters") or {}
+    return (
+        inventory_sql_page_eligible(scope, {
+            "offset": options.get("offset", 0), "limit": options.get("limit", 100),
+        })
+        and not options.get("query")
+        and isinstance(filters, Mapping)
+        and not any(filters.values())
+    )
+
+
 @dataclass(frozen=True)
 class StagedInventoryReadPort:
     """Serve eligible SQL pages without changing main's other identity operations."""
@@ -157,6 +172,16 @@ class StagedInventoryReadPort:
         if selected and inventory_sql_asset_eligible(scope, resource_id):
             return self.product_provider().resolve_asset(scope, resource_id)
         return self.local.resolve_asset(scope, resource_id)
+
+    def os_collection(self, scope: Scope, **kwargs: Any) -> dict[str, Any]:
+        """Use SQL for eligible unfiltered OS collections in selected stages."""
+        selected = (
+            self.selector.stage is InventoryReaderStage.DEFAULT_ON
+            or self.selector.is_canary(scope)
+        )
+        if selected and inventory_sql_os_collection_eligible(scope, kwargs):
+            return self.product_provider().os_collection(scope, **kwargs)
+        return self.local.service.collection(scope, **kwargs)
 
     def list_containment(self, scope: Scope) -> list[dict[str, Any]]:
         """Keep containment on its existing complete legacy projection."""
