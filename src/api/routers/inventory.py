@@ -537,20 +537,64 @@ def paas_inventory_detail(
     if not _PAAS_GROUP_KEY.fullmatch(group_key):
         raise ApiError(ErrorCode.INVALID_REQUEST, "Invalid PaaS inventory group key")
     service = _service(context)
-    result = service.paas_detail(group_key, scope, offset=page.offset, limit=page.limit)
+    from intelligence.inventory.query_adapter import InventoryQueryUnavailableError
+
+    port_configured = (
+        context.provider_runtime is not None or context.inventory_read_port_provider is not None
+    )
+    port = context.inventory_read_port() if port_configured else None
+    if port_configured and port is None:
+        raise ApiError(
+            ErrorCode.PROVIDER_UNAVAILABLE,
+            "The configured inventory read port is unavailable",
+            {"capability": "inventory", "provider_state": "unavailable"},
+        )
+    try:
+        result = (
+            port.paas_detail(group_key, scope, offset=page.offset, limit=page.limit)
+            if port_configured
+            else service.paas_detail(
+                group_key, scope, offset=page.offset, limit=page.limit
+            )
+        )
+    except InventoryQueryUnavailableError as exc:
+        raise ApiError(
+            ErrorCode.PROVIDER_UNAVAILABLE, "The selected inventory SQL PaaS detail is unavailable",
+            {"capability": "inventory", "provider_state": "unavailable"},
+        ) from exc
     if result is None:
         raise ApiError(
             ErrorCode.NOT_FOUND, "No PaaS inventory group matches this scope",
             _scope_error_details(service, scope),
         )
+    data = result["data"]
+    if "product_generation_id" in result:
+        data = {**data, "product_generation_id": result["product_generation_id"]}
+        observed_at = str(data["observed_at"])
+        evidence = [
+            Evidence(
+                source_engine=result["source_engine"],
+                source_table=result["source_table"],
+                timestamp=observed_at,
+                confidence="high",
+            ),
+            Evidence(
+                source_engine="intelligence.inventory.InventoryService",
+                source_table=f"generations/{data['generation_id']}/inventory",
+                timestamp=observed_at,
+                confidence="high",
+            ),
+        ]
+    else:
+        evidence = _resource_evidence(service)
     return envelope(
         {
-            **result["data"],
-            "resources": [_public_asset(row) for row in result["data"]["resources"]],
+            **data,
+            "resources": [_public_asset(row) for row in data["resources"]],
         },
-        evidence=_resource_evidence(service),
+        evidence=evidence,
         scope=scope.to_dict(),
-        knowledge_version=result["data"]["query_version"],
+        knowledge_version=data["query_version"],
         warnings=result["warnings"],
         pagination=page.to_dict(result["total"]),
     )

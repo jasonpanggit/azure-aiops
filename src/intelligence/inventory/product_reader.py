@@ -147,6 +147,44 @@ class InventorySqlReadPort:
             "source_table": self._source_table({"family": "paas"}),
         }
 
+    def paas_detail(
+        self, key: str, scope: Any, *, offset: int = 0, limit: int = 100
+    ) -> dict[str, Any] | None:
+        """Return a PaaS detail page only when exact SQL group rows match the source."""
+        parts = key.split("|")
+        if len(parts) != 3:
+            raise InventoryQueryUnavailableError("Inventory SQL PaaS group key is invalid")
+        resource_type, sku, tier = parts
+        expected = self.source.service.paas_detail(
+            key, scope, offset=offset, limit=limit
+        )
+        try:
+            page = self.adapter.list_resources(
+                scope, family="paas", resource_type_exact=resource_type.replace(":", "/"),
+                sku=sku, tier=tier, offset=offset, limit=limit,
+            )
+        except (AzureError, ProductReadError, OSError) as exc:
+            raise InventoryQueryUnavailableError("Inventory SQL PaaS detail is unavailable") from exc
+        if expected is None:
+            if page.total:
+                raise InventoryQueryUnavailableError(
+                    "Inventory SQL PaaS group differs from its verified source projection"
+                )
+            return None
+        if (
+            page.total != expected["total"]
+            or page.resources != expected["data"]["resources"]
+        ):
+            raise InventoryQueryUnavailableError(
+                "Inventory SQL PaaS detail differs from its verified source projection"
+            )
+        return {
+            **expected,
+            "product_generation_id": page.generation_id,
+            "source_engine": "intelligence.inventory.FabricSqlInventoryQueryAdapter",
+            "source_table": self._source_table({"family": "paas"}),
+        }
+
     @staticmethod
     def _source_table(resource: dict[str, Any]) -> str:
         contracts = generation_qualified_inventory_contracts()

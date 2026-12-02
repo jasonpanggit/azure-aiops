@@ -211,17 +211,23 @@ class FabricSqlInventoryQueryAdapter:
 
     def list_resources(
         self, scope: Scope, *, family: str | None = None,
-        resource_type: str | None = None, resource_id: str | None = None,
+        resource_type: str | None = None, resource_type_exact: str | None = None,
+        resource_id: str | None = None, sku: str | None = None, tier: str | None = None,
         offset: int = 0, limit: int = 100,
     ) -> InventoryResourcePage:
         """Execute parameterized generation/scope-first count and bounded page queries."""
         _require_scope(scope)
         _validate_page(offset, limit)
-        for value in (family, resource_type, resource_id):
+        for value in (family, resource_type, resource_type_exact, resource_id, sku, tier):
             if value is not None and not isinstance(value, str):
                 raise TypeError("Inventory filters must be strings")
         if resource_type and (not resource_type.isascii() or not resource_type.isprintable()):
             raise InventoryQueryUnavailableError("SQL cannot represent this resource type filter")
+        for value in (resource_type_exact, sku, tier):
+            if value is not None and (
+                not value or not value.isascii() or not value.isprintable()
+            ):
+                raise InventoryQueryUnavailableError("SQL cannot represent this PaaS group filter")
         if resource_id is not None and (
             not resource_id or not resource_id.isascii() or not resource_id.isprintable()
         ):
@@ -235,9 +241,22 @@ class FabricSqlInventoryQueryAdapter:
         if resource_type:
             conditions.append(f"LOWER([resource_type] COLLATE {_COLLATION}) = ?")
             parameters.append(resource_type.casefold())
+        if resource_type_exact is not None:
+            conditions.append(f"[resource_type] COLLATE {_COLLATION} = ?")
+            parameters.append(resource_type_exact)
         if resource_id is not None:
             conditions.append(f"LOWER([resource_id] COLLATE {_COLLATION}) = ?")
             parameters.append(resource_id.casefold())
+        if sku is not None:
+            conditions.append(
+                f"COALESCE(NULLIF([sku], ''), 'Unknown') COLLATE {_COLLATION} = ?"
+            )
+            parameters.append(sku)
+        if tier is not None:
+            conditions.append(
+                f"COALESCE(NULLIF([tier], ''), 'Unknown') COLLATE {_COLLATION} = ?"
+            )
+            parameters.append(tier)
         where = " WHERE " + " AND ".join(conditions) if conditions else ""
         count = self._reader.query(
             f"{base} SELECT COUNT_BIG(*) AS [total_count] FROM [scoped]{where}",

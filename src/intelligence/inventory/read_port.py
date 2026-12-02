@@ -150,6 +150,12 @@ class InventoryReadPort:
             scope, offset=offset, limit=limit, query=query, filters=filters
         )
 
+    def paas_detail(
+        self, key: str, scope: Any, *, offset: int = 0, limit: int = 100
+    ) -> dict[str, Any] | None:
+        """Return the existing scoped PaaS group detail."""
+        return self.service.paas_detail(key, scope, offset=offset, limit=limit)
+
     def list_containment(self, scope: Any) -> list[dict[str, Any]]:
         """Return management-group/subscription/resource-group rows derived
         in-process from existing observation data (no separate ResourceContainers

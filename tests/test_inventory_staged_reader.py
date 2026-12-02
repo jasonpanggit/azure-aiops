@@ -282,7 +282,18 @@ def test_unselected_os_collection_keeps_legacy_without_loading_product(readers, 
     assert port.paas_collection(scope, **options) == readers.legacy.paas_collection(
         scope, **options
     )
+    group_key = readers.legacy.paas_collection(SCOPE)["data"]["groups"][0]["key"]
+    assert port.paas_detail(group_key, scope, offset=0, limit=10) == readers.legacy.paas_detail(
+        group_key, scope, offset=0, limit=10
+    )
     assert not readers.sql.calls
+
+
+def test_selected_paas_detail_sql_failure_does_not_fall_back(readers):
+    readers.sql.failure = OSError("SQL unavailable")
+    group_key = readers.legacy.paas_collection(SCOPE)["data"]["groups"][0]["key"]
+    with pytest.raises(InventoryQueryUnavailableError):
+        _staged(readers).paas_detail(group_key, SCOPE, offset=0, limit=10)
 
 
 def test_selected_paas_collection_sql_failure_does_not_fall_back(readers):
@@ -291,6 +302,22 @@ def test_selected_paas_collection_sql_failure_does_not_fall_back(readers):
         _staged(readers).paas_collection(
             SCOPE, offset=0, limit=10, query="", filters={}
         )
+
+
+def test_selected_paas_detail_uses_exact_sql_group_and_qualifies_not_found(readers):
+    group_key = readers.legacy.paas_collection(SCOPE)["data"]["groups"][0]["key"]
+    expected = readers.legacy.paas_detail(group_key, SCOPE, offset=0, limit=1)
+    result = _staged(readers).paas_detail(group_key, SCOPE, offset=0, limit=1)
+    assert result["data"] == expected["data"]
+    assert result["total"] == expected["total"]
+    assert result["product_generation_id"] == readers.product.generation
+    assert result["source_engine"].endswith("FabricSqlInventoryQueryAdapter")
+    assert any(group_key.split("|")[1] in parameters for _, parameters, _ in readers.sql.calls)
+
+    missing = _staged(readers).paas_detail(
+        "microsoft.web:sites|Missing|Missing", SCOPE, offset=0, limit=1
+    )
+    assert missing is None
 
 
 def test_default_on_eligible_page_uses_selected_source_metadata_not_stale_legacy(readers):
@@ -554,6 +581,32 @@ def test_real_paas_collection_route_uses_sql_only_for_unfiltered_canary(readers)
     assert not readers.sql.calls
 
 
+def test_real_paas_detail_route_uses_sql_and_qualifies_not_found(readers):
+    client = _client(readers, _staged(readers))
+    headers = {"Authorization": f"Bearer {TOKEN}"}
+    group_key = readers.legacy.paas_collection(SCOPE)["data"]["groups"][0]["key"]
+    response = client.get(
+        f"/api/v1/inventory/paas/{group_key.replace('|', '%7C')}?subscription=sub-a",
+        headers=headers,
+    )
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    expected = readers.legacy.paas_detail(group_key, SCOPE, offset=0, limit=100)
+    assert payload["data"]["group"] == expected["data"]["group"]
+    assert payload["data"]["product_generation_id"] == readers.product.generation
+    assert "FabricSqlInventoryQueryAdapter" in str(payload["evidence"])
+    assert "generations/source-run/inventory" in str(payload["evidence"])
+    assert readers.sql.calls
+
+    readers.sql.calls.clear()
+    missing = client.get(
+        "/api/v1/inventory/paas/microsoft.web:sites%7CMissing%7CMissing?subscription=sub-a",
+        headers=headers,
+    )
+    assert missing.status_code == 404, missing.text
+    assert readers.sql.calls
+
+
 def test_os_collection_route_returns_sanitized_503_for_selected_sql_failure(readers):
     client = _client(readers, _staged(readers))
     readers.sql.failure = OSError("SQL unavailable")
@@ -570,6 +623,18 @@ def test_paas_collection_route_returns_sanitized_503_for_selected_sql_failure(re
     readers.sql.failure = OSError("SQL unavailable")
     response = client.get(
         "/api/v1/inventory/paas?subscription=sub-a",
+        headers={"Authorization": f"Bearer {TOKEN}"},
+    )
+    assert response.status_code == 503
+    assert "SQL unavailable" not in response.text
+
+
+def test_paas_detail_route_returns_sanitized_503_for_selected_sql_failure(readers):
+    client = _client(readers, _staged(readers))
+    group_key = readers.legacy.paas_collection(SCOPE)["data"]["groups"][0]["key"]
+    readers.sql.failure = OSError("SQL unavailable")
+    response = client.get(
+        f"/api/v1/inventory/paas/{group_key.replace('|', '%7C')}?subscription=sub-a",
         headers={"Authorization": f"Bearer {TOKEN}"},
     )
     assert response.status_code == 503
