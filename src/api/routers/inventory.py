@@ -552,15 +552,51 @@ def inventory_asset(
     if any(ord(char) < 32 or ord(char) == 127 for char in resource_id):
         raise ApiError(ErrorCode.INVALID_REQUEST, "Invalid resource identity")
     service = _service(context)
-    row = InventoryReadPort(service).get_resource(scope, resource_id)
+    from intelligence.inventory.query_adapter import InventoryQueryUnavailableError
+
+    port = (
+        context.inventory_read_port()
+        if context.provider_runtime is not None or context.inventory_read_port_provider is not None
+        else InventoryReadPort(service)
+    )
+    try:
+        result = port.resolve_asset(scope, resource_id)
+    except InventoryQueryUnavailableError as exc:
+        raise ApiError(
+            ErrorCode.PROVIDER_UNAVAILABLE, "The selected inventory SQL identity is unavailable",
+            {"capability": "inventory", "provider_state": "unavailable"},
+        ) from exc
+    row = result.resource
     if row is None:
         raise ApiError(
             ErrorCode.NOT_FOUND, "No inventory asset matches this scope",
             _scope_error_details(service, scope),
         )
+    data = {
+        "resource": _public_asset(row),
+        "generation_id": result.generation_id,
+        "query_version": service.query_version,
+    }
+    if result.product_generation_id:
+        data["product_generation_id"] = result.product_generation_id
+        evidence = [
+            Evidence(
+                source_engine=result.source_engine,
+                source_table=result.source_table,
+                timestamp=result.observed_at,
+                confidence="high",
+            ),
+            Evidence(
+                source_engine="intelligence.inventory.InventoryService",
+                source_table=f"generations/{result.generation_id}/inventory",
+                timestamp=result.observed_at,
+                confidence="high",
+            ),
+        ]
+    else:
+        evidence = _resource_evidence(service)
     return envelope(
-        {"resource": _public_asset(row), "generation_id": service.generation_id, "query_version": service.query_version},
-        evidence=_resource_evidence(service),
+        data, evidence=evidence,
         scope=scope.to_dict(),
         knowledge_version=service.query_version,
     )

@@ -211,16 +211,21 @@ class FabricSqlInventoryQueryAdapter:
 
     def list_resources(
         self, scope: Scope, *, family: str | None = None,
-        resource_type: str | None = None, offset: int = 0, limit: int = 100,
+        resource_type: str | None = None, resource_id: str | None = None,
+        offset: int = 0, limit: int = 100,
     ) -> InventoryResourcePage:
         """Execute parameterized generation/scope-first count and bounded page queries."""
         _require_scope(scope)
         _validate_page(offset, limit)
-        for value in (family, resource_type):
+        for value in (family, resource_type, resource_id):
             if value is not None and not isinstance(value, str):
                 raise TypeError("Inventory filters must be strings")
         if resource_type and (not resource_type.isascii() or not resource_type.isprintable()):
             raise InventoryQueryUnavailableError("SQL cannot represent this resource type filter")
+        if resource_id is not None and (
+            not resource_id or not resource_id.isascii() or not resource_id.isprintable()
+        ):
+            raise InventoryQueryUnavailableError("SQL cannot represent this resource identity")
         base, bound = self._base(scope)
         conditions: list[str] = []
         parameters = list(bound)
@@ -230,6 +235,9 @@ class FabricSqlInventoryQueryAdapter:
         if resource_type:
             conditions.append(f"LOWER([resource_type] COLLATE {_COLLATION}) = ?")
             parameters.append(resource_type.casefold())
+        if resource_id is not None:
+            conditions.append(f"LOWER([resource_id] COLLATE {_COLLATION}) = ?")
+            parameters.append(resource_id.casefold())
         where = " WHERE " + " AND ".join(conditions) if conditions else ""
         count = self._reader.query(
             f"{base} SELECT COUNT_BIG(*) AS [total_count] FROM [scoped]{where}",

@@ -14,7 +14,7 @@ from api.scope import Scope
 
 from .product_reader import InventorySqlReadPort
 from .query_adapter import InventoryQueryUnavailableError
-from .read_port import InventoryReadPort
+from .read_port import InventoryAssetRead, InventoryReadPort
 
 _SHADOW_ADMISSION = threading.Lock()
 
@@ -64,6 +64,19 @@ def inventory_sql_page_eligible(scope: Scope, options: Mapping[str, Any]) -> boo
             isinstance(resource_type, str)
             and resource_type.isascii() and resource_type.isprintable()
         ))
+    )
+
+
+def inventory_sql_asset_eligible(scope: Scope, resource_id: str) -> bool:
+    """Select only exact ASCII identities in subscription-only scopes."""
+    return (
+        isinstance(scope, Scope)
+        and scope.is_satisfiable()
+        and not (set(scope.dimensions) - {"subscription"})
+        and isinstance(resource_id, str)
+        and bool(resource_id)
+        and resource_id.isascii()
+        and resource_id.isprintable()
     )
 
 
@@ -134,6 +147,16 @@ class StagedInventoryReadPort:
     def get_resource(self, scope: Scope, resource_id: str) -> dict[str, Any] | None:
         """Keep exact-identity operations on their existing authorized legacy path."""
         return self.local.get_resource(scope, resource_id)
+
+    def resolve_asset(self, scope: Scope, resource_id: str) -> InventoryAssetRead:
+        """Select SQL for eligible canary identities; retain legacy elsewhere."""
+        selected = (
+            self.selector.stage is InventoryReaderStage.DEFAULT_ON
+            or self.selector.is_canary(scope)
+        )
+        if selected and inventory_sql_asset_eligible(scope, resource_id):
+            return self.product_provider().resolve_asset(scope, resource_id)
+        return self.local.resolve_asset(scope, resource_id)
 
     def list_containment(self, scope: Scope) -> list[dict[str, Any]]:
         """Keep containment on its existing complete legacy projection."""

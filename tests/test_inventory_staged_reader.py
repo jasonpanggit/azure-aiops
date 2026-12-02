@@ -196,6 +196,15 @@ def test_main_keeps_os_and_provider_observations_instead_of_importing_old_dedup(
         expected = readers.local.list_resources(SCOPE, family=family)
         assert {key: page[key] for key in expected} == expected
 
+    duplicated_id = (
+        "/subscriptions/sub-a/providers/Microsoft.Web/sites/site"
+    )
+    asset = _staged(readers).resolve_asset(SCOPE, duplicated_id.upper())
+    assert asset.resource == readers.local.get_resource(SCOPE, duplicated_id)
+    assert asset.source_engine.endswith("FabricSqlInventoryQueryAdapter")
+    assert "os_observations" in asset.source_table
+    assert asset.product_generation_id == readers.product.generation
+
 
 def test_default_on_eligible_page_uses_selected_source_metadata_not_stale_legacy(readers):
     readers.legacy.snapshot = replace(readers.legacy.snapshot, generation_id="stale")
@@ -234,6 +243,46 @@ def test_canary_is_complete_server_owned_scope_and_other_operations_remain_legac
     resource_id = readers.local.list_resources(SCOPE)["resources"][0]["resource_id"]
     assert port.get_resource(SCOPE, resource_id) == readers.local.get_resource(SCOPE, resource_id)
     assert port.list_containment(SCOPE) == readers.local.list_containment(SCOPE)
+
+
+def test_selected_asset_uses_sql_and_missing_identity_is_qualified(readers):
+    resource_id = readers.local.list_resources(SCOPE)["resources"][0]["resource_id"]
+    port = _staged(readers)
+    result = port.resolve_asset(SCOPE, resource_id.upper())
+    assert result.resource == readers.local.get_resource(SCOPE, resource_id)
+    assert result.source_engine.endswith("FabricSqlInventoryQueryAdapter")
+    assert result.generation_id == "source-run"
+    assert result.product_generation_id == readers.product.generation
+    assert any(resource_id.casefold() in [
+        str(value).casefold() for value in parameters
+    ] for _, parameters, _ in readers.sql.calls)
+
+    missing = port.resolve_asset(SCOPE, "missing")
+    assert missing.resource is None
+    assert missing.product_generation_id == readers.product.generation
+
+
+@pytest.mark.parametrize("scope,resource_id", [
+    (Scope.from_mapping({
+        "subscription": ["sub-a"], "subscription_connection": ["demo"]
+    }), "/subscriptions/sub-a/resourceGroups/rg/providers/Microsoft.Web/sites/site"),
+    (SCOPE, "/subscriptions/sub-a/providers/Microsoft.Web/sites/caf\u00e9"),
+])
+def test_ineligible_asset_scopes_keep_legacy_without_loading_product(readers, scope, resource_id):
+    def forbidden():
+        raise AssertionError("Ineligible asset request reached the product")
+
+    result = _staged(readers, provider=forbidden).resolve_asset(scope, resource_id)
+    assert result.resource == readers.local.get_resource(scope, resource_id)
+    assert result.product_generation_id is None
+    assert not readers.sql.calls
+
+
+def test_selected_asset_sql_failure_does_not_fall_back(readers):
+    resource_id = readers.local.list_resources(SCOPE)["resources"][0]["resource_id"]
+    readers.sql.failure = OSError("SQL unavailable")
+    with pytest.raises(InventoryQueryUnavailableError):
+        _staged(readers).resolve_asset(SCOPE, resource_id)
 
 
 def test_selected_failures_and_same_generation_mismatches_never_fallback(readers):
@@ -356,6 +405,43 @@ def test_real_api_routes_eligible_page_to_sql_and_keeps_scope_and_metadata(reade
     )
     assert denied.status_code == 403
     assert not readers.sql.calls
+
+
+def test_real_asset_route_uses_sql_with_pinned_provenance(readers):
+    client = _client(readers, _staged(readers))
+    resource_id = readers.local.list_resources(SCOPE)["resources"][0]["resource_id"]
+    response = client.get(
+        "/api/v1/inventory/asset",
+        params={"subscription": "sub-a", "resource_id": resource_id.upper()},
+        headers={"Authorization": f"Bearer {TOKEN}"},
+    )
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    expected = readers.local.get_resource(SCOPE, resource_id)
+    assert all(
+        payload["data"]["resource"][key] == value
+        for key, value in expected.items()
+        if key in payload["data"]["resource"]
+    )
+    assert payload["data"]["resource"]["resource_id"] == expected["resource_id"]
+    assert payload["data"]["generation_id"] == "source-run"
+    assert payload["data"]["product_generation_id"] == readers.product.generation
+    assert "FabricSqlInventoryQueryAdapter" in str(payload["evidence"])
+    assert "generations/source-run/inventory" in str(payload["evidence"])
+    assert readers.sql.calls
+
+
+def test_asset_route_returns_sanitized_503_for_selected_sql_failure(readers):
+    client = _client(readers, _staged(readers))
+    readers.sql.failure = OSError("SQL unavailable")
+    resource_id = readers.local.list_resources(SCOPE)["resources"][0]["resource_id"]
+    response = client.get(
+        "/api/v1/inventory/asset",
+        params={"subscription": "sub-a", "resource_id": resource_id},
+        headers={"Authorization": f"Bearer {TOKEN}"},
+    )
+    assert response.status_code == 503
+    assert "SQL unavailable" not in response.text
 
 
 def test_api_selected_sql_failure_is_503_not_legacy_200(readers):

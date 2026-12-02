@@ -8,6 +8,18 @@ from .service import InventoryService
 
 
 @dataclass(frozen=True)
+class InventoryAssetRead:
+    """Resolved asset identity with the source metadata used for its evidence."""
+
+    resource: dict[str, Any] | None
+    source_engine: str = "intelligence.inventory.InventoryService"
+    source_table: str = "inventory/resource_observations"
+    observed_at: str = ""
+    generation_id: str = ""
+    product_generation_id: str | None = None
+
+
+@dataclass(frozen=True)
 class InventoryReadPort:
     """Scope-required internal read port for Fabric-backed inventory consumers."""
 
@@ -112,6 +124,14 @@ class InventoryReadPort:
                 return resolved
         return None
 
+    def resolve_asset(self, scope: Any, resource_id: str) -> InventoryAssetRead:
+        """Resolve an asset using the current legacy snapshot and provenance."""
+        return InventoryAssetRead(
+            resource=self.get_resource(scope, resource_id),
+            observed_at=self.service.observed_at,
+            generation_id=self.service.generation_id,
+        )
+
     def list_containment(self, scope: Any) -> list[dict[str, Any]]:
         """Return management-group/subscription/resource-group rows derived
         in-process from existing observation data (no separate ResourceContainers
@@ -168,4 +188,4 @@ def _require_scope(scope: Any) -> None:
         raise TypeError("InventoryReadPort requires a server-derived effective scope")
 
 
-__all__ = ["InventoryReadPort"]
+__all__ = ["InventoryAssetRead", "InventoryReadPort"]

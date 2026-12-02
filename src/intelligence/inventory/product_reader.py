@@ -21,7 +21,7 @@ from .query_adapter import (
     InventoryQueryUnavailableError,
     InventorySqlReader,
 )
-from .read_port import InventoryReadPort
+from .read_port import InventoryAssetRead, InventoryReadPort
 from .service import InventoryService
 from .sql_availability import FabricSqlInventoryAvailability
 from .sql_generation import FabricSqlInventoryGenerationVerifier
@@ -65,6 +65,57 @@ class InventorySqlReadPort:
                 "inventory/os_observations", "inventory/resource_observations"
             )),
         }
+
+    def resolve_asset(self, scope: Any, resource_id: str) -> InventoryAssetRead:
+        """Resolve an exact identity only when SQL matches the pinned source row."""
+        expected = self.source.get_resource(scope, resource_id)
+        try:
+            page = self.adapter.list_resources(
+                scope, resource_id=resource_id, offset=0, limit=10_000
+            )
+        except (AzureError, ProductReadError, OSError) as exc:
+            raise InventoryQueryUnavailableError("Inventory SQL identity is unavailable") from exc
+        if page.has_more:
+            raise InventoryQueryUnavailableError(
+                "Inventory SQL identity has too many matching observations"
+            )
+        if expected is None:
+            if page.total:
+                raise InventoryQueryUnavailableError(
+                    "Inventory SQL identity differs from its verified source projection"
+                )
+            return InventoryAssetRead(
+                resource=None,
+                source_engine="intelligence.inventory.FabricSqlInventoryQueryAdapter",
+                source_table="",
+                observed_at=self.source.service.observed_at,
+                generation_id=self.source.service.generation_id,
+                product_generation_id=page.generation_id,
+            )
+        expected_row = {key: value for key, value in expected.items() if key != "containment"}
+        selected = next((row for row in page.resources if row == expected_row), None)
+        if selected is None or page.total == 0:
+            raise InventoryQueryUnavailableError(
+                "Inventory SQL identity differs from its verified source projection"
+            )
+        return InventoryAssetRead(
+            resource={**selected, "containment": expected["containment"]},
+            source_engine="intelligence.inventory.FabricSqlInventoryQueryAdapter",
+            source_table=self._source_table(selected),
+            observed_at=self.source.service.observed_at,
+            generation_id=self.source.service.generation_id,
+            product_generation_id=page.generation_id,
+        )
+
+    @staticmethod
+    def _source_table(resource: dict[str, Any]) -> str:
+        contracts = generation_qualified_inventory_contracts()
+        dataset = (
+            "inventory/os_observations"
+            if resource.get("family") == "os"
+            else "inventory/resource_observations"
+        )
+        return contracts[dataset].table_name
 
 
 def inventory_product_provider(
