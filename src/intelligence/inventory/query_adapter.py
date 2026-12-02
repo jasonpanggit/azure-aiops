@@ -213,12 +213,16 @@ class FabricSqlInventoryQueryAdapter:
         self, scope: Scope, *, family: str | None = None,
         resource_type: str | None = None, resource_type_exact: str | None = None,
         resource_id: str | None = None, sku: str | None = None, tier: str | None = None,
+        os_name_exact: str | None = None, os_version_exact: str | None = None,
         offset: int = 0, limit: int = 100,
     ) -> InventoryResourcePage:
         """Execute parameterized generation/scope-first count and bounded page queries."""
         _require_scope(scope)
         _validate_page(offset, limit)
-        for value in (family, resource_type, resource_type_exact, resource_id, sku, tier):
+        for value in (
+            family, resource_type, resource_type_exact, resource_id, sku, tier,
+            os_name_exact, os_version_exact,
+        ):
             if value is not None and not isinstance(value, str):
                 raise TypeError("Inventory filters must be strings")
         if resource_type and (not resource_type.isascii() or not resource_type.isprintable()):
@@ -228,6 +232,11 @@ class FabricSqlInventoryQueryAdapter:
                 not value or not value.isascii() or not value.isprintable()
             ):
                 raise InventoryQueryUnavailableError("SQL cannot represent this PaaS group filter")
+        for value in (os_name_exact, os_version_exact):
+            if value is not None and (
+                not value or not value.isascii() or not value.isprintable()
+            ):
+                raise InventoryQueryUnavailableError("SQL cannot represent this OS group filter")
         if resource_id is not None and (
             not resource_id or not resource_id.isascii() or not resource_id.isprintable()
         ):
@@ -257,6 +266,12 @@ class FabricSqlInventoryQueryAdapter:
                 f"COALESCE(NULLIF([tier], ''), 'Unknown') COLLATE {_COLLATION} = ?"
             )
             parameters.append(tier)
+        if os_name_exact is not None:
+            conditions.append(f"[os_name] COLLATE {_COLLATION} = ?")
+            parameters.append(os_name_exact)
+        if os_version_exact is not None:
+            conditions.append(f"[os_version] COLLATE {_COLLATION} = ?")
+            parameters.append(os_version_exact)
         where = " WHERE " + " AND ".join(conditions) if conditions else ""
         count = self._reader.query(
             f"{base} SELECT COUNT_BIG(*) AS [total_count] FROM [scoped]{where}",

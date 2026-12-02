@@ -147,6 +147,59 @@ class InventorySqlReadPort:
             "source_table": self._source_table({"family": "paas"}),
         }
 
+    def os_detail(
+        self, key: str, scope: Any, *, offset: int = 0, limit: int = 100
+    ) -> dict[str, Any] | None:
+        """Return an OS detail page only when exact SQL machine rows match the source."""
+        parts = key.split("|")
+        if len(parts) != 2:
+            raise InventoryQueryUnavailableError("Inventory SQL OS group key is invalid")
+        os_name, os_version = parts
+        expected = self.source.service.detail(key, scope, offset=offset, limit=limit)
+        try:
+            page = self.adapter.list_resources(
+                scope, family="os", os_name_exact=os_name, os_version_exact=os_version,
+                offset=offset, limit=limit,
+            )
+        except (AzureError, ProductReadError, OSError) as exc:
+            raise InventoryQueryUnavailableError("Inventory SQL OS detail is unavailable") from exc
+        if expected is None:
+            if page.total:
+                raise InventoryQueryUnavailableError(
+                    "Inventory SQL OS group differs from its verified source projection"
+                )
+            return None
+        expected_rows = [
+            {
+                "family": "os",
+                "resource_id": row["resource_id"],
+                "resource_name": row["machine_name"],
+                "resource_type": (
+                    "microsoft.hybridcompute/machines"
+                    if row["source_type"] == "arc"
+                    else "microsoft.compute/virtualmachines"
+                ),
+                "subscription_id": row["subscription_id"],
+                "resource_group": row["resource_group"],
+                "environment": row["environment"] or "Unknown",
+                "observed_at": row["observed_at"],
+                "os_name": row["os_name"],
+                "os_version": row["os_version"],
+                "source_type": row["source_type"],
+            }
+            for row in expected["data"]["machines"]
+        ]
+        if page.total != expected["total"] or page.resources != expected_rows:
+            raise InventoryQueryUnavailableError(
+                "Inventory SQL OS detail differs from its verified source projection"
+            )
+        return {
+            **expected,
+            "product_generation_id": page.generation_id,
+            "source_engine": "intelligence.inventory.FabricSqlInventoryQueryAdapter",
+            "source_table": self._source_table({"family": "os"}),
+        }
+
     def paas_detail(
         self, key: str, scope: Any, *, offset: int = 0, limit: int = 100
     ) -> dict[str, Any] | None:

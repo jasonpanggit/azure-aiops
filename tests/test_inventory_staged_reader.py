@@ -31,6 +31,7 @@ from intelligence.inventory.rollout import (
     InventoryReaderSelector,
     InventoryReaderStage,
     StagedInventoryReadPort,
+    inventory_sql_os_detail_eligible,
 )
 from intelligence.inventory.service import InventoryService
 from onboarding.service import SubscriptionOnboardingService
@@ -286,6 +287,81 @@ def test_unselected_os_collection_keeps_legacy_without_loading_product(readers, 
     assert port.paas_detail(group_key, scope, offset=0, limit=10) == readers.legacy.paas_detail(
         group_key, scope, offset=0, limit=10
     )
+    assert not readers.sql.calls
+
+
+@pytest.mark.parametrize("readers", [True], indirect=True)
+def test_selected_os_detail_uses_exact_sql_group_and_qualifies_not_found(readers):
+    group_key = readers.legacy.collection(SCOPE)["data"]["groups"][0]["key"]
+    expected = readers.legacy.detail(group_key, SCOPE, offset=0, limit=1)
+    result = _staged(readers).os_detail(group_key, SCOPE, offset=0, limit=1)
+    assert result["data"] == expected["data"]
+    assert result["total"] == expected["total"]
+    assert result["product_generation_id"] == readers.product.generation
+    assert result["source_engine"].endswith("FabricSqlInventoryQueryAdapter")
+    assert any(
+        all(value in parameters for value in group_key.split("|"))
+        for _, parameters, _ in readers.sql.calls
+    )
+
+    missing = _staged(readers).os_detail("Missing|Missing", SCOPE, offset=0, limit=1)
+    assert missing is None
+
+
+@pytest.mark.parametrize("readers", [True], indirect=True)
+def test_selected_os_detail_sql_failure_does_not_fall_back(readers):
+    readers.sql.failure = OSError("SQL unavailable")
+    group_key = readers.legacy.collection(SCOPE)["data"]["groups"][0]["key"]
+    with pytest.raises(InventoryQueryUnavailableError):
+        _staged(readers).os_detail(group_key, SCOPE, offset=0, limit=10)
+
+
+@pytest.mark.parametrize("readers", [True], indirect=True)
+def test_selected_os_detail_mismatch_does_not_fall_back(readers):
+    group_key = readers.legacy.collection(SCOPE)["data"]["groups"][0]["key"]
+    table = next(
+        table.physical_name
+        for table in readers.product.tables
+        if table.logical_name == "inventory/os_observations"
+    )
+    readers.sql.connection.execute(
+        f'UPDATE dbo."{table}" SET os_version = ? WHERE subscription_id = ?',
+        ("Tampered", "sub-a"),
+    )
+    with pytest.raises(InventoryQueryUnavailableError, match="differs"):
+        _staged(readers).os_detail(group_key, SCOPE, offset=0, limit=10)
+
+
+def test_os_detail_sql_eligibility_preserves_unrepresentable_requests():
+    assert inventory_sql_os_detail_eligible(SCOPE, "Windows|2022", {"offset": 0, "limit": 10})
+    assert not inventory_sql_os_detail_eligible(SCOPE, "Wïndows|2022", {"offset": 0, "limit": 10})
+    assert not inventory_sql_os_detail_eligible(
+        Scope.from_mapping({"subscription": ["sub-a"], "subscription_connection": ["demo"]}),
+        "Windows|2022",
+        {"offset": 0, "limit": 10},
+    )
+
+
+@pytest.mark.parametrize("readers", [True], indirect=True)
+def test_unselected_os_detail_keeps_legacy_without_loading_product(readers):
+    group_key = readers.legacy.collection(SCOPE)["data"]["groups"][0]["key"]
+
+    def forbidden():
+        raise AssertionError("Unselected OS detail reached the product")
+
+    for stage, scope in (
+        (InventoryReaderStage.DEFAULT_OFF, SCOPE),
+        (
+            InventoryReaderStage.CANARY,
+            Scope.from_mapping({
+                "subscription": ["sub-a"], "subscription_connection": ["demo"]
+            }),
+        ),
+    ):
+        result = _staged(readers, stage=stage, provider=forbidden).os_detail(
+            group_key, scope, offset=0, limit=10
+        )
+        assert result == readers.legacy.detail(group_key, scope, offset=0, limit=10)
     assert not readers.sql.calls
 
 
@@ -551,6 +627,33 @@ def test_real_os_collection_route_uses_sql_only_for_unfiltered_canary(readers):
     assert not readers.sql.calls
 
 
+@pytest.mark.parametrize("readers", [True], indirect=True)
+def test_real_os_detail_route_uses_sql_and_qualifies_not_found(readers):
+    client = _client(readers, _staged(readers))
+    headers = {"Authorization": f"Bearer {TOKEN}"}
+    group_key = readers.legacy.collection(SCOPE)["data"]["groups"][0]["key"]
+    response = client.get(
+        f"/api/v1/inventory/os/{group_key.replace('|', '%7C')}?subscription=sub-a",
+        headers=headers,
+    )
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    expected = readers.legacy.detail(group_key, SCOPE, offset=0, limit=100)
+    assert payload["data"]["group"] == expected["data"]["group"]
+    assert payload["data"]["product_generation_id"] == readers.product.generation
+    assert "FabricSqlInventoryQueryAdapter" in str(payload["evidence"])
+    assert "generations/source-run/inventory" in str(payload["evidence"])
+    assert readers.sql.calls
+
+    readers.sql.calls.clear()
+    missing = client.get(
+        "/api/v1/inventory/os/Missing%7CMissing?subscription=sub-a",
+        headers=headers,
+    )
+    assert missing.status_code == 404, missing.text
+    assert readers.sql.calls
+
+
 def test_real_paas_collection_route_uses_sql_only_for_unfiltered_canary(readers):
     client = _client(readers, _staged(readers))
     headers = {"Authorization": f"Bearer {TOKEN}"}
@@ -635,6 +738,19 @@ def test_paas_detail_route_returns_sanitized_503_for_selected_sql_failure(reader
     readers.sql.failure = OSError("SQL unavailable")
     response = client.get(
         f"/api/v1/inventory/paas/{group_key.replace('|', '%7C')}?subscription=sub-a",
+        headers={"Authorization": f"Bearer {TOKEN}"},
+    )
+    assert response.status_code == 503
+    assert "SQL unavailable" not in response.text
+
+
+@pytest.mark.parametrize("readers", [True], indirect=True)
+def test_os_detail_route_returns_sanitized_503_for_selected_sql_failure(readers):
+    client = _client(readers, _staged(readers))
+    group_key = readers.legacy.collection(SCOPE)["data"]["groups"][0]["key"]
+    readers.sql.failure = OSError("SQL unavailable")
+    response = client.get(
+        f"/api/v1/inventory/os/{group_key.replace('|', '%7C')}?subscription=sub-a",
         headers={"Authorization": f"Bearer {TOKEN}"},
     )
     assert response.status_code == 503

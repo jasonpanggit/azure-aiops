@@ -108,6 +108,19 @@ def inventory_sql_paas_detail_eligible(
     )
 
 
+def inventory_sql_os_detail_eligible(
+    scope: Scope, key: str, options: Mapping[str, Any]
+) -> bool:
+    """Select only representable, bounded OS group identities."""
+    parts = key.split("|") if isinstance(key, str) else []
+    return (
+        inventory_sql_page_eligible(scope, options)
+        and len(parts) == 2
+        and all(part.isascii() and part.isprintable() for part in parts)
+        and all(parts)
+    )
+
+
 @dataclass(frozen=True)
 class StagedInventoryReadPort:
     """Serve eligible SQL pages without changing main's other identity operations."""
@@ -205,6 +218,21 @@ class StagedInventoryReadPort:
         if selected and inventory_sql_group_collection_eligible(scope, kwargs):
             return self.product_provider().paas_collection(scope, **kwargs)
         return self.local.service.paas_collection(scope, **kwargs)
+
+    def os_detail(
+        self, key: str, scope: Scope, *, offset: int = 0, limit: int = 100
+    ) -> dict[str, Any] | None:
+        """Use SQL for eligible OS group details in selected stages."""
+        selected = (
+            self.selector.stage is InventoryReaderStage.DEFAULT_ON
+            or self.selector.is_canary(scope)
+        )
+        options = {"offset": offset, "limit": limit}
+        if selected and inventory_sql_os_detail_eligible(scope, key, options):
+            return self.product_provider().os_detail(
+                key, scope, offset=offset, limit=limit
+            )
+        return self.local.service.detail(key, scope, offset=offset, limit=limit)
 
     def paas_detail(
         self, key: str, scope: Scope, *, offset: int = 0, limit: int = 100

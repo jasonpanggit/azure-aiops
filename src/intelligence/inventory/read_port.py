@@ -141,6 +141,12 @@ class InventoryReadPort:
             scope, offset=offset, limit=limit, query=query, filters=filters
         )
 
+    def os_detail(
+        self, key: str, scope: Any, *, offset: int = 0, limit: int = 100
+    ) -> dict[str, Any] | None:
+        """Return the existing scoped OS group detail."""
+        return self.service.detail(key, scope, offset=offset, limit=limit)
+
     def paas_collection(
         self, scope: Any, *, offset: int = 0, limit: int | None = 100,
         query: str = "", filters: dict[str, str] | None = None,
