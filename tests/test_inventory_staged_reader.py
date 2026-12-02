@@ -231,6 +231,31 @@ def test_selected_os_collection_uses_sql_and_preserves_group_projection(readers)
     assert not readers.sql.calls
 
 
+def test_selected_paas_collection_uses_sql_and_preserves_group_projection(readers):
+    filters = {"provider": "", "resource_type": "", "sku_tier": ""}
+    expected = readers.legacy.paas_collection(SCOPE, offset=0, limit=10, filters=filters)
+    result = _staged(readers).paas_collection(
+        SCOPE, offset=0, limit=10, query="", filters=filters
+    )
+    assert result["data"] == expected["data"]
+    assert result["total"] == expected["total"]
+    assert result["product_generation_id"] == readers.product.generation
+    assert result["source_engine"].endswith("FabricSqlInventoryQueryAdapter")
+    assert "resource_observations" in result["source_table"]
+    assert any("paas" in parameters for _, parameters, _ in readers.sql.calls)
+
+    readers.sql.calls.clear()
+    filters = {**filters, "resource_type": "MICROSOFT.WEB/SITES"}
+    expected = readers.legacy.paas_collection(
+        SCOPE, offset=0, limit=10, filters=filters
+    )
+    legacy = _staged(readers).paas_collection(
+        SCOPE, offset=0, limit=10, query="", filters=filters
+    )
+    assert legacy == expected
+    assert not readers.sql.calls
+
+
 def test_selected_os_collection_sql_failure_does_not_fall_back(readers):
     readers.sql.failure = OSError("SQL unavailable")
     with pytest.raises(InventoryQueryUnavailableError):
@@ -254,7 +279,18 @@ def test_unselected_os_collection_keeps_legacy_without_loading_product(readers, 
     assert port.os_collection(scope, **options) == readers.legacy.collection(
         scope, **options
     )
+    assert port.paas_collection(scope, **options) == readers.legacy.paas_collection(
+        scope, **options
+    )
     assert not readers.sql.calls
+
+
+def test_selected_paas_collection_sql_failure_does_not_fall_back(readers):
+    readers.sql.failure = OSError("SQL unavailable")
+    with pytest.raises(InventoryQueryUnavailableError):
+        _staged(readers).paas_collection(
+            SCOPE, offset=0, limit=10, query="", filters={}
+        )
 
 
 def test_default_on_eligible_page_uses_selected_source_metadata_not_stale_legacy(readers):
@@ -488,11 +524,52 @@ def test_real_os_collection_route_uses_sql_only_for_unfiltered_canary(readers):
     assert not readers.sql.calls
 
 
+def test_real_paas_collection_route_uses_sql_only_for_unfiltered_canary(readers):
+    client = _client(readers, _staged(readers))
+    headers = {"Authorization": f"Bearer {TOKEN}"}
+    response = client.get(
+        "/api/v1/inventory/paas?subscription=sub-a", headers=headers
+    )
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    expected = readers.legacy.paas_collection(
+        SCOPE, offset=0, limit=100,
+        filters={"provider": "", "resource_type": "", "sku_tier": ""},
+    )
+    assert payload["data"]["groups"] == expected["data"]["groups"]
+    assert payload["data"]["product_generation_id"] == readers.product.generation
+    assert "FabricSqlInventoryQueryAdapter" in str(payload["evidence"])
+    assert "generations/source-run/inventory" in str(payload["evidence"])
+    assert readers.sql.calls
+
+    readers.sql.calls.clear()
+    filtered = client.get(
+        "/api/v1/inventory/paas?subscription=sub-a&resource_type=microsoft.web%2Fsites",
+        headers=headers,
+    )
+    assert filtered.status_code == 200, filtered.text
+    assert filtered.json()["data"]["groups"] == readers.legacy.paas_collection(
+        SCOPE, filters={"resource_type": "microsoft.web/sites"}
+    )["data"]["groups"]
+    assert not readers.sql.calls
+
+
 def test_os_collection_route_returns_sanitized_503_for_selected_sql_failure(readers):
     client = _client(readers, _staged(readers))
     readers.sql.failure = OSError("SQL unavailable")
     response = client.get(
         "/api/v1/inventory/os?subscription=sub-a",
+        headers={"Authorization": f"Bearer {TOKEN}"},
+    )
+    assert response.status_code == 503
+    assert "SQL unavailable" not in response.text
+
+
+def test_paas_collection_route_returns_sanitized_503_for_selected_sql_failure(readers):
+    client = _client(readers, _staged(readers))
+    readers.sql.failure = OSError("SQL unavailable")
+    response = client.get(
+        "/api/v1/inventory/paas?subscription=sub-a",
         headers={"Authorization": f"Bearer {TOKEN}"},
     )
     assert response.status_code == 503

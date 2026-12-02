@@ -127,6 +127,26 @@ class InventorySqlReadPort:
             "source_table": self._source_table({"family": "os"}),
         }
 
+    def paas_collection(
+        self, scope: Any, *, offset: int = 0, limit: int = 100,
+        query: str = "", filters: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        """Return the grouped PaaS projection after qualifying its bounded SQL page."""
+        if query or any((filters or {}).values()):
+            raise InventoryQueryUnavailableError(
+                "Inventory SQL PaaS collection filters are unsupported"
+            )
+        page = self.list_resources(scope, family="paas", offset=offset, limit=limit)
+        result = self.source.service.paas_collection(
+            scope, offset=offset, limit=limit, query=query, filters=filters
+        )
+        return {
+            **result,
+            "product_generation_id": page["product_generation_id"],
+            "source_engine": page["source_engine"],
+            "source_table": self._source_table({"family": "paas"}),
+        }
+
     @staticmethod
     def _source_table(resource: dict[str, Any]) -> str:
         contracts = generation_qualified_inventory_contracts()
