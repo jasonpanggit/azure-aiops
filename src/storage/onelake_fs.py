@@ -26,11 +26,10 @@ import io
 from contextlib import suppress
 from typing import Any
 
-from azure.core.exceptions import (
-    HttpResponseError,
-    ResourceExistsError,
-    ResourceNotFoundError,
-)
+from azure.core.exceptions import ResourceNotFoundError
+
+from storage.bounded_reads import read_bounded_remote_bytes
+from storage.fs import _create_onelake_path_if_absent, is_missing_onelake_path
 
 ONELAKE_HOST = "onelake.dfs.fabric.microsoft.com"
 _UPLOAD_CHUNK_BYTES = 4 * 1024 * 1024
@@ -165,10 +164,10 @@ class OneLakeFileSystem:
             for entry in self._client.get_paths(path=parent or None, recursive=False):
                 if str(entry.name).rstrip("/").rsplit("/", 1)[-1] == name:
                     return entry
-        except (ResourceNotFoundError, HttpResponseError):
-            # A missing parent is an ordinary "not found" here, and OneLake
-            # answers a listing of a path that is itself a file with a 4xx.
-            return None
+        except ResourceNotFoundError as exc:
+            if is_missing_onelake_path(exc):
+                return None
+            raise
         return None
 
     # -- filesystem operations -------------------------------------------
@@ -177,12 +176,11 @@ class OneLakeFileSystem:
         if not relative:
             return True
         try:
-            if self._client.get_file_client(relative).exists():
-                return True
-        except (ResourceNotFoundError, HttpResponseError):
-            # Fall through to the listing check: a directory answers the
-            # file-oriented probe with an error rather than False.
-            pass
+            self._client.get_file_client(relative).get_file_properties()
+            return True
+        except ResourceNotFoundError as exc:
+            if not is_missing_onelake_path(exc):
+                raise
         return self._stat(path) is not None
 
     def isdir(self, path: str) -> bool:
@@ -205,18 +203,17 @@ class OneLakeFileSystem:
         relative = self._relative(path)
         if not relative:
             return
-        try:
-            self._client.get_directory_client(relative).create_directory()
-        except ResourceExistsError:
-            if not exist_ok:
-                raise
+        directory = self._client.get_directory_client(relative)
+        _create_onelake_path_if_absent(directory.create_directory, exist_ok=exist_ok)
 
     def ls(self, path: str, detail: bool = False) -> list[Any]:
         relative = self._relative(path)
         try:
             entries = list(self._client.get_paths(path=relative or None, recursive=False))
-        except ResourceNotFoundError:
-            return []
+        except ResourceNotFoundError as exc:
+            if is_missing_onelake_path(exc):
+                return []
+            raise
         if not detail:
             return [self._absolute(str(entry.name)) for entry in entries]
         return [
@@ -248,11 +245,24 @@ class OneLakeFileSystem:
         try:
             content = file_client.download_file().readall()
         except ResourceNotFoundError as exc:
-            raise FileNotFoundError(path) from exc
+            if is_missing_onelake_path(exc):
+                raise FileNotFoundError(path) from exc
+            raise
         if isinstance(content, str):
             content = content.encode("utf-8")
         reader: Any = io.BytesIO(content)
         return io.TextIOWrapper(reader, encoding="utf-8") if "b" not in mode else reader
+
+    def read_bounded_bytes(self, path: str, *, max_bytes: int) -> bytes:
+        """Read a OneLake file within a byte limit and a single observed ETag."""
+        file_client = self._client.get_file_client(self._relative(path))
+        try:
+            body, _etag = read_bounded_remote_bytes(file_client, max_bytes=max_bytes)
+            return body
+        except ResourceNotFoundError as exc:
+            if is_missing_onelake_path(exc):
+                raise FileNotFoundError(path) from exc
+            raise
 
     def rm(self, path: str, recursive: bool = False) -> None:
         relative = self._relative(path)
@@ -261,13 +271,15 @@ class OneLakeFileSystem:
         if self.isdir(path):
             try:
                 self._client.get_directory_client(relative).delete_directory()
-            except ResourceNotFoundError:
-                pass
+            except ResourceNotFoundError as exc:
+                if not is_missing_onelake_path(exc):
+                    raise
             return
         try:
             self._client.get_file_client(relative).delete_file()
-        except ResourceNotFoundError:
-            pass
+        except ResourceNotFoundError as exc:
+            if not is_missing_onelake_path(exc):
+                raise
 
     def mv(self, source: str, destination: str) -> None:
         relative_source = self._relative(source)

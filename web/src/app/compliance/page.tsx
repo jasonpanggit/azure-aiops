@@ -3,6 +3,7 @@
 import { useMemo, useState } from "react";
 import Link from "next/link";
 import { CopilotDrawer } from "@/components/ui/CopilotDrawer";
+import { CopilotInsights } from "@/components/ui/CopilotInsights";
 import { CopilotDrawerButton } from "@/components/ui/CopilotDrawerButton";
 import { EvidenceBar } from "@/components/ui/EvidenceBar";
 import { MetricCard } from "@/components/ui/MetricCard";
@@ -11,10 +12,12 @@ import { RiskGauge } from "@/components/ui/RiskGauge";
 import { StatePanel } from "@/components/ui/StatePanel";
 import { StatusBadge, statusTone } from "@/components/ui/StatusBadge";
 import { StructuredData } from "@/components/ui/StructuredData";
+import { TablePagination } from "@/components/ui/TablePagination";
 import { useApi } from "@/hooks/useApi";
 import { buildComplianceCopilotContext } from "@/lib/copilot/page-adapters";
 import { titleize } from "@/lib/format";
 import { useScope } from "@/lib/scope-context";
+import { useTablePagination } from "@/lib/use-table-pagination";
 import { complianceApi, isCanonicalAzureResourceId, networkApi, vulnerabilityApi } from "@/lib/services";
 import type { ComplianceDeviation, NetworkGap, NetworkTopology, RuleFinding, VulnerabilityExposure } from "@/lib/types";
 
@@ -392,6 +395,7 @@ function scoreFor(violations: Violation[], exceptions: PolicyException[]): numbe
   return Math.max(0, 100 - penalty);
 }
 
+/** Scoped compliance findings, supporting evidence and policy administration. */
 export default function CompliancePage() {
   const { scope } = useScope();
   const topology = useApi(() => networkApi.topology(scope), [scope]);
@@ -418,7 +422,8 @@ export default function CompliancePage() {
     ];
     return attachVulnerabilityContext(dedupeViolations(rows), exposures.data?.data ?? []);
   }, [gaps.data, findings.data, topology.data, exposures.data, policy]);
-  const selected = violations.find((violation) => violation.id === selectedId) ?? violations[0] ?? null;
+  const violationPage = useTablePagination(violations);
+  const selected = violationPage.pageRows.find((violation) => violation.id === selectedId) ?? violationPage.pageRows[0] ?? null;
   const acceptedIds = new Set(exceptions.filter(isExceptionActive).map((item) => item.violationId));
   const activeViolations = violations.filter((violation) => !acceptedIds.has(violation.id));
   const postureScore = scoreFor(violations, exceptions);
@@ -441,6 +446,8 @@ export default function CompliancePage() {
   const openGovernedDeviations = governedDeviations.filter((row) => row.status?.toLowerCase() !== "resolved");
   const criticalGovernedCount = openGovernedDeviations.filter((row) => row.severity?.toLowerCase() === "critical").length;
   const driftRows = drift.data?.data ?? [];
+  const deviationPage = useTablePagination(openGovernedDeviations);
+  const driftPage = useTablePagination(driftRows);
   const governedLoading = policyDeviations.loading || securityDeviations.loading || drift.loading || summary.loading;
   const governedError = policyDeviations.error ?? securityDeviations.error ?? drift.error ?? summary.error;
   const changeSummary = summary.data?.data.summary;
@@ -489,7 +496,22 @@ export default function CompliancePage() {
         metadata={<><span>{policy.name}</span><span>{violations.length} evaluated violations</span><span>{exceptions.filter(isExceptionActive).length} active exceptions</span></>}
       />
 
+      <nav className="section-nav" aria-label="Compliance sections">
+        <a href="#compliance-violations">Violations</a>
+        <a href="#compliance-deviations">Governed deviations</a>
+        <a href="#compliance-drift">Configuration drift</a>
+        <a href="#compliance-policy">Policy administration</a>
+        <a href="#compliance-exceptions">Exceptions and risk acceptance</a>
+      </nav>
+
       <EvidenceBar evidence={evidence} knowledgeVersion={topology.data?.knowledge_version} warnings={[...(topology.data?.warnings ?? []), ...(gaps.data?.warnings ?? []), ...(findings.data?.warnings ?? []), ...(exposures.data?.warnings ?? []), ...(policyDeviations.data?.warnings ?? []), ...(securityDeviations.data?.warnings ?? [])]} />
+
+      <CopilotInsights
+        snapshot={complianceCopilot.snapshot}
+        requestedScope={complianceCopilot.requestedScope}
+        contextLabel="Security posture"
+        onOpenCopilot={() => setCopilotOpen(true)}
+      />
 
       <div className="predeploy-summary">
         <section className="card">
@@ -511,63 +533,71 @@ export default function CompliancePage() {
       {loading ? <StatePanel title="Evaluating architecture posture" message="Comparing discovered subscriptions, VNets, routes, peerings, rules, private endpoints, and shared services to policy." tone="loading" /> : null}
 
 
-      <div className="compliance-layout">
-        <section className="card">
-          <div className="card-header">
-            <div><h2>Violations</h2><p>Business-context posture findings with evidence, remediation, and exception state.</p></div>
-          </div>
-          <div className="compliance-list">
-            {violations.map((violation) => (
-              <button type="button" key={violation.id} className={`compliance-row ${selected?.id === violation.id ? "compliance-row-selected" : ""}`} onClick={() => setSelectedId(violation.id)}>
-                <StatusBadge label={violation.severity} tone={statusTone(violation.severity)} compact />
-                <div>
-                  <strong>{violation.title}</strong>
-                  <span>{titleize(violation.type)} - {violation.businessService || violation.resource || "business context pending"}</span>
-                </div>
-                {acceptedIds.has(violation.id) ? <StatusBadge label="Accepted risk" tone="warning" compact /> : <StatusBadge label="Open" tone="critical" compact />}
-              </button>
-            ))}
-            {violations.length === 0 && !loading ? <StatePanel title="No policy violations" message="Current discovered architecture satisfies the active policy pack." /> : null}
-          </div>
-        </section>
+      <section className="card compliance-violations-panel" aria-labelledby="compliance-violations">
+        <div className="card-header">
+          <div><h2 id="compliance-violations">Violations</h2><p>Select a violation to review its evidence, remediation candidate, and exception state.</p></div>
+        </div>
+        <div className="compliance-list">
+          {violationPage.pageRows.map((violation) => {
+            const isSelected = selected?.id === violation.id;
+            return (
+              <div key={violation.id} className="compliance-row-group">
+                <button
+                  type="button"
+                  className={`compliance-row ${isSelected ? "compliance-row-selected" : ""}`}
+                  aria-expanded={isSelected}
+                  onClick={() => setSelectedId(violation.id)}
+                >
+                  <StatusBadge label={violation.severity} tone={statusTone(violation.severity)} compact />
+                  <div>
+                    <strong>{violation.title}</strong>
+                    <span>{titleize(violation.type)} - {violation.businessService || violation.resource || "business context pending"}</span>
+                  </div>
+                  {acceptedIds.has(violation.id) ? <StatusBadge label="Accepted risk" tone="warning" compact /> : <StatusBadge label="Open" tone="critical" compact />}
+                </button>
+                {isSelected ? (
+                  <div className="card-body compliance-detail compliance-detail-inline">
+                    <p>{violation.detail}</p>
+                    <dl className="compliance-fact-list">
+                      <dt>Application</dt><dd>{violation.application || "Not mapped"}</dd>
+                      <dt>Business service</dt><dd>{violation.businessService || "Not mapped"}</dd>
+                      <dt>Owner</dt><dd>{violation.owner}</dd>
+                      <dt>Affected traffic</dt><dd>{violation.affectedTraffic}</dd>
+                      <dt>Vulnerability exposure</dt><dd>{violation.vulnerabilityExposure}</dd>
+                      <dt>Remediation candidate</dt><dd>{violation.remediation}</dd>
+                    </dl>
+                    <Link className="button button-primary" href={remediationHref(violation)}>Open remediation</Link>
+                    <details>
+                      <summary>Evidence</summary>
+                      <StructuredData value={violation.evidence} />
+                    </details>
+                  </div>
+                ) : null}
+              </div>
+            );
+          })}
+          {violations.length === 0 && !loading ? <StatePanel title="No policy violations" message="Current discovered architecture satisfies the active policy pack." /> : null}
+        </div>
+        <TablePagination
+          total={violationPage.total}
+          pageRows={violationPage.pageRows.length}
+          page={violationPage.page}
+          pageSize={violationPage.pageSize}
+          onPageChange={(page) => { setSelectedId(""); violationPage.setPage(page); }}
+          onPageSizeChange={(size) => { setSelectedId(""); violationPage.setPageSize(size); }}
+          label="violations"
+        />
+      </section>
 
-        <aside className="card">
-          <div className="card-header">
-            <div><h2>Violation context</h2><p>Owner, affected traffic, CVE exposure, evidence, and remediation candidate.</p></div>
-          </div>
-          <div className="card-body compliance-detail">
-            {selected ? (
-              <>
-                <h3>{selected.title}</h3>
-                <p>{selected.detail}</p>
-                <dl className="compliance-fact-list">
-                  <dt>Application</dt><dd>{selected.application || "Not mapped"}</dd>
-                  <dt>Business service</dt><dd>{selected.businessService || "Not mapped"}</dd>
-                  <dt>Owner</dt><dd>{selected.owner}</dd>
-                  <dt>Affected traffic</dt><dd>{selected.affectedTraffic}</dd>
-                  <dt>Vulnerability exposure</dt><dd>{selected.vulnerabilityExposure}</dd>
-                  <dt>Remediation candidate</dt><dd>{selected.remediation}</dd>
-                </dl>
-                <Link className="button button-primary" href={remediationHref(selected)}>Open remediation</Link>
-                <details>
-                  <summary>Evidence</summary>
-                  <StructuredData value={selected.evidence} />
-                </details>
-              </>
-            ) : <StatePanel title="No violation selected" message="Select a violation to review evidence and remediation." />}
-          </div>
-        </aside>
-      </div>
-
       <div className="compliance-layout">
-        <section className="card">
+        <section className="card" aria-labelledby="compliance-deviations">
           <div className="card-header">
-            <div><h2>Governed compliance deviations</h2><p>Policy and security baseline deviations from change intelligence, backed by evidence-linked ontology entities rather than keyword inference.</p></div>
+            <div><h2 id="compliance-deviations">Governed compliance deviations</h2><p>Review evidence-linked policy and security baseline deviations from change intelligence.</p></div>
           </div>
           {governedError ? <StatePanel title="Governed deviations unavailable" message={governedError.message} tone="error" /> : null}
           {governedLoading ? <StatePanel title="Loading change intelligence posture" message="Fetching policy deviations, security deviations, and configuration drift." tone="loading" /> : null}
           <div className="compliance-list">
-            {openGovernedDeviations.map((row) => (
+            {deviationPage.pageRows.map((row) => (
               <div key={row.deviation_id} className="compliance-row">
                 <StatusBadge label={row.severity} tone={statusTone(row.severity)} compact />
                 <div>
@@ -579,26 +609,44 @@ export default function CompliancePage() {
             ))}
             {openGovernedDeviations.length === 0 && !governedLoading ? <StatePanel title="No open governed deviations" message="Change intelligence reports no open policy or security baseline deviations for this scope." /> : null}
           </div>
+          <TablePagination
+            total={deviationPage.total}
+            pageRows={deviationPage.pageRows.length}
+            page={deviationPage.page}
+            pageSize={deviationPage.pageSize}
+            onPageChange={deviationPage.setPage}
+            onPageSizeChange={deviationPage.setPageSize}
+            label="governed deviations"
+          />
         </section>
 
-        <aside className="card">
+        <aside className="card" aria-labelledby="compliance-drift">
           <div className="card-header">
-            <div><h2>Configuration drift</h2><p>Resources whose observed configuration no longer matches the expected baseline.</p></div>
+            <div><h2 id="compliance-drift">Configuration drift</h2><p>Review resources whose observed configuration differs from the expected baseline.</p></div>
           </div>
           <div className="card-body compliance-detail">
             {driftRows.length > 0 ? (
-              <StructuredData value={driftRows} />
+              <StructuredData value={driftPage.pageRows} />
             ) : (
               <StatePanel title={drift.loading ? "Loading drift data" : "No configuration drift"} message={drift.loading ? "Evaluating configuration drift." : "All tracked resources match their expected configuration."} tone={drift.loading ? "loading" : undefined} />
             )}
           </div>
+          <TablePagination
+            total={driftPage.total}
+            pageRows={driftPage.pageRows.length}
+            page={driftPage.page}
+            pageSize={driftPage.pageSize}
+            onPageChange={driftPage.setPage}
+            onPageSizeChange={driftPage.setPageSize}
+            label="drift records"
+          />
         </aside>
       </div>
 
       <div className="compliance-layout">
-        <section className="card">
+        <section className="card" aria-labelledby="compliance-policy">
           <div className="card-header">
-            <div><h2>Policy administration</h2><p>Governed customer-specific policy pack for architecture compliance.</p></div>
+            <div><h2 id="compliance-policy">Policy administration</h2><p>Configure the policy pack used to evaluate architecture compliance.</p></div>
             <StatusBadge label="Customer governed" tone="warning" />
           </div>
           <div className="card-body compliance-policy-grid">
@@ -615,11 +663,12 @@ export default function CompliancePage() {
           </div>
         </section>
 
-        <aside className="card">
+        <aside className="card" aria-labelledby="compliance-exceptions">
           <div className="card-header">
-            <div><h2>Exceptions and risk acceptance</h2><p>Approve temporary exceptions with owner, reason, and expiry.</p></div>
+            <div><h2 id="compliance-exceptions">Exceptions and risk acceptance</h2><p>Record a temporary exception for the selected violation with an owner, reason, and expiry.</p></div>
           </div>
           <div className="card-body compliance-policy-grid">
+            <p>Selected violation: <strong>{selected?.title ?? "None selected"}</strong></p>
             <label>Exception owner<input value={exceptionDraft.owner} onChange={(event) => setExceptionDraft({ ...exceptionDraft, owner: event.target.value })} /></label>
             <label>Risk acceptance reason<textarea rows={3} value={exceptionDraft.reason} onChange={(event) => setExceptionDraft({ ...exceptionDraft, reason: event.target.value })} /></label>
             <label>Expires at<input type="date" value={exceptionDraft.expiresAt} onChange={(event) => setExceptionDraft({ ...exceptionDraft, expiresAt: event.target.value })} /></label>
@@ -631,6 +680,7 @@ export default function CompliancePage() {
 
       <CopilotDrawer
         open={copilotOpen}
+        showPageInsight={false}
         onClose={() => setCopilotOpen(false)}
         contextLabel="Security posture"
         requestedScope={complianceCopilot.requestedScope}

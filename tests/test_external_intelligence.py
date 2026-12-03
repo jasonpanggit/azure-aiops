@@ -296,6 +296,91 @@ def test_active_control_and_unbounded_content_is_rejected_before_persistence(
     assert "<script>" not in json.dumps(stored)
 
 
+@pytest.mark.parametrize("has_last_known_good", (False, True))
+def test_nvd_active_description_preserves_failure_and_last_known_good(
+    tmp_path,
+    has_last_known_good,
+) -> None:
+    clock = _Clock()
+    state = {
+        "description": "Previously accepted vulnerability details.",
+        "source_at": "2026-09-04T00:00:00Z",
+    }
+
+    class _Response:
+        status_code = 200
+
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict[str, object]:
+            return {
+                "vulnerabilities": [
+                    {
+                        "cve": {
+                            "lastModified": state["source_at"],
+                            "descriptions": [
+                                {"lang": "en", "value": state["description"]}
+                            ],
+                        }
+                    }
+                ]
+            }
+
+    nvd = NvdCveEnrichmentConnector(
+        api_key="",
+        http_get=lambda *args, **kwargs: _Response(),
+        sleep=lambda _seconds: None,
+    )
+    epss = _Epss()
+    worker, cache = _worker(tmp_path, clock, nvd=nvd, epss=epss)
+    targets = (
+        EnrichmentTarget("nvd", "CVE-2026-0001"),
+        EnrichmentTarget("epss", "CVE-2026-0001"),
+    )
+    previous = None
+    if has_last_known_good:
+        assert [outcome.status for outcome in worker.refresh(targets)] == [
+            "succeeded",
+            "succeeded",
+        ]
+        previous = cache.get_record("nvd", "CVE-2026-0001")
+        clock.advance(seconds=61)
+
+    unsafe_markup = "</style><style>example</style>"
+    state["description"] = "Vulnerability detail. " * 6 + unsafe_markup
+    assert unsafe_markup not in state["description"][:120]
+    state["source_at"] = "2026-09-05T00:00:00Z"
+    epss.payload["epss_score"] = 0.95
+    outcomes = worker.refresh(targets)
+
+    assert [outcome.status for outcome in outcomes] == ["failed", "succeeded"]
+    record = cache.get_record("nvd", "CVE-2026-0001", now=clock.now)
+    assert record["safe_error_code"] == "unsafe_content"
+    assert record["stale"] is True
+    if previous is None:
+        assert record["payload"] is None
+        assert record["provenance_hash"] == ""
+        assert record["source_at"] is None
+    else:
+        assert record["payload"] == previous["payload"]
+        assert record["provenance_hash"] == previous["provenance_hash"]
+        assert record["succeeded_at"] == previous["succeeded_at"]
+        assert record["source_at"] == previous["source_at"]
+    assert cache.get_record("epss", "CVE-2026-0001")["payload"]["epss_score"] == 0.95
+
+    store = OneLakeDocumentStore(tmp_path)
+    stored = json.dumps(store.read("enrichment/items.json"))
+    assert "<style>" not in stored
+    assert "</style>" not in stored
+    restarted = EnrichmentCache(
+        "enrichment/items.json",
+        store=store,
+        clock=lambda: clock.now.timestamp(),
+    )
+    assert restarted.get_record("nvd", "CVE-2026-0001", now=clock.now) == record
+
+
 def test_provenance_and_request_hashes_are_deterministic_and_content_bound(
     tmp_path,
 ) -> None:

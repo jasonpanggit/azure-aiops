@@ -49,7 +49,7 @@ def _run(tmp_path, question: str = "What depends on demo-vnet?"):
         _snapshot(question),
         context=_context(tmp_path),
         scope=Scope.from_mapping({"subscription": ["sub-prod"]}),
-        principal_subject="operator@example.com",
+        principal=Principal(subject="operator@example.com", grants=(Grant("admin"),)),
     )
 
 

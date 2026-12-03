@@ -64,6 +64,8 @@ export interface RequestOptions {
   /** Bypass the /api/v1 prefix. Only /health lives outside it. */
   rawPath?: boolean;
   signal?: AbortSignal;
+  /** Do not automatically replay a request after an authentication response. */
+  retryUnauthorized?: boolean;
 }
 
 function buildQuery(query: RequestOptions["query"]): string {
@@ -125,11 +127,8 @@ export async function apiRequest<T, TPagination = import("./types").Pagination>(
     throw new ApiError(0, "unknown", "Network request failed", { cause: String(cause) }, correlationId);
   }
 
-  // A cached MSAL access token predating an Entra app-role assignment can be
-  // silently reused by acquireTokenSilent and still pass signature/expiry
-  // checks while carrying no `roles` claim. Retry once with a forced token
-  // refresh before surfacing the failure, so a role granted moments ago
-  // takes effect without requiring the user to fully sign out.
+  // Refresh authentication without replaying requests whose outcome might be
+  // ambiguous; other calls retain the existing one-retry behavior.
   if (!options.anonymous && response.status === 401) {
     let code: string | undefined;
     try {
@@ -141,7 +140,8 @@ export async function apiRequest<T, TPagination = import("./types").Pagination>(
     }
     if (code === "unauthenticated") {
       const freshToken = await refreshAccessToken();
-      if (freshToken && freshToken !== token) {
+      const mayRetry = options.retryUnauthorized !== false;
+      if (mayRetry && freshToken && freshToken !== token) {
         try {
           response = await doFetch(freshToken);
         } catch (cause) {
@@ -149,13 +149,10 @@ export async function apiRequest<T, TPagination = import("./types").Pagination>(
         }
       }
 
-      // Still unauthenticated after a forced silent refresh (or no fresh
-      // token could be acquired at all): the account's underlying Entra
-      // session itself has expired or been revoked, which a silent refresh
-      // can never recover from. Force the user out and back into an
-      // interactive sign-in instead of leaving them stuck behind a
-      // permanent "bearer token is required" error on every page.
-      if (response.status === 401) {
+      // If refresh yields no new token, or an allowed retry still fails,
+      // continue to the usual interactive sign-in. A new token for a
+      // no-replay request can instead be checked by a separate read.
+      if (response.status === 401 && (mayRetry || !freshToken || freshToken === token)) {
         void forceReauthentication();
       }
     }

@@ -4,19 +4,22 @@
 # ---------------------------------------------------------------------------
 
 locals {
-  apim_name     = coalesce(var.apim_name, "${local.base}-apim")
+  apim_name     = coalesce(var.apim_name, "${local.base}-apim-${local.suffix}")
   apim_api_name = "${local.base}-mcp"
   # Foundry agents reach APIM's native MCP API, which now terminates on the
   # private ACA MCP relay before reaching the governed Operations executor.
-  mcp_backend_url  = "https://${azurerm_container_app.mcp_server.ingress[0].fqdn}"
-  apim_audience    = coalesce(var.apim_audience, var.entra_api_audience)
-  apim_audience_id = replace(local.apim_audience, "api://", "")
+  mcp_backend_url                = "https://${azurerm_container_app.mcp_server.ingress[0].fqdn}"
+  apim_audience                  = coalesce(var.apim_audience, var.entra_api_audience)
+  apim_audience_id               = replace(local.apim_audience, "api://", "")
+  workload_resource              = "api://${trimprefix(var.entra_api_audience, "api://")}"
+  apim_workload_identity_enabled = var.enable_apim
   mcp_policy_vars = {
-    tenant_id         = var.tenant_id
-    audience          = local.apim_audience
-    audience_id       = local.apim_audience_id
-    backend_url       = local.mcp_backend_url
-    gateway_assertion = local.gateway_assertion
+    tenant_id           = var.tenant_id
+    audience            = local.apim_audience
+    audience_id         = local.apim_audience_id
+    backend_url         = local.mcp_backend_url
+    workload_resource   = local.workload_resource
+    managed_identity_id = var.enable_apim ? azurerm_user_assigned_identity.apim[0].client_id : ""
   }
 
   # Distinct native MCP surface for the standalone Azure MCP server
@@ -24,12 +27,37 @@ locals {
   # above -- see azure_mcp_server.tf.
   azure_mcp_backend_url = "https://${azurerm_container_app.azure_mcp.ingress[0].fqdn}"
   azure_mcp_policy_vars = {
-    tenant_id         = var.tenant_id
-    audience          = local.apim_audience
-    audience_id       = local.apim_audience_id
-    backend_url       = local.azure_mcp_backend_url
-    gateway_assertion = local.gateway_assertion
+    tenant_id           = var.tenant_id
+    audience            = local.apim_audience
+    audience_id         = local.apim_audience_id
+    backend_url         = local.azure_mcp_backend_url
+    workload_resource   = local.workload_resource
+    managed_identity_id = var.enable_apim ? azurerm_user_assigned_identity.apim[0].client_id : ""
+    caller_identity_claims = (
+      var.enable_azure_mcp_request_mediation && var.enable_apim
+      ? format(
+        "<required-claims><claim name=\"oid\" match=\"all\"><value>%s</value></claim></required-claims>",
+        azurerm_user_assigned_identity.azure_mcp_api[0].principal_id,
+      )
+      : ""
+    )
   }
+}
+
+resource "azurerm_user_assigned_identity" "apim" {
+  count               = local.apim_workload_identity_enabled ? 1 : 0
+  name                = "${local.base}-apim-id"
+  resource_group_name = azurerm_resource_group.main.name
+  location            = azurerm_resource_group.main.location
+  tags                = local.tags
+}
+
+import {
+  for_each = var.apim_workload_identity_import_id == "" ? {} : {
+    existing = var.apim_workload_identity_import_id
+  }
+  to = azurerm_user_assigned_identity.apim[0]
+  id = each.value
 }
 
 resource "azurerm_api_management" "main" {
@@ -42,6 +70,14 @@ resource "azurerm_api_management" "main" {
   sku_name             = "${var.apim_sku}_1"
   virtual_network_type = var.apim_virtual_network_type
   tags                 = local.tags
+
+  dynamic "identity" {
+    for_each = local.apim_workload_identity_enabled ? [1] : []
+    content {
+      type         = "UserAssigned"
+      identity_ids = [azurerm_user_assigned_identity.apim[0].id]
+    }
+  }
 }
 
 resource "azurerm_api_management_api" "mcp" {
@@ -92,6 +128,11 @@ resource "azapi_resource" "mcp_backend" {
 # APIM's native MCP inventory is identified by apiType=``mcp``. The azurerm
 # provider can proxy an HTTP API but cannot emit this preview-only API type.
 resource "azapi_resource" "mcp_server" {
+  # This is AzAPI's client-side preview-schema toggle, not an ARM property.
+  lifecycle {
+    ignore_changes = [schema_validation_enabled]
+  }
+
   count                     = var.enable_apim ? 1 : 0
   type                      = "Microsoft.ApiManagement/service/apis@2024-06-01-preview"
   name                      = "${local.base}-operations-mcp"
@@ -137,7 +178,13 @@ resource "azapi_resource" "mcp_server_policy" {
   body = {
     properties = {
       format = "xml"
-      value  = templatefile("${path.module}/apim-policies/mcp-inbound.xml", local.mcp_policy_vars)
+      # APIM stores policy XML with CRLF line endings; preserve that exact form
+      # because AzAPI compares the policy body as a string.
+      value = replace(
+        chomp(templatefile("${path.module}/apim-policies/mcp-inbound.xml", local.mcp_policy_vars)),
+        "\n",
+        "\r\n",
+      )
     }
   }
 }
@@ -184,6 +231,11 @@ resource "azapi_resource" "azure_mcp_backend" {
 }
 
 resource "azapi_resource" "azure_mcp_server" {
+  # This is AzAPI's client-side preview-schema toggle, not an ARM property.
+  lifecycle {
+    ignore_changes = [schema_validation_enabled]
+  }
+
   count                     = var.enable_apim ? 1 : 0
   type                      = "Microsoft.ApiManagement/service/apis@2024-06-01-preview"
   name                      = "${local.base}-azure-mcp"
@@ -217,9 +269,15 @@ resource "azapi_resource" "azure_mcp_server_policy" {
   body = {
     properties = {
       format = "xml"
-      value  = templatefile("${path.module}/apim-policies/azure-mcp-inbound.xml", local.azure_mcp_policy_vars)
+      value = replace(
+        chomp(templatefile("${path.module}/apim-policies/azure-mcp-inbound.xml", local.azure_mcp_policy_vars)),
+        "\n",
+        "\r\n",
+      )
     }
   }
+
+  depends_on = [azurerm_container_app.api]
 }
 
 resource "azurerm_api_management_product" "azure_mcp" {

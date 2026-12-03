@@ -1,0 +1,83 @@
+table ontology_quality_report
+	lineageTag: bfeffabe-7128-45e7-b0c6-2f5a4c50edba
+	sourceLineageTag: [dbo].[ontology_quality_report]
+
+	column tenant_id
+		dataType: string
+		lineageTag: 9a554717-2dbe-4230-aec1-53d6e001b5b2
+		sourceLineageTag: tenant_id
+		summarizeBy: none
+		sourceColumn: tenant_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column subscription_id
+		dataType: string
+		lineageTag: af24c0fd-aa9a-4fb2-ae35-2a9455b30734
+		sourceLineageTag: subscription_id
+		summarizeBy: none
+		sourceColumn: subscription_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column resource_id
+		dataType: string
+		lineageTag: 6d59a999-1a53-4de3-b737-cc7f63aedfa7
+		sourceLineageTag: resource_id
+		summarizeBy: none
+		sourceColumn: resource_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column timestamp
+		dataType: string
+		lineageTag: 4ff16379-f063-4329-84d6-bdf38de6aef7
+		sourceLineageTag: timestamp
+		summarizeBy: none
+		sourceColumn: timestamp
+
+		annotation SummarizationSetBy = Automatic
+
+	column change_version
+		dataType: string
+		lineageTag: 08c6cb07-cb47-44a0-915e-bd849ea29a16
+		sourceLineageTag: change_version
+		summarizeBy: none
+		sourceColumn: change_version
+
+		annotation SummarizationSetBy = Automatic
+
+	column ingestion_run_id
+		dataType: string
+		lineageTag: 848dab41-942d-4bed-b947-443d019aebd7
+		sourceLineageTag: ingestion_run_id
+		summarizeBy: none
+		sourceColumn: ingestion_run_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column passed
+		dataType: boolean
+		formatString: """TRUE"";""TRUE"";""FALSE"""
+		lineageTag: 6c5a212a-f1f7-4b15-8ff0-108b5bb8d6cb
+		sourceLineageTag: passed
+		summarizeBy: none
+		sourceColumn: passed
+
+		annotation SummarizationSetBy = Automatic
+
+	column report_json
+		dataType: string
+		lineageTag: bcd84e0a-3c71-4f47-9a28-0c8a543f9c6b
+		sourceLineageTag: report_json
+		summarizeBy: none
+		sourceColumn: report_json
+
+		annotation SummarizationSetBy = Automatic
+
+	partition ontology_quality_report = entity
+		mode: directLake
+		source
+			entityName: ontology_quality_report
+			expressionSource: 'DirectLake - operational_context_graph_v2'
+

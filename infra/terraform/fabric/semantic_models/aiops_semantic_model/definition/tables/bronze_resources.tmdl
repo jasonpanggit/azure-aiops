@@ -1,0 +1,154 @@
+table bronze_resources
+	lineageTag: a140f6c9-f622-48d8-a596-889de6b76a33
+	sourceLineageTag: [dbo].[bronze_resources]
+
+	column tenant_id
+		dataType: string
+		lineageTag: f30acbff-1c0f-4220-918e-76bfe9640812
+		sourceLineageTag: tenant_id
+		summarizeBy: none
+		sourceColumn: tenant_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column subscription_id
+		dataType: string
+		lineageTag: 69928c9e-59e4-4872-a58f-44bc65dff3b1
+		sourceLineageTag: subscription_id
+		summarizeBy: none
+		sourceColumn: subscription_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column resource_id
+		dataType: string
+		lineageTag: 25058b46-137c-471a-b9c5-a439fc279d81
+		sourceLineageTag: resource_id
+		summarizeBy: none
+		sourceColumn: resource_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column timestamp
+		dataType: string
+		lineageTag: 6ac78858-7751-4c2d-a29d-54d9b91d6ae3
+		sourceLineageTag: timestamp
+		summarizeBy: none
+		sourceColumn: timestamp
+
+		annotation SummarizationSetBy = Automatic
+
+	column change_version
+		dataType: string
+		lineageTag: d7c12f72-070a-4266-9cc2-9a285b3e1f38
+		sourceLineageTag: change_version
+		summarizeBy: none
+		sourceColumn: change_version
+
+		annotation SummarizationSetBy = Automatic
+
+	column ingestion_run_id
+		dataType: string
+		lineageTag: cae0a7a3-ad56-4af0-a7cc-6c2a0b283325
+		sourceLineageTag: ingestion_run_id
+		summarizeBy: none
+		sourceColumn: ingestion_run_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column entity_type
+		dataType: string
+		lineageTag: 6ddb5b32-eac5-47e8-b524-054ace8093fb
+		sourceLineageTag: entity_type
+		summarizeBy: none
+		sourceColumn: entity_type
+
+		annotation SummarizationSetBy = Automatic
+
+	column name
+		dataType: string
+		lineageTag: 42b3de9c-70a9-4607-b0fe-b07a5105359b
+		sourceLineageTag: name
+		summarizeBy: none
+		sourceColumn: name
+
+		annotation SummarizationSetBy = Automatic
+
+	column resource_type
+		dataType: string
+		lineageTag: c9189a46-2c63-402b-8f7b-c759f79b721d
+		sourceLineageTag: resource_type
+		summarizeBy: none
+		sourceColumn: resource_type
+
+		annotation SummarizationSetBy = Automatic
+
+	column location
+		dataType: string
+		lineageTag: 6296a1d2-da0c-4518-921f-acc6d06d006f
+		sourceLineageTag: location
+		summarizeBy: none
+		sourceColumn: location
+
+		annotation SummarizationSetBy = Automatic
+
+	column payload_json
+		dataType: string
+		lineageTag: 9e83a55a-d495-45a8-afbc-d22856b9e9cf
+		sourceLineageTag: payload_json
+		summarizeBy: none
+		sourceColumn: payload_json
+
+		annotation SummarizationSetBy = Automatic
+
+	column resource_group
+		dataType: string
+		lineageTag: 2908b06b-b91f-4db0-9371-a7a5ce0b304c
+		sourceLineageTag: resource_group
+		summarizeBy: none
+		sourceColumn: resource_group
+
+		annotation SummarizationSetBy = Automatic
+
+	column status
+		dataType: string
+		lineageTag: d62e3d61-29ce-4cb6-b8a7-a06e21074b71
+		sourceLineageTag: status
+		summarizeBy: none
+		sourceColumn: status
+
+		annotation SummarizationSetBy = Automatic
+
+	column os_name
+		dataType: string
+		lineageTag: e272a98d-c484-4a02-9972-b74f29feae5f
+		sourceLineageTag: os_name
+		summarizeBy: none
+		sourceColumn: os_name
+
+		annotation SummarizationSetBy = Automatic
+
+	column os_version
+		dataType: string
+		lineageTag: 4bd03f8a-b27a-442a-a2c0-595ae9382108
+		sourceLineageTag: os_version
+		summarizeBy: none
+		sourceColumn: os_version
+
+		annotation SummarizationSetBy = Automatic
+
+	column vm_size
+		dataType: string
+		lineageTag: 63b48d94-d170-4f06-9127-8f65269b8601
+		sourceLineageTag: vm_size
+		summarizeBy: none
+		sourceColumn: vm_size
+
+		annotation SummarizationSetBy = Automatic
+
+	partition bronze_resources = entity
+		mode: directLake
+		source
+			entityName: bronze_resources
+			expressionSource: 'DirectLake - operational_context_graph_v2'
+

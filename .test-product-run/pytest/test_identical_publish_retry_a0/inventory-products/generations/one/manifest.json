@@ -1,0 +1,30 @@
+{
+  "atomic_group": "inventory",
+  "compatibility": [
+    "inventory-read/v1"
+  ],
+  "complete": true,
+  "lineage": [
+    "source-1"
+  ],
+  "product_generation_id": "one",
+  "product_hash": "43b268b6ee643affe7e49a15f52c55e4f82fd732b6cdf5a279aeb07a9fcfd26d",
+  "product_name": "inventory",
+  "schema_version": "1",
+  "source_generation": "source-1",
+  "tables": [
+    {
+      "content_hash": "ed69d64fd132485db2222f0afcc928b5d1c86ea98cc4de7fe22a26450d57831c",
+      "logical_name": "inventory/things",
+      "physical_name": "things_product_v1",
+      "quality": {
+        "failed_records": 0,
+        "passed": true,
+        "rules": []
+      },
+      "row_count": 2,
+      "schema_hash": "e6076976002f765a2d66f448cbe088c5c9d5e0fe277b830133e0168e01c2fce5",
+      "schema_version": "1"
+    }
+  ]
+}

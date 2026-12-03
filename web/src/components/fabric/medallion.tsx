@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo } from "react";
+import { DataAgentDelegationDiagnostic } from "@/components/fabric/data-agent-delegation";
 import { EvidenceBar } from "@/components/ui/EvidenceBar";
 import { MetricCard } from "@/components/ui/MetricCard";
 import { StatePanel } from "@/components/ui/StatePanel";
@@ -71,6 +72,7 @@ export function FabricMedallionPanel({
 
   return (
     <section
+      className="fabric-medallion-workspace"
       id={asTabPanel ? "fabric-medallion-panel" : undefined}
       role={asTabPanel ? "tabpanel" : undefined}
       aria-labelledby={asTabPanel ? "fabric-medallion-tab" : undefined}
@@ -86,21 +88,35 @@ export function FabricMedallionPanel({
         />
       )}
 
-      <div className="metric-grid">
-        <MetricCard label="Bronze tables" value={formatHealthCount(counts.bronze)} detail="Raw dataset health and source freshness" tone={fabricMetricTone(counts.bronze)} />
-        <MetricCard label="Silver tables" value={formatHealthCount(counts.silver)} detail="Normalized dataset health and quality" tone={fabricMetricTone(counts.silver)} />
-        <MetricCard label="Gold tables" value={formatHealthCount(counts.gold)} detail="Curated semantic and Data Agent products" tone={fabricMetricTone(counts.gold)} />
-        <MetricCard
-          label="Governed relationships"
-          value={governance.data ? governance.data.data.referential_integrity_blockers : "—"}
-          detail={`${healthyTables}/${totalTables} datasets healthy; referential integrity blockers`}
-          tone={governance.data?.data.referential_integrity_blockers ? "critical" : "success"}
-        />
-      </div>
+      <nav className="section-nav" aria-label="Fabric sections">
+        <a href="#bronze-layer">Bronze layer</a>
+        <a href="#silver-layer">Silver layer</a>
+        <a href="#gold-layer">Gold layer</a>
+        <a href="#fabric-manifest">Publication lifecycle</a>
+        <a href="#fabric-governance">Governance gaps</a>
+        <a href="#fabric-ingestion">Ingestion history</a>
+        <a href="#fabric-readiness">Readiness</a>
+      </nav>
+
+      {layerSummary.error ? (
+        <StatePanel title="Fabric layer health is unavailable" message={layerSummary.error.message} tone="error" />
+      ) : (
+        <div className="metric-grid">
+          <MetricCard label="Bronze tables" value={formatHealthCount(counts.bronze)} detail="Raw dataset health and source freshness" tone={fabricMetricTone(counts.bronze)} />
+          <MetricCard label="Silver tables" value={formatHealthCount(counts.silver)} detail="Normalized dataset health and quality" tone={fabricMetricTone(counts.silver)} />
+          <MetricCard label="Gold tables" value={formatHealthCount(counts.gold)} detail="Curated semantic and Data Agent products" tone={fabricMetricTone(counts.gold)} />
+          <MetricCard
+            label="Governed relationships"
+            value={governance.data ? governance.data.data.referential_integrity_blockers : "—"}
+            detail={`${healthyTables}/${totalTables} datasets healthy; referential integrity blockers`}
+            tone={governance.data?.data.referential_integrity_blockers ? "critical" : "success"}
+          />
+        </div>
+      )}
 
       <FabricCapabilityCallouts capabilities={capabilities.data?.data} error={capabilities.error} />
 
-      {FABRIC_LAYER_KEYS.map((layer) => (
+      {!layerSummary.error && FABRIC_LAYER_KEYS.map((layer) => (
         <FabricLayerSection
           key={layer}
           layer={layer}
@@ -114,7 +130,18 @@ export function FabricMedallionPanel({
       <FabricManifestPanel manifest={manifest} />
       <FabricGovernancePanel governance={governance} />
       <FabricIngestionPanel ingestionHistory={ingestionHistory} />
-      <FabricReadinessPanel capabilities={capabilities} />
+      <section id="fabric-readiness" className="card" aria-labelledby="fabric-readiness-heading">
+        <div className="card-header">
+          <div>
+            <h2 id="fabric-readiness-heading">Semantic model and Data Agent readiness</h2>
+            <p>Review deployment limits and grounding coverage before relying on these surfaces.</p>
+          </div>
+        </div>
+        <div className="card-body">
+          <FabricReadinessPanel capabilities={capabilities} />
+          <DataAgentDelegationDiagnostic />
+        </div>
+      </section>
     </section>
   );
 }
@@ -156,7 +183,7 @@ function FabricLayerSection({
         {datasets.error ? (
           <StatePanel
             title={`${label} layer health is unavailable`}
-            message={`${datasets.error.message} Check Fabric capacity and workspace connectivity, then retry.`}
+            message={datasets.error.message}
             tone="error"
           />
         ) : datasets.loading ? (
@@ -272,8 +299,8 @@ export function FabricSubscriptionSummary({
 function FabricManifestPanel({ manifest }: { manifest: { data: Envelope<{ entries: FabricManifestEntry[] }> | null; error: Error | null; loading: boolean } }) {
   const entries = manifest.data?.data.entries ?? [];
   return (
-    <section className="card">
-      <div className="card-header"><div><h2>Publication manifest & lifecycle</h2><p>Disposition for every published Fabric dataset contract.</p></div></div>
+    <section id="fabric-manifest" className="card" aria-labelledby="fabric-manifest-heading">
+      <div className="card-header"><div><h2 id="fabric-manifest-heading">Publication manifest & lifecycle</h2><p>Review active, dormant, retired, and blocked dataset publications.</p></div></div>
       <div className="card-body">
         {manifest.error ? (
           <StatePanel title="Publication manifest is unavailable" message={manifest.error.message} tone="error" />
@@ -313,8 +340,8 @@ function FabricGovernancePanel({ governance }: { governance: { data: Envelope<Fa
   const summary = governance.data?.data;
   const gaps = summary?.gaps ?? [];
   return (
-    <section className="card">
-      <div className="card-header"><div><h2>Governance gaps</h2><p>Ownership, tag coverage, and referential-integrity blockers.</p></div></div>
+    <section id="fabric-governance" className="card" aria-labelledby="fabric-governance-heading">
+      <div className="card-header"><div><h2 id="fabric-governance-heading">Governance gaps</h2><p>Review missing ownership, tags, and relationship integrity blockers.</p></div></div>
       <div className="card-body">
         {governance.error ? (
           <StatePanel title="Governance gaps are unavailable" message={governance.error.message} tone="error" />
@@ -340,8 +367,8 @@ function FabricGovernancePanel({ governance }: { governance: { data: Envelope<Fa
 function FabricIngestionPanel({ ingestionHistory }: { ingestionHistory: { data: Envelope<{ runs: FabricIngestionRun[] }> | null; error: Error | null; loading: boolean } }) {
   const runs = ingestionHistory.data?.data.runs ?? [];
   return (
-    <section className="card">
-      <div className="card-header"><div><h2>Ingestion history / failed runs</h2><p>Recent source and publication attempts with retry guidance.</p></div></div>
+    <section id="fabric-ingestion" className="card" aria-labelledby="fabric-ingestion-heading">
+      <div className="card-header"><div><h2 id="fabric-ingestion-heading">Ingestion history / failed runs</h2><p>Review recent source and publication attempts, failures, and retry guidance.</p></div></div>
       <div className="card-body">
         {ingestionHistory.error ? (
           <StatePanel title="Ingestion history is unavailable" message={ingestionHistory.error.message} tone="error" />
@@ -370,16 +397,17 @@ function FabricIngestionPanel({ ingestionHistory }: { ingestionHistory: { data: 
 function FabricReadinessPanel({ capabilities }: { capabilities: { data: Envelope<FabricCapabilities> | null; error: Error | null; loading: boolean } }) {
   const data = capabilities.data?.data;
   if (capabilities.error) {
-    return <StatePanel title="Fabric medallion health is unavailable" message={`${capabilities.error.message} Check Fabric capacity and workspace connectivity, then retry.`} tone="error" />;
+    return <StatePanel title="Fabric medallion health is unavailable" message={capabilities.error.message} tone="error" />;
   }
   if (capabilities.loading || !data) {
     return <StatePanel title="Loading semantic and Data Agent readiness" message="Checking capacity, roles, maintenance, lineage, and semantic readiness." tone="loading" />;
   }
   const coverage = fabricCoverage(data);
+  const semanticTone = statusTone(data.semantic_readiness.status);
   return (
     <section className="metric-grid">
-      <MetricCard label="Semantic model" value={datasetStatusLabel(data.semantic_readiness.status)} detail={semanticReadinessCopy(data.semantic_readiness)} tone={statusTone(data.semantic_readiness.status) === "critical" ? "critical" : statusTone(data.semantic_readiness.status) === "warning" ? "warning" : "success"} size="text" />
-      <MetricCard label="Data Agent grounding" value={datasetStatusLabel(data.data_agent_readiness.status)} detail={data.data_agent_readiness.configured ? "Gold grounding evaluation is configured" : "Gold grounding evaluation is not configured"} tone={data.data_agent_readiness.status === "available" ? "success" : "warning"} size="text" />
+      <MetricCard label="Semantic model" value={datasetStatusLabel(data.semantic_readiness.status)} detail={semanticReadinessCopy(data.semantic_readiness)} tone={data.semantic_readiness.status === "available" || semanticTone === "success" ? "success" : semanticTone === "critical" ? "critical" : "warning"} size="text" />
+      <MetricCard label="Data Agent grounding" value={datasetStatusLabel(data.data_agent_readiness.status)} detail={dataAgentReadinessCopy(data.data_agent_readiness)} tone={data.data_agent_readiness.status === "available" ? "success" : "warning"} size="text" />
       <MetricCard label="Fabric preview coverage" value={Object.values(coverage).filter((value) => value === "available").length + "/" + Object.keys(coverage).length} detail={Object.entries(coverage).map(([key, value]) => `${key}: ${value}`).join(" · ")} tone={Object.values(coverage).every((value) => value === "available") ? "success" : "warning"} size="text" />
     </section>
   );
@@ -387,6 +415,33 @@ function FabricReadinessPanel({ capabilities }: { capabilities: { data: Envelope
 
 function FabricCapabilityCallouts({ capabilities, error }: { capabilities?: FabricCapabilities; error: Error | null }) {
   if (error || !capabilities) return null;
+  const capacityReason = String(capabilities.capacity.reason || "");
+  const notices: Record<string, { title: string; detail: string }> = {
+    fabric_runtime_binding_mismatch: {
+      title: "Fabric configuration does not match the selected deployment.",
+      detail: "Remote platform checks were skipped. Verify the setup-generated Fabric configuration and deployment bindings.",
+    },
+    platform_subscription_outside_effective_scope: {
+      title: "Fabric platform status is outside the selected scope.",
+      detail: "Capacity, roles, maintenance, and the workspace link are not shown for this scope.",
+    },
+    platform_scope_not_established: {
+      title: "Fabric platform status cannot be scoped safely.",
+      detail: "The platform target does not establish every selected scope dimension.",
+    },
+    platform_subscription_not_configured: {
+      title: "Fabric platform subscription is not configured.",
+      detail: "Use the platform subscription from the selected setup before checking capacity.",
+    },
+    capacity_target_not_configured: {
+      title: "Fabric capacity target is not configured.",
+      detail: "Verify the capacity resource group and name from the selected setup.",
+    },
+  };
+  const notice = notices[capacityReason];
+  if (notice) {
+    return <div className="callout callout-warning"><strong>{notice.title}</strong><span>{notice.detail}</span></div>;
+  }
   const capacityState = String(capabilities.capacity.status || capabilities.capacity.state || "unknown").toLowerCase();
   const capacityName = String(capabilities.capacity.capacity_name || capabilities.capacity.name || "configured capacity");
   const paused = capacityState.includes("paused");
@@ -523,7 +578,19 @@ function semanticReadinessCopy(readiness: { status: string; reason?: string }): 
   if (readiness.status === "deployment-blocked") {
     return `Semantic model definition validated, not yet deployed — ${readiness.reason || "deployment status unavailable"}`;
   }
+  if (readiness.status === "unknown" && (!readiness.reason || readiness.reason === "no_recorded_semantic_model_deployment_result")) {
+    return "Semantic model queryability has not been verified.";
+  }
   return readiness.reason || "Semantic model readiness is reported by the Fabric medallion API.";
+}
+
+function dataAgentReadinessCopy(readiness: FabricCapabilities["data_agent_readiness"]): string {
+  if (!readiness.configured) return "Gold grounding is not configured for this caller.";
+  if (readiness.status === "available") return "Gold grounding is configured and available.";
+  if (readiness.status === "unavailable" || readiness.status === "failed") {
+    return "Gold grounding is configured but currently unavailable.";
+  }
+  return "Configured; queryability has not been verified.";
 }
 
 function fabricCoverage(capabilities: FabricCapabilities): Record<string, "available" | "unknown"> {

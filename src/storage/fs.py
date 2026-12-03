@@ -19,14 +19,43 @@ small surface (``exists``/``open``/``makedirs``/``ls``/``info``/``isdir``/
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
 import fsspec
 
+from storage.document_errors import is_missing_onelake_path
+
 ONELAKE_HOST = "onelake.dfs.fabric.microsoft.com"
 REMOTE_SCHEMES = ("abfss", "abfs")
+
+
+def _create_onelake_path_if_absent(
+    create: Callable[..., Any], *, exist_ok: bool = True,
+) -> None:
+    """Create a DFS path without overwriting an existing path or its lease."""
+    from azure.core.exceptions import HttpResponseError, ResourceExistsError
+
+    try:
+        create(if_none_match="*")
+    except HttpResponseError as error:
+        code = getattr(error, "error_code", None)
+        already_exists = (
+            error.status_code == 409
+            and code in {"PathAlreadyExists", "ResourceAlreadyExists", "BlobAlreadyExists"}
+        ) or (
+            error.status_code == 412 and code in {"ConditionNotMet", "LeaseIdMissing"}
+        )
+        if not already_exists:
+            raise
+        if not exist_ok:
+            if isinstance(error, ResourceExistsError):
+                raise
+            raise ResourceExistsError(
+                "OneLake path already exists", response=error.response
+            ) from error
 
 
 def is_onelake_uri(root: object) -> bool:
@@ -80,4 +109,12 @@ def join_root(root: Path | str, *parts: str) -> str:
     return "/".join([str(root).rstrip("/"), *[part.strip("/") for part in parts]])
 
 
-__all__ = ["ONELAKE_HOST", "REMOTE_SCHEMES", "is_onelake_uri", "join_root", "resolve_fs", "resolve_root"]
+__all__ = [
+    "ONELAKE_HOST",
+    "REMOTE_SCHEMES",
+    "is_missing_onelake_path",
+    "is_onelake_uri",
+    "join_root",
+    "resolve_fs",
+    "resolve_root",
+]

@@ -12,8 +12,10 @@ from pydantic import BaseModel, Field
 
 from operations.autonomous_investigation import (
     agent_catalog,
+    delegated_ledger_binding,
     ledger_store,
     project_legacy_ledger,
+    public_ledger,
     run_autonomous_investigation,
 )
 from operations.investigation_thread_store import (
@@ -23,7 +25,9 @@ from operations.investigation_thread_store import (
 from operations.maf_orchestrator import canonical_orchestration_enabled
 from operations.orchestration_service import execute_from_question
 
-from ..dependencies import Context, CurrentPrincipal, ReadScope
+from ..data_agent_grounding import data_agent_unavailable_warnings, merge_warnings
+from ..delegated_identity import DelegatedFabricUserIdentity, delegated_user_binding
+from ..dependencies import Context, CurrentPrincipal, DelegatedUser, ReadScope
 from ..errors import ApiError, ErrorCode
 from ..evidence import CONFIDENCE_MEDIUM, Evidence, envelope
 from ..scope import Scope
@@ -54,7 +58,7 @@ def _evidence(resource_id: str = "") -> Evidence:
 
 def _respond(data: dict[str, Any], scope: ReadScope) -> dict[str, Any]:
     return envelope(
-        data,
+        public_ledger(data),
         evidence=_evidence(str(data.get("ledger_id") or "")),
         scope=scope.to_dict(),
         warnings=list(data.get("warnings") or ()),
@@ -96,6 +100,8 @@ def _create_investigation_canonical(
     context: Any,
     scope: ReadScope,
     principal: CurrentPrincipal,
+    additional_uncertainty: tuple[str, ...] = (),
+    delegated_user: DelegatedFabricUserIdentity | None = None,
 ) -> dict[str, Any]:
     """Route POST /agents/investigations through the canonical service.
 
@@ -103,8 +109,13 @@ def _create_investigation_canonical(
     ``OrchestrationService.execute`` via the shared adapter, and projects the
     result into the legacy ledger shape for response compatibility and
     persistence.  Principal scope, audit actions, and deterministic rollback
-    are preserved by the canonical service's policy and thread model.
+    are preserved by the canonical service's policy and thread model. Any
+    delegated user must come from the validated request.
     """
+    ledger_binding = delegated_ledger_binding(delegated_user, principal.subject)
+    identity_kwargs = (
+        {"delegated_user": delegated_user} if delegated_user is not None else {}
+    )
     objective = payload.objective.strip()
     started = time.monotonic()
     try:
@@ -112,8 +123,10 @@ def _create_investigation_canonical(
             objective,
             scope=scope,
             context=context,
-            principal_subject=principal.subject,
+            principal=principal,
             max_wall_seconds=payload.timeout_seconds,
+            additional_uncertainty=additional_uncertainty,
+            **identity_kwargs,
         )
     except ThreadStoreUnavailable as exc:
         raise ApiError(
@@ -257,6 +270,7 @@ def _create_investigation_canonical(
         "objective": objective,
         "scope": scope.to_dict(),
         "created_by": principal.subject,
+        **ledger_binding,
         "created_at": now,
         "updated_at": now,
         "status": (
@@ -364,18 +378,26 @@ def create_investigation(
     context: Context,
     scope: ReadScope,
     principal: CurrentPrincipal,
+    delegated_user: DelegatedUser = None,
 ) -> dict[str, Any]:
+    additional_uncertainty = data_agent_unavailable_warnings()
     if canonical_orchestration_enabled():
         return _create_investigation_canonical(
             payload, context=context, scope=scope, principal=principal,
+            additional_uncertainty=additional_uncertainty,
+            **({"delegated_user": delegated_user} if delegated_user is not None else {}),
         )
 
     ledger = run_autonomous_investigation(
         payload.objective.strip(),
         context=context,
         scope=scope,
-        principal_subject=principal.subject,
+        principal=principal,
         timeout_seconds=payload.timeout_seconds,
+        **({"delegated_user": delegated_user} if delegated_user is not None else {}),
+    )
+    ledger["warnings"] = merge_warnings(
+        ledger.get("warnings") or (), additional_uncertainty
     )
     ledger_store().add(ledger)
     return _respond(ledger, scope)
@@ -387,8 +409,13 @@ def get_investigation(
     context: Context,
     scope: ReadScope,
     principal: CurrentPrincipal,
+    delegated_user: DelegatedUser = None,
 ) -> dict[str, Any]:
-    ledger = ledger_store().get(ledger_id, principal.subject)
+    ledger = ledger_store().get(
+        ledger_id,
+        principal.subject,
+        **delegated_user_binding(delegated_user, principal.subject),
+    )
     if ledger is None or not _ledger_is_visible_in_scope(ledger, scope):
         raise _not_found(ledger_id)
     if canonical_orchestration_enabled():
@@ -403,12 +430,14 @@ def apply_action(
     context: Context,
     scope: ReadScope,
     principal: CurrentPrincipal,
+    delegated_user: DelegatedUser = None,
 ) -> dict[str, Any]:
-    ledger = ledger_store().get(ledger_id, principal.subject)
+    binding = delegated_user_binding(delegated_user, principal.subject)
+    ledger = ledger_store().get(ledger_id, principal.subject, **binding)
     if ledger is None or not _ledger_is_visible_in_scope(ledger, scope):
         raise _not_found(ledger_id)
     ledger = ledger_store().record_decision(
-        ledger_id, principal.subject, payload.action, payload.payload
+        ledger_id, principal.subject, payload.action, payload.payload, **binding
     )
     if ledger is None:
         raise _not_found(ledger_id)

@@ -1,16 +1,19 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 
-from ontology.ontology_validator import OntologyValidator
+from ontology.ontology_validator import OntologyValidator, is_model_derived_relationship
+from ontology_discovery import local_publication
 from ontology_discovery.publisher import (
     APPROVED_PUBLICATION_CHECKPOINTS,
     OntologyGenerationCandidate,
     OntologyGenerationPublisher,
     PublicationSafetyError,
 )
+from ontology_discovery.publisher_worker import _candidate_from_dispatch
 from storage.datasets import DatasetStore, GenerationPointerConditions
 from storage.locking import LeaseLostError
 
@@ -181,6 +184,101 @@ def test_shadow_model_edge_is_rejected_before_pointer_visibility(tmp_path):
 
     assert adapter.read_pointer().pointer is None
     assert adapter.generation_exists("generation-1") is False
+
+
+@pytest.mark.parametrize("source", [" model ", "\tAI  ", " LlM\n"])
+def test_shadow_noncanonical_model_sources_are_rejected(tmp_path, source):
+    _store, adapter, publisher = _publisher(tmp_path)
+    candidate = replace(
+        _candidate(),
+        relationships=(_relationship(source=source),),
+    )
+
+    with pytest.raises(PublicationSafetyError, match="model-derived"):
+        _publish(publisher, candidate)
+
+    assert adapter.read_pointer().pointer is None
+    assert not adapter.generation_exists(candidate.generation_id)
+
+
+@pytest.mark.parametrize("source", [" model ", "\tAI  ", " LlM\n"])
+def test_dispatch_and_local_restore_reject_noncanonical_model_sources(
+    monkeypatch, source
+):
+    row = {
+        "candidate": {
+            "generation_id": "generation-1",
+            "entities": [],
+            "relationships": [{"source": source}],
+            "proposal_lineage": [],
+            "decision_lineage": [],
+            "policy_version": "v1",
+            "schema_version": "v1",
+        }
+    }
+    with pytest.raises(PublicationSafetyError, match="model_derived_relationship"):
+        _candidate_from_dispatch(row)
+
+    materializer = object.__new__(local_publication.LocalDeterministicMaterializer)
+    materializer._physical_target = "target"
+    materializer._connection_id = "connection"
+    monkeypatch.setattr(materializer, "_current_physical_target", lambda: "target")
+    monkeypatch.setattr(local_publication, "validate_source_binding", lambda *_a, **_kw: {})
+    staged = {
+        "manifest": {"source_generation": "source-1"},
+        "lineage": {},
+        "relationships": [{"source": source}],
+    }
+    with pytest.raises(PublicationSafetyError, match="model_derived_relationship"):
+        materializer._authorization("generation-1", staged, mode="restore")
+
+
+def test_model_classification_keeps_boolean_marker_semantics():
+    assert is_model_derived_relationship({"source": "inventory", "model_derived": True})
+    assert not is_model_derived_relationship({"source": "inventory", "model_derived": 1})
+    assert not is_model_derived_relationship({"source": "inventory"})
+
+
+@pytest.mark.parametrize(
+    "authorization",
+    [
+        {},
+        {"model_rows": 0, "authorization_digest": ""},
+        {"model_rows": False, "authorization_digest": "a" * 64},
+        {"model_rows": True, "authorization_digest": "a" * 64},
+        {"model_rows": 2, "authorization_digest": "a" * 64},
+        {"model_rows": 1, "authorization_digest": ""},
+        {"model_rows": 1, "authorization_digest": "not-a-digest"},
+    ],
+)
+def test_publisher_requires_authorization_for_every_model_row(
+    tmp_path, monkeypatch, authorization
+):
+    _store, adapter, publisher = _publisher(tmp_path)
+    candidate = replace(
+        _candidate(),
+        relationships=(_relationship(source="model", model_derived=True),),
+    )
+    compatibility = {
+        family: True for family in ("api", "fabric", "agent", "export", "semantic")
+    }
+    authorizer = SimpleNamespace(authorize=lambda _candidate: authorization)
+    report = publisher._validate(candidate, compatibility, authorizer)
+    assert report.graph.passed
+    assert not report.passed
+
+    staged = {
+        "manifest": {"source_generation": candidate.source_generation},
+        "entities": list(candidate.entities),
+        "relationships": list(candidate.relationships),
+        "lineage": {
+            "proposal_ids": list(candidate.proposal_lineage),
+            "decision_ids": list(candidate.decision_lineage),
+        },
+        "compatibility": {"families": compatibility},
+    }
+    monkeypatch.setattr(adapter, "read_generation", lambda _generation: staged)
+    assert not publisher._validate_staged(candidate.generation_id, authorizer).passed
 
 
 @pytest.mark.parametrize(

@@ -1,0 +1,9 @@
+{
+  "etag": "legacy",
+  "event": "pointer_transition",
+  "pointer": {
+    "active_generation": "failed",
+    "source_generation": "source-1"
+  },
+  "product_hash": "ca5cd2a65498f1d7ed2cec4054f5c39e9875631418c02ef6a2fdb9dab9746b4b"
+}

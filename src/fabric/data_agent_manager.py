@@ -44,11 +44,12 @@ for the honest write-up of what is/isn't automatable today."""
 from __future__ import annotations
 
 import base64
+import binascii
 import json
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
-from .fabric_client import FabricClient
+from .fabric_client import FabricClient, canonical_fabric_id
 
 if TYPE_CHECKING:
     from ontology_discovery.generation_resolver import (
@@ -93,6 +94,13 @@ RELATIONSHIP_SUGGESTION_INSTRUCTIONS = (
 )
 
 
+def _validate_lakehouse_source(lakehouse_id: str, workspace_id: str) -> tuple[str, str]:
+    return (
+        canonical_fabric_id(lakehouse_id, "Lakehouse ID"),
+        canonical_fabric_id(workspace_id, "Lakehouse workspace ID"),
+    )
+
+
 class DataAgentManager:
     """Thin manager over Fabric's DataAgent item type."""
 
@@ -100,20 +108,100 @@ class DataAgentManager:
 
     def __init__(self, client: FabricClient, workspace_id: str) -> None:
         self.client = client
-        self.workspace_id = workspace_id
-        self.base_path = f"/workspaces/{workspace_id}/items"
+        self.workspace_id = canonical_fabric_id(workspace_id, "Data Agent workspace ID")
+        self.base_path = f"/workspaces/{self.workspace_id}/items"
 
     def resolve(self, *, item_id: str = "", display_name: str = "") -> dict[str, Any] | None:
+        if not isinstance(item_id, str):
+            raise TypeError("Data Agent item ID must be a string")
         if item_id:
-            return self.client.request("GET", f"{self.base_path}/{item_id}")
-        matches = [
-            item
-            for item in self.client.iter_items(self.base_path, params={"type": self.ITEM_TYPE})
-            if str(item.get("displayName") or "") == display_name
-        ]
+            item_id = canonical_fabric_id(item_id, "Data Agent item ID")
+            item = self.client.request("GET", f"{self.base_path}/{item_id}")
+            return self._validate_item(item, expected_id=item_id)
+        if not isinstance(display_name, str) or not display_name.strip():
+            raise ValueError("A Data Agent item_id or display_name is required")
+        matches = []
+        for item in self.client.iter_items(
+            self.base_path,
+            params={"type": self.ITEM_TYPE},
+            require_same_collection=True,
+            require_value_array=True,
+        ):
+            item = self._validate_item(item)
+            if item["displayName"].casefold() == display_name.casefold():
+                matches.append(item)
         if len(matches) > 1:
             raise ValueError(f"Multiple Fabric data agents named {display_name!r}; configure item_id")
         return matches[0] if matches else None
+
+    def get_definition(self, item_id: str) -> dict[str, Any]:
+        """Read a potentially sensitive public definition without changing the item.
+
+        Fabric requires item read/write permissions for this read operation.
+        """
+        item_id = canonical_fabric_id(item_id, "Data Agent item ID")
+        response = self.client.request(
+            "POST",
+            f"/workspaces/{self.workspace_id}/dataAgents/{item_id}/getDefinition",
+            require_lro_result=True,
+        )
+        definition = response.get("definition")
+        if not isinstance(definition, dict):
+            raise TypeError("Fabric Data Agent definition must be an object")
+        parts = definition.get("parts")
+        if not isinstance(parts, list):
+            raise TypeError("Fabric Data Agent definition parts must be an array")
+        if not parts:
+            raise ValueError("Fabric Data Agent definition must contain parts")
+        paths: set[str] = set()
+        for part in parts:
+            if not isinstance(part, dict):
+                raise TypeError("Fabric Data Agent definition part must be an object")
+            path = part.get("path")
+            if not isinstance(path, str) or not path.strip() or path in paths:
+                raise ValueError("Fabric Data Agent definition has an invalid or duplicate part path")
+            paths.add(path)
+            if part.get("payloadType") != "InlineBase64":
+                raise ValueError("Fabric Data Agent definition part has an unsupported payload type")
+            payload = part.get("payload")
+            if not isinstance(payload, str):
+                raise TypeError("Fabric Data Agent definition part payload must be a string")
+            try:
+                base64.b64decode(payload, validate=True)
+            except (binascii.Error, ValueError) as exc:
+                raise ValueError("Fabric Data Agent definition part is not valid base64") from exc
+        return definition
+
+    def _validate_item(
+        self,
+        item: dict[str, Any],
+        *,
+        expected_id: str = "",
+        expected_type: str | None = ITEM_TYPE,
+    ) -> dict[str, Any]:
+        label = "Data Agent" if expected_type == ITEM_TYPE else "recoverable item"
+        if not isinstance(item, dict):
+            raise TypeError(f"Fabric {label} metadata must be an object")
+        try:
+            identifier = canonical_fabric_id(item.get("id"), f"{label} item ID")
+            workspace = canonical_fabric_id(item.get("workspaceId"), f"{label} workspace ID")
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"Fabric {label} metadata has an invalid item or workspace ID") from exc
+        display_name = item.get("displayName")
+        item_type = item.get("type")
+        if (
+            workspace != self.workspace_id
+            or not isinstance(display_name, str)
+            or not display_name.strip()
+            or not isinstance(item_type, str)
+            or not item_type.strip()
+            or (expected_type is not None and item_type != expected_type)
+            or (expected_id and identifier != expected_id)
+        ):
+            raise ValueError(
+                f"Fabric {label} metadata does not match the requested item and workspace"
+            )
+        return {**item, "id": identifier, "workspaceId": workspace}
 
     def create(
         self,
@@ -130,14 +218,36 @@ class DataAgentManager:
         lakehouse-tables datasource pointed at the ontology lakehouse and
         sets the relationship-suggestion AI instructions -- so the item is
         immediately usable (modulo publishing) rather than requiring a
-        second manual portal configuration pass."""
+        second manual portal configuration pass.
+
+        Refuse creation when a recoverable workspace item has the same name,
+        or the recovery listing cannot be verified. The check is not atomic.
+        """
+        if not isinstance(display_name, str) or not display_name.strip():
+            raise ValueError("A Data Agent display_name is required")
+        lakehouse_id, lakehouse_workspace_id = _validate_lakehouse_source(
+            lakehouse_id, lakehouse_workspace_id
+        )
+        for recoverable in self.client.iter_items(
+            f"/workspaces/{self.workspace_id}/recoverableItems",
+            require_same_collection=True,
+            require_value_array=True,
+        ):
+            item = self._validate_item(recoverable, expected_type=None)
+            if item["displayName"].casefold() == display_name.casefold():
+                raise ValueError(
+                    f"Fabric item {display_name!r} is recoverable in workspace "
+                    f"{self.workspace_id} (item {item['id']}, type {item['type']}); "
+                    "review or restore it, "
+                    "or choose a different name before creating another agent"
+                )
         definition = build_data_agent_definition(
             lakehouse_id=lakehouse_id,
             lakehouse_workspace_id=lakehouse_workspace_id,
             lakehouse_display_name=lakehouse_display_name,
             ai_instructions=ai_instructions,
         )
-        return self.client.request(
+        created = self.client.request(
             "POST",
             self.base_path,
             json_body={
@@ -147,7 +257,13 @@ class DataAgentManager:
                 "type": self.ITEM_TYPE,
                 "definition": definition,
             },
+            retry_transient=False,
+            require_lro_result=True,
         )
+        item = self._validate_item(created)
+        if item["displayName"].casefold() != display_name.casefold():
+            raise ValueError("Created Data Agent name does not match the requested name")
+        return item
 
     def update_definition(self, item_id: str, definition: dict[str, Any]) -> dict[str, Any]:
         """Updates an existing DataAgent item's staged definition via the
@@ -155,10 +271,12 @@ class DataAgentManager:
         ``publish``, this one *is* the standard generic-Items-API path and
         is shared across item types, including Notebook/Environment
         elsewhere in this repo)."""
+        item_id = canonical_fabric_id(item_id, "Data Agent item ID")
         return self.client.request(
             "POST",
             f"{self.base_path}/{item_id}/updateDefinition",
             json_body={"definition": definition},
+            retry_transient=False,
         )
 
     def publish(self, item_id: str, *, published_description: str = "") -> dict[str, Any]:
@@ -170,6 +288,7 @@ class DataAgentManager:
         (which 404s for DataAgent items; the initial implementation of this
         method assumed the generic path and had to be corrected after a
         live 404). Uses the DataAgent-specific staging publish path."""
+        item_id = canonical_fabric_id(item_id, "Data Agent item ID")
         # Verified live: this endpoint 400s if the JSON body is omitted
         # entirely (``json_body=None``) but accepts ``{}``, so always send a
         # (possibly empty) dict rather than collapsing an empty body away.
@@ -180,6 +299,7 @@ class DataAgentManager:
             "POST",
             f"/workspaces/{self.workspace_id}/dataAgents/{item_id}/staging/publish",
             json_body=body,
+            retry_transient=False,
         )
 
 
@@ -194,6 +314,7 @@ def build_data_agent_definition(
     lakehouse_display_name: str,
     ai_instructions: str,
     table_names: tuple[str, ...] = ("ontology_entities", "ontology_relationships"),
+    table_columns: Mapping[str, tuple[str, ...]] | None = None,
     generation: GenerationSelection | None = None,
     table_aliases: Mapping[str, CompatibilityAlias] | None = None,
 ) -> dict[str, Any]:
@@ -208,6 +329,10 @@ def build_data_agent_definition(
     elements on the datasource (``is_selected: true``) -- fetched from the
     ``DataSourceElement`` schema at
     ``developer.microsoft.com/json-schemas/fabric/item/dataAgent/definition/dataSource/1.0.0/schema.json``.
+    When ``table_columns`` is supplied, selections use Fabric's nested
+    ``Schemas/{schema}/Tables/{table}/{column}`` tree, and every named column
+    is selected beneath its table. The default flat form remains available
+    for existing callers that do not provide column selections.
     This was discovered live during this session: a datasource with no
     ``elements`` selected causes ``tools/call`` on the published agent's MCP
     endpoint to return ``{"isError": true, "text": "...run failed before
@@ -223,6 +348,20 @@ def build_data_agent_definition(
 
     if table_aliases is not None:
         table_names = _bound_alias_names(table_names, generation, table_aliases)
+    if table_columns is not None:
+        if not isinstance(table_columns, Mapping):
+            raise TypeError("table_columns must map table names to selected column names")
+        if set(table_columns) != set(table_names):
+            raise ValueError("table_columns must contain exactly the selected table names")
+        for table_name in table_names:
+            columns = table_columns[table_name]
+            if (
+                not isinstance(columns, tuple)
+                or not columns
+                or any(not isinstance(column, str) or not column.strip() for column in columns)
+                or len(set(columns)) != len(columns)
+            ):
+                raise ValueError(f"Invalid selected columns for {table_name!r}")
     datasource_name = lakehouse_display_name or "ontology_lakehouse"
     datasource_part_prefix = f"Files/Config/draft/lakehouse_tables-{datasource_name}"
 
@@ -242,14 +381,55 @@ def build_data_agent_definition(
             "relationships) ported from AIOps's entity_builder.py/"
             "relationship_builder.py."
         ),
-        "elements": [
-            {
-                "is_selected": True,
-                "display_name": table_name,
-                "type": "lakehouse_tables.table",
-            }
-            for table_name in table_names
-        ],
+        "elements": (
+            [
+                {
+                    "is_selected": False,
+                    "display_name": "Schemas",
+                    "type": "schema_grouping",
+                    "children": [
+                        {
+                            "is_selected": False,
+                            "display_name": "dbo",
+                            "type": "lakehouse_tables.schema",
+                            "children": [
+                                {
+                                    "is_selected": False,
+                                    "display_name": "Tables",
+                                    "type": "table_grouping",
+                                    "children": [
+                                        {
+                                            "is_selected": True,
+                                            "display_name": table_name,
+                                            "type": "lakehouse_tables.table",
+                                            "children": [
+                                                {
+                                                    "is_selected": True,
+                                                    "display_name": column,
+                                                    "type": "lakehouse_tables.column",
+                                                    "children": [],
+                                                }
+                                                for column in table_columns[table_name]
+                                            ],
+                                        }
+                                        for table_name in table_names
+                                    ],
+                                }
+                            ],
+                        }
+                    ],
+                }
+            ]
+            if table_columns is not None
+            else [
+                {
+                    "is_selected": True,
+                    "display_name": table_name,
+                    "type": "lakehouse_tables.table",
+                }
+                for table_name in table_names
+            ]
+        ),
     }
 
     return {
@@ -301,26 +481,30 @@ def ensure_data_agent(
     lakehouse_display_name: str,
     item_id: str = "",
     ai_instructions: str = RELATIONSHIP_SUGGESTION_INSTRUCTIONS,
+    replace_existing_definition: bool = False,
 ) -> dict[str, Any]:
     """Idempotent resolve-or-create of the DataAgent item.
 
-    When an existing item is resolved, its staged definition is always
-    re-pushed via ``update_definition`` (not just left as-is) -- this was
-    necessary live during this session: the datasource/table-selection or
-    AI-instructions content can change across script runs (e.g. adding
-    ``elements`` table selections after discovering the agent otherwise has
-    no queryable tables), and ``resolve()`` alone would silently keep
-    serving the item's stale, already-broken definition."""
+    Existing definitions are preserved unless the caller explicitly opts in
+    to replacing the staged definition after reviewing it.
+    """
+    if not isinstance(replace_existing_definition, bool):
+        raise TypeError("replace_existing_definition must be a boolean")
     item = manager.resolve(item_id=item_id, display_name=display_name)
-    definition = build_data_agent_definition(
-        lakehouse_id=lakehouse_id,
-        lakehouse_workspace_id=lakehouse_workspace_id,
-        lakehouse_display_name=lakehouse_display_name,
-        ai_instructions=ai_instructions,
-    )
     if item is not None:
+        if not replace_existing_definition:
+            return {**item, "action": "resolved"}
+        lakehouse_id, lakehouse_workspace_id = _validate_lakehouse_source(
+            lakehouse_id, lakehouse_workspace_id
+        )
+        definition = build_data_agent_definition(
+            lakehouse_id=lakehouse_id,
+            lakehouse_workspace_id=lakehouse_workspace_id,
+            lakehouse_display_name=lakehouse_display_name,
+            ai_instructions=ai_instructions,
+        )
         manager.update_definition(str(item["id"]), definition)
-        return {**item, "action": "resolved"}
+        return {**item, "action": "updated"}
     created = manager.create(
         display_name,
         lakehouse_id=lakehouse_id,

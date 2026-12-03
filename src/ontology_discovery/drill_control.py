@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from storage.onelake_documents import OneLakeDocumentStore
+from storage.root_identity import capability_roots_overlap
 
 _DOCUMENT = "ontology/publisher-drill.json"
 _POST_FAMILIES = frozenset({"api", "fabric", "agent", "export", "semantic"})
@@ -56,7 +57,10 @@ class PublisherDrillControl:
         ):
             raise PermissionError("drill control requires the publisher identity")
         root = str(config.drill_root or "").strip()
-        if not root or root in {str(value).strip() for value in config.protected_roots}:
+        if not root or any(
+            capability_roots_overlap(root, str(value))
+            for value in config.protected_roots
+        ):
             raise ValueError("drill root must be isolated from all protected roots")
         self._documents = OneLakeDocumentStore(root)
 

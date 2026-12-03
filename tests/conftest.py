@@ -1,7 +1,11 @@
 """Pytest configuration and fixtures."""
 
+import json
 import sys
 from pathlib import Path
+
+import pytest
+import yaml
 
 # Put src/ at the FRONT of sys.path so the repo's own packages win.
 #
@@ -22,3 +26,20 @@ sys.path.insert(0, src_path)
 root_path = str(repo_root)
 if root_path not in sys.path:
     sys.path.insert(1, root_path)
+
+
+@pytest.fixture
+def deployed_fabric_config():
+    """Load the deployment template with a representative runtime binding."""
+    from fabric.config import FabricRuntimeConfig
+
+    path = repo_root / "fabric.config.deploy.yaml"
+    payload = yaml.safe_load(path.read_text(encoding="utf-8"))
+    payload["fabric"].update(
+        require_runtime_bindings=False,
+        workspace_id="33333333-3333-4333-8333-333333333333",
+        lakehouse_id="44444444-4444-4444-8444-444444444444",
+    )
+    return FabricRuntimeConfig.load(
+        path, env={"AIOPS_FABRIC_CONFIG_JSON": json.dumps(payload)}
+    )

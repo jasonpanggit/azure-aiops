@@ -64,6 +64,7 @@ auditable, human-approved remediation without losing context or control.
 | Prioritize detect → explain → recommend → approved execution | This is the smallest complete value loop for the pilot | — Pending |
 | Keep human approval before remediation | Prevents unsafe autonomous production changes | — Pending |
 | Build on the existing Azure and Fabric architecture | The repository already contains the required ingestion, semantic, API, UI, and infrastructure foundations | — Pending |
+| Publish canonical domain products, not page-specific snapshots | Fabric generations provide atomicity, replay, rollback, and audit for governed facts; scope-enforced read ports compose page queries and only proven performance needs justify additional materialized projections | ✓ Adopted during Phase 03.1 |
 | Enforce network scope before topology derivation | A single authorization seam prevents resource, relationship, finding, drill-down, agent, and MCP leakage | ✓ Validated in Phase 12 |
 | Keep the topology API default compatible and let the web request bounded summary detail explicitly | Existing consumers retain byte-compatible behavior while enterprise canvases remain bounded and honest | ✓ Validated in Phase 12 |
 | Evaluate Fabric private-link posture at tenant or workspace scope, not per capacity | Microsoft Fabric does not expose the per-capacity private-endpoint control assumed by the prior rule | ✓ Validated in Phase 12 |

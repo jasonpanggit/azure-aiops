@@ -141,14 +141,74 @@ def test_repository_inventory_has_no_unlisted_direct_consumer():
     )
 
 
-def test_inventory_scan_detects_new_direct_consumer(tmp_path: Path):
+@pytest.mark.parametrize(
+    "statement",
+    [
+        'return store.read_dataset("ontology_entities")',
+        'return lock("current.json")',
+        'return citation == "ontology_relationships"',
+    ],
+)
+def test_inventory_scan_detects_new_direct_consumer(tmp_path: Path, statement: str):
     path = tmp_path / "src" / "api" / "new_reader.py"
     path.parent.mkdir(parents=True)
-    path.write_text(
-        'def read(store):\n    return store.read_dataset("ontology_entities")\n'
-    )
+    path.write_text(f"def read(store, lock, citation):\n    {statement}\n")
 
     assert scan_direct_ontology_consumers(tmp_path) == {"src/api/new_reader.py"}
+
+
+def test_governance_ontology_projection_preserves_payload_and_scope():
+    from api.governance_snapshot import GovernanceSnapshot
+    from api.scope import Scope
+    from fabric.dataset_mapper import _entity_row
+    from ontology.entity_builder import EntityBuilder
+
+    fields = {
+        "RoleAssignment": {"principalId": "principal-a", "roleDefinitionId": "role-a"},
+        "RoleDefinition": {"roleName": "Reader"},
+        "ManagedIdentity": {"clientId": "client-a"},
+        "CostActual": {"cost": 42.5, "currency": "USD"},
+        "AdvisorRecommendation": {"category": "Cost"},
+    }
+    source = [
+        _entity_row(
+            {
+                "id": f"/subscriptions/{subscription}/providers/test/{kind}",
+                "subscriptionId": subscription,
+                "tenantId": "tenant",
+                "connectionId": connection,
+                **payload,
+            },
+            kind,
+            "run",
+        )
+        for kind, payload in fields.items()
+        for subscription, connection in (("sub-a", "conn-a"), ("sub-b", "conn-b"))
+    ]
+    entities = EntityBuilder().build(source, "run", "2026-01-01T00:00:00Z")
+    scoped = GovernanceSnapshot(entities).scoped(Scope.from_mapping({
+        "subscription": ["sub-a"],
+        "subscription_connection": ["conn-a"],
+    }))
+
+    for kind, payload in fields.items():
+        rows = scoped.rows(kind)
+        assert len(rows) == 1
+        assert all(rows[0][key] == value for key, value in payload.items())
+        assert rows[0]["connectionId"] == "conn-a"
+
+    no_connection = EntityBuilder().build(
+        [_entity_row({
+            "id": "/subscriptions/sub-a/providers/test/missing",
+            "subscriptionId": "sub-a",
+            "tenantId": "tenant",
+        }, "RoleAssignment", "run")],
+        "run",
+        "2026-01-01T00:00:00Z",
+    )
+    assert not GovernanceSnapshot(no_connection).scoped(
+        Scope.from_mapping({"subscription_connection": ["conn-a"]})
+    ).rows("RoleAssignment")
 
 
 def test_documented_inventory_lists_each_executable_entry():

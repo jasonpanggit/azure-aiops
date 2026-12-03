@@ -55,6 +55,48 @@ AIOPS_BUILD_MODE=local ./infra/scripts/build-and-push.sh
 AIOPS_BUILD_MODE=local ./infra/scripts/build-and-push.sh my-fix --deploy
 ```
 
+## Build an explicitly selected uncommitted candidate
+
+The default ACR build archives `HEAD` and therefore omits uncommitted changes;
+the default local build uses the working tree. To give both modes the same
+source, review the intended changes and list each modified, added, or deleted
+image input explicitly:
+
+```bash
+python3 infra/scripts/build_source_context.py create \
+  --root "$PWD" --output /absolute/private/candidate-source.json \
+  src/path/to/changed.py web/path/to/changed.tsx
+
+# Review the manifest and the selected changes before building.
+AIOPS_BUILD_SOURCE_MANIFEST=/absolute/private/candidate-source.json \
+  ./infra/scripts/build-and-push.sh a-new-candidate-tag
+```
+
+The manifest is created exclusively with mode 0600. It records `HEAD`, each
+selected file's SHA-256 and executable bit, and explicit deletions. The build
+starts with committed image inputs from that exact commit and overlays only the
+selected files in a private temporary directory. It rejects changed inputs,
+changed `HEAD`, ignored or protected selections, symlinks, and unsafe paths. The
+printed context SHA-256 covers the staged source; unselected working-tree
+changes are not included. The committed base, including `web/.npmrc`, must
+also be reviewed. Never put credentials in the selected or committed inputs.
+
+The `azure-mcp` image pins `@azure/mcp` to `3.0.0-beta.42` and checks the
+installed package and executable during the build. Change that version only
+after reviewing the catalog and transport; the pin alone does not establish
+specialist-tool parity.
+
+Candidate builds require a fresh tag for all four images, do not overwrite
+`terraform.tfvars`, do not use the shared local build cache, and reject
+`--deploy` and `AIOPS_FORCE_REBUILD=1`. Setup's automatic `all` and `release`
+stages also refuse the manifest, so the build and candidate validation stay
+separate. A tag-existence check is not an atomic reservation: protect and
+independently verify the resulting image digests before release. The
+source-context hash is not an image attestation;
+it does not pin external base images, downloaded packages, build arguments, or
+the registry tag. Normal candidate-specific deployment validation and live
+safety checks still apply.
+
 ## When to still prefer ACR
 
 * First build of the day / cold cache — ACR's cache lives next to the registry.

@@ -290,6 +290,13 @@ def _triple(value: Mapping[str, Any]) -> tuple[str, str, str]:
 def _record_scope(value: Mapping[str, Any]) -> str:
     explicit = str(value.get("scope") or "").strip().casefold()
     if explicit:
+        parts = explicit.replace(":", "/").split("/")
+        for field, index in (("tenant_id", 0), ("subscription_id", 1)):
+            if field in value and (
+                len(parts) <= index
+                or str(value[field] or "").strip().casefold() != parts[index]
+            ):
+                return ""
         return explicit
     tenant = str(value.get("tenant_id") or "").strip().casefold()
     subscription = str(value.get("subscription_id") or "").strip().casefold()

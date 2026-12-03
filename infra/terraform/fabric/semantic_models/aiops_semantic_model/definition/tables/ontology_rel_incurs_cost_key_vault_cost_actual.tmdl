@@ -1,0 +1,183 @@
+table ontology_rel_incurs_cost_key_vault_cost_actual
+	lineageTag: 9cf1ca13-ce60-4d1e-845d-6932b724a04f
+	sourceLineageTag: [dbo].[ontology_rel_incurs_cost_key_vault_cost_actual]
+
+	column tenant_id
+		dataType: string
+		lineageTag: a872eb18-ce22-415c-b4cf-434a67ac8df2
+		sourceLineageTag: tenant_id
+		summarizeBy: none
+		sourceColumn: tenant_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column subscription_id
+		dataType: string
+		lineageTag: 6e90e414-8f39-45fb-80c4-770ac309e15a
+		sourceLineageTag: subscription_id
+		summarizeBy: none
+		sourceColumn: subscription_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column resource_id
+		dataType: string
+		lineageTag: 23c843d2-251b-4f8c-af31-7ae53da26af5
+		sourceLineageTag: resource_id
+		summarizeBy: none
+		sourceColumn: resource_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column timestamp
+		dataType: string
+		lineageTag: d3636acd-6df8-454d-b5c1-7ef7c5dbade7
+		sourceLineageTag: timestamp
+		summarizeBy: none
+		sourceColumn: timestamp
+
+		annotation SummarizationSetBy = Automatic
+
+	column change_version
+		dataType: string
+		lineageTag: 4569306d-d131-451c-800c-9c0ac976effe
+		sourceLineageTag: change_version
+		summarizeBy: none
+		sourceColumn: change_version
+
+		annotation SummarizationSetBy = Automatic
+
+	column ingestion_run_id
+		dataType: string
+		lineageTag: 35b9ac41-c3ab-4f63-8911-41e788b5b1a9
+		sourceLineageTag: ingestion_run_id
+		summarizeBy: none
+		sourceColumn: ingestion_run_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column subject_id
+		dataType: string
+		lineageTag: 3a7d45a4-1a41-4a98-9633-56fabd0b5a83
+		sourceLineageTag: subject_id
+		summarizeBy: none
+		sourceColumn: subject_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column subject_type
+		dataType: string
+		lineageTag: 085f8e52-1103-4293-99f7-2565c46eaa8d
+		sourceLineageTag: subject_type
+		summarizeBy: none
+		sourceColumn: subject_type
+
+		annotation SummarizationSetBy = Automatic
+
+	column predicate
+		dataType: string
+		lineageTag: 6b4f46b3-4e4c-4240-ae44-803d67ec0c3d
+		sourceLineageTag: predicate
+		summarizeBy: none
+		sourceColumn: predicate
+
+		annotation SummarizationSetBy = Automatic
+
+	column object_id
+		dataType: string
+		lineageTag: ac88c8fb-824a-48a7-a60c-f5ef0f9fdc90
+		sourceLineageTag: object_id
+		summarizeBy: none
+		sourceColumn: object_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column object_type
+		dataType: string
+		lineageTag: 57d8038c-7dd4-4267-b9ea-25a93f151f04
+		sourceLineageTag: object_type
+		summarizeBy: none
+		sourceColumn: object_type
+
+		annotation SummarizationSetBy = Automatic
+
+	column confidence
+		dataType: double
+		lineageTag: 8bbd94c0-695c-44a0-9cb2-3371c40e1e1f
+		sourceLineageTag: confidence
+		summarizeBy: sum
+		sourceColumn: confidence
+
+		annotation SummarizationSetBy = Automatic
+
+		annotation PBI_FormatHint = {"isGeneralNumber":true}
+
+	column source
+		dataType: string
+		lineageTag: dc16cc64-2910-415b-81db-5cf0d6c49c8c
+		sourceLineageTag: source
+		summarizeBy: none
+		sourceColumn: source
+
+		annotation SummarizationSetBy = Automatic
+
+	column payload_json
+		dataType: string
+		lineageTag: d6f59225-b18a-448e-abff-dfef4b352d00
+		sourceLineageTag: payload_json
+		summarizeBy: none
+		sourceColumn: payload_json
+
+		annotation SummarizationSetBy = Automatic
+
+	column lineage_json
+		dataType: string
+		lineageTag: 45601d1b-5f29-4762-a1bf-70a01e00defb
+		sourceLineageTag: lineage_json
+		summarizeBy: none
+		sourceColumn: lineage_json
+
+		annotation SummarizationSetBy = Automatic
+
+	column lifecycle_status
+		dataType: string
+		lineageTag: 9e5a9a87-d4e2-4a0b-b152-90407bd8175c
+		sourceLineageTag: lifecycle_status
+		summarizeBy: none
+		sourceColumn: lifecycle_status
+
+		annotation SummarizationSetBy = Automatic
+
+	column valid_from
+		dataType: string
+		lineageTag: 7a6c47c3-b2e7-4db5-b4dd-84e1adce0e61
+		sourceLineageTag: valid_from
+		summarizeBy: none
+		sourceColumn: valid_from
+
+		annotation SummarizationSetBy = Automatic
+
+	column retired_at
+		dataType: string
+		lineageTag: a17080c5-e526-42e8-a825-9fc97303d4ae
+		sourceLineageTag: retired_at
+		summarizeBy: none
+		sourceColumn: retired_at
+
+		annotation SummarizationSetBy = Automatic
+
+	column ontology_version
+		dataType: string
+		lineageTag: 4d3b6fb1-6a69-42bc-bd9f-e8fec9d442a9
+		sourceLineageTag: ontology_version
+		summarizeBy: none
+		sourceColumn: ontology_version
+
+		annotation SummarizationSetBy = Automatic
+
+	partition ontology_rel_incurs_cost_key_vault_cost_actual = entity
+		mode: directLake
+		source
+			entityName: ontology_rel_incurs_cost_key_vault_cost_actual
+			expressionSource: 'DirectLake - operational_context_graph_v2'
+

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+from collections import Counter
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -29,6 +31,28 @@ from .models import (
 from .software_normalization import (
     mapping_for_observation,
     project_mapping,
+)
+
+
+def _risk_bucket(group: dict[str, Any]) -> str:
+    if group.get("review_required") or str(group.get("lifecycle_status", "")).casefold() == "unknown":
+        return "review"
+    if str(group.get("lifecycle_status", "")).casefold() == "eol":
+        return "expired"
+    days = group.get("days_remaining")
+    if isinstance(days, int) and 0 <= days <= 90:
+        return "expiring"
+    if str(group.get("lifecycle_status", "")).casefold() in {"supported", "extended"}:
+        return "supported"
+    return "review"
+
+
+_INVENTORY_STORE_DATASETS = (
+    "inventory/os_observations",
+    "inventory/source_status",
+    "inventory/software_observations",
+    "inventory/software_source_status",
+    "inventory/resource_observations",
 )
 
 
@@ -97,19 +121,9 @@ class InventorySnapshot:
             if isinstance(row, (dict, ResourceObservation))
         )
         statuses_payload = metadata.get("source_status") or {}
-        if isinstance(statuses_payload, list):
-            statuses_payload = {
-                str(item.get("source_type") or ""): item
-                for item in statuses_payload
-                if isinstance(item, dict)
-            }
         statuses: list[InventorySourceStatus] = []
-        if isinstance(statuses_payload, dict):
-            for source_type in ("azure_vm", "arc"):
-                raw = statuses_payload.get(source_type)
-                if isinstance(raw, str):
-                    raw = {"state": raw}
-                raw = raw if isinstance(raw, dict) else {}
+        for source_type in ("azure_vm", "arc"):
+            for raw in _status_entries(statuses_payload, source_type) or [{}]:
                 statuses.append(
                     InventorySourceStatus(
                         source_type=source_type,
@@ -118,38 +132,26 @@ class InventorySnapshot:
                         query_version=str(raw.get("query_version") or query_version),
                         row_count=int(raw.get("row_count", _count_source(observations, source_type))),
                         error=str(raw.get("error") or ""),
-                        workspace_count=int(raw.get("workspace_count", 0)),
+                        workspace_count=_status_workspace_count(raw),
+                        _scope_subscriptions=_status_subscriptions(raw),
                     )
                 )
-        else:
-            statuses = [
-                InventorySourceStatus(
-                    source_type=source_type,
-                    state=_status_from_rows(observations, source_type),
-                    observed_at=str(metadata.get("observed_at") or ""),
-                    query_version=query_version,
-                    row_count=_count_source(observations, source_type),
-                )
-                for source_type in ("azure_vm", "arc")
-            ]
         software_statuses_payload = metadata.get("software_source_status") or {}
         software_statuses: list[InventorySourceStatus] = []
-        if isinstance(software_statuses_payload, dict):
-            raw = software_statuses_payload.get("logs")
-            if isinstance(raw, str):
-                raw = {"state": raw}
-            raw = raw if isinstance(raw, dict) else {}
-            software_statuses.append(
-                InventorySourceStatus(
-                    source_type="logs",
-                    state=str(raw.get("state") or "ready"),
-                    observed_at=str(raw.get("observed_at") or metadata.get("observed_at") or _latest_software(software_observations)),
-                    query_version=str(raw.get("query_version") or query_version),
-                    row_count=int(raw.get("row_count", len(software_observations))),
-                    error=str(raw.get("error") or ""),
-                    workspace_count=int(raw.get("workspace_count", 0)),
+        if isinstance(software_statuses_payload, (dict, list)):
+            for raw in _status_entries(software_statuses_payload, "logs") or [{}]:
+                software_statuses.append(
+                    InventorySourceStatus(
+                        source_type="logs",
+                        state=str(raw.get("state") or "ready"),
+                        observed_at=str(raw.get("observed_at") or metadata.get("observed_at") or _latest_software(software_observations)),
+                        query_version=str(raw.get("query_version") or query_version),
+                        row_count=int(raw.get("row_count", len(software_observations))),
+                        error=str(raw.get("error") or ""),
+                        workspace_count=_status_workspace_count(raw),
+                        _scope_subscriptions=_status_subscriptions(raw),
+                    )
                 )
-            )
         return cls(
             observations=observations,
             source_status=tuple(statuses),
@@ -195,6 +197,7 @@ class InventoryService:
         self.catalog = catalog or self.eol_review.catalog().catalog
         self.now = now or datetime.now(UTC)
         self.mapping_repository = mapping_repository or SoftwareMappingRepository()
+        self._verified_source_snapshot: InventorySnapshot | None = None
         self._persist_mapping_suggestions()
 
     @classmethod
@@ -222,35 +225,17 @@ class InventoryService:
         eol_review: EOLReviewService | None = None,
         mapping_repository: SoftwareMappingRepository | None = None,
     ) -> InventoryService | None:
-        rows = store.read_dataset("inventory/os_observations")
-        status_rows = store.read_dataset("inventory/source_status")
-        software_rows = store.read_dataset("inventory/software_observations")
-        software_status_rows = store.read_dataset("inventory/software_source_status")
-        resource_rows = store.read_dataset("inventory/resource_observations")
-        if not resource_rows:
-            resource_rows = store.read_dataset("inventory_resource_observations")
-        if not rows and not status_rows and not software_rows and not software_status_rows and not resource_rows:
+        generation = store.current_generation()
+        if generation is None:
             return None
-        manifest = _store_manifest(store)
-        statuses = {
-            str(item.get("source_type") or ""): item
-            for item in status_rows
-            if isinstance(item, dict) and item.get("source_type")
-        }
-        metadata = {
-            "observations": rows,
-            "source_status": statuses,
-            "software_observations": software_rows,
-            "software_source_status": {
-                str(item.get("source_type") or ""): item
-                for item in software_status_rows
-                if isinstance(item, dict) and item.get("source_type")
-            },
-            "resource_observations": resource_rows,
-            "observed_at": str(manifest.get("startedAt") or ""),
-            "query_version": str(manifest.get("queryVersion") or "inventory-os-v1"),
-            "generation_id": str(manifest.get("runId") or ""),
-        }
+        datasets = store.read_datasets(_INVENTORY_STORE_DATASETS, generation=generation)
+        if not datasets["inventory/resource_observations"]:
+            datasets.update(
+                store.read_datasets(("inventory_resource_observations",), generation=generation)
+            )
+        metadata = _inventory_store_payload(datasets, _store_manifest(store, generation))
+        if metadata is None:
+            return None
         return cls(
             InventorySnapshot.from_payload(metadata),
             catalog=catalog,
@@ -258,49 +243,61 @@ class InventoryService:
             mapping_repository=mapping_repository,
         )
 
-    def family_availability(self, *, registry=None) -> dict[str, dict[str, Any]]:
+    @classmethod
+    def from_verified_store(
+        cls,
+        store: DatasetStore,
+        generation_id: str,
+        *,
+        max_total_bytes: int,
+        catalog: EOLCatalog | None = None,
+        eol_review: EOLReviewService | None = None,
+        mapping_repository: SoftwareMappingRepository | None = None,
+    ) -> InventoryService:
+        """Load a bounded, integrity-verified source generation for comparison."""
+        manifest, datasets = store.read_verified_generation(
+            generation_id,
+            required_datasets=_INVENTORY_STORE_DATASETS,
+            max_total_bytes=max_total_bytes,
+        )
+        metadata = _inventory_store_payload(datasets, manifest, allow_empty=True)
+        assert metadata is not None
+        service = cls(
+            InventorySnapshot.from_payload(metadata),
+            catalog=catalog,
+            eol_review=eol_review,
+            mapping_repository=mapping_repository,
+        )
+        service._verified_source_snapshot = service.snapshot
+        return service
+
+    def family_availability(
+        self, *, registry=None, scope: Scope | None = None
+    ) -> dict[str, dict[str, Any]]:
         from .registry import default_inventory_registry
 
         registry = registry or default_inventory_registry()
-        os_state = "ready" if self.snapshot.observations or self.snapshot.source_status else "unavailable"
-        software_status = self.software_source_status()
-        software_state = (
-            next(iter(software_status.values())).get("state")
-            if software_status
-            else "unavailable"
+        os_rows = self._scoped(scope) if scope is not None else self.snapshot.observations
+        software_rows = (
+            self._scoped_software(scope)
+            if scope is not None
+            else self.snapshot.software_observations
         )
-        base = {
-            "os": {
-                "family": "os",
-                "state": os_state,
-                "row_count": len(self.snapshot.observations),
-                "logical_dataset": "inventory/os_observations",
-            },
-            "software": {
-                "family": "software",
-                "state": software_state,
-                "row_count": len(self.snapshot.software_observations),
-                "logical_dataset": "inventory/software_observations",
-            },
-            "paas": {
-                "family": "paas",
-                "state": "ready" if self.snapshot.resource_observations else "unavailable",
-                "row_count": len(self.snapshot.resource_observations),
-                "logical_dataset": "inventory/resource_observations",
-            },
-        }
-        return {
-            family.family: base.get(
-                family.family,
-                {
-                    "family": family.family,
-                    "state": "unavailable",
-                    "row_count": 0,
-                    "logical_dataset": family.logical_dataset,
-                },
-            )
-            for family in registry.families
-        }
+        resource_rows = (
+            self._scoped_resources(scope, family="paas")
+            if scope is not None
+            else tuple(row for row in self.snapshot.resource_observations if row.family == "paas")
+        )
+        os_status = self.source_status(os_rows, scope=scope)
+        software_status = self.software_source_status(software_rows, scope=scope)
+        return _family_availability_from_counts(
+            registry=registry,
+            os_count=len(os_rows),
+            software_count=len(software_rows),
+            resource_count=len(resource_rows),
+            os_status=os_status,
+            software_status=software_status,
+        )
 
     @property
     def observed_at(self) -> str:
@@ -315,17 +312,22 @@ class InventoryService:
         return self.snapshot.generation_id
 
     def source_status(
-        self, rows: tuple[MachineObservation, ...] | None = None
+        self,
+        rows: tuple[MachineObservation, ...] | None = None,
+        *,
+        scope: Scope | None = None,
     ) -> dict[str, dict[str, Any]]:
         """Project source state with row counts limited to the effective scope."""
-        scoped_rows = rows if rows is not None else self.snapshot.observations
-        return {
-            item.source_type: {
-                **item.to_dict(),
-                "row_count": _count_source(scoped_rows, item.source_type),
-            }
-            for item in sorted(self.snapshot.source_status, key=lambda value: value.source_type)
-        }
+        if rows is None:
+            rows = self._scoped(scope) if scope is not None else self.snapshot.observations
+        return _project_statuses(
+            self.snapshot.source_status,
+            scope=scope,
+            row_counts={
+                item.source_type: _count_source(rows, item.source_type)
+                for item in self.snapshot.source_status
+            },
+        )
 
     def _scoped(self, scope: Scope) -> tuple[MachineObservation, ...]:
         from api.scope import scope_attributes
@@ -380,7 +382,7 @@ class InventoryService:
             _make_group(key, items)
             for key, items in sorted(grouped.items(), key=lambda pair: pair[0].casefold())
         ]
-        statuses = self.source_status(rows)
+        statuses = self.source_status(rows, scope=scope)
         data = {
             "groups": [item.to_dict() for item in groups[offset : offset + limit]],
             "source_status": statuses,
@@ -408,7 +410,7 @@ class InventoryService:
             "data": {
                 "group": group.to_dict(),
                 "machines": [row.to_dict() for row in matching[offset : offset + limit]],
-                "source_status": self.source_status(rows),
+                "source_status": self.source_status(rows, scope=scope),
                 "observed_at": self.observed_at,
                 "query_version": self.query_version,
                 "generation_id": self.generation_id,
@@ -416,7 +418,7 @@ class InventoryService:
             },
             "total": len(matching),
             "evidence": self._evidence(matching),
-            "warnings": _status_warnings(self.source_status(rows)),
+            "warnings": _status_warnings(self.source_status(rows, scope=scope)),
         }
 
     def _scoped_software(self, scope: Scope) -> tuple[SoftwareObservation, ...]:
@@ -468,6 +470,10 @@ class InventoryService:
                 key=lambda item: (item.status, item.raw_name.casefold(), item.mapping_id),
             )
         )
+
+    def has_visible_software_mappings(self, scope: Scope) -> bool:
+        """Return whether dynamic mapping decisions affect this software scope."""
+        return bool(self._visible_mappings(scope))
 
     def mapping_collection(
         self, scope: Scope, *, offset: int = 0, limit: int = 100
@@ -543,9 +549,17 @@ class InventoryService:
                 continue
 
     def software_source_status(
-        self, rows: tuple[SoftwareObservation, ...] | None = None
+        self,
+        rows: tuple[SoftwareObservation, ...] | None = None,
+        *,
+        scope: Scope | None = None,
     ) -> dict[str, dict[str, Any]]:
-        scoped_rows = rows if rows is not None else self.snapshot.software_observations
+        if rows is None:
+            rows = (
+                self._scoped_software(scope)
+                if scope is not None
+                else self.snapshot.software_observations
+            )
         statuses = self.snapshot.software_source_status or (
             InventorySourceStatus(
                 source_type="logs",
@@ -555,13 +569,9 @@ class InventoryService:
                 row_count=len(self.snapshot.software_observations),
             ),
         )
-        return {
-            item.source_type: {
-                **item.to_dict(),
-                "row_count": len(scoped_rows),
-            }
-            for item in statuses
-        }
+        return _project_statuses(
+            statuses, scope=scope, row_counts={"logs": len(rows)}
+        )
 
     def software_collection(
         self, scope: Scope, *, offset: int = 0, limit: int = 100
@@ -574,7 +584,7 @@ class InventoryService:
             _make_software_group(key, items)
             for key, items in sorted(grouped.items(), key=lambda pair: pair[0].casefold())
         ]
-        statuses = self.software_source_status(rows)
+        statuses = self.software_source_status(rows, scope=scope)
         data = {
             "groups": [item.to_dict() for item in groups[offset : offset + limit]],
             "source_status": statuses,
@@ -608,7 +618,7 @@ class InventoryService:
         )
         if not matching:
             return None
-        statuses = self.software_source_status(rows)
+        statuses = self.software_source_status(rows, scope=scope)
         return {
             "data": {
                 "group": _make_software_group(key, list(matching)).to_dict(),
@@ -644,7 +654,7 @@ class InventoryService:
         ]
         data = {
             "groups": groups[offset : offset + limit],
-            "source_status": {"paas": self.family_availability()["paas"]},
+            "source_status": {"paas": self.family_availability(scope=scope)["paas"]},
             "observed_at": self.observed_at,
             "query_version": self.query_version,
             "generation_id": self.generation_id,
@@ -674,7 +684,7 @@ class InventoryService:
                     "resource_count": len(matching),
                 },
                 "resources": [row.to_api_dict() for row in matching[offset : offset + limit]],
-                "source_status": {"paas": self.family_availability()["paas"]},
+                "source_status": {"paas": self.family_availability(scope=scope)["paas"]},
                 "observed_at": self.observed_at,
                 "query_version": self.query_version,
                 "generation_id": self.generation_id,
@@ -682,7 +692,9 @@ class InventoryService:
             },
             "total": len(matching),
             "evidence": self._resource_evidence(matching),
-            "warnings": _status_warnings({"paas": self.family_availability()["paas"]}),
+            "warnings": _status_warnings(
+                {"paas": self.family_availability(scope=scope)["paas"]}
+            ),
         }
 
     def resources(self, scope: Scope, *, offset: int = 0, limit: int = 100) -> dict[str, Any]:
@@ -707,13 +719,13 @@ class InventoryService:
         return {
             "data": {
                 "resources": rows[offset : offset + limit],
-                "family_availability": self.family_availability(),
+                "family_availability": self.family_availability(scope=scope),
                 "requested_scope": scope.to_dict(),
                 "query_version": self.query_version,
             },
             "total": len(rows),
             "evidence": self._resource_evidence(self._scoped_resources(scope)),
-            "warnings": _status_warnings(self.family_availability()),
+            "warnings": _status_warnings(self.family_availability(scope=scope)),
         }
 
     def narrative_aggregates(
@@ -754,17 +766,25 @@ class InventoryService:
         )
         os_limit = max(0, min(int(max_os_groups), 50))
         software_limit = max(0, min(int(max_software_groups), 50))
-        os_status = self.source_status(os_rows)
-        software_status = self.software_source_status(software_rows)
+        os_status = self.source_status(os_rows, scope=scope)
+        software_status = self.software_source_status(software_rows, scope=scope)
         paas_rows = self._scoped_resources(scope, family="paas")
+        lifecycle_counts: Counter[str] = Counter()
+        for group in os_groups:
+            lifecycle_counts[_risk_bucket(group.to_dict())] += group.machine_count
         return {
             "os_groups": [item.to_dict() for item in os_groups[:os_limit]],
             "software_groups": [
                 item.to_dict() for item in software_groups[:software_limit]
             ],
             "os_machine_count": len(os_rows),
+            "os_group_count": len(os_groups),
             "software_install_count": len(software_rows),
+            "software_group_count": len(software_groups),
+            "lifecycle_counts": dict(lifecycle_counts),
             "paas_resource_count": len(paas_rows),
+            "os_source_status": os_status,
+            "software_source_status": software_status,
             "source_status": {**os_status, **software_status},
             "evidence": [
                 *self._evidence(os_rows),
@@ -850,6 +870,205 @@ class InventoryService:
             }
             for item in rows
         ]
+
+
+def _family_availability_from_counts(
+    *,
+    registry: Any,
+    os_count: int,
+    software_count: int,
+    resource_count: int,
+    os_status: Mapping[str, Mapping[str, Any]],
+    software_status: Mapping[str, Mapping[str, Any]],
+) -> dict[str, dict[str, Any]]:
+    base = {
+        "os": {
+            "family": "os",
+            "state": (
+                "ready"
+                if os_count or any(item["state"] != "unavailable" for item in os_status.values())
+                else "unavailable"
+            ),
+            "row_count": os_count,
+            "logical_dataset": "inventory/os_observations",
+        },
+        "software": {
+            "family": "software",
+            "state": (
+                next(iter(software_status.values())).get("state")
+                if software_status else "unavailable"
+            ),
+            "row_count": software_count,
+            "logical_dataset": "inventory/software_observations",
+        },
+        "paas": {
+            "family": "paas",
+            "state": "ready" if resource_count else "unavailable",
+            "row_count": resource_count,
+            "logical_dataset": "inventory/resource_observations",
+        },
+    }
+    return {
+        family.family: base.get(
+            family.family,
+            {
+                "family": family.family,
+                "state": "unavailable",
+                "row_count": 0,
+                "logical_dataset": family.logical_dataset,
+            },
+        )
+        for family in registry.families
+    }
+
+
+def _status_entries(payload: Any, source_type: str) -> list[dict[str, Any]]:
+    if isinstance(payload, list):
+        return [
+            item
+            for item in payload
+            if isinstance(item, dict)
+            and str(item.get("source_type") or "").strip().casefold() == source_type
+        ]
+    if isinstance(payload, dict):
+        raw = payload.get(source_type)
+        if isinstance(raw, str):
+            return [{"state": raw}]
+        if isinstance(raw, dict):
+            return [raw]
+    return []
+
+
+def _status_subscriptions(raw: Mapping[str, Any]) -> frozenset[str] | None:
+    scope = raw.get("requested_scope")
+    if isinstance(scope, str):
+        try:
+            scope = json.loads(scope)
+        except ValueError:
+            return None
+    subscriptions = scope.get("subscription") if isinstance(scope, Mapping) else None
+    if (
+        not isinstance(subscriptions, (list, tuple))
+        or not subscriptions
+        or any(
+            not isinstance(value, str) or not value.strip() or value.strip() == "*"
+            for value in subscriptions
+        )
+    ):
+        return None
+    return frozenset(value.strip().casefold() for value in subscriptions)
+
+
+def _status_workspace_count(raw: Mapping[str, Any]) -> int | None:
+    count = raw.get("workspace_count", 0)
+    return None if count is None else int(count)
+
+
+def _status_scope_authorized(
+    item: InventorySourceStatus, scope: Scope | None
+) -> bool | None:
+    if scope is None or scope.is_unrestricted():
+        return True
+    if not scope.is_satisfiable():
+        return None
+    allowed = scope.values("subscription")
+    subscriptions = item._scope_subscriptions
+    if allowed and subscriptions and allowed.isdisjoint(subscriptions):
+        return None
+    return bool(
+        allowed
+        and subscriptions
+        and subscriptions <= allowed
+        and set(scope.dimensions) == {"subscription"}
+    )
+
+
+def _oldest_status_observation(items: list[InventorySourceStatus]) -> str:
+    observed: list[tuple[datetime, str]] = []
+    for item in items:
+        try:
+            parsed = datetime.fromisoformat(item.observed_at)
+        except ValueError:
+            return ""
+        if parsed.tzinfo is None:
+            return ""
+        observed.append((parsed.astimezone(UTC), item.observed_at))
+    return min(observed)[1] if observed else ""
+
+
+def _project_statuses(
+    statuses: tuple[InventorySourceStatus, ...],
+    *,
+    scope: Scope | None,
+    row_counts: Mapping[str, int],
+) -> dict[str, dict[str, Any]]:
+    grouped: dict[str, list[InventorySourceStatus]] = {}
+    for item in statuses:
+        grouped.setdefault(item.source_type, []).append(item)
+    projected: dict[str, dict[str, Any]] = {}
+    for source_type, items in sorted(grouped.items()):
+        related = []
+        for item in items:
+            authorized = _status_scope_authorized(item, scope)
+            if authorized is not None:
+                related.append((item, authorized))
+        if not related:
+            projected[source_type] = {
+                "source_type": source_type,
+                "state": "unavailable",
+                "observed_at": "",
+                "query_version": "",
+                "row_count": row_counts.get(source_type, 0),
+                "error": "No inventory source status is available for the requested scope",
+                "workspace_count": None,
+            }
+            continue
+        selected = [item for item, _ in related]
+        fully_authorized = all(authorized for _, authorized in related)
+        states = {item.state for item in selected}
+        if len(states) == 1:
+            state = next(iter(states))
+        elif "ready" in states:
+            state = "partial"
+        else:
+            state = next(
+                name for name in ("unavailable", "degraded", "stale", "partial")
+                if name in states
+            )
+        versions = {item.query_version for item in selected}
+        errors = sorted({item.error for item in selected if item.error})
+        projected[source_type] = {
+            "source_type": source_type,
+            "state": state,
+            "observed_at": (
+                selected[0].observed_at
+                if fully_authorized and len(selected) == 1
+                else _oldest_status_observation(selected)
+                if fully_authorized
+                else ""
+            ),
+            "query_version": (
+                next(iter(versions))
+                if fully_authorized and len(versions) == 1
+                else "multiple"
+                if fully_authorized
+                else ""
+            ),
+            "row_count": row_counts.get(source_type, 0),
+            "error": (
+                "; ".join(errors)[:2048]
+                if fully_authorized
+                else "Inventory source may be incomplete within the requested scope"
+                if state != "ready"
+                else ""
+            ),
+            "workspace_count": (
+                selected[0].workspace_count
+                if fully_authorized and len(selected) == 1
+                else None
+            ),
+        }
+    return projected
 
 
 def _scope_row(row: MachineObservation) -> dict[str, str]:
@@ -975,11 +1194,36 @@ def _latest_observations(rows: list[MachineObservation]) -> list[MachineObservat
     )
 
 
-def _store_manifest(store: DatasetStore) -> dict[str, Any]:
+def _inventory_store_payload(
+    datasets: Mapping[str, list[dict]],
+    manifest: Mapping[str, Any],
+    *,
+    allow_empty: bool = False,
+) -> dict[str, Any] | None:
+    rows = datasets.get("inventory/os_observations", [])
+    statuses = datasets.get("inventory/source_status", [])
+    software = datasets.get("inventory/software_observations", [])
+    software_statuses = datasets.get("inventory/software_source_status", [])
+    resources = (
+        datasets.get("inventory/resource_observations", [])
+        or datasets.get("inventory_resource_observations", [])
+    )
+    if not allow_empty and not any((rows, statuses, software, software_statuses, resources)):
+        return None
+    return {
+        "observations": rows,
+        "source_status": statuses,
+        "software_observations": software,
+        "software_source_status": software_statuses,
+        "resource_observations": resources,
+        "observed_at": str(manifest.get("startedAt") or ""),
+        "query_version": str(manifest.get("queryVersion") or "inventory-os-v1"),
+        "generation_id": str(manifest.get("runId") or ""),
+    }
+
+
+def _store_manifest(store: DatasetStore, generation: Path | str) -> dict[str, Any]:
     """Read generation metadata without making the provider own persistence."""
-    generation = store.current_generation()
-    if not generation:
-        return {}
     path = f"{generation}/manifest.json" if store.is_remote else Path(generation) / "manifest.json"
     try:
         if store.is_remote:

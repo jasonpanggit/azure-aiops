@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 from datetime import datetime
+from types import SimpleNamespace
 
 import pytest
 
-from api.auth import HeaderPrincipalAuthenticator
+from api.auth import ManagedIdentityGatewayAuthenticator
 from api.errors import ApiError, ErrorCode, not_implemented, scrub, translate
 from api.evidence import (
     CONFIDENCE_HIGH,
@@ -271,7 +272,10 @@ class TestRbac:
             Grant("superuser")
 
     def test_gateway_headers_without_grant_resolution_are_not_authorization(self):
-        authenticator = HeaderPrincipalAuthenticator()
+        authenticator = ManagedIdentityGatewayAuthenticator(
+            verifier=SimpleNamespace(verify=lambda _headers: None),
+            grants_resolver=lambda _subject, _roles: (),
+        )
         with pytest.raises(ApiError) as excinfo:
             authenticator.authenticate(
                 {

@@ -50,6 +50,7 @@ class CollectionConfig:
     api_audience: str
     azure_config_dir: Path
     output_path: Path
+    validation_fixture: bool = False
 
 
 @dataclass(frozen=True)
@@ -196,17 +197,19 @@ def load_contract(stream: TextIO) -> dict[str, object]:
         raise EvidenceCollectionError("stdin_contract_invalid") from exc
     if not isinstance(payload, dict) or not set(payload).issubset(
         {"connection_id", "general_operator_denial"}
-    ) or "connection_id" not in payload:
-        raise EvidenceCollectionError("stdin_contract_fields_invalid")
-    connection_id = payload.get("connection_id")
-    if (
-        not isinstance(connection_id, str)
-        or not connection_id.strip()
-        or len(connection_id.strip()) > 160
-        or any(ord(character) < 0x20 for character in connection_id)
     ):
-        raise EvidenceCollectionError("connection_id_invalid")
-    contract: dict[str, object] = {"connection_id": connection_id.strip()}
+        raise EvidenceCollectionError("stdin_contract_fields_invalid")
+    contract: dict[str, object] = {}
+    connection_id = payload.get("connection_id")
+    if connection_id is not None:
+        if (
+            not isinstance(connection_id, str)
+            or not connection_id.strip()
+            or len(connection_id.strip()) > 160
+            or any(ord(character) < 0x20 for character in connection_id)
+        ):
+            raise EvidenceCollectionError("connection_id_invalid")
+        contract["connection_id"] = connection_id.strip()
     if "general_operator_denial" in payload:
         contract["general_operator_denial"] = payload[
             "general_operator_denial"
@@ -245,12 +248,16 @@ def _acquire_maintenance_token(
     env: Mapping[str, str],
     runner: Callable[..., subprocess.CompletedProcess[str]],
 ) -> str:
+    token_selector = (
+        ["--scope", audience]
+        if audience.casefold().endswith("/.default")
+        else ["--resource", audience]
+    )
     command = [
         "az",
         "account",
         "get-access-token",
-        "--resource",
-        audience,
+        *token_selector,
         "--query",
         "accessToken",
         "--output",
@@ -314,7 +321,29 @@ def _status_revision(payload: Mapping[str, Any]) -> int | None:
     return None
 
 
-def _conflict_revision(result: HttpResult) -> int:
+def _validation_target(
+    payload: Mapping[str, Any],
+) -> tuple[str, int] | None:
+    data = payload.get("data")
+    if not isinstance(data, Mapping):
+        return None
+    connection_id = data.get("connection_id")
+    revision = data.get("expected_revision")
+    if (
+        not isinstance(connection_id, str)
+        or not connection_id
+        or len(connection_id) > 160
+        or any(ord(character) < 0x20 for character in connection_id)
+        or isinstance(revision, bool)
+        or not isinstance(revision, int)
+        or revision < 0
+        or revision > MAX_REVISION
+    ):
+        return None
+    return connection_id, revision
+
+
+def _conflict_revision(result: HttpResult) -> int | None:
     payload = _json_object(result, "maintenance_conflict_invalid")
     error = payload.get("error")
     if not isinstance(error, Mapping) or error.get("code") != "conflict":
@@ -325,8 +354,6 @@ def _conflict_revision(result: HttpResult) -> int:
         if isinstance(details, Mapping)
         else None
     )
-    if revision is None:
-        raise EvidenceCollectionError("maintenance_conflict_revision_missing")
     return revision
 
 
@@ -421,9 +448,14 @@ def collect_evidence(
     api_url = _normalized_api_url(config.api_url)
     audience = _validated_audience(config.api_audience)
     connection_id = contract.get("connection_id")
-    if not isinstance(connection_id, str) or not connection_id.strip():
+    if (
+        not config.validation_fixture
+        and (not isinstance(connection_id, str) or not connection_id.strip())
+    ):
         raise EvidenceCollectionError("connection_id_invalid")
-    connection_id = connection_id.strip()
+    connection_id = (
+        connection_id.strip() if isinstance(connection_id, str) else ""
+    )
     report = _base_report(api_url, audience, connection_id)
     general_token = str(environment.get(GENERAL_OPERATOR_TOKEN_ENV) or "").strip()
     denial_proof = contract.get("general_operator_denial")
@@ -445,15 +477,16 @@ def collect_evidence(
         report["token_acquisition_status"] = "accepted"
 
         http = transport or UrllibTransport()
-        quoted_connection = urllib.parse.quote(connection_id, safe="")
-        status_url = (
-            f"{api_url}/api/v1/ontology-discovery/status?"
-            + urllib.parse.urlencode({"connection_id": connection_id})
-        )
-        maintenance_url = (
-            f"{api_url}/api/v1/ontology-discovery/connections/"
-            f"{quoted_connection}/maintenance/full-reconciliation-due"
-        )
+        if config.validation_fixture:
+            status_url = (
+                f"{api_url}/api/v1/ontology-discovery/validation/"
+                "maintenance-target"
+            )
+        else:
+            status_url = (
+                f"{api_url}/api/v1/ontology-discovery/status?"
+                + urllib.parse.urlencode({"connection_id": connection_id})
+            )
         status_result = http.request(
             "GET",
             status_url,
@@ -463,7 +496,14 @@ def collect_evidence(
         if status_result.status != 200:
             raise EvidenceCollectionError("status_get_not_accepted")
         status_payload = _json_object(status_result, "status_response_invalid")
-        expected_revision = _status_revision(status_payload)
+        if config.validation_fixture:
+            target = _validation_target(status_payload)
+            if target is None:
+                raise EvidenceCollectionError("validation_target_invalid")
+            connection_id, expected_revision = target
+            report["connection_hash"] = _hash(connection_id)
+        else:
+            expected_revision = _status_revision(status_payload)
         revision_source_status = (
             "status_exposed" if expected_revision is not None else "zero_fallback"
         )
@@ -484,6 +524,17 @@ def collect_evidence(
             expected_revision=expected_revision,
             idempotency_key=idempotency_key,
         )
+        quoted_connection = urllib.parse.quote(connection_id, safe="")
+        if config.validation_fixture:
+            maintenance_url = (
+                f"{api_url}/api/v1/ontology-discovery/validation/connections/"
+                f"{quoted_connection}/maintenance/full-reconciliation-due"
+            )
+        else:
+            maintenance_url = (
+                f"{api_url}/api/v1/ontology-discovery/connections/"
+                f"{quoted_connection}/maintenance/full-reconciliation-due"
+            )
 
         if general_token:
             denial = http.request(
@@ -514,21 +565,22 @@ def collect_evidence(
         maintenance_attempt_count = 1
         revision_conflict_count = 0
         if maintenance_result.status == 409:
-            expected_revision = _conflict_revision(maintenance_result)
-            revision_conflict_count = 1
-            revision_source_status = "conflict_recovered"
-            body = _post_body(
-                expected_revision=expected_revision,
-                idempotency_key=idempotency_key,
-            )
-            maintenance_result = http.request(
-                "POST",
-                maintenance_url,
-                token=maintenance_token,
-                body=body,
-            )
-            request_count += 1
-            maintenance_attempt_count = 2
+            conflict_revision = _conflict_revision(maintenance_result)
+            if conflict_revision is not None:
+                revision_conflict_count = 1
+                revision_source_status = "conflict_recovered"
+                body = _post_body(
+                    expected_revision=conflict_revision,
+                    idempotency_key=idempotency_key,
+                )
+                maintenance_result = http.request(
+                    "POST",
+                    maintenance_url,
+                    token=maintenance_token,
+                    body=body,
+                )
+                request_count += 1
+                maintenance_attempt_count = 2
 
         command_id, command_status = _verify_command(
             maintenance_result,
@@ -542,6 +594,7 @@ def collect_evidence(
                 "revision_conflict_count": revision_conflict_count,
                 "maintenance_attempt_count": maintenance_attempt_count,
                 "maintenance_http_status": maintenance_result.status,
+                "maintenance_status": maintenance_result.status,
                 "maintenance_command_status": command_status,
                 "maintenance_command_hash": _hash(command_id),
                 "idempotency_hash": _hash(idempotency_key),
@@ -549,8 +602,11 @@ def collect_evidence(
                 "authorization_status": "verified",
                 "source": "authenticated_api",
                 "command_authorization": "authorized",
+                "general_operator_status": 403,
             }
         )
+        if config.validation_fixture:
+            report["target_environment"] = "active_validation_fixture"
     except EvidenceCollectionError as exc:
         report["failure_status"] = str(exc)
     except Exception:  # noqa: BLE001 - never serialize unexpected live errors
@@ -590,6 +646,11 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--api-audience", required=True)
     parser.add_argument("--azure-config-dir", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument(
+        "--validation-fixture",
+        action="store_true",
+        help="Target the active, server-validated ontology validation fixture.",
+    )
     return parser
 
 
@@ -602,6 +663,7 @@ def main(argv: list[str] | None = None) -> int:
             api_audience=args.api_audience,
             azure_config_dir=args.azure_config_dir,
             output_path=args.output,
+            validation_fixture=args.validation_fixture,
         )
         report = collect_evidence(config, contract)
     except EvidenceCollectionError as exc:

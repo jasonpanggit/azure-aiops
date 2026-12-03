@@ -18,6 +18,7 @@ from storage.delta_writer import (
     DeltaWriteResult,
     _is_transient,
 )
+from storage.locking import LeaseLostError
 from storage.partitioning import PartitioningPolicy
 
 REQUIRED = {
@@ -82,6 +83,350 @@ def test_delta_writer_overwrite_and_append_are_idempotent_by_run(tmp_path: Path)
     assert {row["name"] for row in _rows(table)} == {"first", "second"}
 
 
+@pytest.mark.parametrize("mode", list(DeltaWriteMode))
+def test_delta_writer_checks_guard_after_slow_preflight_before_commit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: DeltaWriteMode,
+) -> None:
+    table = tmp_path / "table"
+    writer = DeltaWriter()
+    writer.write(table, [{**REQUIRED, "name": "first"}], mode=DeltaWriteMode.OVERWRITE)
+    original_exists = writer.exists
+    expired = False
+
+    def exists(uri):
+        nonlocal expired
+        result = original_exists(uri)
+        expired = True
+        return result
+
+    def assert_held():
+        if expired:
+            raise LeaseLostError("test lease expired")
+
+    monkeypatch.setattr(writer, "exists", exists)
+    incoming = {
+        **REQUIRED,
+        "resource_id": "r2" if mode is DeltaWriteMode.APPEND else REQUIRED["resource_id"],
+        "change_version": "v2",
+        "name": "second",
+    }
+
+    with pytest.raises(LeaseLostError, match="test lease expired"):
+        writer.write(table, [incoming], mode=mode, before_commit=assert_held)
+
+    assert DeltaTable(str(table)).version() == 0
+    assert _rows(table)[0]["name"] == "first"
+
+
+def test_delta_writer_does_not_retry_commit_after_lease_loss(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    table = tmp_path / "table"
+    writer = DeltaWriter(sleep=lambda _delay: None)
+    attempts: list[str] = []
+
+    def fail_write(*_args, **_kwargs):
+        attempts.append("write")
+        raise OSError("temporarily unavailable")
+
+    def assert_held():
+        if attempts:
+            raise LeaseLostError("test lease expired")
+
+    monkeypatch.setattr(delta_writer_module, "write_deltalake", fail_write)
+    with pytest.raises(LeaseLostError, match="test lease expired"):
+        writer.write(
+            table,
+            [{**REQUIRED, "name": "first"}],
+            mode=DeltaWriteMode.OVERWRITE,
+            before_commit=assert_held,
+        )
+
+    assert attempts == ["write"]
+
+
+@pytest.mark.parametrize(
+    "newer_mode,table_exists",
+    [
+        (DeltaWriteMode.OVERWRITE, True),
+        (DeltaWriteMode.CREATE_IF_ABSENT, True),
+        (DeltaWriteMode.OVERWRITE, False),
+    ],
+)
+def test_fenced_snapshot_rejects_delayed_older_write(
+    tmp_path: Path, newer_mode: DeltaWriteMode, table_exists: bool,
+) -> None:
+    table = tmp_path / "table"
+    writer = DeltaWriter(max_attempts=1)
+    newer = {**REQUIRED, "name": "newer"}
+    older = {**REQUIRED, "change_version": "old", "name": "older"}
+    if table_exists:
+        writer.write(table, [newer], mode=DeltaWriteMode.OVERWRITE)
+
+    def publish_newer() -> None:
+        writer.write(
+            table,
+            [newer],
+            mode=newer_mode,
+            before_commit=lambda: None,
+            fenced_snapshot=True,
+        )
+
+    with pytest.raises(DeltaError):
+        writer.write(
+            table,
+            [older],
+            mode=DeltaWriteMode.OVERWRITE,
+            before_commit=publish_newer,
+            fenced_snapshot=True,
+        )
+
+    assert _rows(table)[0]["name"] == "newer"
+
+
+@pytest.mark.parametrize("mode", [DeltaWriteMode.OVERWRITE, DeltaWriteMode.CREATE_IF_ABSENT])
+def test_fenced_snapshot_advances_version_without_rewriting_unchanged_rows(
+    tmp_path: Path, mode: DeltaWriteMode,
+) -> None:
+    table = tmp_path / "table"
+    writer = DeltaWriter()
+    rows = [{**REQUIRED, "name": "unchanged"}]
+    writer.write(table, rows, mode=DeltaWriteMode.OVERWRITE)
+
+    result = writer.write(
+        table,
+        rows,
+        mode=mode,
+        before_commit=lambda: None,
+        fenced_snapshot=True,
+    )
+
+    assert result.skipped is True
+    assert result.version == 1
+    assert DeltaTable(str(table)).version() == 1
+    assert _rows(table) == rows
+
+
+@pytest.mark.parametrize(
+    "mode",
+    [DeltaWriteMode.MERGE, DeltaWriteMode.SNAPSHOT_MERGE],
+)
+@pytest.mark.parametrize("successor_changes", [False, True])
+def test_fenced_merge_rejects_delayed_older_write(
+    tmp_path: Path, mode: DeltaWriteMode, successor_changes: bool,
+) -> None:
+    table = tmp_path / "table"
+    writer = DeltaWriter(max_attempts=1)
+    newer = {**REQUIRED, "change_version": "new", "name": "newer"}
+    older = {**REQUIRED, "change_version": "old", "name": "older"}
+    initial = older if successor_changes else newer
+    writer.write(table, [initial], mode=DeltaWriteMode.OVERWRITE)
+    published = False
+
+    def publish_newer() -> None:
+        nonlocal published
+        if published:
+            return
+        published = True
+        result = writer.write(
+            table,
+            [newer],
+            mode=mode,
+            before_commit=lambda: None,
+            fenced_snapshot=True,
+        )
+        assert result.version == 1
+
+    with pytest.raises(DeltaError):
+        writer.write(
+            table,
+            [older],
+            mode=mode,
+            before_commit=publish_newer,
+            fenced_snapshot=True,
+        )
+
+    assert _rows(table) == [newer]
+
+
+def test_fenced_unchanged_merge_checks_lease_before_version_marker(
+    tmp_path: Path,
+) -> None:
+    table = tmp_path / "table"
+    writer = DeltaWriter(max_attempts=1)
+    rows = [{**REQUIRED, "name": "unchanged"}]
+    writer.write(table, rows, mode=DeltaWriteMode.OVERWRITE)
+    checks = 0
+
+    def assert_held() -> None:
+        nonlocal checks
+        checks += 1
+        if checks == 2:
+            raise LeaseLostError("test lease expired")
+
+    with pytest.raises(LeaseLostError, match="test lease expired"):
+        writer.write(
+            table,
+            rows,
+            mode=DeltaWriteMode.MERGE,
+            before_commit=assert_held,
+            fenced_snapshot=True,
+        )
+
+    assert checks == 2
+    assert DeltaTable(str(table)).version() == 0
+    assert _rows(table) == rows
+
+
+@pytest.mark.parametrize("table_exists", [False, True])
+def test_fenced_append_rejects_delayed_older_write(
+    tmp_path: Path, table_exists: bool,
+) -> None:
+    table = tmp_path / "table"
+    writer = DeltaWriter(max_attempts=1)
+    newer = {**REQUIRED, "resource_id": "new", "name": "newer"}
+    older = {**REQUIRED, "resource_id": "old", "name": "older"}
+    if table_exists:
+        writer.write(table, [newer], mode=DeltaWriteMode.OVERWRITE)
+
+    def publish_newer() -> None:
+        writer.write(
+            table, [newer], mode=DeltaWriteMode.APPEND,
+            before_commit=lambda: None, fenced_snapshot=True,
+        )
+
+    with pytest.raises(DeltaError):
+        writer.write(
+            table, [older], mode=DeltaWriteMode.APPEND,
+            before_commit=publish_newer, fenced_snapshot=True,
+        )
+
+    assert _rows(table) == [newer]
+
+
+@pytest.mark.parametrize("successor_changes", [False, True])
+def test_guarded_restore_rejects_delayed_older_restore(
+    tmp_path: Path, successor_changes: bool,
+) -> None:
+    table = tmp_path / "table"
+    writer = DeltaWriter(max_attempts=1)
+    original = {**REQUIRED, "name": "original"}
+    prior = {**REQUIRED, "change_version": "prior", "name": "prior"}
+    newer = (
+        {**REQUIRED, "change_version": "new", "name": "newer"}
+        if successor_changes else prior
+    )
+    writer.write(table, [original], mode=DeltaWriteMode.OVERWRITE)
+    writer.write(table, [prior], mode=DeltaWriteMode.OVERWRITE)
+
+    def publish_newer() -> None:
+        writer.write(
+            table, [newer], mode=DeltaWriteMode.OVERWRITE,
+            before_commit=lambda: None, fenced_snapshot=True,
+        )
+
+    with pytest.raises(DeltaError):
+        writer.restore(table, 0, before_commit=publish_newer)
+
+    assert _rows(table) == [newer]
+
+
+@pytest.mark.parametrize("successor_changes", [False, True])
+def test_guarded_clear_rejects_delayed_older_clear(
+    tmp_path: Path, successor_changes: bool,
+) -> None:
+    table = tmp_path / "table"
+    writer = DeltaWriter(max_attempts=1)
+    original = {**REQUIRED, "name": "original"}
+    newer = (
+        {**REQUIRED, "change_version": "new", "name": "newer"}
+        if successor_changes else original
+    )
+    writer.write(table, [original], mode=DeltaWriteMode.OVERWRITE)
+
+    def publish_newer() -> None:
+        writer.write(
+            table, [newer], mode=DeltaWriteMode.OVERWRITE,
+            before_commit=lambda: None, fenced_snapshot=True,
+        )
+
+    with pytest.raises(DeltaError):
+        writer.clear(table, before_commit=publish_newer)
+
+    assert _rows(table) == [newer]
+
+
+@pytest.mark.parametrize("partitioned", [False, True])
+def test_guarded_clear_empties_without_deleting_table(
+    tmp_path: Path, partitioned: bool,
+) -> None:
+    table = tmp_path / "table"
+    writer = DeltaWriter()
+    writer.write(
+        table, [REQUIRED], mode=DeltaWriteMode.OVERWRITE,
+        partition_by=("tenant_id",) if partitioned else (),
+    )
+
+    writer.clear(table, before_commit=lambda: None)
+
+    assert writer.version(table) == 1
+    assert writer.read(table) == []
+
+
+def test_guarded_clear_fences_an_already_empty_table(tmp_path: Path) -> None:
+    table = tmp_path / "table"
+    writer = DeltaWriter()
+    schema = pa.schema([("resource_id", pa.string())])
+    writer.write(
+        table, [], mode=DeltaWriteMode.OVERWRITE, schema=schema,
+        before_commit=lambda: None, fenced_snapshot=True,
+    )
+
+    writer.clear(table, before_commit=lambda: None)
+
+    assert writer.version(table) == 1
+    assert writer.read(table) == []
+
+
+def test_fenced_snapshot_requires_a_lease_guard(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="requires a lease guard"):
+        DeltaWriter().write(
+            tmp_path / "table",
+            [REQUIRED],
+            mode=DeltaWriteMode.OVERWRITE,
+            fenced_snapshot=True,
+        )
+
+
+def test_delta_restore_checks_guard_after_preparing_the_table(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    table = tmp_path / "table"
+    writer = DeltaWriter()
+    writer.write(table, [{**REQUIRED, "name": "first"}], mode=DeltaWriteMode.OVERWRITE)
+    writer.write(
+        table,
+        [{**REQUIRED, "name": "second", "change_version": "v2"}],
+        mode=DeltaWriteMode.OVERWRITE,
+    )
+    expired = False
+
+    def refresh_options():
+        nonlocal expired
+        expired = True
+
+    def assert_held():
+        if expired:
+            raise LeaseLostError("test lease expired")
+
+    monkeypatch.setattr(writer, "_refresh_storage_options", refresh_options)
+    with pytest.raises(LeaseLostError, match="test lease expired"):
+        writer.restore(table, 0, before_commit=assert_held)
+
+    assert DeltaTable(str(table)).version() == 1
+    assert _rows(table)[0]["name"] == "second"
+
+
 def test_delta_writer_reads_exact_historical_version(tmp_path: Path) -> None:
     table = tmp_path / "table"
     writer = DeltaWriter()
@@ -100,6 +445,77 @@ def test_delta_writer_reads_exact_historical_version(tmp_path: Path) -> None:
     assert second.version == 1
     assert writer.read(table, version=first.version)[0]["name"] == "first"
     assert writer.read(table, version=second.version)[0]["name"] == "second"
+
+
+def test_delta_writer_projects_columns_from_exact_historical_version(tmp_path: Path) -> None:
+    table = tmp_path / "table"
+    writer = DeltaWriter()
+    first = writer.write(
+        table,
+        [{**REQUIRED, "name": "first"}],
+        mode=DeltaWriteMode.OVERWRITE,
+    )
+    writer.write(
+        table,
+        [{**REQUIRED, "name": "second", "change_version": "v2"}],
+        mode=DeltaWriteMode.OVERWRITE,
+    )
+
+    assert writer.read(table, version=first.version, columns=("name",)) == [
+        {"name": "first"}
+    ]
+    assert writer.read(table, columns=("resource_id", "name")) == [
+        {"resource_id": REQUIRED["resource_id"], "name": "second"}
+    ]
+
+
+def test_delta_writer_projects_remote_columns_at_requested_version(monkeypatch) -> None:
+    observed: dict[str, Any] = {}
+
+    class _RemoteTable:
+        def __init__(self, uri: str, *, version: int | None, storage_options: dict):
+            observed["uri"] = uri
+            observed["version"] = version
+
+        @staticmethod
+        def is_deltatable(uri: str, *, storage_options: dict) -> bool:
+            return True
+
+        def to_pyarrow_table(self, *, columns: list[str] | None):
+            observed["columns"] = columns
+            return pa.table({"name": ["remote"]})
+
+    monkeypatch.setattr(delta_writer_module, "DeltaTable", _RemoteTable)
+
+    assert DeltaWriter().read(
+        "abfss://workspace@onelake.dfs.fabric.microsoft.com/lakehouse/Tables/example",
+        version=3,
+        columns=("name",),
+    ) == [{"name": "remote"}]
+    assert observed["version"] == 3
+    assert observed["columns"] == ["name"]
+
+
+def test_exact_overwrite_does_not_skip_rows_with_unchanged_change_version(
+    tmp_path: Path,
+) -> None:
+    table = tmp_path / "table"
+    writer = DeltaWriter()
+    first = writer.write(
+        table, [{**REQUIRED, "name": "first"}], mode=DeltaWriteMode.OVERWRITE
+    )
+    second = writer.write(
+        table,
+        [{**REQUIRED, "name": "changed", "ingestion_run_id": "run-2"}],
+        mode=DeltaWriteMode.OVERWRITE,
+        skip_unchanged=False,
+    )
+
+    assert first.version == 0
+    assert second.version == 1
+    assert second.skipped is False
+    assert writer.read(table, version=second.version)[0]["name"] == "changed"
+    assert writer.read(table, version=second.version)[0]["ingestion_run_id"] == "run-2"
 
 
 @pytest.mark.parametrize("version", [-1, True, 1.5, "1"])
@@ -1116,6 +1532,54 @@ def test_delta_writer_merge_upserts_by_resource_id(tmp_path: Path) -> None:
 
     assert _rows(table)[0]["name"] == "after"
     assert result.rows_changed == 1
+
+
+def test_create_if_absent_does_not_replace_concurrent_table(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    table = tmp_path / "table"
+    writer = DeltaWriter()
+    original_exists = writer.exists
+    created = False
+
+    def create_after_check(uri):
+        nonlocal created
+        exists = original_exists(uri)
+        if not created:
+            created = True
+            DeltaWriter().write(
+                uri,
+                [{**REQUIRED, "name": "concurrent"}],
+                mode=DeltaWriteMode.OVERWRITE,
+            )
+        return exists
+
+    monkeypatch.setattr(writer, "exists", create_after_check)
+    with pytest.raises(DeltaError, match="already exists"):
+        writer.write(
+            table,
+            [{**REQUIRED, "name": "partial"}],
+            mode=DeltaWriteMode.CREATE_IF_ABSENT,
+        )
+
+    assert _rows(table)[0]["name"] == "concurrent"
+
+
+def test_create_if_absent_does_not_replace_unreadable_table(tmp_path: Path) -> None:
+    table = tmp_path / "table"
+    log_dir = table / "_delta_log"
+    log_dir.mkdir(parents=True)
+    original = log_dir / "00000000000000000000.json"
+    original.write_text("invalid delta log\n", encoding="utf-8")
+
+    with pytest.raises(DeltaError):
+        DeltaWriter().write(
+            table,
+            [{**REQUIRED, "name": "partial"}],
+            mode=DeltaWriteMode.CREATE_IF_ABSENT,
+        )
+
+    assert original.read_text(encoding="utf-8") == "invalid delta log\n"
 
 
 def test_delta_writer_merge_skips_unchanged_change_version(tmp_path: Path) -> None:

@@ -13,7 +13,9 @@ import json
 import logging
 import os
 import re
+import tempfile
 from collections.abc import Callable, Mapping
+from pathlib import Path
 from typing import Any
 
 _LOGGER = logging.getLogger(__name__)
@@ -126,9 +128,96 @@ def sync_secrets(
     return changed
 
 
+def sync_fabric_config(*, env: Mapping[str, str] | None = None) -> bool:
+    """Atomically install explicit runtime Fabric JSON before API startup.
+
+    File-only deployments remain unchanged. Explicit JSON must be valid and
+    match the configured API identity and target; invalid input stops startup.
+    """
+    environment = env if env is not None else os.environ
+    raw = environment.get("AIOPS_FABRIC_CONFIG_JSON", "").strip()
+    if not raw:
+        return False
+    path = environment.get("AIOPS_FABRIC_CONFIG", "").strip()
+    if not path:
+        raise RuntimeError("Fabric JSON requires AIOPS_FABRIC_CONFIG")
+    try:
+        payload = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError("AIOPS_FABRIC_CONFIG_JSON is not valid JSON") from exc
+    fabric = payload.get("fabric") if isinstance(payload, dict) else None
+    if not isinstance(fabric, dict):
+        raise TypeError("Fabric JSON requires a fabric object")
+    auth = fabric.get("auth")
+    if not isinstance(auth, dict) or auth.get("mode") != "managed_identity":
+        raise RuntimeError("Runtime Fabric JSON requires managed identity")
+    client_id = environment.get("AZURE_CLIENT_ID", "").strip()
+    if not client_id or (
+        str(auth.get("managed_identity_client_id") or "").casefold()
+        != client_id.casefold()
+    ):
+        raise RuntimeError("Fabric identity does not match the API identity")
+    expected_tenant = environment.get("AIOPS_DEPLOYMENT_TENANT_ID", "").strip()
+    if expected_tenant and (
+        str(auth.get("tenant_id") or "").casefold() != expected_tenant.casefold()
+    ):
+        raise RuntimeError("Fabric tenant does not match the deployment")
+    expected_subscription = environment.get(
+        "AIOPS_DEPLOYMENT_SUBSCRIPTION_ID", ""
+    ).strip()
+    if bool(expected_tenant) != bool(expected_subscription):
+        raise RuntimeError("Fabric deployment tenant and subscription must both be provided")
+    capacity = fabric.get("capacity")
+    if expected_subscription and (
+        not isinstance(capacity, dict)
+        or str(capacity.get("subscription_id") or "").casefold()
+        != expected_subscription.casefold()
+    ):
+        raise RuntimeError("Fabric capacity subscription does not match the deployment")
+    if expected_tenant:
+        expected_home = environment.get("AIOPS_HOME", "").strip()
+        if expected_home and (
+            str(fabric.get("source_data_root") or "").rstrip("/")
+            != expected_home.rstrip("/")
+        ):
+            raise RuntimeError("Fabric source root does not match the deployment")
+        expected_ontology = environment.get("FABRIC_ONTOLOGY_NAME", "").strip()
+        ontology = fabric.get("ontology")
+        if expected_ontology and (
+            not isinstance(ontology, dict)
+            or ontology.get("ontology_name") != expected_ontology
+        ):
+            raise RuntimeError("Fabric ontology does not match the deployment")
+    for key, env_key in (
+        ("workspace_id", "FABRIC_WORKSPACE_ID"),
+        ("lakehouse_id", "FABRIC_LAKEHOUSE_ID"),
+    ):
+        expected = environment.get(env_key, "").strip()
+        if expected and str(fabric.get(key) or "").casefold() != expected.casefold():
+            raise RuntimeError(f"Fabric {key} does not match the API target")
+    from fabric.config import FabricRuntimeConfig
+
+    destination = Path(path)
+    descriptor, temporary_name = tempfile.mkstemp(
+        prefix=".fabric-config-", dir=destination.parent
+    )
+    temporary = Path(temporary_name)
+    try:
+        with os.fdopen(descriptor, "w") as handle:
+            handle.write(raw)
+            handle.write("\n")
+        FabricRuntimeConfig.load(temporary, env={})
+        os.replace(temporary, destination)
+    finally:
+        temporary.unlink(missing_ok=True)
+    _LOGGER.info("runtime_fabric_config_installed")
+    return True
+
+
 def main() -> None:
     """Run the startup synchronization as a fail-fast process entry point."""
 
+    sync_fabric_config()
     sync_secrets()
 
 

@@ -56,13 +56,16 @@ def _response(status: int, payload: Mapping[str, Any]) -> collector.HttpResult:
     )
 
 
-def _accepted(status: int = 202) -> collector.HttpResult:
+def _accepted(
+    status: int = 202,
+    connection_id: str = CONNECTION_ID,
+) -> collector.HttpResult:
     return _response(
         status,
         {
             "data": {
                 "command_id": "ODC-CLOUD-COMMAND-ID",
-                "connection_id": CONNECTION_ID,
+                "connection_id": connection_id,
                 "type": "mark_full_reconciliation_due",
                 "status": "pending",
                 "revision": 0,
@@ -169,6 +172,89 @@ def test_token_acquisition_uses_only_mode_0700_cli_context(
     )
     assert report["azure_context_status"] == "isolated"
     assert report["ambient_credentials_status"] == "removed"
+
+
+def test_validation_fixture_mode_resolves_server_owned_target(
+    azure_config_dir: Path,
+) -> None:
+    fixture_id = "ontology-fixture-123456-head-change"
+    transport = FakeTransport(
+        [
+            _response(
+                200,
+                {"data": {"connection_id": fixture_id, "expected_revision": 7}},
+            ),
+            _response(403, {"error": {"code": "forbidden"}}),
+            _accepted(connection_id=fixture_id),
+        ]
+    )
+    config = collector.CollectionConfig(
+        api_url=API_URL,
+        api_audience=API_AUDIENCE,
+        azure_config_dir=azure_config_dir,
+        output_path=azure_config_dir.parent / "maintenance-evidence.json",
+        validation_fixture=True,
+    )
+
+    report = collector.collect_evidence(
+        config,
+        {},
+        env=_environment(),
+        runner=_runner_spy([]),
+        transport=transport,
+        nonce_factory=lambda: "validation-nonce",
+    )
+
+    assert report["status"] == "PASS"
+    assert report["revision_source_status"] == "status_exposed"
+    assert report["connection_hash"] == collector._hash(fixture_id)
+    assert transport.requests[0]["url"] == (
+        f"{API_URL}/api/v1/ontology-discovery/validation/maintenance-target"
+    )
+    assert fixture_id in transport.requests[1]["url"]
+    assert fixture_id in transport.requests[2]["url"]
+    assert json.loads(transport.requests[1]["body"])["expected_revision"] == 7
+
+
+def test_token_acquisition_uses_scope_for_default_audience(
+    azure_config_dir: Path,
+) -> None:
+    calls: list[dict[str, Any]] = []
+    transport = FakeTransport(
+        [
+            _response(200, {"data": {}}),
+            _response(403, {"error": {"code": "forbidden"}}),
+            _accepted(),
+        ]
+    )
+    config = collector.CollectionConfig(
+        api_url=API_URL,
+        api_audience=f"{API_AUDIENCE}/.default",
+        azure_config_dir=azure_config_dir,
+        output_path=azure_config_dir.parent / "maintenance-evidence.json",
+    )
+
+    report = collector.collect_evidence(
+        config,
+        {"connection_id": CONNECTION_ID},
+        env=_environment(),
+        runner=_runner_spy(calls),
+        transport=transport,
+        nonce_factory=lambda: "scope-selector",
+    )
+
+    assert report["status"] == "PASS"
+    assert calls[0]["command"] == [
+        "az",
+        "account",
+        "get-access-token",
+        "--scope",
+        f"{API_AUDIENCE}/.default",
+        "--query",
+        "accessToken",
+        "--output",
+        "tsv",
+    ]
 
 
 def test_authenticated_general_operator_403_is_required_before_maintenance(
@@ -370,6 +456,42 @@ def test_revision_conflict_is_retried_only_once(
     assert len(transport.requests) == 4
 
 
+def test_non_revision_conflict_is_not_retried(
+    azure_config_dir: Path,
+) -> None:
+    transport = FakeTransport(
+        [
+            _response(200, {"data": {}}),
+            _response(403, {"error": {"code": "forbidden"}}),
+            _response(
+                409,
+                {
+                    "error": {
+                        "code": "conflict",
+                        "message": "Full reconciliation maintenance is non-production only",
+                        "details": {
+                            "reason": "non_production_environment_required"
+                        },
+                    }
+                },
+            ),
+        ]
+    )
+
+    report = collector.collect_evidence(
+        _config(azure_config_dir),
+        {"connection_id": CONNECTION_ID},
+        env=_environment(),
+        runner=_runner_spy([]),
+        transport=transport,
+        nonce_factory=lambda: "non-revision-conflict",
+    )
+
+    assert report["status"] == "FAIL"
+    assert report["failure_status"] == "maintenance_not_accepted"
+    assert len(transport.requests) == 3
+
+
 @pytest.mark.parametrize("accepted_status", [200, 201, 202])
 def test_only_success_statuses_with_durable_authorized_command_are_accepted(
     azure_config_dir: Path,
@@ -407,6 +529,8 @@ def test_only_success_statuses_with_durable_authorized_command_are_accepted(
     assert report["durability_status"] == "verified"
     assert report["authorization_status"] == "verified"
     assert report["coordinator_job_start_count"] == 0
+    assert "next_run" not in report
+    assert "following_run" not in report
 
 
 def test_report_redacts_all_live_values_and_response_content(
@@ -526,6 +650,7 @@ def test_connection_id_is_accepted_only_from_bounded_stdin_contract() -> None:
         io.StringIO(json.dumps({"connection_id": CONNECTION_ID}))
     )
     assert contract == {"connection_id": CONNECTION_ID}
+    assert collector.load_contract(io.StringIO("{}")) == {}
 
     with pytest.raises(collector.EvidenceCollectionError):
         collector.load_contract(

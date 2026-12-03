@@ -1,13 +1,10 @@
 azure:
-  # Pinned explicitly so the deployed inventory-refresh trigger endpoint
-  # never needs to shell out to the azmcp CLI for subscription discovery
-  # (that binary has heavy native dependencies -- ICU, dbus, msalruntime --
-  # that make it a fragile hard runtime dependency for a scheduled
-  # Fabric-triggered production run). Update this list if the environment's
-  # in-scope subscriptions change.
-  subscriptions: ["a87a8e64-a52a-4aa8-a760-5e8919d23cd1"]
+  # Standalone refresh is scoped to the platform deployment supplied by setup.
+  # Registered connections replace this scope with their own tenant and subscription.
+  use_deployment_scope: true
+  subscriptions: []
   management_groups: []
-  tenant_id: "ffc83107-fcc0-4d2e-8798-d582da36505e"
+  tenant_id: ""
   mcp_command: ["azmcp"]
   page_size: 1000
   max_pages: 1000

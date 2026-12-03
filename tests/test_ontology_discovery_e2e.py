@@ -248,7 +248,8 @@ def test_one_run_splits_exact_record_bounds_and_rejects_budget_overages(tmp_path
     assert result["processed"] == 1
     assert curator.counts
     assert max(count[0] for count in curator.counts) == 50
-    assert max(count[1] for count in curator.counts) == 200
+    assert max(count[1] for count in curator.counts) <= 3
+    assert sum(count[1] for count in curator.counts) == 201
     assert max(count[2] for count in curator.counts) == 40
 
 

@@ -1,24 +1,29 @@
 # Deploying AIOps to Azure
 
-Terraform for the Operations Workbench: two Container Apps (the FastAPI
-Operations API and the Next.js workbench), an Azure AI Foundry project whose
-prompt agent narrates Copilot answers, and an optional Microsoft Fabric
-workspace.
+For a fresh SPN-based deployment, use the canonical
+[`SETUP.md`](../SETUP.md). It includes deployment versus connection permissions,
+an offline preview/opt-in setup orchestrator, and the manual Entra, Fabric tenant,
+and Direct Lake model gates that Terraform cannot complete.
+
+Terraform for the Operations Workbench: API and web Container Apps, governed MCP
+relay and Azure MCP apps, the discovery scheduler, an Azure AI Foundry project
+whose prompt agent narrates Copilot answers, and optional Microsoft Fabric.
 
 For real subscription discovery, Fabric ontology activation, provider health,
 and hub/spoke validation, follow
 [`docs/PRODUCTION_RUNTIME_ACTIVATION.md`](../docs/PRODUCTION_RUNTIME_ACTIVATION.md).
 
-Everything lands in a single, self-contained resource group. Nothing outside
-that group is read or modified.
+Azure platform resources land in one resource group. Fabric workspaces/items are
+managed through the Fabric API; configured `onboarded_subscriptions` also receive
+subscription-scoped managed-identity role assignments outside that group.
 
 ## What gets created
 
 | Resource | Purpose |
 | --- | --- |
 | Resource group | Owns every resource below. |
-| Container registry (Basic) | Holds the two images. Admin account disabled; pulls use managed identity. |
-| User-assigned identity | Shared by both apps. Holds `AcrPull`, `Key Vault Secrets User`, and `Azure AI User`. |
+| Container registry (Basic) | Holds API, web, MCP relay and Azure MCP images. Admin account disabled; pulls use managed identity. |
+| User-assigned identity | Shared app identity; includes `AcrPull`, `Key Vault Secrets Officer` and configured Foundry roles. MCP identities have separate grants. |
 | Log Analytics + Application Insights | Container Apps logs and app telemetry. |
 | Key Vault | Reserved for secret storage. RBAC authorization; secret writes are deferred when subscription policy blocks public access. |
 | AI Foundry account (`AIServices`) | Project-based Foundry with a custom subdomain, needed for Entra auth and the agent data plane. |
@@ -30,12 +35,30 @@ that group is read or modified.
 
 ## Prerequisites
 
-- Terraform >= 1.9, Azure CLI, Docker with buildx.
+The API startup installs `AIOPS_FABRIC_CONFIG_JSON`, when explicitly supplied,
+at `AIOPS_FABRIC_CONFIG` before loading providers. The JSON is validated with
+the Fabric configuration loader and must select the API's `AZURE_CLIENT_ID`
+managed identity and match its workspace/Lakehouse environment bindings.
+Invalid configuration stops startup; file-only deployments are unchanged.
+
+The ontology validation API reads the existing `Phase13ApiStateRead` OneLake
+role under the API managed identity. Its `Read` paths must include
+`/Files/aiops/ontology/state`, `/Files/aiops/validation/connection-registry`
+and `/Files/aiops/validation/fixture-control`; retain the workspace `Viewer`
+role and unrelated OneLake roles. Reconcile these through the existing
+ETag-protected REST role helper, not a workspace Contributor upgrade.
+Validation fixture membership is established by the active control record
+and fixture metadata, not an ID prefix: the head-change fixture preserves
+its real source connection ID in the isolated validation registry.
+
+- Terraform >= 1.9, Azure CLI, Python/uv; Docker with buildx for local builds
+  only (ACR task builds are the default).
 - A service principal with **Owner** on the target subscription — needed to
   create role assignments. Credentials are read from `web/.env.local`
   (`AZURE_SUBSCRIPTION_ID`, `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`,
-  `AZURE_CLIENT_SECRET`). That file is gitignored; the scripts export the
-  values into the process and never write them to disk.
+  `AZURE_CLIENT_SECRET`). That file is gitignored; `deploy.sh` also uses a
+  temporary mode-0600 Terraform variable file, which it removes on exit.
+  Terraform state and saved plans can contain sensitive values.
 
 ## Deploying
 
@@ -44,9 +67,16 @@ first apply. Deployment is therefore three steps.
 
 ```bash
 # 1. Provision the platform. Apps start on a placeholder image.
-./infra/scripts/deploy.sh apply
+# For a fresh Fabric install, first complete SETUP.md prerequisites, including
+# enable_fabric_semantic_model=false until the manual model bootstrap/import.
+# These empty-snapshot flags are only for a verified new API.
+AIOPS_DEFER_CATALOG_PUBLICATION=true ./infra/scripts/deploy.sh apply \
+  -var='api_live_environment=[]' -var='allow_empty_api_environment=true'
+# Only for enable_fabric=true:
+uv run --no-sync python infra/scripts/setup-platform.py --stage fabric --apply
 
-# 2. Build and push both images (linux/amd64, as Container Apps requires).
+# Before later plans, import the placeholder API environment as described below.
+# 2. Build and push all four images (linux/amd64, as Container Apps requires).
 ./infra/scripts/build-and-push.sh v1
 
 # 3. Point the apps at the real images.
@@ -59,6 +89,64 @@ Subsequent releases are steps 2 and 3 with a new tag.
 
 `deploy.sh` also accepts `plan`, `destroy`, `validate`, `fmt`, and `output`,
 and forwards any extra arguments to Terraform.
+
+### Importing the existing API environment
+
+An existing API's environment is adopted from Azure rather than reconstructed
+from local defaults. Before planning or applying changes to that app, refresh
+the ignored, permission-restricted Terraform input. Authenticate Azure CLI to
+the setup tenant and subscription first:
+
+```bash
+python3 infra/scripts/import_api_live_environment.py \
+  --subscription-id "$(az account show --query id -o tsv)" \
+  --from-terraform-state
+```
+
+The state-based option reads the existing Terraform outputs for the resource
+group, API name, and subscription binding, then verifies the live resource ID
+against the selected subscription. Alternatively, pass both `--resource-group`
+and `--app-name` explicitly. The importer preserves the live environment order
+and secret references. It rejects the retired gateway assertion rather than
+importing it.
+
+The default output is `infra/terraform/api-live-env.auto.tfvars.json`. Files are
+created with owner-only permissions and existing files are never overwritten.
+To preserve an existing snapshot, supply `--output` with a different ignored
+path. A file outside Terraform's auto-loaded paths must also be passed
+explicitly as a `-var-file` when planning or applying; verify the selected setup
+does not override it. Snapshot files contain live environment values: do not
+commit or share them. The Terraform variable is marked sensitive, and plan
+review should verify environment changes by name/count without printing values.
+Re-run the importer after intentional out-of-band
+environment changes. This imports the current API environment as the Terraform
+baseline; edits to imported values must be made deliberately rather than by
+changing the previous generated Terraform defaults. The validation-registry
+roots remain separately declared in Terraform for the approved validation
+deployment. The previously configured `AIOPS_PATCH_EXECUTION` value is not
+present in the live API and is deliberately not introduced by this import.
+This input is required for existing API plans. For another deployment, import
+that app's own environment; never reuse an old tenant's snapshot. A verified
+new API can use the explicit empty-snapshot flags above. A separate release
+after initial provisioning requires importing its placeholder API environment.
+API authentication, approved specialist pins and rollout settings must match
+the selected setup and Terraform configuration; mismatches stop the plan.
+Reconcile only intended entries in the protected snapshot before an approved
+change, and retain all other entries and secret references.
+Setup generates `.azure/setup/fabric.config.yaml` separately from the local
+runtime config. A direct apply verifies that SPN config against the selected
+setup and Terraform outputs before publishing the Fabric catalog; select
+another protected config with `AIOPS_FABRIC_CONFIG` if required.
+
+The selected setup env file controls tenant, subscription, SPN and frontend
+authentication, plus the Fabric workspace owner and provisioning group object
+IDs when Fabric is enabled. Existing deployments must supply their intended
+current principals; changing them can replace role assignments. Terraform
+derives runtime Fabric bindings from the selected resources; direct Terraform
+calls bypass the deployment-script guards. Builds
+require an Azure CLI context and registry in the setup subscription. Default
+ACR builds archive `HEAD`, so uncommitted changes are not included. Use a new
+web image tag when its prior build inputs cannot be verified.
 
 ## The Copilot's LLM
 
@@ -77,7 +165,8 @@ The agent is wired in through two environment variables set on the API app:
 `AIOPS_AGENT_ORCHESTRATION_MODE=maf` is the default. Operations Copilot invokes
 Foundry agents through Microsoft Agent Framework and selects specialists from the
 user's question before falling back to the current page. To roll back, set
-`AIOPS_AGENT_ORCHESTRATION_MODE=deterministic` and re-apply the deployment.
+`AIOPS_AGENT_ORCHESTRATION_MODE=deterministic` in the protected setup and
+existing API snapshot, review the plan, and re-apply the deployment.
 
 Narration is optional by construction. If the agent is unreachable or
 unconfigured, the endpoint still returns the retrieved records with a warning

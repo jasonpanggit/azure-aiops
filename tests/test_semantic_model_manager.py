@@ -6,11 +6,13 @@ import json
 import httpx
 import pytest
 
+import fabric.semantic_model_manager as semantic_manager
 from fabric.fabric_client import FabricClient
 from fabric.semantic_model_manager import (
     build_semantic_model_definition,
     deploy_semantic_model,
 )
+from tests.test_semantic_definition_validator import complete_definition
 
 
 def _parts(definition: dict) -> dict[str, dict]:
@@ -71,6 +73,26 @@ def test_build_definition_is_deterministic_for_same_table_set() -> None:
     assert a == b
 
 
+def test_deploy_blocks_unbound_scaffold_before_any_fabric_call() -> None:
+    manager = _FakeManager()
+    result = deploy_semantic_model(
+        manager, "workspace-1", "aiops_gold_semantic_model", ["gold_patch_risk"]
+    )
+    assert result["status"] == "deployment-blocked"
+    assert result["reason"] == "InvalidSemanticModelDefinition"
+    assert manager.calls == []
+
+
+def test_invalid_existing_definition_cannot_be_reported_unchanged() -> None:
+    definition = build_semantic_model_definition("model", ["gold_patch_risk"])
+    manager = _FakeManager(
+        items=[{"id": "item", "displayName": "model"}], definition=definition
+    )
+    result = deploy_semantic_model(manager, "workspace-1", "model", ["gold_patch_risk"])
+    assert result["status"] == "deployment-blocked"
+    assert manager.calls == []
+
+
 class _Token:
     token = "token"
     expires_on = 4_102_444_800
@@ -118,7 +140,15 @@ def _status_error(status: int, code: str) -> httpx.HTTPStatusError:
     return httpx.HTTPStatusError("fabric error", request=request, response=response)
 
 
-def test_deploy_create_when_no_existing_semantic_model() -> None:
+@pytest.fixture
+def supported_candidate(monkeypatch):
+    monkeypatch.setattr(
+        semantic_manager, "build_semantic_model_definition",
+        lambda name, tables: complete_definition(tuple(tables)),
+    )
+
+
+def test_deploy_create_when_no_existing_semantic_model(supported_candidate) -> None:
     manager = _FakeManager(items=[])
     result = deploy_semantic_model(
         manager, "workspace-1", "aiops_gold_semantic_model", ["gold_incident_summary"]
@@ -127,10 +157,10 @@ def test_deploy_create_when_no_existing_semantic_model() -> None:
     assert result == {"status": "created", "item_id": "semantic-created"}
 
 
-def test_deploy_unchanged_returns_noop_for_equal_definition() -> None:
+def test_deploy_unchanged_returns_noop_for_equal_definition(supported_candidate) -> None:
     display_name = "aiops_gold_semantic_model"
     gold_tables = ["gold_incident_summary"]
-    existing_definition = build_semantic_model_definition(display_name, gold_tables)
+    existing_definition = complete_definition(tuple(gold_tables))
     manager = _FakeManager(
         items=[{"id": "semantic-1", "displayName": display_name}],
         definition=existing_definition,
@@ -141,7 +171,7 @@ def test_deploy_unchanged_returns_noop_for_equal_definition() -> None:
     assert result == {"status": "unchanged", "item_id": "semantic-1"}
 
 
-def test_deploy_changed_definition_updates_existing_item() -> None:
+def test_deploy_changed_definition_updates_existing_item(supported_candidate) -> None:
     display_name = "aiops_gold_semantic_model"
     manager = _FakeManager(
         items=[{"id": "semantic-1", "displayName": display_name}],
@@ -164,7 +194,9 @@ def test_deploy_changed_definition_updates_existing_item() -> None:
         "WorkspaceItemsLimitExceeded",
     ],
 )
-def test_deploy_maps_documented_create_errors_to_deployment_blocked(error_code: str) -> None:
+def test_deploy_maps_documented_create_errors_to_deployment_blocked(
+    error_code: str, supported_candidate
+) -> None:
     manager = _FakeManager(items=[])
     manager.set_post_error(_status_error(400, error_code))
 
@@ -177,7 +209,7 @@ def test_deploy_maps_documented_create_errors_to_deployment_blocked(error_code: 
     assert result["manifest_disposition"] == "dormant"
 
 
-def test_deploy_maps_operation_failed_code_to_deployment_blocked() -> None:
+def test_deploy_maps_operation_failed_code_to_deployment_blocked(supported_candidate) -> None:
     display_name = "aiops_gold_semantic_model"
     manager = _FakeManager(
         items=[{"id": "semantic-1", "displayName": display_name}],
@@ -191,7 +223,7 @@ def test_deploy_maps_operation_failed_code_to_deployment_blocked() -> None:
     assert result["reason"] == "CorruptedPayload"
 
 
-def test_deploy_retries_transient_failures_via_fabric_client_backoff() -> None:
+def test_deploy_retries_transient_failures_via_fabric_client_backoff(supported_candidate) -> None:
     post_calls: list[str] = []
 
     def handler(request: httpx.Request) -> httpx.Response:

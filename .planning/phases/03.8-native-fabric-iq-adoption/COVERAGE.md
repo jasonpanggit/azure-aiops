@@ -16,7 +16,9 @@
 | Fabric IQ citation and ontology-generation validation | INTEGRATE | |
 | Fabric IQ pagination/truncation/partial-result handling | INTEGRATE | |
 | Fabric IQ cancellation, deadline, bounded retry, and circuit-open handling | INTEGRATE | |
-| Data Agent managed workload token acquisition | INTEGRATE | Uses the fixed Fabric API `.default` scope. |
+| Data Agent request-scoped user delegation | INTEGRATE | Direct MCP uses the Fabric API `.default` scope; consent and source-level scope enforcement must be proven. |
+| Data Agent direct managed-identity authentication | OPT-OUT | Microsoft does not support direct managed-identity authentication for Data Agent. |
+| Data Agent shared service principal for interactive caller isolation | OPT-OUT | Application-only identity cannot establish per-user isolation. |
 | Fabric Data Agent MCP `initialize` | INTEGRATE | |
 | Fabric Data Agent MCP initialized notification | INTEGRATE | |
 | Fabric Data Agent MCP `tools/list` discovery | INTEGRATE | |

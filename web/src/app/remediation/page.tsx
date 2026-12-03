@@ -10,6 +10,7 @@ import {
   type RiskExceptionRecordResult,
 } from "@/components/exposure/RiskExceptionDialog";
 import { CopilotDrawer } from "@/components/ui/CopilotDrawer";
+import { CopilotInsights } from "@/components/ui/CopilotInsights";
 import { CopilotDrawerButton } from "@/components/ui/CopilotDrawerButton";
 import { EvidenceBar } from "@/components/ui/EvidenceBar";
 import { PageHeader } from "@/components/ui/PageHeader";
@@ -179,6 +180,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function stepBlockerEcho(blockers: RemediationBlocker[] | undefined, step: WorkflowStep) {
+  if (!SHOW_WORKFLOW_BLOCKER_STATUS) return null;
   const rows = (blockers ?? []).filter((row) => row.step === step && row.code !== "already_succeeded");
   if (!rows.length) return null;
   return (
@@ -580,6 +582,12 @@ function ContainerReviewHandoff({
   );
 }
 
+// TEMPORARY: hides the "Blocked" step label and the workflow-blockers banner
+// while the underlying blocker semantics are being revisited. Does not
+// change any gating/eligibility logic -- purely a display suppression.
+// Remove once the blocker UX is finalized.
+const SHOW_WORKFLOW_BLOCKER_STATUS = false;
+
 /** Five-step, approval-gated remediation workflow. */
 export default function RemediationPage() {
   return (
@@ -673,6 +681,7 @@ function RemediationContent() {
   const [confirmRun, setConfirmRun] = useState(false);
   const [selectedPatchIds, setSelectedPatchIds] = useState<string[] | null>(null);
   const [patchSelectionRefusal, setPatchSelectionRefusal] = useState("");
+  const [patchRevalidating, setPatchRevalidating] = useState(false);
   const [riskDialogOpen, setRiskDialogOpen] = useState(false);
   const [handoffSubmitting, setHandoffSubmitting] = useState(false);
   const [handoffResult, setHandoffResult] = useState("");
@@ -680,6 +689,8 @@ function RemediationContent() {
   const [copilotOpen, setCopilotOpen] = useState(false);
   const riskInvokerRef = useRef<HTMLButtonElement>(null);
   const requestId = useRef(0);
+  const patchFetchDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const workflowFetchKeyRef = useRef<string | null>(null);
 
   // Phase 03.5 CR-05 fix: a decision attests exactly one required role
   // (approval_role_id), so the operator must pick which unmet requirement
@@ -738,26 +749,62 @@ function RemediationContent() {
     if (!selectedPlanId) {
       setWorkflow(null);
       setWorkflowError("");
+      workflowFetchKeyRef.current = null;
       return;
     }
-    const currentRequest = ++requestId.current;
-    setWorkflowLoading(true);
-    setWorkflowError("");
-    void remediationApi.workflow(selectedPlanId, effectiveScope, selectedPatchIds ?? [])
-      .then((response) => {
-        if (requestId.current !== currentRequest) return;
-        setWorkflow(response.data);
-      })
-      .catch((error) => {
-        if (requestId.current !== currentRequest) return;
-        setWorkflow(null);
-        setWorkflowError(error instanceof Error ? error.message : String(error));
-      })
-      .finally(() => {
-        if (requestId.current === currentRequest) setWorkflowLoading(false);
-      });
+    // A checkbox toggle in step 2 (review impact) only changes
+    // selectedPatchIds -- scope/plan/workflowRefresh stay the same. That
+    // case is a background revalidation of the selection against live
+    // evidence, not a fresh navigation, so it must not blank the whole
+    // panel behind a full "Loading workflow" state (which reads as a page
+    // reload) and it's debounced so rapid clicks don't fire one request
+    // per keystroke.
+    const fetchKey = `${scopeKey}::${selectedPlanId}::${workflowRefresh}`;
+    const isPatchSelectionOnlyChange = workflowFetchKeyRef.current === fetchKey;
+    workflowFetchKeyRef.current = fetchKey;
+
+    const runFetch = () => {
+      const currentRequest = ++requestId.current;
+      if (isPatchSelectionOnlyChange) {
+        setPatchRevalidating(true);
+      } else {
+        setWorkflowLoading(true);
+      }
+      setWorkflowError("");
+      void remediationApi.workflow(selectedPlanId, effectiveScope, selectedPatchIds ?? [])
+        .then((response) => {
+          if (requestId.current !== currentRequest) return;
+          setWorkflow(response.data);
+        })
+        .catch((error) => {
+          if (requestId.current !== currentRequest) return;
+          setWorkflow(null);
+          setWorkflowError(error instanceof Error ? error.message : String(error));
+        })
+        .finally(() => {
+          if (requestId.current !== currentRequest) return;
+          setWorkflowLoading(false);
+          setPatchRevalidating(false);
+        });
+    };
+
+    if (patchFetchDebounceRef.current) {
+      clearTimeout(patchFetchDebounceRef.current);
+      patchFetchDebounceRef.current = null;
+    }
+    if (isPatchSelectionOnlyChange) {
+      patchFetchDebounceRef.current = setTimeout(runFetch, 400);
+    } else {
+      runFetch();
+    }
+
+    const requestAtScheduleTime = requestId.current;
     return () => {
-      if (requestId.current === currentRequest) requestId.current += 1;
+      if (patchFetchDebounceRef.current) {
+        clearTimeout(patchFetchDebounceRef.current);
+        patchFetchDebounceRef.current = null;
+      }
+      if (requestId.current === requestAtScheduleTime) requestId.current += 1;
     };
     // scopeKey intentionally invalidates the request when any scope dimension changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -771,6 +818,47 @@ function RemediationContent() {
     setPatchSelectionRefusal("");
     setSelectedRoleId("");
   }, [selectedPlanId]);
+
+  useEffect(() => {
+    if (
+      selectedPatchIds !== null
+      || workflow?.action.family !== "patch"
+      || workflow.approval.status !== "stale"
+      || workflow.approval.stale_reasons.length !== 1
+      || workflow.approval.stale_reasons[0] !== "stale_evidence_snapshot"
+    ) {
+      return;
+    }
+    const approvedSnapshot = workflow.approval.latest?.execution_snapshot;
+    const currentSnapshot = workflow.preview?.execution_snapshot;
+    if (
+      !approvedSnapshot
+      || !currentSnapshot
+      || !currentSnapshot.available_patches
+      || approvedSnapshot.action_version !== workflow.plan.action_version
+    ) {
+      return;
+    }
+    const approvedPatchIds = Array.from(new Set(
+      approvedSnapshot.patch_ids.map((patchId) => patchId.trim()).filter(Boolean),
+    )).sort();
+    const currentPatchIds = [...currentSnapshot.patch_ids].sort();
+    const availableIds = new Set(
+      currentSnapshot.available_patches.map((patch) => patch.patch_id),
+    );
+    if (
+      approvedPatchIds.length === 0
+      || approvedPatchIds.some((patchId) => !availableIds.has(patchId))
+      || (
+        approvedPatchIds.length === currentPatchIds.length
+        && approvedPatchIds.every((patchId, index) => patchId === currentPatchIds[index])
+      )
+    ) {
+      return;
+    }
+    setSelectedPatchIds(approvedPatchIds);
+    setPatchSelectionRefusal("");
+  }, [selectedPatchIds, workflow]);
 
   // Patch Selection Safety Contract: "Evidence-refresh reconciliation"
   // (locked). A refreshed available-patches set that shrinks below a
@@ -1133,6 +1221,26 @@ function RemediationContent() {
     }
   };
 
+  const copilotSupport = (
+    <>
+      <CopilotInsights
+        snapshot={remediationCopilot.snapshot}
+        requestedScope={remediationCopilot.requestedScope}
+        contextLabel={workflow?.plan.title ?? "Remediation"}
+        onOpenCopilot={() => setCopilotOpen(true)}
+      />
+      <CopilotDrawer
+        showPageInsight={false}
+        open={copilotOpen}
+        onClose={() => setCopilotOpen(false)}
+        contextLabel={workflow?.plan.title ?? "Remediation"}
+        requestedScope={remediationCopilot.requestedScope}
+        snapshot={remediationCopilot.snapshot}
+        starterQuestions={remediationCopilot.starterQuestions}
+      />
+    </>
+  );
+
   if (requestedHandoff) {
     return (
       <div className="page-container remediation-center">
@@ -1140,6 +1248,12 @@ function RemediationContent() {
           eyebrow="Governed remediation"
           title="Container review handoff"
           description="Review exact Exposure evidence and create an audited, non-executable platform-team handoff."
+          actions={
+            <CopilotDrawerButton
+              onClick={() => setCopilotOpen(true)}
+              label="Ask Copilot about remediation"
+            />
+          }
           metadata={
             <>
               <span>Review-only container path</span>
@@ -1147,6 +1261,7 @@ function RemediationContent() {
             </>
           }
         />
+
         {handoffError && (
           <p className="callout callout-warning" role="alert">{handoffError}</p>
         )}
@@ -1159,6 +1274,7 @@ function RemediationContent() {
           onSubmit={createContainerReview}
           returnTo={returnTo}
         />
+        {copilotSupport}
       </div>
     );
   }
@@ -1240,9 +1356,12 @@ function RemediationContent() {
         <nav className="remediation-workflow-steps" aria-label="Remediation workflow">
           {WORKFLOW_STEPS.map((step) => {
             const projected = workflow?.steps.find((item) => item.id === step.id)?.status;
-            const status = step.id === "select" ? "complete" : projected ?? "pending";
+            const rawStatus = step.id === "select" ? "complete" : projected ?? "pending";
             const stepBlockers = (workflow?.blockers ?? []).filter((row) => row.step === step.id);
-            const blockedSeverityStyle = status === "blocked"
+            // Suppress the "Blocked" label (fall back to "current") while
+            // SHOW_WORKFLOW_BLOCKER_STATUS is off; gating itself is untouched.
+            const status = !SHOW_WORKFLOW_BLOCKER_STATUS && rawStatus === "blocked" ? "current" : rawStatus;
+            const blockedSeverityStyle = SHOW_WORKFLOW_BLOCKER_STATUS && status === "blocked"
               ? {
                   color: stepBlockers.some((row) => (row.severity ?? BLOCKER_VOCABULARY[row.code]?.severity) === "critical")
                     ? "var(--color-critical)"
@@ -1266,7 +1385,7 @@ function RemediationContent() {
         </nav>
       )}
 
-      {workflow && workflow.blockers.length > 0 && (
+      {SHOW_WORKFLOW_BLOCKER_STATUS && workflow && workflow.blockers.length > 0 && (
         <WorkflowBlockers blockers={workflow.blockers} activeStep={activeStep} />
       )}
 
@@ -1277,7 +1396,7 @@ function RemediationContent() {
       ) : complianceReview ? (
         <ComplianceFindingReviewPanel review={complianceReview} />
       ) : (
-        <div className="remediation-workflow-layout">
+        <div className={`remediation-workflow-layout${!planRows.length && !workflowLoading && !workflowError && !workflow ? " remediation-workflow-empty" : ""}`}>
           <aside className="card remediation-workflow-selection">
             <div className="card-header">
               <div>
@@ -1321,7 +1440,7 @@ function RemediationContent() {
                   ) : (
                     <StatePanel
                       title="No fixes generated"
-                      message="No remediation plan exists for this scope. Plans are generated by matching resource evidence signals (patch, lifecycle, incident, change drift, Defender posture, and critical vulnerabilities) against the governed remediation action catalog, so an unseeded catalog or resources with no matching signals both produce an empty list."
+                      message="No generated plans are available in this scope. Review resource evidence and the governed action catalog; either missing catalog entries or no matching evidence can leave this list empty."
                     />
                   )
                 )}
@@ -1329,7 +1448,7 @@ function RemediationContent() {
             </div>
           </aside>
 
-          <main className="card remediation-workflow-main">
+          {(planRows.length > 0 || workflowLoading || workflowError || workflow) && <main className="card remediation-workflow-main">
             {workflowLoading ? (
               <StatePanel title="Loading workflow" message="Resolving impact, approval, execution, and audit state." tone="loading" />
             ) : workflowError ? (
@@ -1465,6 +1584,11 @@ function RemediationContent() {
                                 {selectedPatchIds === null
                                   ? `All ${workflow.preview.execution_snapshot.available_patches.length} eligible patches are selected.`
                                   : `${selectedPatchIds.length} of ${workflow.preview.execution_snapshot.available_patches.length} patches explicitly selected.`}
+                                {patchRevalidating ? (
+                                  <span className="remediation-patch-revalidating" role="status">
+                                    {" "}Revalidating impact against latest evidence…
+                                  </span>
+                                ) : null}
                               </p>
                               <ul className="remediation-patch-list">
                                 {workflow.preview.execution_snapshot.available_patches.map((patch) => {
@@ -1719,7 +1843,7 @@ function RemediationContent() {
                 </div>
               </>
             )}
-          </main>
+          </main>}
         </div>
       )}
 
@@ -1769,14 +1893,7 @@ function RemediationContent() {
         />
       )}
 
-      <CopilotDrawer
-        open={copilotOpen}
-        onClose={() => setCopilotOpen(false)}
-        contextLabel={workflow?.plan.title ?? "Remediation"}
-        requestedScope={remediationCopilot.requestedScope}
-        snapshot={remediationCopilot.snapshot}
-        starterQuestions={remediationCopilot.starterQuestions}
-      />
+      {copilotSupport}
     </div>
   );
 }

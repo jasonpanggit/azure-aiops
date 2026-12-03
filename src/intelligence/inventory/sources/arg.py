@@ -77,14 +77,13 @@ def inventory_resource_specs() -> list[InventoryQuerySpec]:
 
 
 def inventory_log_analytics_workspace_specs() -> list[InventoryQuerySpec]:
-    """Discover Log Analytics workspaces in scope, for dynamic LAW enumeration.
+    """Discover workspaces targeted by Change Tracking extension DCRs.
 
     Software inventory (ConfigurationData) has no ARG projection of its own --
-    it must be queried per-workspace through the Logs Query API. Rather than
-    relying on a static, hand-maintained connection -> workspace mapping, this
-    spec lets the pipeline discover every workspace visible in the connection's
-    subscription scope via ARG (the same mechanism already used for VM/Arc OS
-    discovery) and feed each discovered ``customerId`` to the Logs client.
+    it must be queried per-workspace through the Logs Query API. Discover the
+    workspace destinations from Change Tracking DCRs rather than querying every
+    Log Analytics workspace in the subscription, many of which have no
+    ConfigurationData table.
     """
     return [
         InventoryQuerySpec(
@@ -92,12 +91,16 @@ def inventory_log_analytics_workspace_specs() -> list[InventoryQuerySpec]:
             "Resources",
             (
                 "Resources "
-                "| where type =~ 'microsoft.operationalinsights/workspaces' "
-                "| project id, name, subscriptionId, resourceGroup, "
-                "workspaceId=tostring(properties.customerId) "
-                "| order by id asc"
+                "| where type =~ 'microsoft.insights/datacollectionrules' "
+                "| mv-expand source=properties.dataSources.extensions "
+                "| where tostring(source.extensionName) startswith 'ChangeTracking-' "
+                "| mv-expand destination=properties.destinations.logAnalytics "
+                "| project workspaceId=tostring(destination.workspaceId) "
+                "| where isnotempty(workspaceId) "
+                "| distinct workspaceId "
+                "| order by workspaceId asc"
             ),
-            version="inventory-law-workspaces-v1",
+            version="inventory-cti-dcr-workspaces-v1",
         )
     ]
 

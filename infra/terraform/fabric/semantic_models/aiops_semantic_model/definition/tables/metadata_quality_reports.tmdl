@@ -1,0 +1,102 @@
+table metadata_quality_reports
+	lineageTag: e9096129-7dbc-414d-bf27-2f29c799e003
+	sourceLineageTag: [dbo].[metadata_quality_reports]
+
+	column tenant_id
+		dataType: string
+		lineageTag: 65b8638c-ea5e-456e-a53a-a105c4522e4b
+		sourceLineageTag: tenant_id
+		summarizeBy: none
+		sourceColumn: tenant_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column subscription_id
+		dataType: string
+		lineageTag: 69dc76f0-0162-4198-93bf-3e33baf78a9f
+		sourceLineageTag: subscription_id
+		summarizeBy: none
+		sourceColumn: subscription_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column resource_id
+		dataType: string
+		lineageTag: e334e995-f98c-4a4a-a360-9f5420c2ad4c
+		sourceLineageTag: resource_id
+		summarizeBy: none
+		sourceColumn: resource_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column timestamp
+		dataType: string
+		lineageTag: cb28ba77-004d-498f-95bd-7bae7b40d1c0
+		sourceLineageTag: timestamp
+		summarizeBy: none
+		sourceColumn: timestamp
+
+		annotation SummarizationSetBy = Automatic
+
+	column change_version
+		dataType: string
+		lineageTag: 7d9e399d-bbd0-484a-a6c5-332186df1977
+		sourceLineageTag: change_version
+		summarizeBy: none
+		sourceColumn: change_version
+
+		annotation SummarizationSetBy = Automatic
+
+	column ingestion_run_id
+		dataType: string
+		lineageTag: 50fa9510-5823-4d8e-95e7-1540ca5613d7
+		sourceLineageTag: ingestion_run_id
+		summarizeBy: none
+		sourceColumn: ingestion_run_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column source_run_id
+		dataType: string
+		lineageTag: 165a724b-a3b5-4ae8-b95b-ac40aa041e40
+		sourceLineageTag: source_run_id
+		summarizeBy: none
+		sourceColumn: source_run_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column passed
+		dataType: boolean
+		formatString: """TRUE"";""TRUE"";""FALSE"""
+		lineageTag: bc33191a-654e-42cf-86bd-2287aba1e2b1
+		sourceLineageTag: passed
+		summarizeBy: none
+		sourceColumn: passed
+
+		annotation SummarizationSetBy = Automatic
+
+	column failed_records
+		dataType: int64
+		formatString: 0
+		lineageTag: 2b0fde80-ca92-47c3-b45a-739c68ce89f0
+		sourceLineageTag: failed_records
+		summarizeBy: sum
+		sourceColumn: failed_records
+
+		annotation SummarizationSetBy = Automatic
+
+	column report_json
+		dataType: string
+		lineageTag: 51528857-64d6-4f53-80a7-8a651093f178
+		sourceLineageTag: report_json
+		summarizeBy: none
+		sourceColumn: report_json
+
+		annotation SummarizationSetBy = Automatic
+
+	partition metadata_quality_reports = entity
+		mode: directLake
+		source
+			entityName: metadata_quality_reports
+			expressionSource: 'DirectLake - operational_context_graph_v2'
+

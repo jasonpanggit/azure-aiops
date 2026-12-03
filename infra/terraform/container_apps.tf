@@ -4,10 +4,24 @@
 
 locals {
   registry_server = azurerm_container_registry.main.login_server
-  gateway_assertion = coalesce(
-    nonsensitive(var.apim_gateway_assertion),
-    random_password.apim_gateway_assertion.result,
-  )
+  api_live_environment_names = nonsensitive([
+    for item in var.api_live_environment : item.name
+  ])
+  api_workload_auth_values = var.enable_apim ? {
+    AIOPS_WORKLOAD_AUTH_MODE         = "managed_identity"
+    AIOPS_WORKLOAD_TENANT_ID         = var.tenant_id
+    AIOPS_WORKLOAD_AUDIENCE          = var.entra_api_audience
+    AIOPS_WORKLOAD_ALLOWED_CLIENT_ID = azurerm_user_assigned_identity.mcp_server.client_id
+    AIOPS_WORKLOAD_ALLOWED_OBJECT_ID = azurerm_user_assigned_identity.mcp_server.principal_id
+  } : {}
+  api_live_environment_entries = [
+    for item in var.api_live_environment : item
+    if var.enable_apim || item.name != "AIOPS_WORKLOAD_AUTH_MODE"
+  ]
+  api_missing_workload_auth_values = {
+    for name, value in local.api_workload_auth_values : name => value
+    if !contains(local.api_live_environment_names, name)
+  }
 
   api_image = var.api_image_digest != "" ? "${local.registry_server}/${var.api_image_repository}@${var.api_image_digest}" : "${local.registry_server}/${var.api_image_repository}:${var.image_tag}"
   web_image = var.web_image_digest != "" ? "${local.registry_server}/${var.web_image_repository}@${var.web_image_digest}" : "${local.registry_server}/${var.web_image_repository}:${var.image_tag}"
@@ -89,6 +103,16 @@ resource "azurerm_container_app_environment" "main" {
     maximum_count         = 0
   }
 
+  dynamic "workload_profile" {
+    for_each = var.container_app_additional_workload_profiles
+    content {
+      name                  = workload_profile.key
+      workload_profile_type = workload_profile.value.workload_profile_type
+      minimum_count         = workload_profile.value.minimum_count
+      maximum_count         = workload_profile.value.maximum_count
+    }
+  }
+
   tags = local.tags
 }
 
@@ -97,17 +121,91 @@ resource "azurerm_container_app_environment" "main" {
 # ---------------------------------------------------------------------------
 
 resource "azurerm_container_app" "api" {
+  lifecycle {
+    # Container App secret values are not readable back from ARM. Preserve
+    # the live set (including legacy secret entries) instead of deleting
+    # secrets Terraform cannot reconstruct from configuration.
+    ignore_changes = [secret]
+
+    precondition {
+      condition = local.ontology_curator_isolated_mcp ? !contains(
+        [for subject in keys(jsondecode(var.entra_grants_json)) : lower(subject)],
+        lower(var.ontology_curator_mcp_identity.principal_id)
+      ) : true
+      error_message = "Isolated curator identity must not overwrite an existing subject grant."
+    }
+    precondition {
+      condition = local.ontology_maintenance_enabled ? !contains(
+        [for subject in keys(jsondecode(var.entra_grants_json)) : lower(subject)],
+        local.ontology_maintenance_subject
+      ) : true
+      error_message = "Explicit maintenance identity must not overwrite an existing base subject grant."
+    }
+    precondition {
+      condition     = length(local.api_live_environment_names) > 0 || var.allow_empty_api_environment
+      error_message = "An empty API environment requires explicit new-deployment bootstrap authorization; import the live environment for an existing API."
+    }
+    precondition {
+      condition     = !var.enable_azure_mcp_request_mediation || var.enable_apim
+      error_message = "Azure MCP request mediation requires the APIM Azure MCP route."
+    }
+    precondition {
+      condition = !var.enable_apim || (
+        can(regex("^(api://)?[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$", var.entra_api_audience)) &&
+        lower(trimprefix(var.entra_api_audience, "api://")) != "00000000-0000-0000-0000-000000000000" &&
+        can(regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$", var.tenant_id)) &&
+        lower(var.tenant_id) != "00000000-0000-0000-0000-000000000000"
+      )
+      error_message = "Gateway managed identity requires a nonzero tenant UUID and the existing API application UUID, optionally prefixed by api://, as entra_api_audience."
+    }
+    precondition {
+      condition     = local.api_fabric_iq_supported
+      error_message = "Fabric IQ requires the deployment's Fabric workspace and Lakehouse."
+    }
+    precondition {
+      condition     = local.api_data_agent_obo_supported
+      error_message = "The Data Agent OBO credential identity requires Fabric and valid setup-selected API audience and scope bindings."
+    }
+    precondition {
+      condition     = local.api_data_agent_obo_distinct_deployer
+      error_message = "The Data Agent OBO API application must be distinct from the deployment service principal."
+    }
+    precondition {
+      condition     = local.api_data_agent_obo_attachment_supported
+      error_message = "The Data Agent OBO identity must be provisioned before it can be attached to the API."
+    }
+    precondition {
+      condition     = local.api_data_agent_delegation_check_supported
+      error_message = "The Data Agent delegation check requires an attached, valid, dedicated OBO identity and audience."
+    }
+    precondition {
+      condition     = local.api_snapshot_bindings_match && local.api_snapshot_fabric_matches && local.api_snapshot_capabilities_match
+      error_message = "The imported API deployment bindings or capabilities do not match this tenant, subscription, identity, roots, or Fabric target. Review and import the correct API environment."
+    }
+    precondition {
+      condition     = local.api_snapshot_setup_matches
+      error_message = "The imported API authentication, endpoint, or orchestration settings do not match this setup. Reconcile them deliberately before applying."
+    }
+    precondition {
+      condition     = local.api_snapshot_specialists_match
+      error_message = "The imported API specialist settings do not match the selected promotion and version pins. Reconcile the snapshot and approved activation before applying."
+    }
+    precondition {
+      condition     = local.api_bootstrap_secret_mapping_matches
+      error_message = "Fresh API Key Vault bootstrap mappings must reference secret-backed environment entries configured for this deployment."
+    }
+  }
   name                         = "${local.base}-api"
   resource_group_name          = azurerm_resource_group.main.name
   container_app_environment_id = azurerm_container_app_environment.main.id
-  revision_mode                = "Single"
+  revision_mode                = var.api_revision_mode
 
   identity {
     type         = "UserAssigned"
-    identity_ids = [azurerm_user_assigned_identity.apps.id]
+    identity_ids = local.api_user_assigned_identity_ids
   }
 
-  workload_profile_name = "Consumption"
+  workload_profile_name = var.api_workload_profile_name
 
   registry {
     server = local.registry_server
@@ -153,7 +251,8 @@ resource "azurerm_container_app" "api" {
     transport        = "auto"
 
     traffic_weight {
-      latest_revision = true
+      latest_revision = var.api_revision_suffix == ""
+      revision_suffix = var.api_revision_suffix == "" ? null : var.api_revision_suffix
       percentage      = 100
     }
   }
@@ -166,397 +265,57 @@ resource "azurerm_container_app" "api" {
       name   = "api"
       image  = var.deploy_images ? local.api_image : local.placeholder_image
       cpu    = var.api_cpu
-      memory = var.api_memory
+      memory = var.api_container_memory
 
-      # APIM fronts only the governed MCP route, so "gateway" here does not
-      # mean "every caller arrives via APIM". It selects an authenticator that
-      # accepts a validated gateway assertion *or* a direct Entra token, since
-      # the browser calls all non-MCP routes directly and the APIM inbound
-      # policy strips the caller's Authorization header.
-      env {
-        name  = "AIOPS_API_AUTH"
-        value = var.enable_apim ? "gateway" : "entra"
-      }
-
-      env {
-        name  = "AIOPS_ENTRA_TENANT_ID"
-        value = var.tenant_id
-      }
-
-      env {
-        name  = "AIOPS_ENTRA_AUDIENCE"
-        value = var.entra_api_audience
-      }
-
-      env {
-        name  = "AIOPS_API_GATEWAY_GRANTS"
-        value = var.entra_grants_json
-      }
-
-      # The browser calls the API cross-origin from the web app's own domain.
-      env {
-        name  = "AIOPS_API_CORS_ORIGINS"
-        value = local.web_base_url
-      }
-
-      # All durable state lives in OneLake, so AIOPS_HOME points at the
-      # Fabric lakehouse. Fabric is therefore required in production; with
-      # var.enable_fabric = false the API falls back to container-local disk,
-      # which does not survive a revision.
-      env {
-        name  = "AIOPS_HOME"
-        value = var.enable_fabric ? "abfss://${fabric_workspace.ops[0].id}@onelake.dfs.fabric.microsoft.com/${fabric_lakehouse.context_graph[0].id}/Files/aiops" : "/tmp/aiops"
-      }
-
-      # The API receives exactly four ontology roots. It may read connection,
-      # state, and publication data and create immutable command intake, but
-      # it receives neither dispatch nor publisher credentials.
-      env {
-        name  = "AIOPS_CONNECTION_HOME"
-        value = local.ontology_connection_home
-      }
-
-      env {
-        name  = "AIOPS_ONTOLOGY_COMMAND_HOME"
-        value = local.ontology_command_home
-      }
-
-      env {
-        name  = "AIOPS_ONTOLOGY_STATE_HOME"
-        value = local.ontology_state_home
-      }
-
-      env {
-        name  = "AIOPS_ONTOLOGY_PUBLICATION_HOME"
-        value = local.ontology_publication_home
-      }
-
-      env {
-        name  = "AIOPS_RUNTIME_MODE"
-        value = "production"
-      }
-
-      env {
-        name  = "AIOPS_API_AUTH"
-        value = "gateway"
-      }
-
-      env {
-        name  = "AIOPS_GATEWAY_ASSERTION"
-        value = local.gateway_assertion
-      }
-
-      env {
-        name  = "AIOPS_LOCAL_SEED"
-        value = "0"
-      }
-
-      # Live patch execution is opt-in at the deployment boundary. The
-      # execution service still requires approval and revalidates the target
-      # and patch allowlist before issuing an ARM installPatches call.
-      env {
-        name  = "AIOPS_PATCH_EXECUTION"
-        value = "azure"
-      }
-
-      # Direct Defender writes remain a separate opt-in capability backed by
-      # an explicit code-authored action catalog and approval snapshot.
-      env {
-        name  = "AIOPS_DEFENDER_CONFIGURATION_EXECUTION"
-        value = var.enable_defender_configuration_execution ? "azure" : "disabled"
-      }
-
-      env {
-        name  = "AIOPS_ENABLE_FABRIC"
-        value = tostring(var.enable_fabric)
-      }
-
-      env {
-        name  = "FABRIC_WORKSPACE_ID"
-        value = var.enable_fabric ? fabric_workspace.ops[0].id : ""
-      }
-
-      env {
-        name  = "FABRIC_LAKEHOUSE_ID"
-        value = var.enable_fabric ? fabric_lakehouse.context_graph[0].id : ""
-      }
-
-      env {
-        name  = "FABRIC_ONTOLOGY_NAME"
-        value = var.fabric_ontology_name
-      }
-
-      env {
-        name  = "AIOPS_ENABLE_FABRIC_IQ"
-        value = tostring(var.enable_fabric_iq)
-      }
-
-      # Canonical specialist metadata: one env pair per ACTIVATED specialist,
-      # generated from local.foundry_specialist_activation (foundry.tf).
-      #
-      # This is deliberately NOT the candidate projection this plan would
-      # publish: the activation map is either the previously validated,
-      # promoted provider-ID mapping (gated by
-      # terraform_data.foundry_specialist_promotion_gate, which this revision
-      # depends on) or the deterministic legacy eight-agent rollback mapping.
-      # A synthetic "<release>.<contract version>" candidate stamp can never
-      # reach the running revision. for_each over a map yields a
-      # deterministic, key-sorted ordering.
       dynamic "env" {
-        for_each = local.foundry_specialist_activation
+        for_each = local.api_live_environment_entries
         content {
-          name  = "FOUNDRY_${upper(env.key)}_AGENT_NAME"
-          value = env.value.name
+          name        = env.value.name
+          value       = lookup(local.api_workload_auth_values, env.value.name, env.value.value)
+          secret_name = env.value.secret_name
         }
       }
 
       dynamic "env" {
-        for_each = {
-          for id, agent in local.foundry_specialist_activation : id => agent
-          if agent.version != ""
-        }
+        for_each = local.api_missing_deployment_binding_names
         content {
-          name  = "FOUNDRY_${upper(env.key)}_AGENT_VERSION"
-          value = env.value.version
+          name  = env.value
+          value = local.api_deployment_binding_values[env.value]
         }
-      }
-
-      # Which side of the promotion boundary this revision is running on.
-      env {
-        name  = "AIOPS_SPECIALIST_ACTIVATION_SOURCE"
-        value = local.foundry_specialist_activation_source
-      }
-
-      env {
-        name  = "AIOPS_FOUNDRY_VERSION_PINNING_REQUIRED"
-        value = tostring(local.foundry_version_pinning_required)
-      }
-
-      env {
-        name  = "AIOPS_PROVIDER_REFRESH_SECONDS"
-        value = "30"
-      }
-
-      env {
-        name  = "AIOPS_PROVIDER_STALE_HOURS"
-        value = "24"
-      }
-
-      # Lets the onboarding API store submitted client secrets in Key Vault
-      # instead of the OneLake connection registry; requires Key Vault Secrets
-      # Officer (write) on azurerm_role_assignment.kv_apps below.
-      env {
-        name  = "AIOPS_CONNECTION_KEY_VAULT"
-        value = local.key_vault_name
-      }
-
-      # Only enable the bootstrap sync when there is actually something to
-      # sync -- akv_bootstrap.py raises at startup if enabled with an empty
-      # secret map, which would crash the API. Since the persistence pivot to
-      # OneLake there is no longer a default secret (previously the Postgres
-      # connection string), so this is opt-in per environment.
-      env {
-        name  = "AIOPS_AKV_BOOTSTRAP_ENABLED"
-        value = var.akv_bootstrap_secrets_json == "{}" ? "false" : "true"
-      }
-
-      env {
-        name  = "AIOPS_AKV_BOOTSTRAP_SECRETS"
-        value = var.akv_bootstrap_secrets_json
-      }
-
-      # Wires the Foundry prompt agent in as the Copilot's narration layer.
-      # Absent these the API still answers from the knowledge layer, but
-      # without prose.
-      env {
-        name  = "FOUNDRY_PROJECT_ENDPOINT"
-        value = local.foundry_project_endpoint
-      }
-
-      env {
-        name  = "FOUNDRY_AGENT_NAME"
-        value = local.foundry_coordinator_activation.name
       }
 
       dynamic "env" {
-        for_each = local.foundry_coordinator_activation.version == "" ? [] : [local.foundry_coordinator_activation.version]
+        for_each = local.api_missing_workload_auth_values
         content {
-          name  = "FOUNDRY_AGENT_VERSION"
+          name  = env.value
           value = env.value
         }
       }
 
-      env {
-        name  = "FOUNDRY_SPECIALISTS_JSON"
-        value = jsonencode(local.foundry_specialist_activation)
-      }
-
-      # Identity of the contract this revision was built from. The parity
-      # validator compares it to the manifest it loads, so a revision running
-      # a different contract than the one that was reviewed is detectable
-      # without shipping the manifest body through the environment.
-      env {
-        name  = "AIOPS_SPECIALIST_MANIFEST_PATH"
-        value = "operations/specialists.v1.json"
-      }
-
-      env {
-        name  = "AIOPS_SPECIALIST_MANIFEST_DIGEST"
-        value = local.specialist_manifest_digest
-      }
-
-      # Compatibility window: the pre-manifest eight name/version pairs stay
-      # visible so a rollback to the previously deployed specialist set does
-      # not require a Terraform edit. Nothing reads this as authority.
-      env {
-        name  = "FOUNDRY_SPECIALISTS_LEGACY_JSON"
-        value = jsonencode(var.foundry_specialists)
-      }
-
-      env {
-        name  = "AIOPS_AGENT_ORCHESTRATION_MODE"
-        value = lower(var.agent_orchestration_mode)
-      }
-
-      # Staged rollout controls for the canonical orchestrator (Plan 11-12).
-      # The application reads the mode to serve compatibility/shadow/canary/
-      # default behaviour at the request boundary -- shadow compares decisions
-      # without double-running tools/models, canary defaults canonical for a
-      # bounded traffic share and holds automatically on any predetermined
-      # threshold failure, and rollback flips back to the retained fallback
-      # mode without rewriting threads or ledgers.
-      env {
-        name  = "AIOPS_COPILOT_ROLLOUT_MODE"
-        value = var.copilot_rollout_mode
-      }
-
-      env {
-        name  = "AIOPS_COPILOT_CANARY_PERCENTAGE"
-        value = tostring(local.copilot_canary_percentage)
-      }
-
-      env {
-        name  = "AIOPS_COPILOT_ROLLBACK_MODE"
-        value = local.copilot_rollback_mode
-      }
-
-      # Selects the user-assigned identity for DefaultAzureCredential, which
-      # would otherwise be ambiguous on a multi-identity app.
-      env {
-        name  = "AZURE_CLIENT_ID"
-        value = azurerm_user_assigned_identity.apps.client_id
-      }
-
-      env {
-        name  = "APPLICATIONINSIGHTS_CONNECTION_STRING"
-        value = azurerm_application_insights.main.connection_string
-      }
-
       dynamic "env" {
-        for_each = var.nvd_api_key != "" ? [1] : []
+        for_each = local.api_bootstrap_environment_names
         content {
-          name        = "NVD_API_KEY"
-          secret_name = "nvd-api-key"
+          name  = env.value
+          value = local.api_bootstrap_environment[env.value]
         }
       }
 
       dynamic "env" {
-        for_each = var.refresh_trigger_secret != "" ? [1] : []
+        for_each = local.api_bootstrap_secret_references
         content {
-          name        = "AIOPS_REFRESH_TRIGGER_SECRET"
-          secret_name = "refresh-trigger-secret"
+          name        = env.key
+          secret_name = env.value
         }
-      }
-
-      env {
-        name        = "EXPOSURE_CURSOR_ACTIVE_KEY"
-        secret_name = "cursor-active"
-      }
-
-      env {
-        name        = "EXPOSURE_CURSOR_PREVIOUS_KEY"
-        secret_name = "cursor-previous"
-      }
-
-      # Staged Exposure v2 controls are non-secret deployment metadata.
-      # Every lane defaults off and runtime validation refuses a non-off
-      # stage unless the deployment authorization and immutable generation
-      # pointers are explicit. Rollback changes only the selected pointer.
-      env {
-        name  = "AIOPS_EXPOSURE_ROLLOUT_AUTHORIZED"
-        value = tostring(var.exposure_rollout_authorized)
-      }
-
-      env {
-        name  = "AIOPS_EXPOSURE_WRITE_STAGE"
-        value = lower(var.exposure_write_stage)
-      }
-
-      env {
-        name  = "AIOPS_EXPOSURE_READ_STAGE"
-        value = lower(var.exposure_read_stage)
-      }
-
-      env {
-        name  = "AIOPS_EXPOSURE_WEB_STAGE"
-        value = lower(var.exposure_web_stage)
-      }
-
-      env {
-        name  = "AIOPS_EXPOSURE_HANDOFF_STAGE"
-        value = lower(var.exposure_handoff_stage)
-      }
-
-      env {
-        name  = "AIOPS_EXPOSURE_WRITE_GENERATION_ID"
-        value = var.exposure_write_generation_id
-      }
-
-      env {
-        name  = "AIOPS_EXPOSURE_READ_GENERATION_ID"
-        value = var.exposure_read_generation_id
-      }
-
-      env {
-        name  = "AIOPS_EXPOSURE_ROLLBACK_GENERATION_ID"
-        value = var.exposure_rollback_generation_id
-      }
-
-      # Key identifiers are routing metadata, not key material. The rotation
-      # script updates these values when it creates a new revision.
-      env {
-        name  = "EXPOSURE_CURSOR_ACTIVE_KID"
-        value = var.exposure_cursor_active_kid
-      }
-
-      env {
-        name  = "EXPOSURE_CURSOR_PREVIOUS_KID"
-        value = var.exposure_cursor_previous_kid
-      }
-
-      env {
-        name  = "AIOPS_ARG_CONFIG"
-        value = "/app/config.yaml"
-      }
-
-      env {
-        name  = "AIOPS_FABRIC_CONFIG"
-        value = "/app/fabric.config.yaml"
       }
 
       liveness_probe {
-        transport = "HTTP"
-        port      = 8080
-        path      = "/health"
-        # The knowledge snapshot is built at startup; probing too early would
-        # restart the container mid-load.
-        initial_delay = 20
-        # /health can trigger a real OneLake read (see _load_snapshot_tables);
-        # the default 1s timeout was too tight under real network latency and
-        # caused CrashLoopBackOff even on a healthy container. Widen the
-        # timeout and tolerate more consecutive failures before restarting.
+        transport               = "HTTP"
+        port                    = 8080
+        path                    = "/health"
+        initial_delay           = 60
+        interval_seconds        = 30
         timeout                 = 10
-        failure_count_threshold = 6
+        failure_count_threshold = 30
       }
 
       readiness_probe {

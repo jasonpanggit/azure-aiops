@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from fabric.auth import build_credential
+from fabric.auth import build_credential, validate_setup_fabric_auth
 from fabric.config import FabricRuntimeConfig
 from fabric.fabric_client import FabricClient
 
@@ -15,6 +15,7 @@ def _default_fabric_client() -> FabricClient:
 
     config_path = os.environ.get(AIOPS_FABRIC_CONFIG_ENV, "fabric.config.yaml").strip() or "fabric.config.yaml"
     config = FabricRuntimeConfig.load(config_path)
+    validate_setup_fabric_auth(config.auth, validate_managed_identity=True)
     return FabricClient(build_credential(config.auth))
 
 

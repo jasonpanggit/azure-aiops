@@ -74,6 +74,23 @@ def test_curator_has_exactly_four_read_only_operations_mcp_tools() -> None:
         assert forbidden not in tools
 
 
+def test_coordinator_requires_real_provider_pin_not_logical_creation_stamp() -> None:
+    job = (ROOT / "infra/terraform/ontology_discovery_job.tf").read_text()
+    coordinator = _resource(job, "azurerm_container_app_job", "ontology_discovery")
+    environment = coordinator.split('name  = "FOUNDRY_ONTOLOGY_AGENT_VERSION"', 1)[1]
+    assert environment.split("}", 1)[0].strip().endswith(
+        "value = var.ontology_curator_provider_version"
+    )
+    assert 'condition     = var.ontology_curator_provider_version != ""' in coordinator
+    variables = (ROOT / "infra/terraform/variables.tf").read_text()
+    assert 'lower(var.ontology_curator_provider_version) != "latest"' in variables
+    assert "terraform_data.ontology_curator_endpoint_pin" in coordinator
+    pin = _resource(FOUNDRY_TF.read_text(), "terraform_data", "ontology_curator_endpoint_pin")
+    assert "var.ontology_curator_provider_version" in pin
+    assert "configure_foundry_curator_endpoint.py" in pin
+    assert "AZURE_CLIENT_SECRET" not in pin
+
+
 def test_creation_script_fails_closed_on_curator_model_or_tool_drift() -> None:
     script = CREATE_AGENT.read_text(encoding="utf-8")
 

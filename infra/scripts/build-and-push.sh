@@ -46,17 +46,28 @@ read_env() {
   ' "${env_file}"
 }
 
-# These values are public browser configuration, not secrets. Resolve them from
-# the same env file as deploy.sh so a normal image build needs no manual exports.
-if [[ -f "${env_file}" ]]; then
-  for name in NEXT_PUBLIC_ENTRA_CLIENT_ID NEXT_PUBLIC_ENTRA_TENANT_ID NEXT_PUBLIC_ENTRA_API_SCOPE; do
-    if [[ -z "${!name:-}" ]]; then
-      printf -v "${name}" '%s' "$(read_env "${name}")"
-      export "${name}"
-    fi
-  done
+# The setup file, not an ambient shell from another deployment, owns the web
+# build configuration.
+if [[ ! -f "${env_file}" ]]; then
+  echo "build-and-push: ${env_file} not found. Set AIOPS_ENV_FILE to the setup file." >&2
+  exit 1
 fi
-
+for name in NEXT_PUBLIC_ENTRA_CLIENT_ID NEXT_PUBLIC_ENTRA_TENANT_ID NEXT_PUBLIC_ENTRA_API_SCOPE NEXT_PUBLIC_DATA_AGENT_OBO_SCOPE; do
+  printf -v "${name}" '%s' "$(read_env "${name}")"
+  export "${name}"
+done
+setup_tenant="$(read_env AZURE_TENANT_ID)"
+setup_subscription="$(read_env AZURE_SUBSCRIPTION_ID)"
+if [[ -z "${setup_subscription}" ]]; then
+  echo "build-and-push: AZURE_SUBSCRIPTION_ID is required in ${env_file}" >&2
+  exit 1
+fi
+if [[ -z "${setup_tenant}" ]] || \
+   [[ "$(printf '%s' "${NEXT_PUBLIC_ENTRA_TENANT_ID}" | tr '[:upper:]' '[:lower:]')" != \
+      "$(printf '%s' "${setup_tenant}" | tr '[:upper:]' '[:lower:]')" ]]; then
+  echo "build-and-push: NEXT_PUBLIC_ENTRA_TENANT_ID must match AZURE_TENANT_ID in ${env_file}" >&2
+  exit 1
+fi
 deploy_after=0
 tag=""
 for arg in "$@"; do
@@ -69,11 +80,40 @@ for arg in "$@"; do
   esac
 done
 
+source_manifest="${AIOPS_BUILD_SOURCE_MANIFEST:-}"
+candidate_temp=""
+candidate_context=""
+candidate_digest=""
+python="${AIOPS_PYTHON:-python3}"
+source_helper="${repo_root}/infra/scripts/build_source_context.py"
+if [[ -n "${source_manifest}" ]]; then
+  if [[ "${deploy_after}" -eq 1 || "${AIOPS_FORCE_REBUILD:-0}" == "1" ]]; then
+    echo "build-and-push: a reviewed source build cannot use --deploy or AIOPS_FORCE_REBUILD." >&2
+    exit 1
+  fi
+  candidate_temp="$(mktemp -d)"
+  chmod 700 "${candidate_temp}"
+  trap '[[ -z "${candidate_temp}" ]] || rm -rf "${candidate_temp}"' EXIT
+  candidate_context="${candidate_temp}/context"
+  mkdir "${candidate_context}"
+  candidate_digest="$("${python}" "${source_helper}" prepare \
+    --root "${repo_root}" --stage "${candidate_context}" --manifest "${source_manifest}")"
+  echo "build-and-push: reviewed source context sha256:${candidate_digest}"
+  sh "${candidate_context}/web/validate-entra-build.sh"
+else
+  sh "${repo_root}/web/validate-entra-build.sh"
+fi
+
 # A generated tag is preferred over a hand-typed one: it is always unique, so
 # Container Apps sees a new image reference and rolls a fresh revision instead
 # of silently reusing a cached layer under a reused tag.
 if [[ -z "${tag}" ]]; then
   tag="${IMAGE_TAG:-}"
+fi
+if [[ -n "${source_manifest}" ]] && \
+   [[ ! "${tag}" =~ ^[a-zA-Z0-9_][a-zA-Z0-9._-]{0,127}$ ]]; then
+  echo "build-and-push: invalid image tag for reviewed source build." >&2
+  exit 1
 fi
 if [[ -z "${tag}" ]]; then
   slug="$(cd "${repo_root}" && git rev-parse --abbrev-ref HEAD 2>/dev/null || echo build)"
@@ -89,6 +129,21 @@ if [[ -z "${registry}" ]]; then
 fi
 
 registry_name="${registry%%.*}"
+active_subscription="$(az account show --query id -o tsv)"
+active_tenant="$(az account show --query tenantId -o tsv)"
+if [[ "$(printf '%s' "${active_subscription}" | tr '[:upper:]' '[:lower:]')" != \
+      "$(printf '%s' "${setup_subscription}" | tr '[:upper:]' '[:lower:]')" ]] || \
+   [[ "$(printf '%s' "${active_tenant}" | tr '[:upper:]' '[:lower:]')" != \
+      "$(printf '%s' "${setup_tenant}" | tr '[:upper:]' '[:lower:]')" ]]; then
+  echo "build-and-push: Azure CLI tenant/subscription does not match ${env_file}" >&2
+  exit 1
+fi
+registry_id="$(az acr show --name "${registry_name}" --query id -o tsv)"
+if [[ "$(printf '%s' "${registry_id}" | cut -d/ -f3 | tr '[:upper:]' '[:lower:]')" != \
+      "$(printf '%s' "${setup_subscription}" | tr '[:upper:]' '[:lower:]')" ]]; then
+  echo "build-and-push: Terraform registry is not in the setup subscription" >&2
+  exit 1
+fi
 
 # Container Apps runs linux/amd64. On an Apple Silicon machine a local build
 # must cross-build; without Rosetta that falls back to QEMU emulation, which
@@ -104,9 +159,65 @@ registry_name="${registry%%.*}"
 platform="linux/amd64"
 build_mode="${AIOPS_BUILD_MODE:-acr}"
 acr_context=""
+if [[ -n "${source_manifest}" && "${build_mode}" != "acr" && "${build_mode}" != "local" ]]; then
+  echo "build-and-push: AIOPS_BUILD_MODE must be acr or local for a candidate build." >&2
+  exit 1
+fi
+
+json_contains() {
+  "${python}" -c '
+import json, sys
+values = json.load(sys.stdin)
+if not isinstance(values, list) or not all(isinstance(value, str) for value in values):
+    raise ValueError("registry listing is not a list of strings")
+print("yes" if sys.argv[1] in values else "no")
+' "$1"
+}
+
+check_fresh_tags() {
+  local repositories tags image present
+  repositories="$(az acr repository list --name "${registry_name}" --output json --only-show-errors)" || {
+    echo "build-and-push: cannot verify registry repositories; refusing candidate build." >&2
+    return 1
+  }
+  for image in "$@"; do
+    present="$(printf '%s' "${repositories}" | json_contains "${image}")" || {
+      echo "build-and-push: invalid registry repository listing." >&2
+      return 1
+    }
+    if [[ "${present}" == "yes" ]]; then
+      tags="$(az acr repository show-tags --name "${registry_name}" \
+        --repository "${image}" --output json --only-show-errors)" || {
+        echo "build-and-push: cannot verify tags for ${image}; refusing candidate build." >&2
+        return 1
+      }
+      present="$(printf '%s' "${tags}" | json_contains "${tag}")" || {
+        echo "build-and-push: invalid tag listing for ${image}." >&2
+        return 1
+      }
+      if [[ "${present}" == "yes" ]]; then
+        echo "build-and-push: ${image}:${tag} already exists; choose a fresh tag." >&2
+        return 1
+      fi
+    fi
+  done
+}
+
+verify_candidate_context() {
+  local actual
+  actual="$("${python}" "${source_helper}" fingerprint --stage "${candidate_context}")"
+  if [[ "${actual}" != "${candidate_digest}" ]]; then
+    echo "build-and-push: reviewed source context changed; refusing build." >&2
+    return 1
+  fi
+}
 
 prepare_acr_context() {
   [[ "${build_mode}" == "acr" ]] || return 0
+  if [[ -n "${source_manifest}" ]]; then
+    acr_context="${candidate_context}"
+    return 0
+  fi
   # Azure CLI archives the source tree before ACR sees .dockerignore. A live
   # Git fsmonitor socket is not a tar-compatible file and can abort that
   # upload. Build from an immutable archive of HEAD instead: this also keeps
@@ -123,9 +234,16 @@ build_image() {
 
   # A failed multi-image run may already have pushed earlier images. Tags are
   # immutable by convention, so resume instead of rebuilding successful work.
-  if [[ "${AIOPS_FORCE_REBUILD:-0}" != "1" ]] && az acr repository show \
+  if [[ -n "${source_manifest}" ]]; then
+    verify_candidate_context
+    check_fresh_tags "${image}"
+  elif [[ "${AIOPS_FORCE_REBUILD:-0}" != "1" ]] && az acr repository show \
     --name "${registry_name}" \
     --image "${image}:${tag}" >/dev/null 2>&1; then
+    if [[ "${image}" == "aiops-web" ]]; then
+      echo "build-and-push: existing web image ${image}:${tag} cannot be verified against ${env_file}; use a new tag." >&2
+      return 1
+    fi
     echo "build-and-push: reusing ${registry}/${image}:${tag}"
     return 0
   fi
@@ -138,6 +256,7 @@ build_image() {
       --build-arg "NEXT_PUBLIC_ENTRA_CLIENT_ID=${NEXT_PUBLIC_ENTRA_CLIENT_ID}"
       --build-arg "NEXT_PUBLIC_ENTRA_TENANT_ID=${NEXT_PUBLIC_ENTRA_TENANT_ID}"
       --build-arg "NEXT_PUBLIC_ENTRA_API_SCOPE=${NEXT_PUBLIC_ENTRA_API_SCOPE}"
+      --build-arg "NEXT_PUBLIC_DATA_AGENT_OBO_SCOPE=${NEXT_PUBLIC_DATA_AGENT_OBO_SCOPE}"
     )
   fi
 
@@ -168,15 +287,28 @@ build_image() {
     # --cache-from/--cache-to against the registry means an incremental local
     # build reuses layers from the last push instead of rebuilding the whole
     # dependency stage every time.
+    if [[ -n "${source_manifest}" ]]; then
+      dockerfile="${candidate_context}${dockerfile#"${repo_root}"}"
+      context="${candidate_context}${context#"${repo_root}"}"
+    fi
+    local -a cache_args=()
+    if [[ -z "${source_manifest}" ]]; then
+      cache_args=(
+        --cache-from "type=registry,ref=${registry}/${image}:buildcache"
+        --cache-to "type=registry,ref=${registry}/${image}:buildcache,mode=max"
+      )
+    fi
     docker buildx build \
       --platform "${platform}" \
       --file "${dockerfile}" \
       --tag "${registry}/${image}:${tag}" \
-      --cache-from "type=registry,ref=${registry}/${image}:buildcache" \
-      --cache-to "type=registry,ref=${registry}/${image}:buildcache,mode=max" \
+      ${cache_args[@]+"${cache_args[@]}"} \
       ${build_args[@]+"${build_args[@]}"} \
       --push \
       "${context}"
+  fi
+  if [[ -n "${source_manifest}" ]]; then
+    verify_candidate_context
   fi
 }
 
@@ -217,6 +349,10 @@ record_tag() {
   echo "build-and-push: recorded image_tag = \"${tag}\" in terraform.tfvars"
 }
 
+if [[ -n "${source_manifest}" ]]; then
+  check_fresh_tags aiops-api aiops-web mcp-server azure-mcp
+fi
+
 if [[ "${build_mode}" == "local" ]]; then
   echo "build-and-push: authenticating to ${registry}"
   az acr login --name "${registry_name}"
@@ -230,12 +366,16 @@ build_image mcp-server "${repo_root}/Dockerfile.mcp" "${repo_root}"
 build_image azure-mcp "${repo_root}/Dockerfile.azure-mcp" "${repo_root}"
 
 verify_pushed
-record_tag
+if [[ -z "${source_manifest}" ]]; then
+  record_tag
+fi
 
 echo
-echo "build-and-push: pushed both images with tag '${tag}'."
+echo "build-and-push: pushed all four images with tag '${tag}'."
 
-if [[ "${deploy_after}" -eq 1 ]]; then
+if [[ -n "${source_manifest}" ]]; then
+  echo "build-and-push: terraform.tfvars was not changed; validate the candidate before deployment."
+elif [[ "${deploy_after}" -eq 1 ]]; then
   echo "build-and-push: deploying..."
   exec "${repo_root}/infra/scripts/deploy.sh" apply -auto-approve
 else

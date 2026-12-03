@@ -12,9 +12,13 @@ from __future__ import annotations
 from copy import deepcopy
 from typing import Any
 
+import pytest
+
 from operations.autonomous_investigation import (
     InvestigationLedgerStore,
     _ledger_document_name,
+    project_ledger_read_only,
+    public_ledger,
 )
 
 
@@ -63,6 +67,109 @@ def test_ledger_survives_process_restart() -> None:
     recovered = restarted.get("mai-abc123456789", "operator@example.com")
     assert recovered is not None
     assert recovered["ledger_id"] == "mai-abc123456789"
+
+
+@pytest.mark.parametrize("presented", [None, "b" * 64, "invalid", "not-ascii-\N{SNOWMAN}"])
+def test_bound_ledger_requires_the_same_user_after_restart(presented: str | None) -> None:
+    documents = FakeDocuments()
+    record = {**ledger(), "delegated_user_sha256": "a" * 64}
+    InvestigationLedgerStore(documents=documents).add(record)
+    restarted = InvestigationLedgerStore(documents=documents)
+
+    assert restarted.get(
+        record["ledger_id"], record["created_by"], delegated_user_sha256=presented
+    ) is None
+    assert restarted.record_decision(
+        record["ledger_id"],
+        record["created_by"],
+        "approve_plan",
+        {},
+        delegated_user_sha256=presented,
+    ) is None
+    recovered = restarted.get(
+        record["ledger_id"], record["created_by"], delegated_user_sha256="a" * 64
+    )
+    assert recovered is not None
+    assert recovered["decisions"] == []
+    assert "delegated_user_sha256" not in public_ledger(recovered)
+    assert "delegated_identity_version" not in public_ledger(recovered)
+    assert "delegated_user_sha256" not in project_ledger_read_only(recovered)
+    assert recovered["delegated_user_sha256"] == "a" * 64
+
+
+@pytest.mark.parametrize("binding", [None, "", "a" * 63, "A" * 64, 42])
+def test_invalid_ledger_user_binding_fails_closed(binding: object) -> None:
+    documents = FakeDocuments()
+    record = {
+        **ledger(),
+        "delegated_user_sha256": binding,
+        "delegated_identity_version": 1,
+    }
+    with pytest.raises(ValueError):
+        InvestigationLedgerStore(documents=documents).add(record)
+
+    documents.documents[_ledger_document_name(record["ledger_id"])] = record
+    restarted = InvestigationLedgerStore(documents=documents)
+    assert restarted.get(record["ledger_id"], record["created_by"]) is None
+
+
+@pytest.mark.parametrize("removed", ["delegated_user_sha256", "delegated_identity_version"])
+def test_missing_ledger_user_binding_never_becomes_legacy(removed: str) -> None:
+    documents = FakeDocuments()
+    record = {**ledger(), "delegated_user_sha256": "a" * 64}
+    InvestigationLedgerStore(documents=documents).add(record)
+    del documents.documents[
+        _ledger_document_name(record["ledger_id"], delegated_user_sha256="a" * 64)
+    ][removed]
+
+    restarted = InvestigationLedgerStore(documents=documents)
+    assert restarted.get(record["ledger_id"], record["created_by"]) is None
+
+
+def test_bound_ledger_allows_authorized_decisions_and_keeps_binding() -> None:
+    documents = FakeDocuments()
+    record = {**ledger(), "delegated_user_sha256": "a" * 64}
+    store = InvestigationLedgerStore(documents=documents)
+    store.add(record)
+    assert store.record_decision(
+        record["ledger_id"],
+        record["created_by"],
+        "approve_plan",
+        {},
+        delegated_user_sha256="a" * 64,
+    ) is not None
+
+    restarted = InvestigationLedgerStore(documents=documents)
+    recovered = restarted.get(
+        record["ledger_id"], record["created_by"], delegated_user_sha256="a" * 64
+    )
+    assert recovered is not None
+    assert recovered["approvals"][0]["action"] == "approve_plan"
+    assert recovered["delegated_user_sha256"] == "a" * 64
+
+
+@pytest.mark.parametrize("durable", [False, True])
+def test_delegated_user_cannot_adopt_an_unbound_ledger(durable: bool) -> None:
+    documents = FakeDocuments() if durable else None
+    store = InvestigationLedgerStore(documents=documents)
+    record = ledger()
+    store.add(record)
+    if documents is not None:
+        store = InvestigationLedgerStore(documents=documents)
+
+    assert store.get(
+        record["ledger_id"], record["created_by"], delegated_user_sha256="a" * 64
+    ) is None
+    assert store.record_decision(
+        record["ledger_id"],
+        record["created_by"],
+        "approve_plan",
+        {},
+        delegated_user_sha256="a" * 64,
+    ) is None
+    legacy = store.get(record["ledger_id"], record["created_by"])
+    assert legacy is not None
+    assert legacy["decisions"] == []
 
 
 def test_durable_ledgers_are_never_lost_to_eviction() -> None:

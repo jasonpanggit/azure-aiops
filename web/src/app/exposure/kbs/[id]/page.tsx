@@ -7,6 +7,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { CvssRadarChart } from "@/components/ui/CvssRadarChart";
 import { EvidenceBar } from "@/components/ui/EvidenceBar";
 import { CopilotDrawer } from "@/components/ui/CopilotDrawer";
+import { CopilotInsights } from "@/components/ui/CopilotInsights";
 import { CopilotDrawerButton } from "@/components/ui/CopilotDrawerButton";
 import { buildKbDetailCopilotContext } from "@/lib/copilot/page-adapters";
 import { MetricCard } from "@/components/ui/MetricCard";
@@ -104,6 +105,13 @@ function presentSection<T>(
     expected:
       common.data?.contract.completeness.expected_connections ??
       common.metadata.expected,
+    // `total`/`excluded` must come from this section's own contract, not the
+    // shared CVE/KB-wide target-completeness overview, otherwise every
+    // section borrows the overview's total regardless of its own record
+    // count (see the matching fix in exposure/cves/[id]/page.tsx).
+    total: section.metadata.total,
+    excluded: section.metadata.excluded,
+    excludedReasons: section.metadata.excludedReasons,
     loaded,
     observedAt:
       source?.source_at ??
@@ -197,12 +205,14 @@ function metricCompleteness(
 }
 
 function Section({
+  id,
   label,
   sourceName,
   itemLabel,
   state,
   children,
 }: {
+  id: string;
   label: string;
   sourceName: string;
   itemLabel: string;
@@ -210,7 +220,7 @@ function Section({
   children?: React.ReactNode;
 }) {
   return (
-    <section role="region" aria-label={`${label} section`}>
+    <section id={id} className="exposure-detail-section" role="region" aria-label={`${label} section`}>
       <div className="card-header"><h2>{label}</h2></div>
       <SourceSectionState sourceName={sourceName} itemLabel={itemLabel} state={state}>
         {children}
@@ -422,12 +432,21 @@ export default function KbDetailPage({ params }: { params: { id: string } }) {
           ) : undefined
         }
       />
+      {data && <p className="exposure-handoff-note">Nothing executes from Exposure. Review targets, evidence, and eligibility in governed remediation.</p>}
       <EvidenceBar
         evidence={common.envelope?.evidence ?? metadata.envelope?.evidence}
         knowledgeVersion={common.envelope?.knowledge_version ?? metadata.envelope?.knowledge_version}
         warnings={common.envelope?.warnings ?? metadata.envelope?.warnings}
         aggregateState={headerState}
       />
+
+      {!(metadataState.status === "unavailable" && !data && rows.length === 0) && (
+        <nav className="section-nav" aria-label="KB detail sections">
+          <a href="#kb-metadata">KB metadata</a>
+          <a href="#kb-cves">Associated CVEs</a>
+          <a href="#kb-findings">Affected findings</a>
+        </nav>
+      )}
 
       {restartRequired && (
         <div className="callout callout-warning" role="alert">
@@ -460,7 +479,7 @@ export default function KbDetailPage({ params }: { params: { id: string } }) {
         />
       ) : (
         <>
-          <Section label="KB metadata" sourceName="KB metadata" itemLabel="KB metadata" state={metadataState}>
+          <Section id="kb-metadata" label="KB metadata" sourceName="KB metadata" itemLabel="KB metadata" state={metadataState}>
             <div className="metric-grid">
               <MetricCard
                 label="Severity"
@@ -487,6 +506,7 @@ export default function KbDetailPage({ params }: { params: { id: string } }) {
           </Section>
 
           <Section
+            id="kb-cves"
             label="MSRC CVE associations"
             sourceName="MSRC CVE associations"
             itemLabel="CVE associations"
@@ -517,6 +537,7 @@ export default function KbDetailPage({ params }: { params: { id: string } }) {
           </Section>
 
           <Section
+            id="kb-findings"
             label="Affected findings"
             sourceName="Affected findings"
             itemLabel="findings"
@@ -612,8 +633,16 @@ export default function KbDetailPage({ params }: { params: { id: string } }) {
         </>
       )}
 
+      <CopilotInsights
+        snapshot={kbCopilot.snapshot}
+        requestedScope={kbCopilot.requestedScope}
+        contextLabel={data?.kb_id ?? kbId}
+        onOpenCopilot={() => setCopilotOpen(true)}
+      />
+
       <CopilotDrawer
         open={copilotOpen}
+        showPageInsight={false}
         onClose={() => setCopilotOpen(false)}
         contextLabel={data?.kb_id ?? kbId}
         requestedScope={kbCopilot.requestedScope}

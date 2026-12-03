@@ -46,6 +46,7 @@ from typing import Any
 logger = logging.getLogger(__name__)
 
 EVIDENCE_ROLE_NAME = "Phase13EvidenceRead"
+DISPATCH_ROLE_NAME = "OntologyCoordinatorDispatchReadWrite"
 FABRIC_API_BASE = "https://api.fabric.microsoft.com/v1"
 MAX_RETRIES = 3
 RETRY_BASE_DELAY = 2.0  # seconds, doubled per attempt
@@ -114,6 +115,39 @@ def build_desired_role(object_id: str, tenant_id: str) -> dict[str, Any]:
             ],
         },
     }
+
+
+def build_dispatch_role(object_id: str, tenant_id: str) -> dict[str, Any]:
+    """Grant only the coordinator's dispatch directory, never wildcard writes."""
+    role = build_desired_role(object_id, tenant_id)
+    role["name"] = DISPATCH_ROLE_NAME
+    role["decisionRules"][0]["permission"] = [
+        {
+            "attributeName": "Path",
+            "attributeValueIncludedIn": ["/Files/aiops/ontology/dispatch"],
+        },
+        {"attributeName": "Action", "attributeValueIncludedIn": ["ReadWrite"]},
+    ]
+    return role
+
+
+def parse_dispatch_contract(value: object) -> tuple[str, str, str, str, str]:
+    """Parse the separate Terraform-bound coordinator dispatch contract."""
+    if not isinstance(value, Mapping) or set(value) != {
+        "principal_object_id", "principal_resource_id", "tenant_id",
+        "workspace_id", "item_id",
+    }:
+        raise DataAccessRoleReconciliationError("dispatch contract has unexpected fields")
+    resource_id = str(value["principal_resource_id"])
+    if "/providers/Microsoft.ManagedIdentity/userAssignedIdentities/" not in resource_id:
+        raise DataAccessRoleReconciliationError("dispatch principal must be a managed identity")
+    return (
+        _validated_uuid(str(value["workspace_id"]), "workspace_id"),
+        _validated_uuid(str(value["item_id"]), "item_id"),
+        _validated_uuid(str(value["principal_object_id"]), "objectId"),
+        _validated_uuid(str(value["tenant_id"]), "tenantId"),
+        resource_id,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -276,11 +310,12 @@ def _opaque(value: object) -> str:
 
 def _unrelated_roles(
     roles: Sequence[Mapping[str, Any]],
+    role_name: str = EVIDENCE_ROLE_NAME,
 ) -> list[dict[str, Any]]:
     return [
         _request_role(role)
         for role in roles
-        if role.get("name") != EVIDENCE_ROLE_NAME
+        if role.get("name") != role_name
     ]
 
 
@@ -343,7 +378,7 @@ def verify_roles_match(
         verified_principal_type=verified_principal_type,
     ):
         raise VerificationDriftError(
-            "evidence role drifted from exact ManagedIdentity Read"
+            "role drifted from its exact ManagedIdentity contract"
         )
 
 
@@ -495,8 +530,37 @@ def reconcile_item_roles(
     dict with keys: ``already_converged``, ``would_change``, ``dry_run``,
     ``verified``, ``retries``, ``etag_before_hash``, ``etag_after_hash``.
     """
+    return _reconcile_item_role(
+        client=client, workspace_id=workspace_id, item_id=item_id,
+        desired=build_desired_role(object_id, tenant_id), dry_run=dry_run,
+        verified_principal_type=verified_principal_type,
+    )
+
+
+def reconcile_dispatch_role(
+    *,
+    client: Any,
+    workspace_id: str,
+    item_id: str,
+    object_id: str,
+    tenant_id: str,
+    dry_run: bool = True,
+    verified_principal_type: str | None = None,
+) -> dict[str, Any]:
+    """Reconcile the fixed coordinator path role without changing workspace access."""
+    return _reconcile_item_role(
+        client=client, workspace_id=_validated_uuid(workspace_id, "workspace_id"),
+        item_id=_validated_uuid(item_id, "item_id"),
+        desired=build_dispatch_role(object_id, tenant_id), dry_run=dry_run,
+        verified_principal_type=verified_principal_type,
+    )
+
+
+def _reconcile_item_role(
+    *, client: Any, workspace_id: str, item_id: str, desired: dict[str, Any],
+    dry_run: bool, verified_principal_type: str | None,
+) -> dict[str, Any]:
     url = f"{FABRIC_API_BASE}/workspaces/{workspace_id}/items/{item_id}/dataAccessRoles"
-    desired = build_desired_role(object_id, tenant_id)
     retries = 0
 
     for attempt in range(MAX_RETRIES + 1):
@@ -504,7 +568,9 @@ def reconcile_item_roles(
         current_roles, etag = _list_roles(client, url)
 
         # ---- Check convergence ----
-        existing_evidence = _find_role(current_roles, EVIDENCE_ROLE_NAME)
+        if sum(role.get("name") == desired["name"] for role in current_roles) > 1:
+            raise DataAccessRoleReconciliationError("duplicate target roles are forbidden")
+        existing_evidence = _find_role(current_roles, desired["name"])
         if existing_evidence is not None and _roles_equal(
             existing_evidence,
             desired,
@@ -522,7 +588,7 @@ def reconcile_item_roles(
 
         # ---- Merge ----
         merged = merge_roles(current_roles, desired)
-        unrelated_before = _unrelated_roles(current_roles)
+        unrelated_before = _unrelated_roles(current_roles, desired["name"])
 
         # ---- Dry-run exit ----
         if dry_run:
@@ -608,7 +674,7 @@ def reconcile_item_roles(
             desired,
             verified_principal_type=verified_principal_type,
         )
-        if _unrelated_roles(actual_roles) != unrelated_before:
+        if _unrelated_roles(actual_roles, desired["name"]) != unrelated_before:
             raise VerificationDriftError("unrelated OneLake roles changed")
 
         return {
@@ -695,7 +761,10 @@ def reconcile_all_evidence_items(
         )
 
     with httpx.Client(
-        headers={"Authorization": f"Bearer {token}"},
+        headers={
+            "Authorization": f"Bearer {token}",
+            "x-ms-fabric-skill": "fabriciq-ontology-cli",
+        },
         timeout=30.0,
     ) as client:
         for logical_name, workspace_id, item_id in items:
@@ -852,6 +921,10 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--azure-config-dir", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument(
+        "--coordinator-dispatch", action="store_true",
+        help="Use the separate ontology_coordinator_dispatch_role_contract output; no workspace-role changes",
+    )
+    parser.add_argument(
         "--apply",
         action="store_true",
         default=False,
@@ -867,9 +940,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     logging.getLogger("httpx").setLevel(logging.WARNING)
     args = _parser().parse_args(argv)
-    items, object_id, tenant_id, resource_id = parse_contract(
-        json.load(args.contract_file)
-    )
+    contract = json.load(args.contract_file)
     dry_run = not args.apply
 
     if dry_run:
@@ -877,23 +948,44 @@ def main(argv: list[str] | None = None) -> int:
     else:
         logger.info("APPLY MODE — changes will be written with ETag preconditions")
 
-    results = reconcile_all_evidence_items(
-        items=items,
-        object_id=object_id,
-        tenant_id=tenant_id,
-        token_provider=lambda: _get_token_from_azure_cli(args.azure_config_dir),
-        principal_type_provider=lambda object_id: (
-            _get_principal_type_from_azure_cli(
-                args.azure_config_dir,
-                object_id,
-                resource_id,
-            )
-        ),
-        dry_run=dry_run,
-    )
+    if args.coordinator_dispatch:
+        import httpx
+
+        workspace_id, item_id, object_id, tenant_id, resource_id = parse_dispatch_contract(contract)
+        principal_type = _get_principal_type_from_azure_cli(
+            args.azure_config_dir, object_id, resource_id,
+        )
+        token = _get_token_from_azure_cli(args.azure_config_dir)
+        with httpx.Client(
+            headers={"Authorization": f"Bearer {token}", "x-ms-fabric-skill": "fabriciq-ontology-cli"},
+            timeout=30.0,
+        ) as client:
+            results = [reconcile_dispatch_role(
+                client=client, workspace_id=workspace_id, item_id=item_id,
+                object_id=object_id, tenant_id=tenant_id, dry_run=dry_run,
+                verified_principal_type=principal_type,
+            )]
+        schema = "ontology-coordinator-dispatch-role-reconciliation.v1"
+    else:
+        items, object_id, tenant_id, resource_id = parse_contract(contract)
+        results = reconcile_all_evidence_items(
+            items=items,
+            object_id=object_id,
+            tenant_id=tenant_id,
+            token_provider=lambda: _get_token_from_azure_cli(args.azure_config_dir),
+            principal_type_provider=lambda object_id: (
+                _get_principal_type_from_azure_cli(
+                    args.azure_config_dir,
+                    object_id,
+                    resource_id,
+                )
+            ),
+            dry_run=dry_run,
+        )
+        schema = "ontology-onelake-role-reconciliation.v1"
 
     evidence = {
-        "schema_version": "ontology-onelake-role-reconciliation.v1",
+        "schema_version": schema,
         "status": "PASS",
         "sanitized": True,
         "target_count": len(results),

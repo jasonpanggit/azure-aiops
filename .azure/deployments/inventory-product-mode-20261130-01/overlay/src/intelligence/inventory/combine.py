@@ -1,0 +1,685 @@
+"""Combine per-connection inventory snapshots into one Fabric-facing snapshot.
+
+Mirrors ``onboarding.activation.publish_combined_snapshot``'s dedupe-and-merge
+pattern, but for the inventory-owned datasets. Inventory remains the sole
+owner of these dataset names and of the ``InventoryFabricPublisher`` republish
+step, so this module -- not ``onboarding`` or ``onboarding`` --
+performs the merge and the final Fabric write. Missing source generations and all-empty primary
+inventory datasets fail closed by default so a transient source-resolution
+problem cannot replace a healthy canonical snapshot. ``allow_empty`` is
+reserved for explicitly authorized empty-subscription activation.
+"""
+
+from __future__ import annotations
+
+import json
+import time
+import uuid
+from collections.abc import Callable, Mapping
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from storage.datasets import (
+    DatasetStore,
+    GenerationPointerConditions,
+    validate_source_run_bindings,
+)
+
+from .source_provenance import (
+    INVENTORY_SOURCE_PROVENANCE_CONTRACT,
+    validate_connection_identities,
+)
+from .sources.logs import missing_software_source_status
+
+_INVENTORY_DATASETS = (
+    "inventory/os_observations",
+    "inventory/source_status",
+    "inventory/software_observations",
+    "inventory/software_source_status",
+    "inventory/resource_observations",
+)
+
+
+def _wait_for_product_sql_visibility(
+    generation: str,
+    verifier: Callable[[str], bool],
+    *,
+    attempts: int,
+    lease_guard: Callable[[], None] | None = None,
+) -> None:
+    """Wait for all staged product relations to become SQL-visible."""
+    from fabric.product_publisher import ProductPublicationSafetyError
+
+    from .query_adapter import InventoryQueryUnavailableError
+
+    for attempt in range(attempts):
+        if lease_guard is not None:
+            lease_guard()
+        try:
+            visible = verifier(generation)
+        except InventoryQueryUnavailableError as exc:
+            raise ProductPublicationSafetyError(
+                "inventory product SQL visibility check failed before promotion"
+            ) from exc
+        if visible:
+            return
+        if attempt + 1 < attempts:
+            time.sleep(min(2 ** attempt, 30))
+    detail = getattr(verifier, "last_failure", None)
+    suffix = f" ({detail})" if isinstance(detail, str) and detail else ""
+    raise ProductPublicationSafetyError(
+        "inventory product SQL visibility was not established before promotion"
+        + suffix
+    )
+
+
+def _inventory_sql_endpoint(lakehouse: dict, config: Any) -> dict[str, str]:
+    properties = (lakehouse.get("properties") or {}).get("sqlEndpointProperties") or {}
+    server = str(properties.get("connectionString") or "").strip()
+    database = str(properties.get("id") or lakehouse.get("displayName") or "").strip()
+    schema = config.table_schema or "dbo"
+    if not server or not database:
+        server = config.sql_endpoint.server
+        database = config.sql_endpoint.database
+        schema = config.sql_endpoint.schema
+    return {"server": server, "database": database, "schema": schema}
+
+
+def _connection_status(
+    row: Mapping[str, Any], connection_id: str, *, include_connection: bool
+) -> dict[str, Any]:
+    result = dict(row)
+    scope = result.get("requested_scope")
+    if isinstance(scope, str):
+        try:
+            scope = json.loads(scope)
+        except ValueError:
+            return result
+    if not isinstance(scope, Mapping):
+        return result
+    bound = scope.get("subscription_connection")
+    if bound is not None and (
+        not isinstance(bound, (list, tuple))
+        or {str(value).strip().casefold() for value in bound}
+        != {connection_id.strip().casefold()}
+    ):
+        raise ValueError("Inventory source status is bound to another connection")
+    if include_connection:
+        result["requested_scope"] = {
+            **scope,
+            "subscription_connection": [connection_id],
+        }
+    return result
+
+
+def publish_combined_inventory_snapshot(
+    connection_output_dirs: dict[str, str | Path],
+    target_root: str | Path,
+    *,
+    connection_ids: list[str] | None = None,
+    allow_empty: bool = False,
+    source_run_ids: Mapping[str, str] | None = None,
+    source_manifest_hashes: Mapping[str, str] | None = None,
+    source_connection_identities: Mapping[str, Mapping[str, str]] | None = None,
+    assert_lock_held: Callable[[], None] | None = None,
+) -> dict[str, Any]:
+    """Merge each connection's isolated inventory snapshot into one target root.
+
+    Each row is keyed by ``resource_id`` (os/resource rows) or by
+    ``resource_id`` + ``canonical_identity`` (software rows, which are
+    per-machine-per-package). A genuine identity collision across two
+    different connections' subscriptions is treated as an error, matching the
+    safety policy already used for discovery entities in
+    ``onboarding.activation.publish_combined_snapshot`` -- this should not
+    normally happen since Azure resource IDs embed the subscription ID.
+    """
+    selected = connection_ids or sorted(connection_output_dirs)
+    if not selected:
+        raise ValueError("At least one subscription connection is required")
+    validate_source_run_bindings(selected, source_run_ids, source_manifest_hashes)
+    identities = None
+    if source_connection_identities is not None:
+        if source_run_ids is None or source_manifest_hashes is None:
+            raise ValueError("Inventory source identities require bound acquisition runs and hashes")
+        identities = validate_connection_identities(selected, source_connection_identities)
+
+    os_rows: dict[str, dict[str, Any]] = {}
+    resource_rows: dict[str, dict[str, Any]] = {}
+    software_rows: dict[str, dict[str, Any]] = {}
+    os_statuses: list[dict[str, Any]] = []
+    software_statuses: list[dict[str, Any]] = []
+    source_runs: list[str] = []
+    provenance_sources: list[dict[str, str]] = []
+    missing_generations: list[str] = []
+    latest_started_at = ""
+
+    def _merge(
+        bucket: dict[str, dict[str, Any]], identifier: str, row: dict[str, Any]
+    ) -> None:
+        if not identifier:
+            return
+        existing = bucket.get(identifier)
+        existing_connection = str((existing or {}).get("connection_id") or "")
+        incoming_connection = str(row.get("connection_id") or "")
+        if (
+            existing is not None
+            and existing_connection
+            and incoming_connection
+            and existing_connection != incoming_connection
+        ):
+            raise ValueError(
+                "Inventory row identity collision across connections: "
+                f"'{identifier}' is present in both '{existing_connection}' and "
+                f"'{incoming_connection}'"
+            )
+        if existing is not None and str(existing.get("observed_at") or "") > str(
+            row.get("observed_at") or ""
+        ):
+            # Same identity, same connection: keep the freshest observation
+            # instead of whichever connection happened to be processed last.
+            # This closes the race where a stale/partial refresh from one
+            # connection could silently overwrite a newer row already merged
+            # from another pass over the same connection's history.
+            return
+        bucket[identifier] = row
+
+    for connection_id in selected:
+        root = connection_output_dirs[connection_id]
+        store = DatasetStore(root)
+        generation = (
+            store.generation_path(source_run_ids[connection_id])
+            if source_run_ids is not None
+            else store.current_generation()
+        )
+        if generation is None:
+            missing_generations.append(connection_id)
+            continue
+        selected_manifest = _read_manifest(store, generation=generation)
+        source_run = selected_manifest.get("runId")
+        if not isinstance(source_run, str) or not source_run:
+            raise ValueError("Inventory source run identity is missing")
+        if source_run_ids is not None and source_run != source_run_ids[connection_id]:
+            raise ValueError("Selected inventory source run does not match its manifest")
+        if (
+            source_manifest_hashes is not None
+            and selected_manifest.get("integrityHash")
+            != source_manifest_hashes[connection_id]
+        ):
+            raise ValueError("Selected inventory source run manifest does not match acquisition")
+        manifest, connection_datasets = store.read_verified_generation(
+            source_run,
+            required_datasets=_INVENTORY_DATASETS,
+        )
+        if manifest != selected_manifest:
+            raise ValueError("Selected inventory source run does not match its generation")
+        if identities is not None:
+            identity = identities[connection_id]
+            subscriptions = manifest.get("subscriptions")
+            if (
+                not isinstance(subscriptions, list)
+                or len(subscriptions) != 1
+                or not isinstance(subscriptions[0], str)
+                or subscriptions[0].strip().casefold() != identity["subscriptionId"].casefold()
+            ):
+                raise ValueError("Inventory acquisition subscription does not match source identity")
+            provenance_sources.append({
+                "connectionId": connection_id,
+                "tenantId": identity["tenantId"],
+                "subscriptionId": identity["subscriptionId"],
+                "runId": source_run,
+                "manifestIntegrityHash": manifest["integrityHash"],
+            })
+        source_runs.append(source_run)
+        latest_started_at = max(latest_started_at, str(manifest.get("startedAt") or ""))
+
+        for row in connection_datasets["inventory/os_observations"]:
+            _merge(os_rows, str(row.get("resource_id") or ""), dict(row))
+        for row in connection_datasets["inventory/resource_observations"]:
+            _merge(resource_rows, str(row.get("resource_id") or ""), dict(row))
+        for row in connection_datasets["inventory/software_observations"]:
+            key = "|".join(
+                str(row.get(field) or "")
+                for field in ("resource_id", "canonical_identity")
+            )
+            _merge(software_rows, key, dict(row))
+        connection_software_statuses = connection_datasets["inventory/software_source_status"]
+        if not any(
+            str(row.get("source_type") or "").strip().casefold() == "logs"
+            for row in connection_software_statuses
+        ):
+            connection_software_statuses = [
+                *connection_software_statuses,
+                missing_software_source_status(
+                    staged_rows=len(connection_datasets["inventory/software_observations"]),
+                    observed_at=str(manifest.get("completedAt") or manifest.get("startedAt") or ""),
+                    subscriptions=manifest.get("subscriptions"),
+                ),
+            ]
+        for statuses, bucket in (
+            (connection_datasets["inventory/source_status"], os_statuses),
+            (connection_software_statuses, software_statuses),
+        ):
+            bucket.extend(
+                _connection_status(row, connection_id, include_connection=len(selected) > 1)
+                for row in statuses
+            )
+
+    if missing_generations:
+        raise RuntimeError(
+            "Active inventory generation unavailable for connections: "
+            + ", ".join(sorted(missing_generations))
+        )
+    if not allow_empty and not (os_rows or resource_rows):
+        raise RuntimeError(
+            "Refusing to activate an all-empty combined inventory primary snapshot"
+        )
+
+    now = datetime.now(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+    run_id = f"inventory-activation-{uuid.uuid4()}"
+    datasets = {
+        "inventory/os_observations": sorted(
+            os_rows.values(), key=lambda row: str(row.get("resource_id") or "")
+        ),
+        "inventory/source_status": os_statuses,
+        "inventory/software_observations": sorted(
+            software_rows.values(),
+            key=lambda row: (
+                str(row.get("resource_id") or ""),
+                str(row.get("canonical_identity") or ""),
+            ),
+        ),
+        "inventory/software_source_status": software_statuses,
+        "inventory/resource_observations": sorted(
+            resource_rows.values(), key=lambda row: str(row.get("resource_id") or "")
+        ),
+    }
+    return DatasetStore(target_root).publish(
+        datasets,
+        {},
+        {
+            "runId": run_id,
+            "status": "completed",
+            "startedAt": latest_started_at or now,
+            "completedAt": now,
+            "queryVersion": "combined-subscription-connections-v1",
+            "sourceConnectionIds": sorted(selected),
+            "sourceRunIds": sorted(source_runs),
+            **(
+                {"inventorySourceProvenance": {
+                    "contract": INVENTORY_SOURCE_PROVENANCE_CONTRACT,
+                    "sources": sorted(provenance_sources, key=lambda source: source["connectionId"]),
+                }}
+                if identities is not None else {}
+            ),
+        },
+        ontology={},
+        **({"assert_lock_held": assert_lock_held} if assert_lock_held is not None else {}),
+    )
+
+
+def republish_combined_snapshot_to_fabric(
+    target_root: str | Path,
+    fabric_config_path: str,
+    *,
+    retain_raw_queries: bool = False,
+    source_run_id: str = "",
+    expected_manifest_hash: str | None = None,
+    assert_lock_held: Callable[[], None] | None = None,
+) -> dict[str, Any]:
+    """Publish inventory product and compatibility tables for the current writer."""
+    return _publish_combined_snapshot_to_fabric(
+        target_root,
+        fabric_config_path,
+        retain_raw_queries=retain_raw_queries,
+        source_run_id=source_run_id,
+        expected_manifest_hash=expected_manifest_hash,
+        assert_lock_held=assert_lock_held,
+        include_compatibility_tables=True,
+    )
+
+
+def publish_combined_inventory_product(
+    target_root: str | Path,
+    fabric_config_path: str,
+    *,
+    retain_raw_queries: bool = False,
+    source_run_id: str = "",
+    expected_manifest_hash: str | None = None,
+    assert_lock_held: Callable[[], None] | None = None,
+) -> dict[str, Any]:
+    """Publish only the five-table product for a verified combined generation."""
+    return _publish_combined_snapshot_to_fabric(
+        target_root,
+        fabric_config_path,
+        retain_raw_queries=retain_raw_queries,
+        source_run_id=source_run_id,
+        expected_manifest_hash=expected_manifest_hash,
+        assert_lock_held=assert_lock_held,
+        include_compatibility_tables=False,
+    )
+
+
+def _publish_combined_snapshot_to_fabric(
+    target_root: str | Path,
+    fabric_config_path: str,
+    *,
+    retain_raw_queries: bool,
+    source_run_id: str,
+    expected_manifest_hash: str | None,
+    assert_lock_held: Callable[[], None] | None,
+    include_compatibility_tables: bool,
+) -> dict[str, Any]:
+    from fabric.config import FabricRuntimeConfig
+    from fabric.deployment_bindings import validate_setup_fabric_runtime
+
+    if assert_lock_held is not None:
+        assert_lock_held()
+    fabric_config = FabricRuntimeConfig.load(fabric_config_path)
+    if fabric_config.local_onelake_root is None:
+        validate_setup_fabric_runtime(fabric_config)
+
+    store = DatasetStore(target_root, retain_raw_queries=retain_raw_queries)
+    datasets, manifest = _load_combined_inventory_generation(
+        store,
+        source_run_id=source_run_id,
+        expected_manifest_hash=expected_manifest_hash,
+    )
+    manifest_run_id = str(manifest.get("runId") or "")
+
+    from fabric.auth import build_credential, build_delta_storage_options
+    from fabric.fabric_client import FabricClient
+    from fabric.lakehouse_manager import LakehouseManager
+    from fabric.workspace_manager import WorkspaceManager
+    from storage.onelake_writer import OneLakeWriter
+
+    if fabric_config.local_onelake_root is not None:
+        onelake = OneLakeWriter(
+            fabric_config.workspace_id or fabric_config.workspace_name,
+            fabric_config.lakehouse_id or fabric_config.lakehouse_name,
+            table_schema=fabric_config.table_schema,
+            local_root=fabric_config.local_onelake_root,
+        )
+        storage_options = None
+        storage_options_provider = None
+        sql_reader = None
+    else:
+        credential = build_credential(fabric_config.auth)
+        client = FabricClient(credential)
+        workspace = WorkspaceManager(client).resolve(
+            workspace_id=fabric_config.workspace_id,
+            workspace_name=fabric_config.workspace_name,
+        )
+        if assert_lock_held is not None:
+            assert_lock_held()
+        lakehouse = LakehouseManager(client, str(workspace["id"])).resolve(
+            lakehouse_id=fabric_config.lakehouse_id,
+            lakehouse_name=fabric_config.lakehouse_name,
+            create_if_missing=fabric_config.create_lakehouse_if_missing,
+            enable_schemas=bool(fabric_config.table_schema),
+        )
+        from fabric.sql_endpoint import build_sql_reader
+
+        sql_reader = (
+            build_sql_reader(
+                _inventory_sql_endpoint(lakehouse, fabric_config),
+                credential,
+            )
+            if fabric_config.sql_endpoint_enabled
+            else None
+        )
+        if sql_reader is None:
+            raise RuntimeError(
+                "Inventory product publication requires the Fabric SQL endpoint and ODBC driver"
+            )
+        storage_options = build_delta_storage_options(credential)
+        storage_options_provider = lambda: build_delta_storage_options(credential)
+        onelake = OneLakeWriter(
+            str(workspace["id"]),
+            str(lakehouse["id"]),
+            workspace_name=str(workspace.get("displayName") or ""),
+            lakehouse_name=str(lakehouse.get("displayName") or ""),
+            table_schema=fabric_config.table_schema,
+            credential=credential,
+            storage_options=storage_options,
+        )
+    publication: dict[str, Any] = {}
+    if include_compatibility_tables:
+        from storage.delta_writer import DeltaWriter
+
+        from .fabric_publication import InventoryFabricPublisher
+        from .onelake_publication import InventoryOneLakePublisher
+
+        delta_writer = (
+            DeltaWriter(
+                storage_options=storage_options,
+                storage_options_provider=storage_options_provider,
+            )
+            if storage_options_provider is not None
+            else DeltaWriter()
+        )
+        legacy_publisher = InventoryFabricPublisher(
+            store,
+            onelake=InventoryOneLakePublisher(onelake, delta_writer=delta_writer),
+        )
+        publication = legacy_publisher.publish(
+            datasets,
+            run_metadata={"runId": manifest_run_id or "inventory-refresh"},
+            persist_compatibility=False,
+            **({"assert_lock_held": assert_lock_held} if assert_lock_held is not None else {}),
+        )
+        if assert_lock_held is not None:
+            assert_lock_held()
+
+    from fabric.product_publisher import (
+        FabricProductPublisher,
+        ProductPublicationSafetyError,
+    )
+    from fabric.telemetry import FabricMetrics
+    from storage.locking import MonotonicFenceAllocator
+    from storage.onelake_documents import OneLakeDocumentStore
+
+    from .fabric_publication import (
+        InventoryProductSubmission,
+        build_inventory_domain_product,
+        inventory_product_table_contracts,
+        submit_inventory_domain_product,
+    )
+    from .payload_store import InventoryPayloadStore
+    from .status_store import InventoryStatusStore
+
+    metrics = FabricMetrics()
+    with metrics.inventory_product_phase("projection"):
+        product = build_inventory_domain_product(
+            datasets=datasets,
+            source_generation=manifest_run_id,
+            product_generation_id=manifest_run_id,
+        )
+    metrics.record_inventory_product_tables(kind="declared", count=len(product.manifest.tables))
+    remote_table_root = None
+    if store.is_remote:
+        if onelake.local_root is not None:
+            raise RuntimeError(
+                "Remote inventory state requires remote OneLake product tables"
+            )
+        remote_table_root = onelake.table_uri(
+            "inventory", "inventory_product_root"
+        ).rsplit("/", 1)[0]
+    product_publisher = FabricProductPublisher(
+        store,
+        product_name="inventory",
+        table_contracts=inventory_product_table_contracts(),
+        table_root=remote_table_root,
+        storage_options_provider=storage_options_provider,
+        inventory_metrics=metrics,
+    )
+    visibility_check = None
+    if sql_reader is not None:
+        from .sql_generation import FabricSqlInventoryGenerationVerifier
+
+        verifier = FabricSqlInventoryGenerationVerifier(
+            reader=sql_reader, publisher=product_publisher
+        )
+
+        def visibility_check(generation: str) -> None:
+            _wait_for_product_sql_visibility(
+                generation,
+                verifier,
+                attempts=fabric_config.registration_attempts,
+                lease_guard=assert_lock_held,
+            )
+
+    if assert_lock_held is not None:
+        assert_lock_held()
+    try:
+        pointer = product_publisher.read_pointer()
+    except ProductPublicationSafetyError:
+        def verify_recovery_sidecars(recovery_product) -> None:
+            InventoryPayloadStore(product_publisher.product_root).stage(
+                recovery_product, lease_guard=assert_lock_held
+            )
+            InventoryStatusStore(product_publisher.product_root).stage(
+                recovery_product, lease_guard=assert_lock_held
+            )
+            if visibility_check is not None:
+                visibility_check(recovery_product.manifest.product_generation_id)
+
+        pointer = product_publisher.retry_unqualified_promotion(
+            qualification_check=verify_recovery_sidecars,
+            lease_guard=assert_lock_held,
+        )
+    owner_id = f"inventory-product-{uuid.uuid4()}"
+    fences = MonotonicFenceAllocator(
+        OneLakeDocumentStore(product_publisher.product_root)
+    )
+    fence = fences.allocate(scope="inventory", owner_id=owner_id).value
+    with metrics.inventory_product_phase("publication"):
+        promoted = submit_inventory_domain_product(
+            product_publisher,
+            InventoryProductSubmission(
+                product=product,
+                pointer_conditions=GenerationPointerConditions.from_snapshot(pointer),
+                owner_id=owner_id,
+                fence=fence,
+            ),
+            lease_guard=assert_lock_held,
+            rollback_fence_allocator=lambda: fences.allocate(
+                scope="inventory", owner_id=owner_id
+            ).value,
+            visibility_check=visibility_check,
+        )
+    if assert_lock_held is not None:
+        assert_lock_held()
+    if promoted.pointer is None:
+        raise RuntimeError("Inventory product publication returned no active pointer")
+    return {
+        **publication,
+        **(
+            {
+                "status": "completed",
+                "sourceRunId": manifest_run_id,
+                "fabricTables": [table.physical_name for table in product.manifest.tables],
+            }
+            if not include_compatibility_tables
+            else {}
+        ),
+        "inventoryProduct": {
+            "status": "completed",
+            "generationId": promoted.pointer.active_generation,
+            "productHash": product.manifest.product_hash,
+        },
+    }
+
+
+def read_combined_inventory_snapshot(
+    target_root: str | Path,
+    *,
+    source_run_id: str,
+    expected_manifest_hash: str | None = None,
+) -> dict[str, list[dict[str, Any]]]:
+    """Read the verified inventory datasets from one explicit combined run."""
+    if not source_run_id:
+        raise ValueError("An inventory source run is required")
+    datasets, _ = _load_combined_inventory_generation(
+        DatasetStore(target_root),
+        source_run_id=source_run_id,
+        expected_manifest_hash=expected_manifest_hash,
+    )
+    return datasets
+
+
+def _load_combined_inventory_generation(
+    store: DatasetStore,
+    *,
+    source_run_id: str,
+    expected_manifest_hash: str | None = None,
+) -> tuple[dict[str, list[dict[str, Any]]], dict[str, Any]]:
+    """Load and verify one immutable combined generation."""
+    generation = (
+        store.generation_path(source_run_id)
+        if source_run_id
+        else store.current_generation()
+    )
+    if generation is None:
+        raise RuntimeError("Combined inventory generation is unavailable")
+    manifest = _read_manifest(store, generation=generation)
+    manifest_run_id = str(manifest.get("runId") or "")
+    if source_run_id and manifest_run_id != source_run_id:
+        raise RuntimeError(
+            "Combined inventory generation does not match the requested run"
+        )
+    if (
+        expected_manifest_hash is not None
+        and manifest.get("integrityHash") != expected_manifest_hash
+    ):
+        raise RuntimeError(
+            "Combined inventory generation does not match the expected manifest"
+        )
+    if not manifest_run_id:
+        raise RuntimeError("Combined inventory generation has no run identity")
+    try:
+        verified_manifest, datasets = store.read_verified_generation(
+            manifest_run_id,
+            required_datasets=_INVENTORY_DATASETS,
+        )
+    except (FileNotFoundError, TypeError, ValueError) as exc:
+        raise RuntimeError(
+            "Combined inventory generation does not match its manifest"
+        ) from exc
+    if verified_manifest != manifest:
+        raise RuntimeError(
+            "Combined inventory generation does not match its manifest"
+        )
+    return datasets, verified_manifest
+
+
+def _read_manifest(
+    store: DatasetStore,
+    *,
+    generation: Path | str | None = None,
+) -> dict[str, Any]:
+    import json
+
+    generation = generation or store.current_generation()
+    if generation is None:
+        raise ValueError("Inventory generation is unavailable")
+    path = f"{generation}/manifest.json"
+    try:
+        if store.is_remote:
+            with store.fs.open(path, "rt") as handle:
+                payload = json.loads(handle.read())
+        else:
+            payload = json.loads(Path(path).read_text())
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(f"Inventory manifest is unreadable for {generation}") from exc
+    if not isinstance(payload, dict):
+        raise TypeError(f"Inventory manifest is invalid for {generation}")
+    return payload
+
+
+__all__ = [
+    "publish_combined_inventory_product",
+    "publish_combined_inventory_snapshot",
+    "read_combined_inventory_snapshot",
+    "republish_combined_snapshot_to_fabric",
+]

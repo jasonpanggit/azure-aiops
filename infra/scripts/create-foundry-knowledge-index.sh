@@ -130,12 +130,14 @@ SEARCH_INDEX_NAME="$SEARCH_INDEX_NAME" \
 SEARCH_API_VERSION="$SEARCH_API_VERSION" \
 SEARCH_TOKEN="$search_token" \
 KNOWLEDGE_DOCS_DIR="$KNOWLEDGE_DOCS_DIR" \
+PYTHONPATH="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../src/operations" && pwd)${PYTHONPATH:+:${PYTHONPATH}}" \
 python3 - <<'PY'
 import hashlib
 import json
 import os
-import re
 import urllib.request
+
+from knowledge_chunks import chunk_knowledge_document
 
 docs_dir = os.environ["KNOWLEDGE_DOCS_DIR"]
 openai_endpoint = os.environ["FOUNDRY_OPENAI_ENDPOINT"].rstrip("/")
@@ -145,23 +147,6 @@ search_endpoint = os.environ["SEARCH_ENDPOINT"]
 index_name = os.environ["SEARCH_INDEX_NAME"]
 api_version = os.environ["SEARCH_API_VERSION"]
 search_token = os.environ["SEARCH_TOKEN"]
-
-CHUNK_SIZE = 2000
-
-
-def chunk(text: str):
-    paragraphs = re.split(r"\n\s*\n", text)
-    chunks, current = [], ""
-    for para in paragraphs:
-        if len(current) + len(para) + 2 > CHUNK_SIZE and current:
-            chunks.append(current.strip())
-            current = para
-        else:
-            current = f"{current}\n\n{para}" if current else para
-    if current.strip():
-        chunks.append(current.strip())
-    return chunks or [text]
-
 
 def embed(text: str):
     # Cognitive Services account's own OpenAI-compatible data plane (not the
@@ -201,7 +186,7 @@ if os.path.isdir(docs_dir):
             if not text.strip():
                 continue
             first_line = next((l.strip("# ").strip() for l in text.splitlines() if l.strip()), fname)
-            for i, piece in enumerate(chunk(text)):
+            for i, piece in enumerate(chunk_knowledge_document(text)):
                 doc_id = hashlib.sha256(f"{rel}:{i}".encode()).hexdigest()
                 documents.append({
                     "@search.action": "mergeOrUpload",

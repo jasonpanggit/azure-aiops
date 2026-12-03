@@ -1,14 +1,19 @@
+import io
 import json
+import threading
 import time
+import urllib.error
 
 import pytest
 
 from operations.foundry_agent import (
+    MAX_CONTEXT_CHARS,
     SPECIALIST_IDS,
     AgentAnswer,
     FoundryAgentError,
     FoundryPromptAgent,
     MicrosoftAgentFrameworkFoundryAgent,
+    _serialize_bounded_context,
     select_foundry_agent_class,
     specialist_catalog,
 )
@@ -43,6 +48,82 @@ def test_large_executive_context_is_transmitted_as_bounded_valid_json() -> None:
     } <= {
         item["evidence_id"] for item in context["retained_evidence"]
     }
+
+
+def test_oversized_first_fact_retains_summary_and_later_facts() -> None:
+    agent = FoundryPromptAgent(
+        project_endpoint="https://example",
+        agent_name="vulnerability-agent",
+        specialist_id="vulnerability",
+    )
+    context = {
+        "facts": [
+            {
+                "tool": "cve_exposure",
+                "status": "ok",
+                "data": {
+                    "total_count": 8_508,
+                    "returned_count": 25,
+                    "items": [
+                        {"id": index, "detail": "x" * 2_000}
+                        for index in range(25)
+                    ],
+                },
+                "warning": "",
+            },
+            {
+                "tool": "inventory_resources",
+                "status": "ok",
+                "data": {"total": 2},
+                "warning": "",
+            },
+        ]
+    }
+
+    prompt = agent.build_prompt("Which servers are vulnerable?", context)
+    serialized = prompt.split("PAGE CONTEXT (JSON):\n", 1)[1]
+    transmitted = json.loads(serialized)
+
+    assert len(serialized) <= 24_000
+    assert [fact["tool"] for fact in transmitted["facts"]] == [
+        "cve_exposure",
+        "inventory_resources",
+    ]
+    assert transmitted["facts"][0]["status"] == "ok"
+    assert transmitted["facts"][0]["data"]["total_count"] == 8_508
+    assert transmitted["facts"][0]["data"]["returned_count"] == 25
+
+
+@pytest.mark.parametrize("offset", [-1, 0, 1])
+def test_context_size_boundary_preserves_fact_identity(offset: int) -> None:
+    context = {
+        "facts": [
+            {
+                "tool": "cve_exposure",
+                "status": "ok",
+                "data": {"total_count": 8_508, "detail": ""},
+                "warning": "",
+            }
+        ]
+    }
+    baseline = len(json.dumps(context, ensure_ascii=False))
+    context["facts"][0]["data"]["detail"] = "x" * (
+        MAX_CONTEXT_CHARS + offset - baseline
+    )
+    assert len(json.dumps(context, ensure_ascii=False)) == (
+        MAX_CONTEXT_CHARS + offset
+    )
+
+    transmitted = json.loads(_serialize_bounded_context(context))
+
+    assert len(json.dumps(transmitted, ensure_ascii=False)) <= MAX_CONTEXT_CHARS
+    assert transmitted["facts"][0]["tool"] == "cve_exposure"
+    assert transmitted["facts"][0]["data"]["total_count"] == 8_508
+    if offset <= 0:
+        assert transmitted == context
+    else:
+        assert transmitted["_truncation"] == "(truncated)"
+        assert transmitted["facts"][0]["data"]["detail"].endswith("…(truncated)")
 
 
 def test_many_list_valued_context_keys_remain_within_prompt_limit() -> None:
@@ -184,30 +265,353 @@ def test_maf_foundry_agent_invokes_sdk_agent_with_existing_contract(monkeypatch)
     assert "What depends on demo-vnet?" in calls[0]
 
 
-def test_versioned_rest_agent_sends_exact_provider_version(monkeypatch) -> None:
-    captured: dict[str, object] = {}
+@pytest.mark.parametrize("timeout_seconds", [None, 1.0])
+def test_versioned_rest_agent_uses_consumer_route_and_exact_version(
+    monkeypatch, timeout_seconds
+) -> None:
+    monkeypatch.setenv("AIOPS_AZURE_MCP_URL", "configured")
+    captured: list[tuple[str, str | None, dict]] = []
+    agent = FoundryPromptAgent(
+        project_endpoint="https://example",
+        agent_name="network/agent",
+        agent_version="provider-version-42",
+        max_retries=1,
+        sleep=lambda _seconds: None,
+    )
+
+    def fake_urlopen(request, timeout):
+        captured.append(
+            (
+                request.full_url,
+                request.get_header("X-agent-version-override"),
+                json.loads(request.data),
+            )
+        )
+        if len(captured) == 1:
+            raise urllib.error.HTTPError(
+                request.full_url, 503, "unavailable", None, io.BytesIO(b"temporary")
+            )
+        return io.BytesIO(
+            json.dumps(
+                {
+                    "output_text": "Pinned response",
+                    "model": "test",
+                    "agent_reference": {
+                        "name": "network/agent",
+                        "version": "provider-version-42",
+                    },
+                }
+            ).encode()
+        )
+
+    monkeypatch.setattr(agent._tokens, "token", lambda: "test-token")
+    monkeypatch.setattr("operations.foundry_agent.urllib.request.urlopen", fake_urlopen)
+    answer = agent.answer(
+        question="What changed?",
+        context={"findings": []},
+        timeout_seconds=timeout_seconds,
+    )
+
+    assert answer.text == "Pinned response"
+    assert len(captured) == 2
+    for url, version, payload in captured:
+        assert url == (
+            "https://example/agents/network%2Fagent/endpoint/protocols/"
+            "openai/responses?api-version=v1"
+        )
+        assert version == "provider-version-42"
+        assert "agent_reference" not in payload
+        assert payload["tool_choice"] == "none"
+        assert payload["store"] is False
+
+
+def test_executive_rest_agent_verifies_tool_free_definition_before_narrating(monkeypatch) -> None:
+    agent_version = "provider-version-42"
+    agent = FoundryPromptAgent(
+        project_endpoint="https://example",
+        agent_name="executive-agent",
+        specialist_id="executive_summary",
+        agent_version=agent_version,
+    )
+    captured = {"verified": False}
+
+    def fake_urlopen(request, timeout):
+        assert request.get_method() == "GET"
+        assert request.full_url == (
+            "https://example/agents/executive-agent/versions/"
+            "provider-version-42?api-version=v1"
+        )
+        captured["verified"] = True
+        return io.BytesIO(
+            json.dumps(
+                {
+                    "name": agent.agent_name,
+                    "version": agent_version,
+                    "definition": {"kind": "prompt", "tools": []},
+                }
+            ).encode()
+        )
+
+    def fake_post(path, payload, **kwargs):
+        assert captured["verified"]
+        captured.update(path=path, payload=payload, options=kwargs)
+        return {
+            "output_text": "Cited summary",
+            "agent_reference": {
+                "name": agent.agent_name,
+                "version": agent_version,
+            },
+        }
+
+    monkeypatch.setattr(agent._tokens, "token", lambda: "test-token")
+    monkeypatch.setattr("operations.foundry_agent.urllib.request.urlopen", fake_urlopen)
+    monkeypatch.setattr(agent, "_post", fake_post)
+    assert agent.answer(question="Summarize.", context={}).text == "Cited summary"
+    assert captured["payload"]["tool_choice"] == "none"
+    assert captured["payload"]["store"] is False
+
+
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        {"name": "other", "version": "2", "definition": {"kind": "prompt", "tools": []}},
+        {"name": "executive-agent", "version": "1", "definition": {"kind": "prompt", "tools": []}},
+        {"name": "executive-agent", "version": "2", "definition": {"kind": "prompt", "tools": [{"type": "mcp"}]}},
+        {"name": "executive-agent", "version": "2", "definition": {"kind": "prompt"}},
+        {"name": "executive-agent", "version": "2", "definition": {"kind": "other", "tools": []}},
+        {},
+    ],
+)
+def test_executive_rejects_unverified_or_tool_enabled_definition(monkeypatch, metadata) -> None:
+    agent = FoundryPromptAgent(
+        project_endpoint="https://example",
+        agent_name="executive-agent",
+        specialist_id="executive_summary",
+        agent_version="2",
+    )
+    monkeypatch.setattr(agent._tokens, "token", lambda: "test-token")
+    monkeypatch.setattr(
+        "operations.foundry_agent.urllib.request.urlopen",
+        lambda *_args, **_kwargs: io.BytesIO(json.dumps(metadata).encode()),
+    )
+    monkeypatch.setattr(
+        agent, "_post", lambda *_args, **_kwargs: pytest.fail("narration must not run")
+    )
+
+    with pytest.raises(FoundryAgentError, match="tool-free"):
+        agent.answer(question="Summarize.", context={})
+
+
+def test_unversioned_executive_rejects_narration_before_network_io(monkeypatch) -> None:
+    agent = FoundryPromptAgent(
+        project_endpoint="https://example",
+        agent_name="executive-agent",
+        specialist_id="executive_summary",
+    )
+    monkeypatch.setattr(
+        "operations.foundry_agent.urllib.request.urlopen",
+        lambda *_args, **_kwargs: pytest.fail("unexpected network request"),
+    )
+
+    with pytest.raises(FoundryAgentError, match="tool-free"):
+        agent.answer(question="Summarize.", context={})
+
+
+def test_executive_metadata_access_failure_prevents_narration(monkeypatch) -> None:
+    agent = FoundryPromptAgent(
+        project_endpoint="https://example",
+        agent_name="executive-agent",
+        specialist_id="executive_summary",
+        agent_version="2",
+    )
+    monkeypatch.setattr(agent._tokens, "token", lambda: "test-token")
+
+    def deny_metadata(request, timeout):
+        raise urllib.error.HTTPError(request.full_url, 403, "denied", None, None)
+
+    monkeypatch.setattr("operations.foundry_agent.urllib.request.urlopen", deny_metadata)
+    monkeypatch.setattr(
+        agent, "_post", lambda *_args, **_kwargs: pytest.fail("narration must not run")
+    )
+
+    with pytest.raises(FoundryAgentError, match="HTTP 403"):
+        agent.answer(question="Summarize.", context={})
+
+
+def test_executive_timeout_during_verification_never_starts_late_narration(monkeypatch) -> None:
+    agent = FoundryPromptAgent(
+        project_endpoint="https://example",
+        agent_name="executive-agent",
+        specialist_id="executive_summary",
+        agent_version="2",
+    )
+    release = threading.Event()
+    verified = threading.Event()
+    posted = threading.Event()
+
+    def slow_verification(*, timeout_seconds):
+        assert timeout_seconds is not None
+        release.wait(timeout=1)
+        verified.set()
+
+    monkeypatch.setattr(agent, "_verify_executive_definition", slow_verification)
+    monkeypatch.setattr(agent, "_post", lambda *_args, **_kwargs: posted.set())
+
+    try:
+        with pytest.raises(FoundryAgentError, match="time budget"):
+            agent.answer(question="Summarize.", context={}, timeout_seconds=0.02)
+    finally:
+        release.set()
+    assert verified.wait(timeout=1)
+    assert not posted.wait(timeout=0.05)
+
+
+def test_executive_maf_agent_rejects_unenforceable_tool_restriction() -> None:
+    def unexpected_factory(**_kwargs):
+        pytest.fail("the SDK must not run an unrestricted executive agent")
+
+    agent = MicrosoftAgentFrameworkFoundryAgent(
+        project_endpoint="https://example",
+        agent_name="executive-agent",
+        specialist_id="executive_summary",
+        agent_factory=unexpected_factory,
+    )
+
+    with pytest.raises(FoundryAgentError, match="REST"):
+        agent.answer(question="Summarize.", context={})
+
+
+@pytest.mark.parametrize(
+    "reference",
+    [None, {"name": "other", "version": "2"}, {"name": "network-agent", "version": "1"}],
+)
+def test_versioned_rest_agent_rejects_unconfirmed_provider_reference(
+    monkeypatch, reference
+) -> None:
     agent = FoundryPromptAgent(
         project_endpoint="https://example",
         agent_name="network-agent",
-        agent_version="provider-version-42",
+        agent_version="2",
+    )
+    monkeypatch.setattr(
+        agent,
+        "_post",
+        lambda *_args, **_kwargs: {
+            "output_text": "Unconfirmed response",
+            "agent_reference": reference,
+        },
     )
 
+    with pytest.raises(FoundryAgentError, match="agent reference"):
+        agent.answer(question="What changed?", context={})
+
+
+@pytest.mark.parametrize("output_text", ["", "Partial answer before approval"])
+def test_rest_agent_reports_pending_mcp_approval_without_returning_text(
+    monkeypatch, output_text
+) -> None:
+    agent = FoundryPromptAgent(
+        project_endpoint="https://example",
+        agent_name="inventory-agent",
+        agent_version="3",
+    )
+    monkeypatch.setattr(
+        agent,
+        "_post",
+        lambda *_args, **_kwargs: {
+            "agent_reference": {"name": "inventory-agent", "version": "3"},
+            "output_text": output_text,
+            "output": [{"type": "mcp_approval_request"}],
+        },
+    )
+
+    with pytest.raises(FoundryAgentError, match="requires MCP tool approval"):
+        agent.answer(question="Check inventory.", context={})
+
+
+@pytest.mark.parametrize("version", ["latest", "@latest", "2\r\nInjected: value"])
+def test_versioned_rest_agent_rejects_non_immutable_versions_before_io(
+    monkeypatch, version
+) -> None:
+    agent = FoundryPromptAgent(
+        project_endpoint="https://example",
+        agent_name="network-agent",
+        agent_version=version,
+    )
+    monkeypatch.setattr(
+        agent, "_post", lambda *_args, **_kwargs: pytest.fail("unexpected request")
+    )
+
+    with pytest.raises(FoundryAgentError, match="immutable"):
+        agent.answer(question="What changed?", context={})
+
+
+def test_unversioned_rest_agent_retains_project_route(monkeypatch) -> None:
+    monkeypatch.setenv("AIOPS_AZURE_MCP_URL", "configured")
+    captured: dict[str, object] = {}
+    agent = FoundryPromptAgent(project_endpoint="https://example", agent_name="network-agent")
+
     def fake_post(path, payload, *, versioned=True):
-        captured["path"] = path
-        captured["payload"] = payload
-        captured["versioned"] = versioned
-        return {"output_text": "Pinned response", "model": "test"}
+        captured.update(path=path, payload=payload, versioned=versioned)
+        return {"output_text": "Legacy response"}
 
     monkeypatch.setattr(agent, "_post", fake_post)
-
-    answer = agent.answer(question="What changed?", context={"findings": []})
-
-    assert answer.text == "Pinned response"
+    assert agent.answer(question="What changed?", context={}).text == "Legacy response"
+    assert captured["path"] == "/openai/v1/responses"
+    assert captured["versioned"] is False
     assert captured["payload"]["agent_reference"] == {
         "type": "agent_reference",
         "name": "network-agent",
-        "version": "provider-version-42",
     }
+    assert captured["payload"]["tool_choice"] == "none"
+    assert captured["payload"]["store"] is False
+
+
+@pytest.mark.parametrize("output_type", ["mcp_call", "function_call"])
+def test_rest_agent_rejects_tool_execution_output(monkeypatch, output_type) -> None:
+    monkeypatch.setenv("AIOPS_AZURE_MCP_URL", "configured")
+    agent = FoundryPromptAgent(
+        project_endpoint="https://example",
+        agent_name="network-agent",
+        agent_version="2",
+    )
+    monkeypatch.setattr(
+        agent,
+        "_post",
+        lambda *_args, **_kwargs: {
+            "agent_reference": {"name": "network-agent", "version": "2"},
+            "output_text": "Untrusted partial answer",
+            "output": [{"type": output_type}],
+        },
+    )
+
+    with pytest.raises(FoundryAgentError, match="tool execution is disabled"):
+        agent.answer(question="Check Azure.", context={})
+
+
+def test_rest_agent_accepts_tool_discovery_without_tool_execution(monkeypatch) -> None:
+    monkeypatch.setenv("AIOPS_AZURE_MCP_URL", "configured")
+    agent = FoundryPromptAgent(
+        project_endpoint="https://example",
+        agent_name="inventory-agent",
+        agent_version="5",
+    )
+    monkeypatch.setattr(
+        agent,
+        "_post",
+        lambda *_args, **_kwargs: {
+            "agent_reference": {"name": "inventory-agent", "version": "5"},
+            "output": [
+                {"type": "mcp_list_tools", "server_label": "azure-mcp"},
+                {
+                    "type": "message",
+                    "content": [{"type": "output_text", "text": "No tool was called."}],
+                },
+            ],
+        },
+    )
+
+    assert agent.answer(question="Check Azure.", context={}).text == "No tool was called."
 
 
 def test_versioned_runtime_uses_rest_path_instead_of_preview_maf(monkeypatch) -> None:
@@ -224,6 +628,71 @@ def test_unversioned_runtime_may_use_preview_maf(monkeypatch) -> None:
     selected = select_foundry_agent_class("network", prefer_maf=True)
 
     assert selected is MicrosoftAgentFrameworkFoundryAgent
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["AIOPS_AZURE_MCP_URL", "AIOPS_AZURE_MCP_AUDIENCE", "AIOPS_AZURE_MCP_API_CLIENT_ID"],
+)
+def test_azure_mediation_configuration_forces_tool_free_rest(monkeypatch, name) -> None:
+    monkeypatch.setenv(name, "configured")
+    assert select_foundry_agent_class("network", prefer_maf=True) is FoundryPromptAgent
+    captured = {}
+    agent = FoundryPromptAgent(project_endpoint="https://example", agent_name="network")
+
+    def fake_post(_path, payload, **_kwargs):
+        captured.update(payload)
+        return {"output_text": "Answer"}
+
+    monkeypatch.setattr(agent, "_post", fake_post)
+    agent.answer(question="Check Azure.", context={})
+    assert captured["tool_choice"] == "none"
+
+
+def test_legacy_rest_preserves_hosted_tool_behavior(monkeypatch) -> None:
+    for name in (
+        "AIOPS_AZURE_MCP_URL",
+        "AIOPS_AZURE_MCP_AUDIENCE",
+        "AIOPS_AZURE_MCP_API_CLIENT_ID",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    captured = {}
+    agent = FoundryPromptAgent(project_endpoint="https://example", agent_name="network")
+
+    def fake_post(_path, payload, **_kwargs):
+        captured.update(payload)
+        return {"output_text": "Answer", "output": [{"type": "mcp_call"}]}
+
+    monkeypatch.setattr(agent, "_post", fake_post)
+    assert agent.answer(question="Check Azure.", context={}).text == "Answer"
+    assert "tool_choice" not in captured
+    assert "store" not in captured
+
+
+def test_maf_agent_refuses_mediated_mode_before_provider_io(monkeypatch) -> None:
+    monkeypatch.setenv("AIOPS_AZURE_MCP_URL", "configured")
+    agent = MicrosoftAgentFrameworkFoundryAgent(
+        project_endpoint="https://example", agent_name="network"
+    )
+    monkeypatch.setattr(
+        agent, "_build_sdk_agent", lambda: pytest.fail("unexpected provider I/O")
+    )
+    with pytest.raises(FoundryAgentError, match="tool-free REST"):
+        agent.answer(question="Check Azure.", context={})
+
+
+def test_coordinator_shared_version_selects_pinned_rest_adapter(monkeypatch) -> None:
+    monkeypatch.setenv("FOUNDRY_AGENT_VERSION", "3")
+    monkeypatch.delenv("FOUNDRY_OPERATIONS_COPILOT_AGENT_VERSION", raising=False)
+    assert select_foundry_agent_class("operations_copilot", prefer_maf=True) is FoundryPromptAgent
+
+
+def test_unversioned_executive_runtime_uses_enforceable_rest_client(monkeypatch) -> None:
+    monkeypatch.delenv("FOUNDRY_EXECUTIVE_SUMMARY_AGENT_VERSION", raising=False)
+
+    selected = select_foundry_agent_class("executive_summary", prefer_maf=True)
+
+    assert selected is FoundryPromptAgent
 
 
 def test_version_pinning_required_disables_unversioned_legacy_agent(monkeypatch) -> None:
@@ -301,6 +770,35 @@ def test_specialist_prompt_permits_tool_use_beyond_the_page_context(monkeypatch)
     # The question must survive verbatim, and grounding must still be required.
     assert "What depends on demo-vnet?" in prompt
     assert "never speculate" in lowered
+
+
+def test_mediated_specialist_prompt_uses_only_supplied_evidence(monkeypatch) -> None:
+    monkeypatch.setenv("AIOPS_AZURE_MCP_URL", "configured")
+    agent = FoundryPromptAgent(
+        project_endpoint="https://example",
+        agent_name="network-agent",
+        specialist_id="network",
+    )
+
+    prompt = agent.build_prompt("Check topology.", {"findings": ["scoped"]}).casefold()
+
+    assert "you have no tools" in prompt
+    assert "call your governed tools" not in prompt
+    assert "governed operations mcp tools: none" in prompt
+    assert "never speculate" in prompt
+
+
+def test_executive_prompt_only_uses_supplied_evidence(monkeypatch) -> None:
+    monkeypatch.setenv("FOUNDRY_PROJECT_ENDPOINT", "https://example")
+    monkeypatch.setenv("FOUNDRY_EXECUTIVE_SUMMARY_AGENT_NAME", "executive-agent")
+
+    agent = FoundryPromptAgent.from_env("executive_summary")
+
+    assert agent is not None
+    prompt = agent.build_prompt("Summarize.", {"findings": ["known"]}).casefold()
+    assert "use only the supplied operational context and specialist findings" in prompt
+    assert "you have no tools" in prompt
+    assert "call your governed tools" not in prompt
 
 
 # Phase 6: Test coverage for 7 new specialist agents
@@ -395,6 +893,18 @@ def test_executive_summary_agent_from_env_returns_configured_agent(monkeypatch) 
     assert agent.agent_name == "executive-summary-agent"
     assert agent.specialist_id == "executive_summary"
     assert agent.agent_version == "2026.08.1"
+
+
+@pytest.mark.parametrize(
+    "agent_class", [FoundryPromptAgent, MicrosoftAgentFrameworkFoundryAgent]
+)
+def test_executive_agent_never_falls_back_to_generic_name(monkeypatch, agent_class) -> None:
+    monkeypatch.setenv("FOUNDRY_PROJECT_ENDPOINT", "https://example")
+    monkeypatch.setenv("FOUNDRY_AGENT_NAME", "generic-copilot")
+    monkeypatch.delenv("FOUNDRY_EXECUTIVE_SUMMARY_AGENT_NAME", raising=False)
+    monkeypatch.delenv("AIOPS_FOUNDRY_VERSION_PINNING_REQUIRED", raising=False)
+
+    assert agent_class.from_env("executive_summary") is None
 
 
 def test_unconfigured_specialist_agent_returns_none(monkeypatch) -> None:

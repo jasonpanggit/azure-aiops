@@ -141,14 +141,10 @@ class ProviderRuntime:
     def refresh(self, *, force: bool = False, blocking: bool = True) -> dict[str, Any]:
         """Refresh due providers and atomically retain every successful result.
 
-        Provider loaders may perform slow, rate-limited network I/O (e.g. NVD
-        CVE enrichment). Refreshes must never run on a request-serving thread
-        that a Container Apps liveness/readiness probe is also waiting on, or
-        a single slow/throttled loader can starve the probe past its timeout
-        and get the whole container killed. `blocking=False` (used by
-        `/health` and `/ready`) skips the refresh entirely when another
-        refresh is already in flight, so probes always return immediately
-        against the last known state instead of queueing behind it.
+        Provider loaders may perform slow, rate-limited network I/O. Health
+        probes use cached state; refreshes run in the background or through
+        an explicitly requested refresh. ``blocking=False`` skips a refresh
+        if another is already in flight.
         """
         if not force and self.monotonic() - self._last_refresh < self.refresh_interval_seconds:
             return self.health(refresh=False)

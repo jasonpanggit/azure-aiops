@@ -15,6 +15,7 @@ from api.scope import Scope
 from operations.foundry_agent import FoundryAgentError
 
 from .models import InventoryNarrativeCitation
+from .service import _risk_bucket
 
 if TYPE_CHECKING:
     from .service import InventoryService
@@ -160,19 +161,6 @@ def _deterministic_facts(
         {"label": "Software observations", "value": str(install_count)},
         {"label": "Software groups", "value": str(len(software_groups))},
     ]
-
-
-def _risk_bucket(group: dict[str, Any]) -> str:
-    if group.get("review_required") or str(group.get("lifecycle_status", "")).casefold() == "unknown":
-        return "review"
-    if str(group.get("lifecycle_status", "")).casefold() == "eol":
-        return "expired"
-    days = group.get("days_remaining")
-    if isinstance(days, int) and 0 <= days <= 90:
-        return "expiring"
-    if str(group.get("lifecycle_status", "")).casefold() in {"supported", "extended"}:
-        return "supported"
-    return "review"
 
 
 def _safe_source_status(raw: dict[str, Any]) -> dict[str, dict[str, Any]]:

@@ -147,6 +147,133 @@ def test_thread_survives_process_restart() -> None:
     assert history[0]["question"] == "Show inventory resources."
 
 
+@pytest.mark.parametrize("presented", [None, "b" * 64, "invalid", "not-ascii-\N{SNOWMAN}"])
+def test_bound_thread_requires_the_same_user_for_all_access(presented: str | None) -> None:
+    documents = FakeDocuments()
+    store = InvestigationThreadStore(documents=documents)
+    thread = store.create("operator-a", SUB_A, delegated_user_sha256="a" * 64)
+    assert "a" * 64 not in repr(thread)
+    store.append(
+        thread.thread_id,
+        "operator-a",
+        SUB_A,
+        _turn(),
+        delegated_user_sha256="a" * 64,
+    )
+    restarted = InvestigationThreadStore(documents=documents)
+
+    for action in (
+        lambda: restarted.authorize(
+            thread.thread_id, "operator-a", SUB_A, delegated_user_sha256=presented
+        ),
+        lambda: restarted.history(
+            thread.thread_id, "operator-a", SUB_A, delegated_user_sha256=presented
+        ),
+        lambda: restarted.append(
+            thread.thread_id,
+            "operator-a",
+            SUB_A,
+            _turn("other"),
+            delegated_user_sha256=presented,
+        ),
+    ):
+        with pytest.raises(ThreadNotFound) as exc:
+            action()
+        assert exc.value.reason == ("missing" if presented is None else "principal_mismatch")
+
+    assert len(
+        restarted.history(
+            thread.thread_id, "operator-a", SUB_A, delegated_user_sha256="a" * 64
+        )
+    ) == 1
+    assert documents.documents[
+        thread_document_name(thread.thread_id, delegated_user_sha256="a" * 64)
+    ][
+        "delegated_user_sha256"
+    ] == "a" * 64
+
+
+def test_delegated_access_does_not_adopt_an_unbound_legacy_thread() -> None:
+    store = InvestigationThreadStore()
+    thread = store.create("operator-a", SUB_A)
+    store.append(thread.thread_id, "operator-a", SUB_A, _turn())
+
+    for action in (
+        lambda: store.authorize(
+            thread.thread_id, "operator-a", SUB_A, delegated_user_sha256="a" * 64
+        ),
+        lambda: store.history(
+            thread.thread_id, "operator-a", SUB_A, delegated_user_sha256="a" * 64
+        ),
+        lambda: store.append(
+            thread.thread_id, "operator-a", SUB_A, _turn("other"),
+            delegated_user_sha256="a" * 64,
+        ),
+    ):
+        with pytest.raises(ThreadNotFound) as exc:
+            action()
+        assert exc.value.reason == "principal_mismatch"
+
+    assert len(store.history(thread.thread_id, "operator-a", SUB_A)) == 1
+
+
+@pytest.mark.parametrize("method", ["authorize", "history"])
+def test_bound_thread_preserves_user_check_during_revision_retry(method: str) -> None:
+    documents = FakeDocuments()
+    store = InvestigationThreadStore(documents=documents)
+    thread = store.create("operator-a", SUB_A, delegated_user_sha256="a" * 64)
+    documents.conflict_writes = 1
+
+    getattr(store, method)(
+        thread.thread_id, "operator-a", SUB_A, delegated_user_sha256="a" * 64
+    )
+
+    with pytest.raises(ThreadNotFound):
+        store.history(thread.thread_id, "operator-a", SUB_A, delegated_user_sha256="b" * 64)
+
+
+@pytest.mark.parametrize("binding", [None, "", "a" * 63, "A" * 64, 42])
+def test_corrupt_thread_user_binding_never_becomes_unbound(binding: object) -> None:
+    documents = FakeDocuments()
+    store = InvestigationThreadStore(documents=documents)
+    thread = store.create("operator-a", SUB_A, delegated_user_sha256="a" * 64)
+    documents.documents[
+        thread_document_name(thread.thread_id, delegated_user_sha256="a" * 64)
+    ][
+        "delegated_user_sha256"
+    ] = binding
+
+    with pytest.raises(ThreadNotFound) as exc:
+        InvestigationThreadStore(documents=documents).history(
+            thread.thread_id, "operator-a", SUB_A, delegated_user_sha256="a" * 64
+        )
+    assert exc.value.reason == "corrupt"
+
+
+def test_missing_thread_user_binding_never_becomes_legacy() -> None:
+    documents = FakeDocuments()
+    store = InvestigationThreadStore(documents=documents)
+    thread = store.create("operator-a", SUB_A, delegated_user_sha256="a" * 64)
+    del documents.documents[
+        thread_document_name(thread.thread_id, delegated_user_sha256="a" * 64)
+    ][
+        "delegated_user_sha256"
+    ]
+
+    with pytest.raises(ThreadNotFound) as exc:
+        InvestigationThreadStore(documents=documents).history(
+            thread.thread_id, "operator-a", SUB_A, delegated_user_sha256="a" * 64
+        )
+    assert exc.value.reason == "corrupt"
+
+
+def test_thread_rejects_an_invalid_binding_at_creation() -> None:
+    with pytest.raises(ValueError):
+        InvestigationThreadStore().create(
+            "operator-a", SUB_A, delegated_user_sha256="not-a-fingerprint"
+        )
+
+
 def test_each_thread_is_its_own_document() -> None:
     documents = FakeDocuments()
     store = InvestigationThreadStore(documents=documents)
@@ -418,6 +545,25 @@ def test_restart_cleanup_removes_idle_expired_durable_threads() -> None:
     assert thread_document_name(thread.thread_id) not in documents.documents
 
 
+@pytest.mark.parametrize("staging_suffix", ["0123abcd", "a" * 32])
+def test_durable_cleanup_skips_staging_and_scans_next_page(tmp_path, staging_suffix) -> None:
+    clock = FakeClock()
+    documents = OneLakeDocumentStore(tmp_path)
+    original = InvestigationThreadStore(documents=documents, clock=clock)
+    thread = original.create("operator-a", SUB_A)
+    path = tmp_path / thread_document_name(thread.thread_id)
+    staging = path.with_name(f".{path.name}.{staging_suffix}.tmp")
+    staging.write_bytes(path.read_bytes())
+    clock.advance(IDLE_TTL_SECONDS + 1)
+
+    restarted = InvestigationThreadStore(documents=documents, clock=clock)
+    assert restarted._sweep_durable(clock(), max_removals=1, max_scans=1) == 0
+    assert staging.exists()
+    assert restarted._sweep_durable(clock(), max_removals=1, max_scans=1) == 1
+    assert staging.exists()
+    assert not path.exists()
+
+
 def test_cleanup_does_not_delete_a_thread_touched_by_another_replica() -> None:
     class RacingDocuments(FakeDocuments):
         race = True
@@ -674,6 +820,63 @@ def test_legacy_session_binding_is_first_writer_wins_across_replicas() -> None:
     )
 
     assert observed == winner == first_thread.thread_id
+
+
+def test_delegated_session_bindings_are_isolated_across_replicas() -> None:
+    documents = FakeDocuments()
+    first = InvestigationThreadStore(documents=documents)
+    second = InvestigationThreadStore(documents=documents)
+    legacy = first.create("operator-a", SUB_A)
+    user_a = first.create("operator-a", SUB_A, delegated_user_sha256="a" * 64)
+    user_b = first.create("operator-a", SUB_A, delegated_user_sha256="b" * 64)
+    competing = second.create("operator-a", SUB_A, delegated_user_sha256="a" * 64)
+
+    first.bind_legacy_session("same-session", "operator-a", legacy.thread_id)
+    first.bind_legacy_session(
+        "same-session", "operator-a", user_a.thread_id, delegated_user_sha256="a" * 64
+    )
+    first.bind_legacy_session(
+        "same-session", "operator-a", user_b.thread_id, delegated_user_sha256="b" * 64
+    )
+    assert second.bind_legacy_session(
+        "same-session", "operator-a", competing.thread_id, delegated_user_sha256="a" * 64
+    ) == user_a.thread_id
+    assert second.resolve_legacy_binding("same-session", "operator-a") == legacy.thread_id
+    assert second.resolve_legacy_binding(
+        "same-session", "operator-a", delegated_user_sha256="a" * 64
+    ) == user_a.thread_id
+    assert second.resolve_legacy_binding(
+        "same-session", "operator-a", delegated_user_sha256="b" * 64
+    ) == user_b.thread_id
+
+    name = legacy_binding_document_name(
+        "same-session", "operator-a", delegated_user_sha256="a" * 64
+    )
+    assert "operator-a" not in name
+    assert "same-session" not in name
+    assert "a" * 64 not in str(documents.documents[name])
+    second.forget_legacy_binding(
+        "same-session", "operator-a", delegated_user_sha256="b" * 64
+    )
+    assert first.resolve_legacy_binding(
+        "same-session", "operator-a", delegated_user_sha256="b" * 64
+    ) is None
+    assert first.resolve_legacy_binding(
+        "same-session", "operator-a", delegated_user_sha256="a" * 64
+    ) == user_a.thread_id
+    assert first.resolve_legacy_binding("same-session", "operator-a") == legacy.thread_id
+
+
+@pytest.mark.parametrize("fingerprint", ["", "a" * 63, "A" * 64, "not-a-fingerprint"])
+def test_delegated_session_binding_rejects_invalid_fingerprints(
+    fingerprint: str,
+) -> None:
+    store = InvestigationThreadStore()
+    with pytest.raises(ValueError):
+        store.bind_legacy_session(
+            "same-session", "operator-a", "thr-example",
+            delegated_user_sha256=fingerprint,
+        )
 
 
 def test_legacy_binding_read_outage_fails_closed() -> None:

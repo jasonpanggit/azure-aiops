@@ -21,6 +21,348 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 MAX_CHANGED_ENTITIES = 50
 MAX_CANDIDATE_PAIRS = 200
 MAX_EVIDENCE_RECORDS = 40
+COORDINATOR_STATE_SCHEMA_VERSION = "1.4.0"
+COORDINATOR_FIXTURE_FENCE_SCHEMA_VERSION = "2.0.0"
+COORDINATOR_STATE_SCHEMA_VERSIONS = frozenset(
+    {
+        "1.0.0", "1.1.0", "1.2.0", "1.3.0", COORDINATOR_STATE_SCHEMA_VERSION,
+        COORDINATOR_FIXTURE_FENCE_SCHEMA_VERSION,
+    }
+)
+_COORDINATOR_STATE_FIELDS = frozenset(
+    {
+        "schema_version", "revision", "next_fencing_token", "runs",
+        "pending_relationships", "evidence_batches", "proposals",
+        "proposal_reviews", "admission_releases", "eligible_epochs",
+        "reconciliation_controls", "reconciliation_baselines",
+        "reconciliation_results", "reconciliation_audits",
+        "fixture_retirements", "updated_at",
+    }
+)
+_COORDINATOR_COLLECTIONS = {
+    "runs": "Ontology discovery runs",
+    "pending_relationships": "Pending relationships",
+    "evidence_batches": "Evidence batches",
+    "proposals": "Ontology proposals",
+    "proposal_reviews": "Proposal reviews",
+    "admission_releases": "Admission releases",
+    "eligible_epochs": "Eligible-set epochs",
+    "reconciliation_controls": "Reconciliation controls",
+    "reconciliation_baselines": "Reconciliation baselines",
+    "reconciliation_results": "Reconciliation results",
+    "reconciliation_audits": "Reconciliation audits",
+    "fixture_retirements": "Fixture retirements",
+}
+ELIGIBLE_EPOCH_STATUSES = frozenset({"active", "drained"})
+ELIGIBLE_TERMINAL_OUTCOMES = frozenset(
+    {"succeeded", "duplicate", "exhausted_failure", "excluded"}
+)
+ELIGIBLE_OUTCOMES = ELIGIBLE_TERMINAL_OUTCOMES | {"pending"}
+_ELIGIBLE_EPOCH_FIELDS = frozenset(
+    {
+        "epoch_id", "epoch_discriminator", "registry_revision", "registry_hash",
+        "member_order", "members", "cursor", "status", "revision",
+        "created_at", "updated_at", "selection_history",
+    }
+)
+_ELIGIBLE_MEMBER_FIELDS = frozenset(
+    {
+        "connection_id", "outcome", "reason_code", "attempt_count",
+        "next_attempt_at", "updated_at", "selection_cursor_before",
+        "selection_cursor_after",
+    }
+)
+FIXTURE_SOURCE_MIRROR_MODE = "generated-prefix-source-mirror-v2"
+FIXTURE_ROLES = ("head-change", "retry-rotation", "later-restart")
+FIXTURE_TERMINAL_STATUSES = frozenset({"cleaned", "recovered", "swept"})
+FIXTURE_CONTROL_STATUSES = FIXTURE_TERMINAL_STATUSES | {
+    "preparing", "aborting", "prepared", "cleaning",
+}
+_FIXTURE_CONTROL_FIELDS = frozenset({"revision", "last_fence", "drills"})
+_FIXTURE_DRILL_FIELDS = frozenset(
+    {
+        "drill_id", "drill_hash", "owner_hash", "fence", "status",
+        "connection_ids", "connection_set_hash", "source_connection_hash",
+        "source_mirror_mode", "epoch_id", "prepared_at", "expires_at",
+        "template_hash", "receipts", "prepare_intent", "cleanup_intent",
+    }
+)
+_FIXTURE_PREPARE_INTENT_FIELDS = frozenset(
+    {"registry_revision", "connection_hashes", "epoch_hash"}
+)
+_FIXTURE_CLEANUP_INTENT_FIELDS = frozenset(
+    {
+        "drill_hash", "owner_hash", "fence", "connection_set_hash",
+        "source_connection_hash", "source_mirror_mode", "epoch_id",
+        "template_hash", "connection_hashes", "epoch_hash",
+    }
+)
+_FIXTURE_RECEIPT_FIELDS = frozenset(
+    {"event", "at", "previous_expires_at", "expires_at"}
+)
+_FIXTURE_RECEIPT_EVENTS = frozenset(
+    {"prepared", "renewed", "cleaned", "recovered", "swept"}
+)
+
+
+def validate_coordinator_state_header(payload: Mapping[str, Any]) -> None:
+    """Reject coordinator schemas or root counters this version cannot preserve."""
+    if not isinstance(payload, Mapping):
+        raise TypeError("Ontology discovery run state must be an object")
+    if "schema_version" in payload:
+        version = payload["schema_version"]
+        if not isinstance(version, str) or version not in COORDINATOR_STATE_SCHEMA_VERSIONS:
+            raise ValueError("Ontology discovery run state has an unsupported schema version")
+    else:
+        version = None
+    if version == COORDINATOR_FIXTURE_FENCE_SCHEMA_VERSION:
+        if (
+            not isinstance(payload.get("fixture_retirements"), list)
+            or not payload["fixture_retirements"]
+        ):
+            raise ValueError("Ontology discovery run state has an unsupported schema version shape")
+    elif "fixture_retirements" in payload:
+        raise ValueError("Ontology discovery run state contains unsupported fields")
+    if payload.keys() - _COORDINATOR_STATE_FIELDS:
+        raise ValueError("Ontology discovery run state contains unsupported fields")
+    for counter_name in ("revision", "next_fencing_token"):
+        value = payload.get(counter_name, 0)
+        if type(value) is not int or value < 0:
+            raise ValueError(
+                f"Ontology discovery run state {counter_name} must be a non-negative integer"
+            )
+
+
+def coordinator_state_collections(
+    payload: Mapping[str, Any],
+) -> dict[str, list[dict[str, Any]]]:
+    """Reject malformed collections rather than silently dropping their records."""
+    collections: dict[str, list[dict[str, Any]]] = {}
+    for name, description in _COORDINATOR_COLLECTIONS.items():
+        rows = payload.get(name, [])
+        if not isinstance(rows, list) or any(
+            not isinstance(row, dict) for row in rows
+        ):
+            raise TypeError(f"{description} must be a list of objects")
+        if name == "fixture_retirements":
+            validate_fixture_retirements(rows)
+        collections[name] = rows
+    return collections
+
+
+def normalize_eligible_epoch(
+    row: Mapping[str, Any], *, require_known_state: bool = True
+) -> dict[str, Any]:
+    """Validate exact epoch membership without concealing nonterminal states."""
+    if not isinstance(row, Mapping) or row.keys() - _ELIGIBLE_EPOCH_FIELDS:
+        raise ValueError("Eligible-set epoch contains unsupported fields")
+    record = copy.deepcopy(dict(row))
+    record.setdefault("epoch_id", "")
+    record.setdefault("epoch_discriminator", "")
+    record.setdefault("registry_revision", 0)
+    record.setdefault("registry_hash", "")
+    record.setdefault("selection_history", [])
+    if not isinstance(record["selection_history"], list):
+        raise TypeError("Eligible-set selection history must be an array")
+    order = record.get("member_order", [])
+    if not isinstance(order, list) or any(
+        not isinstance(value, str) or not value or value != value.strip()
+        for value in order
+    ):
+        raise ValueError("Eligible-set member order must contain nonempty IDs")
+    normalized_order = [value.casefold() for value in order]
+    if len(set(normalized_order)) != len(normalized_order):
+        raise ValueError("Eligible-set member order contains duplicate IDs")
+    members = record.get("members", {})
+    if not isinstance(members, Mapping):
+        raise TypeError("Eligible-set epoch members must be an object")
+    normalized: dict[str, dict[str, Any]] = {}
+    for raw_id, value in members.items():
+        if not isinstance(raw_id, str) or not raw_id or raw_id != raw_id.strip():
+            raise ValueError("Eligible-set member ID is invalid")
+        connection_id = raw_id.casefold()
+        if connection_id in normalized:
+            raise ValueError("Eligible-set epoch member IDs are ambiguous")
+        if not isinstance(value, Mapping) or value.keys() - _ELIGIBLE_MEMBER_FIELDS:
+            raise ValueError("Eligible-set epoch member contains unsupported fields")
+        member = copy.deepcopy(dict(value))
+        member_id = member.get("connection_id", connection_id)
+        if (
+            not isinstance(member_id, str)
+            or not member_id
+            or member_id != member_id.strip()
+            or member_id.casefold() != connection_id
+        ):
+            raise ValueError("Eligible-set epoch member identity changed")
+        member["connection_id"] = connection_id
+        member.setdefault("outcome", "pending")
+        member.setdefault("reason_code", "")
+        member.setdefault("attempt_count", 0)
+        member.setdefault("next_attempt_at", record.get("created_at") or "")
+        member.setdefault("updated_at", record.get("updated_at") or "")
+        if (
+            not isinstance(member["outcome"], str)
+            or not member["outcome"]
+            or member["outcome"] != member["outcome"].strip()
+        ):
+            raise ValueError("Eligible-set epoch member outcome is invalid")
+        if type(member["attempt_count"]) is not int or member["attempt_count"] < 0:
+            raise ValueError("Eligible-set epoch member attempt count is invalid")
+        normalized[connection_id] = member
+    if set(normalized_order) != set(normalized):
+        raise ValueError("Eligible-set epoch membership does not match member order")
+    record["member_order"] = normalized_order
+    record["members"] = {connection_id: normalized[connection_id] for connection_id in normalized_order}
+    record.setdefault("cursor", 0)
+    record.setdefault("status", "active")
+    record.setdefault("revision", 0)
+    record.setdefault("created_at", "")
+    record.setdefault("updated_at", "")
+    for counter_name in ("cursor", "revision", "registry_revision"):
+        if type(record[counter_name]) is not int or record[counter_name] < 0:
+            raise ValueError(
+                f"Eligible-set epoch {counter_name} must be a non-negative integer"
+            )
+    if record["cursor"] >= max(len(normalized_order), 1):
+        raise ValueError("Eligible-set epoch cursor is outside member order")
+    status = record["status"]
+    if not isinstance(status, str) or not status or status != status.strip():
+        raise ValueError("Eligible-set epoch status is invalid")
+    if require_known_state and (
+        status not in ELIGIBLE_EPOCH_STATUSES
+        or any(member["outcome"] not in ELIGIBLE_OUTCOMES for member in normalized.values())
+        or (
+            status == "drained"
+            and any(member["outcome"] not in ELIGIBLE_TERMINAL_OUTCOMES for member in normalized.values())
+        )
+    ):
+        raise ValueError("Eligible-set epoch contains an unsupported or nonterminal state")
+    return record
+
+
+def fixture_control_records(control: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    """Validate the known fixture-control shape without hiding unknown statuses."""
+    if not isinstance(control, Mapping):
+        raise TypeError("fixture control must be an object")
+    if control.keys() - _FIXTURE_CONTROL_FIELDS:
+        raise ValueError("fixture control contains unsupported fields")
+    for counter_name in ("revision", "last_fence"):
+        value = control.get(counter_name, 0)
+        if type(value) is not int or value < 0:
+            raise ValueError(f"fixture control {counter_name} must be a non-negative integer")
+    if control and "drills" not in control:
+        raise ValueError("fixture control drills must be a list")
+    drills = control.get("drills", [])
+    if not isinstance(drills, list):
+        raise TypeError("fixture control drills must be a list")
+    for drill in drills:
+        if not isinstance(drill, Mapping) or drill.keys() - _FIXTURE_DRILL_FIELDS:
+            raise ValueError("fixture control contains an unsupported drill")
+        status = drill.get("status")
+        if not isinstance(status, str) or not status or status != status.strip():
+            raise ValueError("fixture control drill status is invalid")
+        if "fence" in drill:
+            fence = drill["fence"]
+            if type(fence) is not int or fence < 0:
+                raise ValueError("fixture control drill fence is invalid")
+        if "cleanup_intent" in drill:
+            intent = drill["cleanup_intent"]
+            if (
+                not isinstance(intent, Mapping)
+                or intent.keys() - _FIXTURE_CLEANUP_INTENT_FIELDS
+            ):
+                raise ValueError("fixture control cleanup intent is unsupported")
+        if "prepare_intent" in drill:
+            intent = drill["prepare_intent"]
+            if (
+                not isinstance(intent, Mapping)
+                or set(intent) != _FIXTURE_PREPARE_INTENT_FIELDS
+            ):
+                raise ValueError("fixture control prepare intent is unsupported")
+        if "receipts" in drill:
+            receipts = drill["receipts"]
+            if not isinstance(receipts, list) or any(
+                not isinstance(receipt, Mapping)
+                or receipt.keys() - _FIXTURE_RECEIPT_FIELDS
+                or not isinstance(receipt.get("event"), str)
+                or receipt.get("event") not in _FIXTURE_RECEIPT_EVENTS
+                for receipt in receipts
+            ):
+                raise ValueError("fixture control receipts are unsupported")
+        if status in {"preparing", "aborting"} and (
+            "prepare_intent" not in drill
+            or drill.get("receipts") != []
+            or not {
+                "drill_id", "drill_hash", "owner_hash", "fence", "connection_ids",
+                "connection_set_hash", "source_connection_hash", "source_mirror_mode",
+                "epoch_id", "prepared_at", "expires_at", "template_hash",
+            }.issubset(drill)
+        ):
+            raise ValueError("fixture control preparation is incomplete")
+    return list(drills)
+
+
+def is_canonical_fixture_identity(drill_id: object, connection_ids: object) -> bool:
+    """Verify that fixture IDs are derived from the drill and its fixed roles."""
+    if (
+        not isinstance(drill_id, str)
+        or len(drill_id) != 32
+        or any(character not in "0123456789abcdef" for character in drill_id)
+    ):
+        return False
+    return connection_ids == [
+        f"ontology-fixture-{drill_id[:12]}-{role}" for role in FIXTURE_ROLES
+    ]
+
+
+def validate_fixture_retirements(rows: list[dict[str, Any]]) -> None:
+    """Reject malformed or overlapping permanent fixture retirement fences."""
+    expected_fields = {
+        "drill_id", "drill_hash", "owner_hash", "fence", "connection_ids",
+        "connection_hashes", "epoch_id", "epoch_hash", "retired_at",
+    }
+    drill_ids: set[str] = set()
+    connection_ids: set[str] = set()
+
+    def digest(value: object) -> bool:
+        return (
+            isinstance(value, str)
+            and len(value) == 64
+            and all(character in "0123456789abcdef" for character in value)
+        )
+
+    for row in rows:
+        if not isinstance(row, dict) or set(row) != expected_fields:
+            raise ValueError("fixture retirement contains unsupported fields")
+        drill_id = row["drill_id"]
+        ids = row["connection_ids"]
+        hashes = row["connection_hashes"]
+        if (
+            not is_canonical_fixture_identity(drill_id, ids)
+            or row["drill_hash"] != hashlib.sha256(drill_id.encode()).hexdigest()
+            or not digest(row["owner_hash"])
+            or type(row["fence"]) is not int
+            or row["fence"] < 1
+            or not isinstance(hashes, list)
+            or len(hashes) != len(FIXTURE_ROLES)
+            or not all(digest(value) for value in hashes)
+            or not isinstance(row["epoch_id"], str)
+            or not row["epoch_id"]
+            or row["epoch_id"] != row["epoch_id"].strip()
+            or not digest(row["epoch_hash"])
+            or not isinstance(row["retired_at"], str)
+        ):
+            raise ValueError("fixture retirement binding is invalid")
+        try:
+            timestamp = datetime.fromisoformat(row["retired_at"])
+        except ValueError as exc:
+            raise ValueError("fixture retirement timestamp is invalid") from exc
+        if timestamp.tzinfo is None or timestamp.utcoffset() is None:
+            raise ValueError("fixture retirement timestamp is invalid")
+        if drill_id in drill_ids or connection_ids.intersection(ids):
+            raise ValueError("fixture retirement identity is ambiguous")
+        drill_ids.add(drill_id)
+        connection_ids.update(ids)
 
 
 class RelationshipProposal(BaseModel):

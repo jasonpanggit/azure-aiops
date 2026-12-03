@@ -48,7 +48,9 @@ class CoordinatorDispatchView:
         source_generation_id: str,
         candidate: Mapping[str, Any],
         now: datetime,
+        staged: bool = False,
     ) -> tuple[dict[str, Any], bool]:
+        """Create an immutable dispatch, optionally hidden until reconciliation commits."""
         moment = _aware(now)
         immutable = {
             "type": "publish",
@@ -70,7 +72,8 @@ class CoordinatorDispatchView:
             "dispatch_id": dispatch_id,
             **immutable,
             "content_hash": content_hash,
-            "status": "pending",
+            "status": "staged" if staged else "pending",
+            "reconciliation_gated": staged,
             "revision": 0,
             "attempt_count": 0,
             "lease_owner": "",
@@ -93,11 +96,37 @@ class CoordinatorDispatchView:
             if existing is not None:
                 if existing["content_hash"] != content_hash:
                     raise DispatchConflict("dispatch_identity_conflict")
+                if bool(existing.get("reconciliation_gated")) != staged:
+                    raise DispatchConflict("dispatch_gate_conflict")
                 return (copy.deepcopy(existing), False)
             state["dispatches"].append(copy.deepcopy(record))
             return (copy.deepcopy(record), True)
 
         return _mutate(self._documents, add)
+
+    def activate_publish(
+        self, dispatch_id: str, *, content_hash: str, now: datetime
+    ) -> dict[str, Any]:
+        """Make a committed staged dispatch claimable, idempotently."""
+        moment = _aware(now)
+        expected = _required(content_hash, "content_hash")
+
+        def activate(state: dict[str, Any]):
+            row = _locate(state, dispatch_id, "publish")
+            if (
+                row.get("reconciliation_gated") is not True
+                or row.get("content_hash") != expected
+            ):
+                raise DispatchConflict("dispatch_gate_conflict")
+            if row["status"] == "staged":
+                row["status"] = "pending"
+                row["revision"] += 1
+                row["updated_at"] = moment.isoformat()
+            elif row["status"] not in {"pending", "retrying", "claimed", "succeeded", "failed"}:
+                raise DispatchConflict("dispatch_gate_status_invalid")
+            return copy.deepcopy(row)
+
+        return _mutate(self._documents, activate)
 
     def get_publish(self, dispatch_id: str) -> dict[str, Any] | None:
         return _get(self._documents, dispatch_id, "publish")
@@ -344,7 +373,12 @@ class PublisherDispatchView:
             )
             value = {"step": step_name, **copy.deepcopy(dict(receipt))}
             if existing is not None:
-                if existing != value:
+                # A restarted worker re-records identical evidence at a later
+                # wall-clock time; only the timestamp may differ.
+                def _stable(item: Mapping[str, Any]) -> dict[str, Any]:
+                    return {k: v for k, v in item.items() if k != "recorded_at"}
+
+                if _stable(existing) != _stable(value):
                     raise DispatchConflict("dispatch_receipt_conflict")
                 return copy.deepcopy(row)
             row["receipts"].append(value)

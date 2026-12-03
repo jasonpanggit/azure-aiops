@@ -75,6 +75,7 @@ fabric:
 
     monkeypatch.setenv("AIOPS_FABRIC_CONFIG", str(config_path))
     monkeypatch.setattr(table_maintenance.FabricRuntimeConfig, "load", fake_load)
+    monkeypatch.setattr(table_maintenance, "validate_setup_fabric_auth", lambda *_a, **_k: None)
     monkeypatch.setattr(table_maintenance, "build_credential", lambda _auth: object())
     monkeypatch.setattr(table_maintenance, "FabricClient", lambda _credential: object())
 

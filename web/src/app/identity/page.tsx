@@ -4,6 +4,7 @@ import { useMemo, useState } from "react";
 import Link from "next/link";
 
 import { CopilotDrawer } from "@/components/ui/CopilotDrawer";
+import { CopilotInsights } from "@/components/ui/CopilotInsights";
 import { CopilotDrawerButton } from "@/components/ui/CopilotDrawerButton";
 import { EvidenceBar } from "@/components/ui/EvidenceBar";
 import { MetricCard } from "@/components/ui/MetricCard";
@@ -34,6 +35,7 @@ function blastRadius(radius: Record<string, number>): string {
   return entries.map(([key, value]) => `${value} ${titleize(key).toLowerCase()}`).join(", ");
 }
 
+/** Reviews observed identity access and credentials within the authorized scope. */
 export default function IdentityPage() {
   const { scope } = useScope();
   const [copilotOpen, setCopilotOpen] = useState(false);
@@ -145,7 +147,7 @@ export default function IdentityPage() {
   });
 
   return (
-    <div className="page-container">
+    <div className="page-container operational-page identity-workspace">
       <PageHeader
         eyebrow="Access governance"
         title="Who has access, and how wide is it?"
@@ -170,6 +172,17 @@ export default function IdentityPage() {
         warnings={warnings}
       />
 
+      {!error && !loading && (
+        <nav className="section-nav" aria-label="Identity sections">
+          <a href="#identity-overview">Overview</a>
+          <a href="#identity-principals">Principals</a>
+          <a href="#identity-owners">Subscription owners</a>
+          <a href="#identity-stale">Stale access</a>
+          <a href="#identity-non-human">Non-human identities</a>
+          <a href="#identity-credentials">Credentials</a>
+        </nav>
+      )}
+
       {error ? (
         <StatePanel
           title="Identity intelligence is unavailable"
@@ -187,7 +200,7 @@ export default function IdentityPage() {
         />
       ) : (
         <>
-          <div className="metric-grid">
+          <div id="identity-overview" className="metric-grid" role="region" aria-label="Access overview">
             <MetricCard
               label="Principals with access"
               value={totals?.principal_count ?? 0}
@@ -212,10 +225,10 @@ export default function IdentityPage() {
             />
           </div>
 
-          <section className="card">
+          <section id="identity-principals" className="card" aria-labelledby="identity-principals-heading">
             <div className="card-header">
               <div>
-                <h2>Principals and blast radius</h2>
+                <h2 id="identity-principals-heading">Principals and blast radius</h2>
                 <p>
                   Each principal&apos;s widest scope determines how far a
                   compromise of that identity would reach.
@@ -236,7 +249,7 @@ export default function IdentityPage() {
                   resultCount={filteredPrincipals.length}
                   totalCount={principalRows.length}
                 />
-                <div className="table-scroll">
+                <div className="table-scroll" tabIndex={0} role="region" aria-label="Principal records">
                   <table className="operations-table">
                     <thead>
                       <tr>
@@ -306,15 +319,20 @@ export default function IdentityPage() {
             </div>
           </section>
 
-          <section className="card">
+          <section id="identity-owners" className="card" aria-labelledby="identity-owners-heading">
             <div className="card-header">
               <div>
-                <h2>Subscription owners</h2>
+                <h2 id="identity-owners-heading">Subscription owners</h2>
                 <p>Principals holding owner rights over a whole subscription.</p>
               </div>
             </div>
             <div className="card-body">
-              {(owners.data?.data.owners.length ?? 0) === 0 ? (
+              {owners.error ? (
+                <StatePanel title="Subscription owners are unavailable" message={owners.error.message} tone="error"
+                  action={<button className="button button-secondary" type="button" onClick={owners.refetch}>Retry subscription owners</button>} />
+              ) : owners.loading ? (
+                <StatePanel title="Reading subscription owners" message="Resolving observed owner-scoped assignments." tone="loading" />
+              ) : (owners.data?.data.owners.length ?? 0) === 0 ? (
                 <StatePanel
                   title="No subscription owners observed"
                   message="No owner-scoped assignment was found in the synced data for this scope."
@@ -327,7 +345,7 @@ export default function IdentityPage() {
                   resultCount={filteredOwners.length}
                   totalCount={ownerRows.length}
                 />
-                <div className="table-scroll">
+                <div className="table-scroll" tabIndex={0} role="region" aria-label="Subscription owner records">
                   <table className="operations-table">
                     <thead>
                       <tr>
@@ -363,7 +381,7 @@ export default function IdentityPage() {
                 </div>
                 </>
               )}
-              <TablePagination
+              {!owners.error && !owners.loading && <TablePagination
                 total={ownersPaging.total}
                 pageRows={ownersPaging.pageRows.length}
                 page={ownersPaging.page}
@@ -371,14 +389,14 @@ export default function IdentityPage() {
                 pageSize={ownersPaging.pageSize}
                 onPageSizeChange={ownersPaging.setPageSize}
                 label="owners"
-              />
+              />}
             </div>
           </section>
 
-          <section className="card">
+          <section id="identity-stale" className="card" aria-labelledby="identity-stale-heading">
             <div className="card-header">
               <div>
-                <h2>Stale access</h2>
+                <h2 id="identity-stale-heading">Stale access</h2>
                 <p>
                   Assignments unchanged past the review threshold, privileged
                   ones first.
@@ -386,7 +404,12 @@ export default function IdentityPage() {
               </div>
             </div>
             <div className="card-body">
-              {(stale.data?.data.assignments.length ?? 0) === 0 ? (
+              {stale.error ? (
+                <StatePanel title="Stale access is unavailable" message={stale.error.message} tone="error"
+                  action={<button className="button button-secondary" type="button" onClick={stale.refetch}>Retry stale access</button>} />
+              ) : stale.loading ? (
+                <StatePanel title="Reading stale access" message="Checking observed assignments against the review threshold." tone="loading" />
+              ) : (stale.data?.data.assignments.length ?? 0) === 0 ? (
                 <StatePanel
                   title="No stale access"
                   message="Every observed assignment has changed within the review window."
@@ -399,7 +422,7 @@ export default function IdentityPage() {
                   resultCount={filteredStale.length}
                   totalCount={staleRows.length}
                 />
-                <div className="table-scroll">
+                <div className="table-scroll" tabIndex={0} role="region" aria-label="Stale access records">
                   <table className="operations-table">
                     <thead>
                       <tr>
@@ -435,7 +458,7 @@ export default function IdentityPage() {
                 </div>
                 </>
               )}
-              <TablePagination
+              {!stale.error && !stale.loading && <TablePagination
                 total={stalePaging.total}
                 pageRows={stalePaging.pageRows.length}
                 page={stalePaging.page}
@@ -443,19 +466,24 @@ export default function IdentityPage() {
                 pageSize={stalePaging.pageSize}
                 onPageSizeChange={stalePaging.setPageSize}
                 label="stale assignments"
-              />
+              />}
             </div>
           </section>
 
-          <section className="card">
+          <section id="identity-non-human" className="card" aria-labelledby="identity-non-human-heading">
             <div className="card-header">
               <div>
-                <h2>Non-human identities</h2>
+                <h2 id="identity-non-human-heading">Non-human identities</h2>
                 <p>Service principals and managed identities holding access.</p>
               </div>
             </div>
             <div className="card-body">
-              {(nonHuman.data?.data.identities.length ?? 0) === 0 ? (
+              {nonHuman.error ? (
+                <StatePanel title="Non-human identities are unavailable" message={nonHuman.error.message} tone="error"
+                  action={<button className="button button-secondary" type="button" onClick={nonHuman.refetch}>Retry non-human identities</button>} />
+              ) : nonHuman.loading ? (
+                <StatePanel title="Reading non-human identities" message="Resolving service principals and managed identities in scope." tone="loading" />
+              ) : (nonHuman.data?.data.identities.length ?? 0) === 0 ? (
                 <StatePanel
                   title="No non-human identities observed"
                   message="No service principal or managed identity was found in the synced data for this scope."
@@ -468,7 +496,7 @@ export default function IdentityPage() {
                   resultCount={filteredNonHuman.length}
                   totalCount={nonHumanRows.length}
                 />
-                <div className="table-scroll">
+                <div className="table-scroll" tabIndex={0} role="region" aria-label="Non-human identity records">
                   <table className="operations-table">
                     <thead>
                       <tr>
@@ -502,7 +530,7 @@ export default function IdentityPage() {
                 </div>
                 </>
               )}
-              <TablePagination
+              {!nonHuman.error && !nonHuman.loading && <TablePagination
                 total={nonHumanPaging.total}
                 pageRows={nonHumanPaging.pageRows.length}
                 page={nonHumanPaging.page}
@@ -510,14 +538,14 @@ export default function IdentityPage() {
                 pageSize={nonHumanPaging.pageSize}
                 onPageSizeChange={nonHumanPaging.setPageSize}
                 label="identities"
-              />
+              />}
             </div>
           </section>
 
-          <section className="card">
+          <section id="identity-credentials" className="card" aria-labelledby="identity-credentials-heading">
             <div className="card-header">
               <div>
-                <h2>Service principal governance</h2>
+                <h2 id="identity-credentials-heading">Service principal governance</h2>
                 <p>
                   Credential owner, scope, rotation status, and expiry for every
                   onboarding connection.
@@ -568,7 +596,7 @@ export default function IdentityPage() {
                   resultCount={filteredSpn.length}
                   totalCount={spnRows.length}
                 />
-                <div className="table-scroll">
+                <div className="table-scroll" tabIndex={0} role="region" aria-label="Credential records">
                   <table className="operations-table">
                     <thead>
                       <tr>
@@ -646,7 +674,15 @@ export default function IdentityPage() {
         </>
       )}
 
+      <CopilotInsights
+        snapshot={identityCopilot.snapshot}
+        requestedScope={identityCopilot.requestedScope}
+        contextLabel="Access governance"
+        onOpenCopilot={() => setCopilotOpen(true)}
+      />
+
       <CopilotDrawer
+        showPageInsight={false}
         open={copilotOpen}
         onClose={() => setCopilotOpen(false)}
         contextLabel="Access governance"

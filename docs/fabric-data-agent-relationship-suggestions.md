@@ -20,6 +20,9 @@ land in a **separate** staging table, `relationship_suggestions`
 
 ## What's real / verified live (this session)
 
+This is historical evidence from a previously recorded workspace. It does not
+establish that these items exist or are accessible in the current tenant.
+
 All of the following were exercised against the actual Fabric workspace
 `aiops-dev-ops` (`1c328da7-2490-48dc-9ba6-de8c1f333756`), not just written
 and assumed correct:
@@ -92,11 +95,84 @@ matter for provisioning (which works via REST either way), and the plain
 `httpx` MCP calls above show the SDK isn't even required for querying —
 so this collision, while real, turned out not to be the actual blocker.
 
+## Inspect an existing Data Agent
+
+After confirming the current workspace and item, use the same protected Fabric
+config selected during setup:
+
+```bash
+.venv/bin/python scripts/inspect-fabric-data-agent.py \
+  --fabric-config path/to/fabric.config.yaml --item-id <data-agent-id>
+```
+
+`AIOPS_FABRIC_CONFIG` can supply the config instead. For a known exact name,
+`--name <display-name>` may replace `--item-id`; ambiguous names are rejected.
+The helper only resolves the item and retrieves its public definition. It does
+not create, import, update, or publish anything. By default it outputs item
+metadata and each definition part's path, size, and SHA-256 digest, not its
+payload. A missing result means the item was not found or accessible in that
+workspace, not that it is absent tenant-wide.
+
+When `AZURE_TENANT_ID`, Terraform-derived `AIOPS_DEPLOYMENT_TENANT_ID`, or
+`AZURE_CLIENT_ID` is set, both the inspector and deployment helper reject a
+service-principal config that conflicts with the corresponding tenant or
+client identity before authenticating. Managed identity remains supported.
+When `FABRIC_WORKSPACE_ID` is set, both helpers also require the configured
+workspace to match it. The deployment helper similarly checks the configured
+Lakehouse against `FABRIC_LAKEHOUSE_ID` when set. These conditional checks do
+not replace the setup and Terraform binding checks. The Fabric setup stage
+checks inherited tenant, subscription, workspace, and Lakehouse bindings
+against its inputs and Terraform outputs before publication, then supplies
+those derived values to its child commands.
+
+To review instructions, data sources, selected elements, and examples, add
+`--include-definition`; the returned payloads are base64-encoded, not
+redacted. For example, an operator with `jq` can decode them for private review:
+
+```bash
+.venv/bin/python scripts/inspect-fabric-data-agent.py \
+  --fabric-config path/to/fabric.config.yaml --item-id <data-agent-id> \
+  --include-definition | jq '.definition.parts[] | {path, content: (.payload | @base64d)}'
+```
+
+Treat the output as sensitive and avoid shared logs or insecure files. Fabric's
+definition API requires **read and write item permissions**, even though this
+helper performs only a read. Delegated callers also need `Item.ReadWrite.All`;
+an encrypted sensitivity label can require additional usage rights. The public
+definition does not include the item's sensitivity label, so check that
+separately. A successful inspection or digest is not a concurrency lock or
+approval to overwrite the definition.
+
 ## How a human completes the loop today
 
-1. Run `scripts/deploy-relationship-suggestion-agent.py --publish` (safe
-   to rerun — idempotently resolves the existing item by name and
-   re-stages+republishes its definition).
+1. For a new advisory agent, set `AIOPS_FABRIC_CONFIG` to the selected setup
+   config, then run `scripts/deploy-relationship-suggestion-agent.py --publish`
+   (or pass the path with `--fabric-config`). If the item
+   already exists, the helper leaves its definition unchanged and refuses to
+   publish the unreviewed draft. Verify the workspace, item, definition, and
+   dependencies before explicitly using `--replace-existing-definition`;
+   that option replaces the entire staged definition rather than merging it.
+   Before creating an item, the helper also lists all recoverable items in the
+   selected workspace and refuses to create a case-insensitive name match.
+   Review and restore the recoverable item, or choose another name; Fabric
+   cannot recover an item while its name is in use. The check fails if the
+   listing is incomplete or inaccessible. Pagination must stay on the
+   original collection origin, and conflicting or repeated continuation
+   cursors are rejected before creation. Delegated callers need
+   `Workspace.Read.All` or `Workspace.ReadWrite.All` and at least the Viewer
+   workspace role for this
+   [listing](https://learn.microsoft.com/en-us/rest/api/fabric/core/recoverable-items/list-recoverable-items).
+   The listing cannot find items whose retention expired or was disabled.
+   This workspace-scoped check does not find items elsewhere or eliminate
+   races: pause other creators and deleters while reviewing and creating an
+   item.
+   Pause other writers during review and replacement; the documented update
+   API does not provide a conditional update to protect concurrent edits.
+   If a mutation request fails after being sent, inspect the item and operation
+   status before retrying, because Fabric may have applied it.
+   A `CapacityNotActive` response requires checking the workspace capacity;
+   resuming a paused capacity incurs charges and requires operator approval.
+   Do not use this relationship-suggestion template for an unrelated agent.
 2. Open the Fabric portal, navigate to the `relationship_suggestion_agent`
    Data Agent item in the `aiops-dev-ops` workspace, and use its chat UI
    to ask it to analyze `ontology_entities`/`ontology_relationships` per

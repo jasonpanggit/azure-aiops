@@ -4,6 +4,25 @@
 
 This milestone turns the existing Azure and Fabric foundations into a controlled vertical MVP: operators detect and investigate cross-domain situations, receive evidence-backed recommendations, approve bounded actions, and observe durable execution and verification. Domain coverage and pilot readiness follow only after the core safety and audit loop is proven.
 
+## Current position (2026-12-01)
+
+**Active delivery: Phase 03.7, Fabric Publication Decoupling and Query Scale.**
+The publisher recovery is deployed: a manual run completed inventory
+publication, finalized all 204 broad-domain tables, advanced Exposure Gold,
+and completed graph refresh. Scoped SQL inventory queries and staged reader
+selection are implemented locally; the production reader cutover and
+scale/rollback qualification are not yet closed.
+
+The immediate work is to reconcile checkout readers with the serving API,
+remove remaining request-time remapping, and finish the scoped SQL read-path
+rollout. A tested serving-image governance reader already handles scoped
+ingestion data; a local source discrepancy is not a production blocker.
+
+Phase 03.8 (native Fabric IQ adoption) and Phases 4/5 (integrated domain
+workflows and pilot readiness) remain downstream. The plan checkboxes below
+record formal close-out and lag delivered implementation; they are not a
+reliable completion percentage. See `STATE.md` for current delivery evidence.
+
 ## Phases
 
 - [x] **Phase 1: Evidence and Situation Foundation** - Establish durable situations, governed evidence, source quality, authorization, and audit primitives.
@@ -105,9 +124,13 @@ Plans:
 **Goal:** Make Exposure authoritative, failure-tolerant, temporally correct, ontology-complete for container images, and operable at Defender-scale volumes before Phase 4 pilot validation.
 **Requirements:** PILOT-01, PILOT-02, PILOT-03, PILOT-04 (reliability prerequisites; final pilot completion remains downstream)
 **Depends on:** Phase 3
-**Plans:** 23/25 plans executed
+**Plans:** 26/28 plans executed
 
 Plans:
+
+- [x] 03.1-26-PLAN.md
+- [ ] 03.1-27-PLAN.md
+- [ ] 03.1-28-PLAN.md
 
 - [x] 03.1-01-PLAN.md — Create Wave 0 Exposure fixtures, test scaffolds, benchmark, and Fabric SQL readiness probe
 - [x] 03.1-02-PLAN.md — Human-verify the flagged pyodbc package before any install
@@ -132,8 +155,8 @@ Plans:
 - [x] 03.1-17-PLAN.md — Deliver governed Patch/remediation handoffs with responsive accessibility
 - [x] 03.1-22-PLAN.md — Correct ordinary navigation and wire every lean Overview section state
 - [x] 03.1-25-PLAN.md — Wire complete independent states, context continuity, and governed risk feedback into existing CVE/KB `[id]` routes
-- [ ] 03.1-19-PLAN.md — Benchmark, canary, rollback-test, live-validate, and produce the Phase 4 handoff
-- [ ] 03.1-20-PLAN.md — Human-approve authenticated Exposure behavior and Phase 4 evidence
+- [x] 03.1-19-PLAN.md — Benchmark, canary, rollback-test, live-validate, and produce the Phase 4 handoff
+- [x] 03.1-20-PLAN.md — Human-approve authenticated Exposure behavior and Phase 4 evidence
 
 ### Phase 03.2: Durable Remediation Identity and Audit Continuity (INSERTED)
 
@@ -212,7 +235,7 @@ Plans:
 **Requirements:** MED-11, MED-12, MED-13
 **Depends on:** Phase 03.1, Phase 7, Phase 9, Phase 13
 **Planning status:** 12/12 plans verified; planning completion does not authorize execution.
-**Execution status:** BLOCKED — `/gsd-execute-phase 03.7` must hard-stop in Plan 01 before any file change until every dependency has all required summaries and passing phase verification evidence. Phase 03.1 remains blocked on the exact live Defender digest-to-workload evidence after successful Fabric publication (03.1-19/20 incomplete); Phase 7 lacks passing phase verification evidence; Phase 9 lacks 09-10/09-11 summary evidence; Phase 13 remains incomplete and lacks final verification consistent with its final plan set. No dependency is waived.
+**Execution status (2026-12-01):** Remote inventory publication is deployed and a manual run completed inventory, all 204 broad-domain tables, Exposure Gold activation, and graph refresh. Scoped SQL queries, staged reader selection, and API read-port integration have focused local test coverage; production reader cutover, legacy retirement, and scale/rollback qualification remain open. The serving API and checkout contain different governance readers; reconcile their actual behavior rather than treating source differences as blockers. The Plan 12 legacy baseline is superseded as an entry/cutover gate and cannot support comparative claims. See the current delivery checkpoint in `STATE.md` and the named deployment evidence.
 **Success Criteria** (what must be TRUE):
 
   1. Fabric publication stages and promotes versioned domain products without running unrelated change, predictive, incident, or other domain intelligence pipelines inside the publication transaction.
@@ -220,11 +243,11 @@ Plans:
   3. Inventory list and lookup operations push authorized scope, filters, ordering, counts, and pagination into the Fabric-backed query adapter without a fixed 10,000-row pre-pagination ceiling.
   4. Existing immutable observations, generation replay, active-pointer rollback, ontology consistency, source status, Exposure Gold contracts, and bounded PageSnapshot behavior remain intact.
 
-**Plans:** 0/12 plans executed (12/12 planned; execution blocked by prerequisites)
+**Plans:** 2/11 active plans formally closed (Plan 12 superseded; implementation and live delivery have advanced beyond these checkboxes)
 Plans:
 
-- [ ] 03.7-01-PLAN.md — Create Wave 0 publication, probe, and query-scale contracts
-- [ ] 03.7-02-PLAN.md — Gate generation-qualified inventory storage and namespaced product-pointer layout
+- [x] 03.7-01-PLAN.md — Create Wave 0 publication, probe, and query-scale contracts
+- [x] 03.7-02-PLAN.md — Gate generation-qualified inventory storage and namespaced product-pointer layout
 - [ ] 03.7-03-PLAN.md — Trace one five-table inventory product through atomic promotion to a scoped SQL page
 - [ ] 03.7-04-PLAN.md — Move unrelated domain projection outside product publication while preserving outputs
 - [ ] 03.7-05-PLAN.md — Cut production providers and health probes to published status/read ports
@@ -233,8 +256,8 @@ Plans:
 - [ ] 03.7-08-PLAN.md — Approve deployed evidence, observe duplicate writes, and record per-alias dispositions
 - [ ] 03.7-09-PLAN.md — Migrate onboarding identity consumers to generation-pinned complete scans
 - [ ] 03.7-10-PLAN.md — Apply alias dispositions and prove retired aliases receive no writes
-- [ ] 03.7-11-PLAN.md — Qualify the immutable deployed baseline in the same environment and generate complete cutover/scale/rollback evidence
-- [ ] 03.7-12-PLAN.md — Capture the immutable same-environment deployed pre-change publication baseline
+- [ ] 03.7-11-PLAN.md — Qualify same-environment new-product and shadow measurements and generate cutover/scale/rollback evidence
+- [ ] 03.7-12-PLAN.md — Superseded legacy baseline capture; historical evidence only, not a completion claim
 
 **UI hint:** no
 
@@ -243,14 +266,20 @@ Plans:
 **Goal:** Convert the existing Fabric IQ-ready ontology, Data Agent items, and governed specialist tools into measured native Fabric IQ consumption for topology/blast-radius and policy context, while preserving inventory authority and deterministic fallback.
 **Requirements:** FIQ-01, FIQ-02, FIQ-03, FIQ-04
 **Depends on:** Phase 03.7, Phase 11, Phase 13
+**Enhancement backlog:**
+
+- [ ] **Fabric GQL consumption:** Qualify Graph in Microsoft Fabric for bounded, read-only relationship and multi-hop queries, starting with image exposure → container registry and extending to affected workloads/services where verified bindings exist. Evaluate Graph as a Fabric Data Agent source (preview). Require graph materialization/refresh freshness, exact source-to-graph key/edge parity, server-derived tenant/subscription authorization, citations, result/time limits, and measured correctness/latency against the deterministic fallback before activation. Persisted ontology schema alone is not queryability proof; this backlog entry authorizes no graph creation/refresh, cloud write, rollout, or Phase 4 gate waiver. Reference: [Fabric GQL language guide](https://learn.microsoft.com/en-us/fabric/graph/gql-language-guide).
+
+**GQL qualification checkpoint (2026-10-21, updated 17:02 UTC):** Existing NewExperience GraphModel discovered; a constant read-only query returned `GraphNotQueryable` (`isRetriable: false`). User approved bounded materialization, but the supported Configure Graph surface now reports "Graph projection isn't available for this ontology"; the earlier two-entity/one-relationship preview is historical only. No materialization/load/refresh performed; standalone-child editing was rejected. Activation remains blocked on supported projection availability, exact target attribution, and subsequent full query/parity/freshness qualification; see [GQL consumption checkpoint](../docs/fabric-architecture.md#gql-consumption-enhancement).
+
 **Success Criteria** (what must be TRUE):
 
   1. The governed Fabric IQ adapter invokes the native Fabric IQ traversal surface and reports native provenance; the OneLake ontology projection remains an explicit fallback rather than being mislabeled.
   2. Topology/blast-radius and policy-context tools enforce server-derived scope, bounded results, freshness, citations, timeouts, and `identity_authority=false`.
-  3. Gold/Data Agent grounding uses managed authorization and curated Gold contracts, with no static delegated token committed or exposed to telemetry.
+  3. Interactive Gold/Data Agent grounding uses supported user delegation and curated Gold contracts, with source-level scope enforcement and no static delegated token committed or exposed to telemetry.
   4. A default-off → shadow → canary rollout demonstrates measurable native call rate, latency, citation validity, fallback rate, and answer-quality lift against the deterministic baseline, with kill-switch rollback.
 
-**Plans:** 35 plans
+**Plans:** 39 plans
 
 Plans:
 
@@ -258,12 +287,13 @@ Plans:
 - [ ] 03.8-15-PLAN.md — Complete split Wave 0 branch, security, MCP, fallback, rollout, and unlabeled evaluation contracts
 - [ ] 03.8-02-PLAN.md — Select exact OBO production ownership and approve the curated Data Agent contract
 - [ ] 03.8-16-PLAN.md — Approve pre-provision tenant/region/network/UAI prerequisites
-- [ ] 03.8-03-PLAN.md — Execute only the selected OBO branch and prepare the default-off control-plane saved plan
+- [ ] 03.8-03-PLAN.md — Execute only the selected dedicated OBO branch while preserving non-selected EXISTING/ABSENT baselines
+- [ ] 03.8-36-PLAN.md — Complete shared OBO/control-plane wiring, seal the final branch receipt, and prepare the default-off saved plan
 - [ ] 03.8-27-PLAN.md — Sign the exact default-off control-plane saved plan
 - [ ] 03.8-28-PLAN.md — Apply the signed control plane, prove post-apply connection readiness, and capture native shape
 - [ ] 03.8-04-PLAN.md — Approve live payload sufficiency, independent observability, and native provenance schema
 - [ ] 03.8-05-PLAN.md — Trace one inventory-resolved topology seed through the off-gated sanitized-fixture code path
-- [ ] 03.8-07-PLAN.md — Implement managed-identity Data Agent MCP lifecycle and reject legacy token contracts
+- [ ] 03.8-07-PLAN.md — Implement user-delegated Data Agent MCP lifecycle and reject legacy token contracts
 - [ ] 03.8-06-PLAN.md — Complete atomic admission and narrow relationship/policy native activation
 - [ ] 03.8-09-PLAN.md — Create rollout guards, real-operation telemetry, kill switch, and alerts
 - [ ] 03.8-29-PLAN.md — Sign the exact rollout/alert saved plan
@@ -271,9 +301,12 @@ Plans:
 - [ ] 03.8-30-PLAN.md — Apply rollout/alerts and seal the pre-canary off-state rollback-control rehearsal
 - [ ] 03.8-10-PLAN.md — Build 88 unlabeled paired cases and the immutable four-arm evaluator
 - [ ] 03.8-17-PLAN.md — Collect signed 20-case expert, 88-case two-reviewer/adjudication, and judge-calibration evidence
-- [ ] 03.8-11-PLAN.md — Pass release gates, build/push/digest the API image, and prepare the image-bound Shadow plan
-- [ ] 03.8-31-PLAN.md — Sign the exact image/predecessor/source/config-bound non-displaying Shadow plan
-- [ ] 03.8-32-PLAN.md — Apply the signed image-bound plan, prove health while off, then activate Shadow
+- [ ] 03.8-11-PLAN.md — Pass release gates, build/push/digest the API image, and prepare the off-state image-only plan
+- [ ] 03.8-31-PLAN.md — Sign the exact immutable image-only deployment plan
+- [ ] 03.8-32-PLAN.md — Apply the image-only plan and prove deployed digest plus health while activation remains off
+- [ ] 03.8-37-PLAN.md — Freeze the separate post-health Shadow activation-only saved plan
+- [ ] 03.8-38-PLAN.md — Human-sign the exact Shadow activation manifest
+- [ ] 03.8-39-PLAN.md — Apply only the activation plan and verify observed Shadow, real child spans, and kill/off zero calls
 - [ ] 03.8-18-PLAN.md — Wait externally for the real Shadow 01 evidence interval
 - [ ] 03.8-19-PLAN.md — Resume and seal the immutable Shadow 01 final report
 - [ ] 03.8-12-PLAN.md — Approve current cost/rehearsal evidence and prepare the exact Canary 1 saved plan
@@ -330,7 +363,7 @@ Plans:
 | 1. Evidence and Situation Foundation | 3/3 | In Progress|  |
 | 2. Investigation, Recommendation, and Approval | 0/TBD | Not started | - |
 | 3. Safe Remediation Execution | 6/6 | In Progress|  |
-| 03.7 Fabric Publication Decoupling and Query Scale | 0/12 | Not started | - |
+| 03.7 Fabric Publication Decoupling and Query Scale | 2/11 active (Plan 12 superseded) | In progress | - |
 | 4. Domain Coverage and Operational Twin | 0/TBD | Not started | - |
 | 5. Controlled Pilot Readiness | 0/TBD | Not started | - |
 | 6. Software and OS Inventory Visibility | 9/9 | Code-complete, UAT pending | - |
@@ -933,3 +966,30 @@ Targeted review artifact (not a numbered executable plan):
 5. API, coordinator, and publisher match one exact connection/command/state/dispatch/publication root-capability matrix; the coordinator has no publication authority, `PublisherDispatchStore` uses only the dispatch root, and the separate least-privilege publisher validates, fences, promotes, checks all five consumers, and rolls back under its own identity. A default-off publisher-only validation drill may deterministically pause pre-CAS or fail one allowlisted post-check only in the isolated non-production validation workspace, with drill ID, expiry, audit, one-shot use, and cleanup.
 6. Pending relationships, proposal decisions, run checkpoints, leases, publication attempts, failures, metrics, and versioned EvaluationSnapshot records are durable across restarts; stale or timed-out runs cannot continue writing over a newer successful generation, and stale evaluation evidence cannot authorize release.
 7. Offline and live evaluations demonstrate no-click refresh, exact batch/token/deadline bounds, idempotent reruns, tenant/subscription isolation, prompt-injection resistance, publisher separation, explicit dispatch deployment-address coverage, three isolated least-privilege live service-principal contexts with no credential bleed, exact production alerts, relationship precision/recall thresholds, safe degradation, guarded stale-writer/rollback drills, consumer cutover, and complete sanitized operator-visible audit history.
+
+### Phase 14: Agent-led Ontology Maintenance
+
+**Goal:** Use an agent to lead evidence-grounded ontology maintenance through durable relationship and separately typed schema proposals, with deterministic measured admission, a fenced least-privilege publisher, and reversible release controls; native is the desired capability-gated provider, while unsupported native operation remains explicit and the executable Foundry branch retains truthful provenance.
+**Requirements**: AMNT-01, AMNT-02, AMNT-03, AMNT-04, AMNT-05, AMNT-06
+**Depends on:** Phase 13, Phase 03.7, Phase 11, Phase 03.8, and Unified Deployment's accepted corrected-target prerequisite release for live integration/promotion. Independent offline preparation in Plans 14-01/02/03/04/06 and 14-05 Task 1 is permitted before those gates pass; it does not waive them. The shared authenticated prerequisite/deployment verifier preserves exact inherited conditions, unresolved Phase 13 22-count closure and accepted 13-20→13-21 ordering.
+**Plans:** 5/6 plans executed offline (01/02/03/04/06; six integration corrections verified locally, Plan05 verifier complete but live Tasks2/3 remain blocked; no deployed or remote-sink acceptance)
+
+Phase 14 owns autonomous maintenance beyond Phase 13 shadow discovery and Phase 03.8 native consumption. Existing deferrals, Plan 13-20→13-21 sequencing, and other phases' acceptance gates remain unchanged.
+
+Plans:
+
+- [x] 14-01-PLAN.md — Offline provider-neutral advisory tracer, native capability denial and durable dual-source review/replay
+- [x] 14-02-PLAN.md — Source-grounded candidate discovery, genuine corroboration and stored incremental baselines
+- [x] 14-03-PLAN.md — Separate typed schema review and preservation-safe legacy JSON/TMDL compatibility
+- [x] 14-04-PLAN.md — Authenticated prerequisite-bound admission, canonical processor→validator→dispatch, independent publisher authorization and runtime safety (wave 3; corrected offline only)
+- [x] 14-06-PLAN.md — Exact authorized candidate→real products and fenced predecessor rematerialization after post-check/pre-CAS failure, including restart (wave 4; local sink only, remote exclusion closed)
+- [ ] 14-05-PLAN.md — Shared prerequisite/native verifier, five research-question dispositions, blocking release/migration decisions and owned live handoff (wave 5)
+
+**Success Criteria** (what must be TRUE):
+
+1. One offline real-store tracer crosses Curator selection, strict parser, exact dual-source policy, durable review and restart/replay with unchanged authoritative candidate/pointer; Foundry remains the existing default, and unsupported native requests fail before transport with a reason.
+2. Source-derived candidates are not restricted to existing deterministic edges, independent support cannot be manufactured by relabeling wrappers, and committed incremental baselines survive failures/restarts with independently reconstructed full/replay parity.
+3. Schema proposals cannot escape relationship review into writes: exact target/format/base/stable IDs/evidence/binding diffs and separate approval govern them; legacy publication refuses incompatible TMDL targets and migration preserves full captured content, predecessors and consumers.
+4. A separately selected maintenance mode permits only measured, authorized scope/pair/version releases bound to an authenticated exact prerequisite/deployment/implementation attestation. Canonical source=model rows pass the actual processor's ordinary validator and durable dispatch; the dedicated publisher independently revalidates and materializes those exact immutable contents into hash-verified real products. Fenced recovery rematerializes predecessor products after both post-check and materialize-before-failed-CAS, with old/new/old product/consumer evidence across restart. Phase 13 defaults remain hard-shadowed.
+5. Native activation is supported-operation/identity/structured-output/qualified-adapter gated, never inferred from UI/MCP query success or browser sessions. When native remains unsupported, the autonomous branch is explicitly Foundry or release remains blocked.
+6. Live acceptance requires current passing exact inherited upstream gates and Unified Deployment's accepted release in tenant `262a3a77-7d74-4684-8937-897d98d2a17a`, subscription `890c9bfc-d09c-4143-9ce5-465e75e3eecc`, with authenticated issuer/approvals, immutable implementation/prerequisite/deployment digests and freshness rechecked by the same verifier in coordinator/publisher before consequential operations. Complete quality/replay/cost/deadline/kill/canary/rollback and all five owned research-question gates remain required. Offline qualification is not production readiness, and no duplicate environment mutation/repair is performed.

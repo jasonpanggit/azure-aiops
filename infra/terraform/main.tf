@@ -36,14 +36,12 @@ resource "random_string" "suffix" {
   upper   = false
   numeric = true
   special = false
-}
 
-# APIM validates the Foundry-issued token, then supplies this high-entropy
-# assertion to downstream services. Keeping it Terraform-sensitive prevents
-# public API callers from forging the gateway-authenticated identity headers.
-resource "random_password" "apim_gateway_assertion" {
-  length  = 48
-  special = false
+  lifecycle {
+    # Importing a generated string cannot recover its creation flags. Preserve
+    # the existing suffix instead of rotating every resource that uses it.
+    ignore_changes = [upper, special]
+  }
 }
 
 data "azurerm_client_config" "current" {}
@@ -205,5 +203,39 @@ resource "azurerm_role_assignment" "apps_defender_configuration" {
   scope                            = "/subscriptions/${data.azurerm_client_config.current.subscription_id}"
   role_definition_id               = azurerm_role_definition.apps_defender_configuration[0].role_definition_resource_id
   principal_id                     = azurerm_user_assigned_identity.apps.principal_id
+  skip_service_principal_aad_check = true
+}
+
+# Job start can use the Job's own identities and secrets; do not grant it to
+# the shared apps identity attached to the web and enrichment workloads.
+resource "azurerm_user_assigned_identity" "inventory_job_trigger" {
+  count               = var.inventory_publication_job_name != "" ? 1 : 0
+  name                = "${local.base}-inventory-trigger-id"
+  resource_group_name = azurerm_resource_group.main.name
+  location            = azurerm_resource_group.main.location
+  tags                = local.tags
+}
+
+resource "azurerm_role_definition" "inventory_job_trigger" {
+  count = var.inventory_publication_job_name != "" ? 1 : 0
+
+  name  = "${local.base}-inventory-job-trigger"
+  scope = "/subscriptions/${var.subscription_id}"
+  permissions {
+    actions = [
+      "Microsoft.App/jobs/read",
+      "Microsoft.App/jobs/start/action",
+      "Microsoft.App/jobs/executions/read",
+      "Microsoft.App/jobs/execution/read",
+    ]
+  }
+  assignable_scopes = ["/subscriptions/${var.subscription_id}"]
+}
+
+resource "azurerm_role_assignment" "inventory_job_trigger" {
+  count                            = var.inventory_publication_job_name != "" ? 1 : 0
+  scope                            = "/subscriptions/${var.subscription_id}/resourceGroups/${azurerm_resource_group.main.name}/providers/Microsoft.App/jobs/${var.inventory_publication_job_name}"
+  role_definition_id               = azurerm_role_definition.inventory_job_trigger[0].role_definition_resource_id
+  principal_id                     = azurerm_user_assigned_identity.inventory_job_trigger[0].principal_id
   skip_service_principal_aad_check = true
 }

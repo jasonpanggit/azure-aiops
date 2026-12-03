@@ -70,6 +70,7 @@ function renderPage() {
 
 describe("Multi-Agent Autonomous Investigation workspace", () => {
   beforeEach(() => {
+    vi.clearAllMocks();
     catalog.mockResolvedValue(envelope({ agents: catalogAgents }));
     investigate.mockResolvedValue(envelope(ledger));
     action.mockImplementation((_ledgerId, actionName, payload) => Promise.resolve(envelope({
@@ -128,5 +129,28 @@ describe("Multi-Agent Autonomous Investigation workspace", () => {
 
     // No control on this dedicated surface executes or applies remediation.
     expect(screen.queryByRole("button", { name: /execute|apply remediation|run remediation/i })).toBeNull();
+  });
+
+  it("surfaces catalog failure independently and supports an explicit retry", async () => {
+    catalog.mockRejectedValueOnce(new Error("Manifest source unavailable."));
+    renderPage();
+    expect(await screen.findByText("Agent catalog is unavailable")).toBeVisible();
+    expect(screen.getByText("Manifest source unavailable.")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Retry agent catalog" }));
+    expect(await screen.findByText("Network Agent")).toBeVisible();
+    expect(catalog).toHaveBeenCalledTimes(2);
+  });
+
+  it("retains the ledger and exposes an unsuccessful decision", async () => {
+    action.mockRejectedValueOnce(new Error("Decision source unavailable."));
+    renderPage();
+    fireEvent.click(screen.getByRole("button", { name: "Run investigation" }));
+    const synthesis = await screen.findByRole("region", { name: "Final synthesis", exact: true });
+    fireEvent.click(screen.getByRole("button", { name: "Approve plan" }));
+    expect(await screen.findByText("Decision could not be recorded")).toBeVisible();
+    expect(screen.getByText("Decision source unavailable.")).toBeVisible();
+    expect(synthesis).toHaveTextContent(ledger.synthesis.summary);
+    expect(screen.getByText("Inspect full task ledger").closest("details")).not.toHaveAttribute("open");
+    expect(screen.getByRole("button", { name: "Approve plan" })).toBeEnabled();
   });
 });

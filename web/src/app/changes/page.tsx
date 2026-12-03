@@ -4,16 +4,19 @@ import Link from "next/link";
 import { useState } from "react";
 
 import { CopilotDrawer } from "@/components/ui/CopilotDrawer";
+import { CopilotInsights } from "@/components/ui/CopilotInsights";
 import { CopilotDrawerButton } from "@/components/ui/CopilotDrawerButton";
 import { EvidenceBar } from "@/components/ui/EvidenceBar";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { StatePanel } from "@/components/ui/StatePanel";
 import { StatusBadge } from "@/components/ui/StatusBadge";
+import { TablePagination } from "@/components/ui/TablePagination";
 import { useApi } from "@/hooks/useApi";
 import { buildChangesCopilotContext } from "@/lib/copilot/page-adapters";
 import { formatDateTime, relativeTime, titleize } from "@/lib/format";
 import { useScope } from "@/lib/scope-context";
 import { operationsApi } from "@/lib/services";
+import { useTablePagination } from "@/lib/use-table-pagination";
 import type { IncidentTimelineEvent } from "@/lib/types";
 
 function sourceLink(event: IncidentTimelineEvent): string | null {
@@ -36,6 +39,7 @@ export default function ChangesPage() {
         .map((event) => ({ event, incident: entry.incident, services: entry.blast_radius.business_services }))
     )
     .sort((left, right) => Date.parse(right.event.timestamp) - Date.parse(left.event.timestamp));
+  const paging = useTablePagination(changes);
 
   // Read-only contextual Copilot over the already-loaded correlation stream.
   // Correlation is advisory and never causal; no mutation authority (D-03, D-08, D-10).
@@ -59,7 +63,7 @@ export default function ChangesPage() {
   });
 
   return (
-    <div className="page-container">
+    <div className="page-container operational-page changes-workspace">
       <PageHeader
         eyebrow="Change intelligence"
         title="What changed near active situations?"
@@ -76,6 +80,13 @@ export default function ChangesPage() {
         }
       />
       <EvidenceBar evidence={incidents.data?.evidence} knowledgeVersion={incidents.data?.knowledge_version} warnings={incidents.data?.warnings} />
+
+      <section id="observed-changes" className="card timeline-card changes-timeline" aria-labelledby="observed-changes-heading">
+        <div className="card-header">
+          <div><h2 id="observed-changes-heading">Observed changes</h2><p>Review loaded timeline events and their source records. A related situation does not establish cause.</p></div>
+          <span>{changes.length} loaded events</span>
+        </div>
+        <div className="card-body">
       {incidents.error ? (
         <StatePanel title="Change intelligence is unavailable" message={incidents.error.message} tone="error" />
       ) : incidents.loading ? (
@@ -83,9 +94,8 @@ export default function ChangesPage() {
       ) : changes.length === 0 ? (
         <StatePanel title="No correlated changes" message="No change events are linked to active Situations in this scope." />
       ) : (
-        <div className="card timeline-card changes-timeline">
-          <div className="card-body timeline">
-            {changes.map(({ event, incident, services }) => (
+          <div className="timeline">
+            {paging.pageRows.map(({ event, incident, services }) => (
               <div className="timeline-event" key={`${incident.incident_id}-${event.event_id}`}>
                 <div className="timeline-marker" aria-hidden="true" />
                 <time dateTime={event.timestamp} title={formatDateTime(event.timestamp)}>{relativeTime(event.timestamp)}<span className="timeline-exact-time">{formatDateTime(event.timestamp)}</span></time>
@@ -96,7 +106,7 @@ export default function ChangesPage() {
                   </div>
                   <strong>{event.summary}</strong>
                   <span>{services.join(", ") || "Service not mapped"} · Source: {event.source || "unavailable"}</span>
-                  <span>Authorized situation: <Link className="table-primary-link" href={`/situations/${encodeURIComponent(incident.incident_id)}`}>{incident.title}</Link></span>
+                  <span>Related timeline: <Link className="table-primary-link" href={`/situations/${encodeURIComponent(incident.incident_id)}`}>{incident.title}</Link></span>
                   {event.evidence?.length ? (
                     <span>Evidence reference{event.evidence.length === 1 ? "" : "s"}: {event.evidence.join(", ")}</span>
                   ) : (
@@ -111,10 +121,30 @@ export default function ChangesPage() {
               </div>
             ))}
           </div>
-        </div>
       )}
+        {changes.length > 0 && !incidents.error && !incidents.loading && (
+          <TablePagination
+            total={paging.total}
+            pageRows={paging.pageRows.length}
+            page={paging.page}
+            onPageChange={paging.setPage}
+            pageSize={paging.pageSize}
+            onPageSizeChange={paging.setPageSize}
+            label="change events"
+          />
+        )}
+        </div>
+      </section>
+
+      <CopilotInsights
+        snapshot={changesCopilot.snapshot}
+        requestedScope={changesCopilot.requestedScope}
+        contextLabel="Change intelligence"
+        onOpenCopilot={() => setCopilotOpen(true)}
+      />
 
       <CopilotDrawer
+        showPageInsight={false}
         open={copilotOpen}
         onClose={() => setCopilotOpen(false)}
         contextLabel="Change intelligence"

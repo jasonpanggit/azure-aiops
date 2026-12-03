@@ -1,0 +1,15 @@
+{
+  "etag": "\"sha256:f031bcf2ef65bcc5b5fd45f2cc0c63ba84d3b70e5749b9acaecba14f3d595852\"",
+  "event": "product_qualified",
+  "pointer": {
+    "active_generation": "first",
+    "compatibility_alias_version": "ontology-generation-alias/v1",
+    "fence": 3,
+    "generation": "first",
+    "owner_id": "a",
+    "previous_generation": "second",
+    "prior_generation": "second",
+    "source_generation": "source-1"
+  },
+  "product_hash": "39583be5602c1790c4800ab5bc4efb91ef975d61630c4eba5818630c15f1598b"
+}

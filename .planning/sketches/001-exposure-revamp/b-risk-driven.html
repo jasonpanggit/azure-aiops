@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Sketch B — Risk-Driven / Bold Data Viz</title>
+<style>
+  :root{
+    --bg:#0b1220; --surface:#111a2c; --surface-2:#16223a; --border:#233150;
+    --text:#eef2f9; --text-2:#9fb0cc; --text-muted:#6a7ba0;
+    --brand:#4da3ff; --brand-2:#2f7fe0;
+    --critical:#ff5470; --critical-bg:rgba(255,84,112,.12);
+    --high:#ff9f43; --high-bg:rgba(255,159,67,.12);
+    --success:#33d69f; --success-bg:rgba(51,214,159,.12);
+    --warn:#ffd166;
+    font-family:"Segoe UI",system-ui,sans-serif;
+  }
+  *{box-sizing:border-box;}
+  body{margin:0;background:radial-gradient(1200px 600px at 15% -10%, #14213f 0%, var(--bg) 55%);color:var(--text);}
+  .shell{display:flex;min-height:100vh;}
+  .sidebar{width:220px;background:#0a1120;border-right:1px solid var(--border);padding:20px 0;}
+  .sidebar .brand{padding:0 20px 20px;font-weight:700;color:#fff;font-size:15px;border-bottom:1px solid var(--border);margin-bottom:12px;}
+  .sidebar nav a{display:flex;gap:10px;padding:9px 20px;color:var(--text-muted);text-decoration:none;font-size:13px;}
+  .sidebar nav a.active{color:#fff;background:linear-gradient(90deg,rgba(77,163,255,.16),transparent);border-right:3px solid var(--brand);font-weight:600;}
+  .main{flex:1;padding:28px 36px 60px;min-width:0;}
+  .topbar{display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:18px;}
+  .breadcrumb{font-size:11px;color:var(--text-muted);text-transform:uppercase;letter-spacing:.08em;font-weight:700;}
+  h1{font-size:30px;margin:6px 0 4px;background:linear-gradient(90deg,#fff,#b9d4ff);-webkit-background-clip:text;background-clip:text;color:transparent;}
+  .subtitle{color:var(--text-2);font-size:14px;margin:0 0 22px;max-width:640px;}
+  .live-pill{display:inline-flex;align-items:center;gap:8px;background:var(--surface-2);border:1px solid var(--border);padding:8px 14px;border-radius:999px;font-size:12px;font-weight:600;color:var(--warn);}
+  .live-pill .dot{width:7px;height:7px;border-radius:50%;background:var(--warn);box-shadow:0 0 0 4px rgba(255,209,102,.15);}
+
+  .tabs{display:flex;gap:4px;margin-bottom:22px;}
+  .tabs a{padding:9px 18px;border-radius:10px;font-size:13px;font-weight:600;color:var(--text-2);text-decoration:none;border:1px solid transparent;}
+  .tabs a.active{background:var(--surface-2);border-color:var(--border);color:#fff;}
+
+  .risk-band{display:grid;grid-template-columns:1.3fr 1fr 1fr 1fr;gap:14px;margin-bottom:24px;}
+  .risk-hero{background:linear-gradient(135deg,rgba(255,84,112,.16),rgba(17,26,44,.6));border:1px solid rgba(255,84,112,.35);border-radius:16px;padding:20px;position:relative;overflow:hidden;}
+  .risk-hero .score{font-size:44px;font-weight:800;color:var(--critical);line-height:1;}
+  .risk-hero .label{font-size:12px;color:var(--text-2);text-transform:uppercase;letter-spacing:.06em;font-weight:700;margin-top:6px;}
+  .risk-hero .bar{height:6px;border-radius:99px;background:rgba(255,255,255,.08);margin-top:14px;overflow:hidden;}
+  .risk-hero .bar > i{display:block;height:100%;width:78%;background:linear-gradient(90deg,var(--high),var(--critical));}
+  .stat-tile{background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:16px 18px;}
+  .stat-tile .n{font-size:26px;font-weight:800;}
+  .stat-tile .l{font-size:11px;color:var(--text-muted);text-transform:uppercase;letter-spacing:.05em;font-weight:700;margin-top:2px;}
+  .stat-tile.crit .n{color:var(--critical);}
+  .stat-tile.high .n{color:var(--high);}
+  .stat-tile.ok .n{color:var(--success);}
+
+  .card{background:var(--surface);border:1px solid var(--border);border-radius:18px;margin-bottom:20px;overflow:hidden;box-shadow:0 20px 60px rgba(0,0,0,.35);}
+  .card-head{padding:20px 24px 16px;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;}
+  .card-head h2{margin:0 0 4px;font-size:18px;}
+  .card-head p{margin:0;font-size:13px;color:var(--text-2);}
+
+  .toolbar{display:flex;gap:14px;align-items:center;padding:16px 24px;border-bottom:1px solid var(--border);flex-wrap:wrap;background:rgba(255,255,255,.02);}
+  .seg{display:inline-flex;background:var(--surface-2);border:1px solid var(--border);border-radius:10px;padding:3px;}
+  .seg button{border:0;background:transparent;color:var(--text-2);padding:7px 14px;font-size:13px;font-weight:600;border-radius:8px;cursor:pointer;}
+  .seg button.active{background:var(--brand);color:#031225;}
+  .search input{background:var(--surface-2);border:1px solid var(--border);border-radius:10px;color:var(--text);padding:8px 14px;font-size:13px;min-width:240px;}
+  .toggle{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--text-2);}
+  .chip{background:var(--surface-2);border:1px solid var(--border);border-radius:999px;padding:6px 14px;font-size:12px;font-weight:600;color:var(--text-2);}
+
+  table{width:100%;border-collapse:collapse;}
+  thead th{text-align:left;font-size:10.5px;text-transform:uppercase;letter-spacing:.06em;color:var(--text-muted);padding:12px 24px;background:rgba(255,255,255,.02);}
+  tbody td{padding:16px 24px;border-top:1px solid var(--border);font-size:13px;vertical-align:top;}
+  tbody tr:hover{background:rgba(77,163,255,.05);}
+  .rank-orb{width:30px;height:30px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;font-weight:800;font-size:13px;background:conic-gradient(var(--brand) 0 40%, var(--border) 0);color:#fff;}
+  .finding-title{font-weight:700;font-size:14px;}
+  .finding-sub{color:var(--text-2);font-size:12.5px;margin-top:3px;max-width:340px;line-height:1.4;}
+  .sev-pill{display:inline-flex;gap:6px;align-items:center;font-size:10.5px;font-weight:800;padding:4px 10px;border-radius:999px;text-transform:uppercase;letter-spacing:.04em;margin-bottom:6px;}
+  .sev-critical{background:var(--critical-bg);color:var(--critical);}
+  .sev-high{background:var(--high-bg);color:var(--high);}
+  .target-name{font-weight:700;color:#fff;}
+  .target-kind{font-size:11px;color:var(--text-muted);display:block;}
+  .rid{font-family:ui-monospace,monospace;font-size:10.5px;color:var(--text-muted);display:block;max-width:190px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:4px;}
+  .not-scored{font-size:12px;color:var(--text-muted);font-style:italic;}
+  .action-btn{background:linear-gradient(135deg,var(--brand),var(--brand-2));color:#031225;font-weight:700;font-size:12.5px;padding:7px 14px;border-radius:8px;text-decoration:none;display:inline-block;}
+  .action-muted{color:var(--text-muted);font-size:12px;}
+</style>
+</head>
+<body>
+<div class="shell">
+  <aside class="sidebar">
+    <div class="brand">AI Operations Workbench</div>
+    <nav>
+      <a href="#">Home</a><a href="#">Investigate</a><a href="#">Agents</a><a href="#">Situations</a>
+      <a href="#">Services</a><a href="#">Topology</a><a href="#">Compliance</a>
+      <a class="active" href="#">Exposure</a><a href="#">Inventory</a><a href="#">Remediation</a>
+    </nav>
+  </aside>
+  <main class="main">
+    <div class="topbar">
+      <div>
+        <div class="breadcrumb">Exposure Management</div>
+        <h1>Patch priorities</h1>
+        <p class="subtitle">Review patch and vulnerability evidence by priority, VM, or container image with governed next actions.</p>
+      </div>
+      <span class="live-pill"><span class="dot"></span>Stale — refreshing evidence</span>
+    </div>
+
+    <div class="tabs">
+      <a href="#">Overview</a><a href="#">Defender exposure</a><a class="active" href="#">Patch priorities</a>
+    </div>
+
+    <div class="risk-band">
+      <div class="risk-hero">
+        <div class="label">Exposure risk score</div>
+        <div class="score">78</div>
+        <div class="bar"><i></i></div>
+      </div>
+      <div class="stat-tile crit"><div class="n">3</div><div class="l">Critical findings</div></div>
+      <div class="stat-tile high"><div class="n">2</div><div class="l">Overdue SLA</div></div>
+      <div class="stat-tile ok"><div class="n">2</div><div class="l">Assets in scope</div></div>
+    </div>
+
+    <section class="card">
+      <div class="card-head">
+        <div>
+          <h2>Scoped patch &amp; vulnerability priorities</h2>
+          <p>9 represented findings · 9 total · 0 excluded</p>
+        </div>
+      </div>
+      <div class="toolbar">
+        <div class="seg"><button class="active">By patch</button><button>By VM</button><button>By image</button></div>
+        <div class="search"><input placeholder="Search patches and vulnerabilities" /></div>
+        <label class="toggle"><input type="checkbox" style="accent-color:var(--brand)" /> Include installed / resolved</label>
+        <span class="chip">Target: Servers ▾</span>
+      </div>
+      <table>
+        <thead><tr><th>Rank</th><th>Finding</th><th>Target</th><th>SLA</th><th>Priority</th><th>Action</th></tr></thead>
+        <tbody>
+          <tr>
+            <td><span class="rank-orb">1</span></td>
+            <td>
+              <div class="sev-pill sev-critical">● Critical</div>
+              <div class="finding-title">KB5122874</div>
+              <div class="finding-sub">2026-09 Servicing Stack Update for Windows Server 2016 · Retry installation</div>
+            </td>
+            <td><span class="target-name">vm1</span><span class="target-kind">Server</span><span class="rid" title="/subscriptions/a87a8e64-a52a-4aa8-a760-5e8919d23cd1">/subscriptions/a87a8e64…</span></td>
+            <td><span class="not-scored">Not yet scored</span></td>
+            <td><span class="not-scored">Not yet scored</span></td>
+            <td><span class="action-muted">No safe action available</span></td>
+          </tr>
+          <tr>
+            <td><span class="rank-orb">2</span></td>
+            <td>
+              <div class="sev-pill sev-high">● High</div>
+              <div class="finding-title">KB5123099</div>
+              <div class="finding-sub">2026-09 Cumulative Update for Windows Server 2016 · Retry installation</div>
+            </td>
+            <td><span class="target-name">vm1</span><span class="target-kind">Server</span><span class="rid">/subscriptions/a87a8e64…</span></td>
+            <td><span class="not-scored">Not yet scored</span></td>
+            <td><span class="not-scored">Not yet scored</span></td>
+            <td><span class="action-muted">No safe action available</span></td>
+          </tr>
+          <tr>
+            <td><span class="rank-orb">3</span></td>
+            <td>
+              <div class="sev-pill sev-high">● High</div>
+              <div class="finding-title">KB890830</div>
+              <div class="finding-sub">Windows Malicious Software Removal Tool x64 · Install</div>
+            </td>
+            <td><span class="target-name">vm2</span><span class="target-kind">Server</span><span class="rid">/subscriptions/a87a8e64…</span></td>
+            <td><span class="not-scored">Not yet scored</span></td>
+            <td><span class="not-scored">Not yet scored</span></td>
+            <td><a class="action-btn" href="#">Install now</a></td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+  </main>
+</div>
+</body>
+</html>

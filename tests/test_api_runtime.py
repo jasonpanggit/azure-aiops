@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import threading
 from datetime import UTC, datetime
@@ -15,7 +16,7 @@ from api.app import create_app
 from api.auth import (
     EntraJwtAuthenticator,
     GatewayOrDirectAuthenticator,
-    HeaderPrincipalAuthenticator,
+    ManagedIdentityGatewayAuthenticator,
     StaticTokenAuthenticator,
 )
 from api.exposure_query import ExposureQueryUnavailableError
@@ -32,6 +33,7 @@ from api.runtime import (
     _hybrid_network_cache,
     _hybrid_remediation_cache,
     _load_fabric_iq_adapter,
+    _load_inventory_read_port,
     _load_network_service,
     _patch_execution_adapter,
     _traffic_analysis_observations,
@@ -45,7 +47,11 @@ from fabric.dataset_mapper import InventoryDatasetMapper
 from intelligence.inventory.normalization import normalize_os_inventory
 from intelligence.remediation.execution_verifier import ExecutionVerifier
 from onboarding.credentials import KeyVaultSecretWriter
-from onboarding.local_seed import DEFAULT_LOCAL_SUBSCRIPTION_ID, seed_local_environment
+from onboarding.local_seed import (
+    DEFAULT_LOCAL_SUBSCRIPTION_ID,
+    DEFAULT_LOCAL_TENANT_ID,
+    seed_local_environment,
+)
 from operations.defender_configuration import AzureArmDefenderConfigurationAdapter
 from operations.patching.azure_adapter import AzureArmPatchExecutionAdapter
 from storage.datasets import DatasetStore as NeutralDatasetStore
@@ -61,7 +67,9 @@ def _clean_env(monkeypatch, tmp_path):
         "AIOPS_API_GATEWAY_GRANTS",
         "AIOPS_CONNECTION_KEY_VAULT",
         "AIOPS_ENTRA_AUDIENCE",
+        "AIOPS_ENTRA_REQUIRED_USER_SCOPE",
         "AIOPS_ENTRA_TENANT_ID",
+        "AIOPS_INVENTORY_READER_STAGE",
         "AIOPS_DEFENDER_CONFIGURATION_EXECUTION",
         "AIOPS_PATCH_EXECUTION",
         "AZURE_TENANT_ID",
@@ -76,6 +84,563 @@ def _clean_env(monkeypatch, tmp_path):
 def test_home_follows_aiops_home(monkeypatch, tmp_path):
     monkeypatch.setenv("AIOPS_HOME", str(tmp_path / "custom"))
     assert aiops_home() == tmp_path / "custom"
+
+
+def test_governance_aggregate_uses_last_known_good_provider(monkeypatch):
+    import api.runtime as runtime_module
+
+    snapshot = object()
+    calls = []
+
+    def load():
+        calls.append(True)
+        if len(calls) > 1:
+            raise RuntimeError("refresh failed")
+        return snapshot
+
+    providers = ProviderRuntime({"governance": ProviderSpec(loader=load)})
+    providers.refresh(force=True)
+    providers.refresh(force=True)
+    monkeypatch.setattr(runtime_module, "_governance_connections", list)
+    monkeypatch.setattr(
+        runtime_module,
+        "_load_governance_snapshot",
+        lambda: pytest.fail("request must not rebuild the aggregate"),
+    )
+
+    result = runtime_module._load_governance_generation_snapshot(
+        Scope.unrestricted(),
+        aggregate_provider=lambda: providers.get("governance", optional=True),
+    )
+
+    assert result is snapshot
+    assert len(calls) == 2
+    assert providers.health(refresh=False)["providers"]["governance"]["state"] == "degraded"
+
+
+def test_context_wires_governance_to_managed_aggregate(monkeypatch):
+    import api.runtime as runtime_module
+
+    snapshot = object()
+    providers = ProviderRuntime({"governance": ProviderSpec(loader=lambda: snapshot)})
+    providers.refresh(force=True)
+    monkeypatch.setattr(runtime_module, "_build_provider_runtime", lambda _: providers)
+    monkeypatch.setattr(runtime_module, "_governance_connections", list)
+    monkeypatch.setattr(
+        runtime_module,
+        "_load_governance_snapshot",
+        lambda: pytest.fail("request must not rebuild the aggregate"),
+    )
+    monkeypatch.setenv("AIOPS_API_AUTH", "token")
+    monkeypatch.setenv("AIOPS_API_TOKENS", TOKENS)
+
+    context = build_context()
+
+    assert context.governance_provider() is snapshot
+    assert context.governance_generation_provider(Scope.unrestricted()) is snapshot
+
+
+def _publish_governance_generation(store, *, run_id="g1", datasets=None):
+    import api.runtime as runtime_module
+
+    rows = {
+        f"entities/{name}": [] for name in runtime_module._GOVERNANCE_ENTITY_DATASETS
+    }
+    rows["situations/source_status"] = []
+    rows.update(datasets or {})
+    return store.publish(
+        rows,
+        {},
+        {"runId": run_id, "status": "completed", "startedAt": "2026-01-02T00:00:00Z"},
+    )
+
+
+def test_governance_single_connection_keeps_pinned_generation(monkeypatch, tmp_path):
+    import api.runtime as runtime_module
+
+    connection = {"connection_id": "c1", "subscription_id": "s1"}
+    store = NeutralDatasetStore(runtime_module._connection_dataset_dir(str(tmp_path), "c1"))
+    _publish_governance_generation(
+        store, datasets={"entities/RoleAssignment": [{"id": "role", "principalId": "p1"}]}
+    )
+    resolver_type = runtime_module.GenerationResolver
+    reads = []
+
+    class Resolver(resolver_type):
+        def resolve(self):
+            selected = super().resolve()
+            reads.append(selected.generation_id)
+            _publish_governance_generation(
+                store,
+                run_id="g2",
+                datasets={"entities/RoleAssignment": [{"id": "new-role"}]},
+            )
+            return selected
+
+    monkeypatch.setenv("AIOPS_HOME", str(tmp_path))
+    monkeypatch.setattr(runtime_module, "_governance_connections", lambda: [connection])
+    monkeypatch.setattr(runtime_module, "GenerationResolver", Resolver)
+    monkeypatch.setattr(
+        runtime_module,
+        "InventoryDatasetMapper",
+        lambda: pytest.fail("governance must not construct the full mapper"),
+    )
+    snapshot = runtime_module._load_governance_generation_snapshot(
+        Scope.from_mapping({"subscription_connection": ["c1"]}),
+        aggregate_provider=lambda: pytest.fail("single connection must stay pinned"),
+    )
+
+    assert reads == ["g1"]
+    assert snapshot is not None
+    assert snapshot.rows("RoleAssignment")[0]["resource_id"] == "role"
+    assert snapshot.rows("RoleAssignment")[0]["principalId"] == "p1"
+    assert snapshot.rows("RoleAssignment")[0]["subscription_connection"] == "c1"
+
+
+def test_governance_single_connection_preserves_materialized_ontology(
+    monkeypatch, tmp_path
+):
+    import api.runtime as runtime_module
+    import storage.datasets
+
+    connection = {"connection_id": "c1", "subscription_id": "s1"}
+    selection = SimpleNamespace(active_generation=str(tmp_path))
+    selected = selection
+    (tmp_path / "ontology_entities.jsonl").write_text("{}\n")
+
+    class Resolver:
+        def __init__(self, _store):
+            pass
+
+        def resolve(self):
+            return selection
+
+        def read_metadata(self, _name, *, selection):
+            return {"startedAt": "2026-01-01"}
+
+        def read_dataset(self, name, *, selection):
+            assert name == "ontology_entities"
+            assert selection is selected
+            return [{"entity_type": "RoleAssignment", "resource_id": "role"}]
+
+    monkeypatch.setattr(runtime_module, "_governance_connections", lambda: [connection])
+    monkeypatch.setattr(runtime_module, "GenerationResolver", Resolver)
+    monkeypatch.setattr(
+        runtime_module,
+        "_load_generation_tables",
+        lambda *_args: pytest.fail("materialized ontology must not be remapped"),
+    )
+    monkeypatch.setattr(
+        storage.datasets, "DatasetStore", lambda _path: SimpleNamespace(is_remote=False)
+    )
+    snapshot = runtime_module._load_governance_generation_snapshot(
+        Scope.from_mapping({"subscription_connection": ["c1"]})
+    )
+
+    assert snapshot is not None
+    assert snapshot.rows("RoleAssignment")[0]["resource_id"] == "role"
+
+
+def test_governance_reads_only_verified_bounded_families(monkeypatch, tmp_path):
+    import api.runtime as runtime_module
+
+    connection = {"connection_id": "c1", "subscription_id": "s1"}
+    store = NeutralDatasetStore(runtime_module._connection_dataset_dir(str(tmp_path), "c1"))
+    _publish_governance_generation(
+        store,
+        datasets={
+            "entities/CostActual": [{"id": "cost", "cost": 42.0}],
+            "entities/Unrelated": [{"id": "not-governance"}],
+        },
+    )
+    # An irrelevant, unreadable artifact must not block governance.
+    (Path(store.current_generation()) / "entities/Unrelated.jsonl").unlink()
+    original = NeutralDatasetStore.read_verified_generation
+    reads = []
+
+    def verified(self, generation_id, **kwargs):
+        reads.append((generation_id, kwargs))
+        return original(self, generation_id, **kwargs)
+
+    monkeypatch.setenv("AIOPS_HOME", str(tmp_path))
+    monkeypatch.setattr(runtime_module, "_governance_connections", lambda: [connection])
+    monkeypatch.setattr(NeutralDatasetStore, "read_verified_generation", verified)
+    monkeypatch.setattr(
+        runtime_module,
+        "_load_ontology_rows",
+        lambda: pytest.fail("aggregate must not load the mapped ontology"),
+    )
+    monkeypatch.setattr(
+        runtime_module,
+        "InventoryDatasetMapper",
+        lambda: pytest.fail("governance must not construct the full mapper"),
+    )
+    snapshots = [
+        runtime_module._load_governance_snapshot(),
+        runtime_module._load_governance_generation_snapshot(
+            Scope.from_mapping({"subscription_connection": ["c1"]})
+        ),
+    ]
+    for snapshot in snapshots:
+        assert snapshot is not None and snapshot.generation_available
+        assert snapshot.rows("CostActual")[0]["cost"] == 42.0
+        assert snapshot.rows("Unrelated") == []
+    assert len(reads) == 2
+    for generation_id, kwargs in reads:
+        assert generation_id == "g1"
+        assert "entities/Unrelated" not in kwargs["required_datasets"]
+        assert kwargs["max_total_bytes"] == runtime_module._MAX_GOVERNANCE_BYTES
+
+
+@pytest.mark.parametrize("failure", ["corrupt", "missing", "incomplete", "budget"])
+def test_governance_unverified_generation_is_unavailable(monkeypatch, tmp_path, failure):
+    import api.runtime as runtime_module
+
+    connection = {"connection_id": "c1", "subscription_id": "s1"}
+    store = NeutralDatasetStore(runtime_module._connection_dataset_dir(str(tmp_path), "c1"))
+    _publish_governance_generation(store)
+    generation = Path(store.current_generation())
+    if failure == "corrupt":
+        (generation / "entities/RoleAssignment.jsonl").write_text('{"id":"injected"}\n')
+    elif failure == "missing":
+        (generation / "entities/RoleAssignment.jsonl").unlink()
+    elif failure == "incomplete":
+        manifest_path = generation / "manifest.json"
+        manifest = json.loads(manifest_path.read_text())
+        manifest["status"] = "running"
+        manifest_path.write_text(json.dumps(manifest))
+    else:
+        monkeypatch.setattr(runtime_module, "_MAX_GOVERNANCE_BYTES", 1)
+    monkeypatch.setenv("AIOPS_HOME", str(tmp_path))
+    monkeypatch.setattr(runtime_module, "_governance_connections", lambda: [connection])
+
+    snapshot = runtime_module._load_governance_generation_snapshot(
+        Scope.from_mapping({"subscription_connection": ["c1"]})
+    )
+
+    assert snapshot is not None and not snapshot.generation_available
+    assert any("unavailable" in warning for warning in snapshot.warnings)
+    assert runtime_module._load_governance_snapshot() is None
+
+
+@pytest.mark.parametrize(
+    "conflict",
+    [
+        {"subscriptionId": "foreign"},
+        {"connection_id": "foreign"},
+        {"assignmentScope": "/subscriptions/foreign/resourceGroups/rg"},
+        {"payload_json": {"subscriptionId": "foreign"}},
+    ],
+)
+def test_governance_rejects_foreign_payload_scope(monkeypatch, tmp_path, conflict):
+    import api.runtime as runtime_module
+
+    store = NeutralDatasetStore(runtime_module._connection_dataset_dir(str(tmp_path), "c1"))
+    _publish_governance_generation(
+        store, datasets={"entities/RoleAssignment": [{"id": "role", **conflict}]}
+    )
+    monkeypatch.setenv("AIOPS_HOME", str(tmp_path))
+    monkeypatch.setattr(
+        runtime_module, "_governance_connections",
+        lambda: [{"connection_id": "c1", "subscription_id": "s1"}],
+    )
+
+    snapshot = runtime_module._load_governance_generation_snapshot(
+        Scope.from_mapping({"subscription_connection": ["c1"]})
+    )
+
+    assert snapshot is not None and not snapshot.generation_available
+    assert snapshot.rows("RoleAssignment") == []
+
+
+def test_governance_verified_empty_and_degraded_sources(monkeypatch, tmp_path):
+    import api.runtime as runtime_module
+
+    connection = {"connection_id": "c1", "subscription_id": "s1"}
+    store = NeutralDatasetStore(runtime_module._connection_dataset_dir(str(tmp_path), "c1"))
+    _publish_governance_generation(store)
+    monkeypatch.setenv("AIOPS_HOME", str(tmp_path))
+    monkeypatch.setattr(runtime_module, "_governance_connections", lambda: [connection])
+    scope = Scope.from_mapping({"subscription_connection": ["c1"]})
+
+    empty = runtime_module._load_governance_generation_snapshot(scope)
+
+    assert empty is not None and empty.generation_available
+    assert empty.rows("RoleAssignment") == []
+    assert empty.warnings == []
+    assert runtime_module._load_governance_snapshot() is not None
+    _publish_governance_generation(
+        store,
+        run_id="g2",
+        datasets={
+            "situations/source_status": [{
+                "source_family": "identity",
+                "completeness": "partial",
+                "last_success_at": "2026-01-01T00:00:00Z",
+            }]
+        },
+    )
+
+    degraded = runtime_module._load_governance_generation_snapshot(scope)
+
+    assert degraded.generation_available
+    assert degraded.observed_at == "2026-01-01T00:00:00Z"
+    assert any("identity is partial" in warning for warning in degraded.warnings)
+    _publish_governance_generation(
+        store,
+        run_id="g3",
+        datasets={
+            "situations/source_status": [{"source_family": "identity", "status": "failed"}]
+        },
+    )
+    assert runtime_module._load_governance_generation_snapshot(scope).observed_at == ""
+
+
+def test_governance_missing_source_status_is_warned(monkeypatch, tmp_path):
+    import api.runtime as runtime_module
+
+    store = NeutralDatasetStore(runtime_module._connection_dataset_dir(str(tmp_path), "c1"))
+    store.publish(
+        {f"entities/{name}": [] for name in runtime_module._GOVERNANCE_ENTITY_DATASETS},
+        {},
+        {"runId": "g1", "status": "completed"},
+    )
+    monkeypatch.setenv("AIOPS_HOME", str(tmp_path))
+    monkeypatch.setattr(
+        runtime_module, "_governance_connections",
+        lambda: [{"connection_id": "c1", "subscription_id": "s1"}],
+    )
+
+    snapshot = runtime_module._load_governance_snapshot()
+
+    assert snapshot is not None and snapshot.generation_available
+    assert any("not proven clean" in warning for warning in snapshot.warnings)
+
+
+def test_governance_scoped_reader_excludes_foreign_inactive_and_unsynced_connections(
+    monkeypatch, tmp_path
+):
+    import api.runtime as runtime_module
+
+    connections = [
+        {"connection_id": "c1", "subscription_id": "s1"},
+        {"connection_id": "c2", "subscription_id": "s2"},
+        {"connection_id": "inactive", "subscription_id": "s1", "is_active": False},
+        {"connection_id": "unsynced", "subscription_id": "s1"},
+    ]
+    for connection in connections[:3]:
+        store = NeutralDatasetStore(runtime_module._connection_dataset_dir(
+            str(tmp_path), connection["connection_id"]
+        ))
+        _publish_governance_generation(
+            store, datasets={"entities/Resource": [{"id": connection["connection_id"]}]}
+        )
+    monkeypatch.setenv("AIOPS_HOME", str(tmp_path))
+    monkeypatch.setattr(runtime_module, "_governance_connections", lambda: connections)
+
+    snapshot = runtime_module._load_governance_generation_snapshot(
+        Scope.from_mapping({"subscription": ["s1"]})
+    )
+
+    assert [row["id"] for row in snapshot.rows("Resource")] == ["c1"]
+    assert snapshot.observed_at == "2026-01-02T00:00:00Z"
+    assert any("unsynced" in warning for warning in snapshot.warnings)
+    assert {row["connection_id"] for row in snapshot.connections} == {
+        "c1", "inactive", "unsynced"
+    }
+    for connection_id in ("inactive", "unsynced"):
+        unavailable = runtime_module._load_governance_generation_snapshot(
+            Scope.from_mapping({"subscription_connection": [connection_id]})
+        )
+        assert not unavailable.generation_available
+        assert unavailable.rows("Resource") == []
+
+
+def test_governance_real_aggregate_refresh_retains_last_known_good(monkeypatch, tmp_path):
+    import api.runtime as runtime_module
+
+    store = NeutralDatasetStore(runtime_module._connection_dataset_dir(str(tmp_path), "c1"))
+    _publish_governance_generation(store)
+    monkeypatch.setenv("AIOPS_HOME", str(tmp_path))
+    monkeypatch.setattr(
+        runtime_module, "_governance_connections",
+        lambda: [{"connection_id": "c1", "subscription_id": "s1"}],
+    )
+    providers = ProviderRuntime({
+        "governance": ProviderSpec(loader=runtime_module._load_governance_snapshot)
+    })
+    providers.refresh(force=True)
+    snapshot = providers.get("governance")
+    (Path(store.current_generation()) / "entities/Resource.jsonl").unlink()
+
+    providers.refresh(force=True)
+
+    assert providers.get("governance") is snapshot
+    assert providers.health(refresh=False)["providers"]["governance"]["state"] == "degraded"
+
+
+def test_governance_single_connection_reads_seeded_ingestion_generation(
+    monkeypatch, tmp_path
+):
+    import api.runtime as runtime_module
+
+    fixture = tmp_path / "scoped-arg.json"
+    fixture.write_text(
+        Path("tests/fixtures/mock_arg_responses.json").read_text()
+        .replace("sub-1", DEFAULT_LOCAL_SUBSCRIPTION_ID)
+        .replace("tenant-1", DEFAULT_LOCAL_TENANT_ID)
+    )
+    seeded = seed_local_environment(root=tmp_path, fixture=fixture)
+    monkeypatch.setenv("AIOPS_HOME", str(tmp_path))
+    monkeypatch.setattr(
+        runtime_module, "_governance_connections", lambda: [seeded["connection"]]
+    )
+    monkeypatch.setattr(
+        runtime_module,
+        "InventoryDatasetMapper",
+        lambda: pytest.fail("seeded governance must not construct the full mapper"),
+    )
+    scope = Scope.from_mapping({
+        "subscription_connection": ["local-demo"],
+        "subscription": [DEFAULT_LOCAL_SUBSCRIPTION_ID],
+        "business_service": ["Demo"],
+        "environment": ["local"],
+    })
+
+    aggregate = runtime_module._load_governance_snapshot()
+    scoped = runtime_module._load_governance_generation_snapshot(scope)
+
+    assert aggregate is not None
+    assert scoped is not None
+    aggregate = aggregate.scoped(scope)
+    scoped = scoped.scoped(scope)
+    assert aggregate.rows("VirtualMachine")
+    assert scoped.rows("VirtualMachine") == aggregate.rows("VirtualMachine")
+    assert scoped.rows("AdvisorRecommendation") == aggregate.rows("AdvisorRecommendation")
+    assert all(
+        row["subscription_id"] == DEFAULT_LOCAL_SUBSCRIPTION_ID
+        and row["business_service"] == "Demo"
+        and row["environment"] == "local"
+        for row in scoped.rows("VirtualMachine")
+    )
+
+
+def test_inventory_read_port_selects_active_product_before_compatibility(monkeypatch):
+    import api.runtime as runtime_module
+
+    monkeypatch.setenv(runtime_module.ENV_INVENTORY_READER_STAGE, "default-on")
+    fabric_runtime = object()
+    product_port = object()
+    monkeypatch.setattr(
+        runtime_module, "_fabric_runtime_from_environment", lambda: fabric_runtime
+    )
+    monkeypatch.setattr(
+        runtime_module,
+        "_load_inventory_product_read_port",
+        lambda value: product_port if value is fabric_runtime else None,
+    )
+    monkeypatch.setattr(
+        runtime_module,
+        "_load_inventory_service",
+        lambda: pytest.fail("active product must not fall back to compatibility"),
+    )
+
+    assert _load_inventory_read_port() is product_port
+
+
+def test_inventory_read_port_defaults_to_compatibility_despite_product_pointer(
+    monkeypatch,
+):
+    import api.runtime as runtime_module
+
+    service = object()
+    monkeypatch.setattr(
+        runtime_module,
+        "_load_inventory_product_read_port",
+        lambda _: pytest.fail("default-off must not select the product"),
+    )
+    monkeypatch.setattr(runtime_module, "_load_inventory_service", lambda: service)
+
+    assert _load_inventory_read_port(None).service is service
+
+
+def test_inventory_read_port_selected_product_never_falls_back(monkeypatch):
+    import api.runtime as runtime_module
+    from intelligence.inventory.query_adapter import InventoryQueryUnavailableError
+
+    monkeypatch.setenv(runtime_module.ENV_INVENTORY_READER_STAGE, "default-on")
+    monkeypatch.setattr(
+        runtime_module, "_load_inventory_product_read_port", lambda _: None
+    )
+    monkeypatch.setattr(
+        runtime_module,
+        "_load_inventory_service",
+        lambda: pytest.fail("selected product must not fall back"),
+    )
+    with pytest.raises(InventoryQueryUnavailableError, match="no active product"):
+        _load_inventory_read_port(None)
+
+
+def test_inventory_reader_canary_requires_server_owned_subscriptions(monkeypatch, tmp_path):
+    import api.runtime as runtime_module
+    from onboarding.service import SubscriptionOnboardingService
+
+    monkeypatch.setenv(runtime_module.ENV_INVENTORY_READER_STAGE, "canary")
+    with pytest.raises(ValueError, match="CANARY_SCOPES"):
+        _build_provider_runtime(SubscriptionOnboardingService(tmp_path))
+    for invalid in ("*", '["*"]', '[""]', "{}", "[1]"):
+        monkeypatch.setenv(runtime_module.ENV_INVENTORY_CANARY_SCOPES, invalid)
+        with pytest.raises(ValueError, match="CANARY_SCOPES"):
+            runtime_module._inventory_reader_selector()
+    monkeypatch.setenv(runtime_module.ENV_INVENTORY_CANARY_SCOPES, '["SUB-A"]')
+    selector = runtime_module._inventory_reader_selector()
+    assert selector.canary_subscriptions == frozenset({"sub-a"})
+
+
+def test_inventory_runtime_selects_canary_only_after_comparison(monkeypatch):
+    import api.runtime as runtime_module
+    from api.scope import Scope
+    from intelligence.inventory.query_adapter import InventoryShadowReport
+
+    monkeypatch.setenv(runtime_module.ENV_INVENTORY_READER_STAGE, "canary")
+    monkeypatch.setenv(runtime_module.ENV_INVENTORY_CANARY_SCOPES, '["sub-a"]')
+    local, product = object(), object()
+    monkeypatch.setattr(runtime_module, "_load_inventory_service", lambda: local)
+    monkeypatch.setattr(
+        runtime_module, "_compare_inventory_product",
+        lambda _runtime, _scope, _service, **_kwargs: (product, InventoryShadowReport(())),
+    )
+    port = _load_inventory_read_port(None)
+    from intelligence.inventory.rollout import select_inventory_reader
+
+    assert select_inventory_reader(
+        port.selector, Scope.from_mapping({"subscription": ["sub-a"]}),
+        port.local, port.compare, port.report_unavailable,
+    ) is product
+    assert select_inventory_reader(
+        port.selector, Scope.from_mapping({"subscription": ["sub-b"]}),
+        port.local, port.compare, port.report_unavailable,
+    ).service is local
+
+
+def test_staged_inventory_product_initialization_retries_and_reuses_reader(monkeypatch):
+    import api.runtime as runtime_module
+    from intelligence.inventory.query_adapter import InventoryQueryUnavailableError
+
+    product = object()
+    attempts = []
+
+    def load(_runtime):
+        attempts.append(True)
+        return None if len(attempts) == 1 else product
+
+    monkeypatch.setattr(runtime_module, "_load_inventory_product_read_port", load)
+    provider = runtime_module._cached_inventory_product_provider(None)
+    with pytest.raises(InventoryQueryUnavailableError):
+        provider()
+    assert provider() is product
+    assert provider() is product
+    assert len(attempts) == 2
 
 
 def test_exposure_generation_window_reports_unavailable_without_a_generation(
@@ -624,6 +1189,7 @@ def test_gateway_mode_requires_explicit_grants(monkeypatch):
 
 def test_gateway_mode_builds_a_resolver(monkeypatch):
     monkeypatch.setenv("AIOPS_API_AUTH", "gateway")
+    monkeypatch.delenv("AIOPS_WORKLOAD_AUTH_MODE", raising=False)
     monkeypatch.setenv(
         "AIOPS_API_GATEWAY_GRANTS",
         '{"d@e.com": [{"role": "reader", "scope": {"subscription": ["sub-1"]}}]}',
@@ -631,11 +1197,13 @@ def test_gateway_mode_builds_a_resolver(monkeypatch):
     monkeypatch.setenv("AIOPS_ENTRA_TENANT_ID", "tenant-id")
     monkeypatch.setenv("AIOPS_ENTRA_AUDIENCE", "api://aiops")
 
+    monkeypatch.setattr("api.runtime.ManagedIdentityVerifier.from_environment", lambda _: object())
+
     # APIM fronts only the MCP route, so gateway mode must still accept the
     # direct Entra tokens the browser sends to every other route.
     authenticator = build_authenticator()
     assert isinstance(authenticator, GatewayOrDirectAuthenticator)
-    assert isinstance(authenticator.gateway, HeaderPrincipalAuthenticator)
+    assert isinstance(authenticator.gateway, ManagedIdentityGatewayAuthenticator)
     assert isinstance(authenticator.direct, EntraJwtAuthenticator)
 
 
@@ -652,6 +1220,7 @@ def test_gateway_mode_refuses_to_start_without_entra_identity(monkeypatch):
     )
     monkeypatch.delenv("AIOPS_ENTRA_TENANT_ID", raising=False)
     monkeypatch.delenv("AIOPS_ENTRA_AUDIENCE", raising=False)
+    monkeypatch.setattr("api.runtime.ManagedIdentityVerifier.from_environment", lambda _: object())
 
     with pytest.raises(RuntimeError, match="AIOPS_ENTRA_TENANT_ID"):
         build_authenticator()
@@ -667,6 +1236,26 @@ def test_entra_mode_requires_identity_and_builds_validator(monkeypatch):
     )
 
     assert isinstance(build_authenticator(), EntraJwtAuthenticator)
+
+
+@pytest.mark.parametrize("mode", ["entra", "gateway"])
+def test_authenticator_uses_configured_user_scope_in_both_modes(monkeypatch, mode):
+    monkeypatch.setenv("AIOPS_API_AUTH", mode)
+    monkeypatch.setattr("api.runtime.ManagedIdentityVerifier.from_environment", lambda _: object())
+    monkeypatch.setenv("AIOPS_ENTRA_TENANT_ID", "tenant-id")
+    monkeypatch.setenv("AIOPS_ENTRA_AUDIENCE", "api://aiops")
+    monkeypatch.setenv("AIOPS_ENTRA_REQUIRED_USER_SCOPE", "api://aiops/Records.Read")
+    monkeypatch.setenv(
+        "AIOPS_API_GATEWAY_GRANTS", '{"d@e.com": [{"role": "reader"}]}'
+    )
+
+    authenticator = build_authenticator()
+    direct = authenticator.direct if mode == "gateway" else authenticator
+    assert direct.required_user_scope == "Records.Read"
+
+    monkeypatch.setenv("AIOPS_ENTRA_REQUIRED_USER_SCOPE", "api://wrong/Records.Read")
+    with pytest.raises(ValueError, match="required delegated API scope is invalid"):
+        build_authenticator()
 
 
 def test_unknown_auth_mode_fails_loudly(monkeypatch):
@@ -1291,3 +1880,466 @@ def test_live_planner_keeps_unmappable_defender_recommendation_manual_review() -
 
     assert plan["defender_mapping"]["status"] == "manual_review"
     assert plan["action_id"] == "defender-manual-review"
+
+
+def test_health_and_ready_are_status_only_without_loader_io(monkeypatch, tmp_path):
+    import api.app as app_module
+    from api.dependencies import ApiContext
+    from api.rbac import Authorizer, Principal
+    from api.telemetry import ApiTelemetry
+    from fabric.sql_endpoint import FabricSqlReader
+    from onboarding.service import SubscriptionOnboardingService
+    from semantic.semantic_engine import SemanticEngine
+
+    calls = []
+    now = [0.0]
+
+    def load_provider():
+        calls.append("provider")
+        return object()
+
+    def load_metadata():
+        calls.append("metadata")
+        return {}
+
+    runtime = ProviderRuntime(
+        {"semantic": ProviderSpec(loader=load_provider)},
+        metadata_loader=load_metadata,
+        refresh_interval_seconds=1,
+        monotonic=lambda: now[0],
+    )
+    runtime.refresh(force=True)
+    calls.clear()
+    now[0] = 60.0
+    monkeypatch.setattr(app_module, "_start_background_refresh", lambda *_args: None)
+    context = ApiContext(
+        onboarding=SubscriptionOnboardingService(tmp_path / "onboarding"),
+        authenticator=StaticTokenAuthenticator({"unused-test-token": Principal("test")}),
+        authorizer=Authorizer(),
+        telemetry=ApiTelemetry(),
+        provider_runtime=runtime,
+    )
+
+    def forbidden_io(*_args, **_kwargs):
+        raise AssertionError("health probes must not perform model or storage I/O")
+
+    monkeypatch.setattr(InventoryDatasetMapper, "load", forbidden_io)
+    monkeypatch.setattr(FabricSqlReader, "query", forbidden_io)
+    monkeypatch.setattr(NeutralDatasetStore, "read_dataset", forbidden_io)
+    monkeypatch.setattr(SemanticEngine, "from_rows", forbidden_io)
+    client = TestClient(create_app(context), raise_server_exceptions=False)
+    health = client.get("/health")
+    ready = client.get("/ready")
+
+    assert health.status_code == 200 and health.json()["semantic_snapshot_loaded"]
+    assert ready.status_code == 200 and ready.json()["semantic_snapshot_loaded"]
+    red = "WAVE0_RED: status-only runtime not implemented"
+    if calls:
+        pytest.fail(red)
+
+
+class _OntologyHealthSql:
+    def __init__(self, rows, columns=("timestamp",)):
+        import sqlite3
+
+        self.endpoint = SimpleNamespace(schema="main")
+        self.columns = columns
+        self.available = True
+        self.error = None
+        self.queries = []
+        self.connection = sqlite3.connect(":memory:")
+        self.connection.create_collation(
+            "Latin1_General_100_BIN2_UTF8", lambda a, b: (a > b) - (a < b)
+        )
+        self.connection.create_function(
+            "DATALENGTH", 1,
+            lambda value: len(value.encode("utf-8")) if value is not None else None,
+        )
+        column_sql = ", ".join(f"[{name}] TEXT" for name in columns)
+        self.connection.execute(f"CREATE TABLE ontology_health ({column_sql})")
+        placeholders = ", ".join("?" for _ in columns)
+        self.connection.executemany(
+            f"INSERT INTO ontology_health VALUES ({placeholders})",
+            [tuple(row.get(name) for name in columns) for row in rows],
+        )
+
+    def table_exists(self, table):
+        assert table == "ontology_health"
+        return self.available
+
+    def column_names(self, table):
+        assert table == "ontology_health"
+        return set(self.columns)
+
+    def query(self, sql, *, max_rows):
+        assert max_rows == 1
+        self.queries.append(sql)
+        if self.error is not None:
+            raise self.error
+        cursor = self.connection.execute(sql.replace("COUNT_BIG(*)", "COUNT(*)"))
+        return [dict(zip((column[0] for column in cursor.description), row, strict=True))
+                for row in cursor.fetchall()]
+
+
+def _ontology_fabric(reader, *, version=7):
+    class Delta:
+        def version(self, uri):
+            assert uri == "ontology/health"
+            return version
+
+        def read(self, *_args, **_kwargs):
+            pytest.fail("metadata must not read an unbounded table")
+
+        def read_batches(self, *_args, **_kwargs):
+            pytest.fail("metadata must not scan Delta health history")
+
+    return SimpleNamespace(service=SimpleNamespace(
+        delta=Delta(),
+        sql_reader=reader,
+        onelake=SimpleNamespace(table_uri=lambda layer, name: f"{layer}/{name}"),
+        ontology_health=lambda: pytest.fail("unbounded health read"),
+    ), semantic_engine=lambda: pytest.fail("metadata must not build a semantic model"))
+
+
+def test_fabric_metadata_uses_loaded_semantic_and_bounded_health_source():
+    from api.runtime import _runtime_metadata
+
+    reader = _OntologyHealthSql([
+        {"timestamp": "2026-01-01T00:00:00Z"},
+        {"timestamp": "2026-01-03T00:00:00Z"},
+    ])
+    fabric = _ontology_fabric(reader)
+    onboarding = SimpleNamespace(registry=SimpleNamespace(list=lambda: [
+        SimpleNamespace(sync_state=SimpleNamespace(last_successful_sync_at="2026-01-02")),
+        SimpleNamespace(sync_state=SimpleNamespace(last_successful_sync_at="2026-01-04")),
+    ]))
+    semantic = SimpleNamespace(
+        knowledge_version="semantic-loaded",
+        freshness="2026-01-05T00:00:00Z",
+    )
+    assert _runtime_metadata(onboarding, lambda: semantic, lambda: fabric) == {
+        "ontology_version": "semantic-loaded",
+        "freshness": "2026-01-05T00:00:00Z",
+        "last_discovery_run": "2026-01-04",
+        "last_ontology_publication": "2026-01-03T00:00:00Z",
+    }
+    assert len(reader.queries) == 1
+
+
+def test_demo_metadata_uses_loaded_semantic_without_loading_snapshot(monkeypatch):
+    import api.runtime as runtime_module
+
+    monkeypatch.setattr(
+        runtime_module, "_load_semantic_snapshot",
+        lambda: pytest.fail("metadata must not load a semantic snapshot"),
+    )
+    onboarding = SimpleNamespace(registry=SimpleNamespace(list=list))
+    semantic = SimpleNamespace(knowledge_version="demo", freshness="demo-freshness")
+    assert runtime_module._runtime_metadata(onboarding, lambda: semantic, None) == {
+        "ontology_version": "demo",
+        "freshness": "demo-freshness",
+        "last_discovery_run": "",
+        "last_ontology_publication": "demo-freshness",
+    }
+    assert runtime_module._runtime_metadata(onboarding, lambda: None, None) == {
+        "ontology_version": "",
+        "freshness": "",
+        "last_discovery_run": "",
+        "last_ontology_publication": "",
+    }
+
+
+def test_publication_sql_failure_retains_last_known_good_metadata(caplog):
+    from api.runtime import _runtime_metadata
+
+    reader = _OntologyHealthSql([{"timestamp": "2026-01-01"}])
+    fabric = _ontology_fabric(reader)
+    onboarding = SimpleNamespace(registry=SimpleNamespace(list=list))
+    semantic = SimpleNamespace(knowledge_version="loaded", freshness="2026-01-02")
+    providers = ProviderRuntime(
+        {"semantic": ProviderSpec(lambda: semantic)},
+        metadata_loader=lambda: _runtime_metadata(
+            onboarding, lambda: providers.get("semantic", optional=True), lambda: fabric
+        ),
+    )
+    original = providers.refresh(force=True)
+    reader.error = ConnectionError("SQL endpoint unavailable")
+    current = providers.refresh(force=True)
+    assert current["last_ontology_publication"] == original["last_ontology_publication"]
+    assert current["ontology_version"] == "loaded"
+    assert current["degraded_reason"] == "runtime metadata refresh failed"
+    assert "ConnectionError: SQL endpoint unavailable" in caplog.text
+
+
+def test_publication_rejects_ambiguous_blank_timestamp():
+    from api.runtime import _load_publication_status
+
+    reader = _OntologyHealthSql(
+        [
+            {"timestamp": "", "synchronized_at": "first"},
+            {"timestamp": "", "synchronized_at": "second"},
+        ],
+        columns=("timestamp", "synchronized_at"),
+    )
+    fabric = _ontology_fabric(reader)
+    with pytest.raises(RuntimeError, match="ambiguous"):
+        _load_publication_status(fabric)
+
+
+@pytest.mark.parametrize(
+    ("row", "expected"),
+    [
+        ({"timestamp": "", "synchronized_at": "sync", "published_at": "pub"}, "sync"),
+        ({"timestamp": "", "synchronized_at": "", "published_at": "pub"}, "pub"),
+        ({"timestamp": "", "synchronized_at": "", "published_at": ""}, ""),
+        ({"timestamp": "", "synchronized_at": " ", "published_at": "pub"}, " "),
+        ({"timestamp": "", "synchronized_at": None, "published_at": "pub"}, "pub"),
+    ],
+)
+def test_publication_preserves_health_timestamp_fallbacks(row, expected):
+    from api.runtime import _load_publication_status
+
+    reader = _OntologyHealthSql(
+        [row], columns=("timestamp", "synchronized_at", "published_at")
+    )
+    assert _load_publication_status(_ontology_fabric(reader)) == expected
+
+
+def test_publication_uses_timestamp_instead_of_unrelated_fallbacks():
+    from api.runtime import _load_publication_status
+
+    reader = _OntologyHealthSql(
+        [
+            {"timestamp": "", "synchronized_at": "old"},
+            {"timestamp": "2026-01-03", "synchronized_at": "other"},
+        ],
+        columns=("timestamp", "synchronized_at"),
+    )
+    assert _load_publication_status(_ontology_fabric(reader)) == "2026-01-03"
+
+
+def test_publication_status_does_not_limit_accumulated_history():
+    from api.runtime import _load_publication_status
+
+    reader = _OntologyHealthSql(
+        [{"timestamp": f"2026-{index:04d}"} for index in range(1500)]
+    )
+    assert _load_publication_status(_ontology_fabric(reader)) == "2026-1499"
+    assert len(reader.queries) == 1
+
+
+def test_publication_status_reports_missing_sql_and_tables():
+    from api.runtime import _load_publication_status
+
+    assert _load_publication_status(_ontology_fabric(None, version=None)) == ""
+    with pytest.raises(RuntimeError, match="SQL reader is unavailable"):
+        _load_publication_status(_ontology_fabric(None))
+    reader = _OntologyHealthSql([{"timestamp": "2026-01-01"}])
+    reader.available = False
+    with pytest.raises(RuntimeError, match="SQL table is unavailable"):
+        _load_publication_status(_ontology_fabric(reader))
+    reader = _OntologyHealthSql([{"published_at": "2026-01-01"}], ("published_at",))
+    with pytest.raises(RuntimeError, match="timestamp column is unavailable"):
+        _load_publication_status(_ontology_fabric(reader))
+    with pytest.raises(RuntimeError, match="no visible rows"):
+        _load_publication_status(_ontology_fabric(_OntologyHealthSql([])))
+
+
+def test_provider_runtime_metadata_does_not_reload_fabric_semantic(monkeypatch):
+    import api.runtime as runtime_module
+
+    calls = []
+    semantic = SimpleNamespace(knowledge_version="loaded", freshness="2026-01-02")
+    fabric = _ontology_fabric(_OntologyHealthSql([{"timestamp": "2026-01-01"}]))
+    fabric.service.semantic_version = lambda: "loaded"
+
+    fail = False
+
+    def semantic_engine():
+        calls.append("semantic")
+        if fail:
+            raise RuntimeError("semantic refresh failed")
+        return semantic
+
+    fabric.semantic_engine = semantic_engine
+    monkeypatch.setattr(runtime_module, "_fabric_is_configured", lambda: True)
+    monkeypatch.setattr(runtime_module, "_fabric_runtime_from_environment", lambda: fabric)
+    onboarding = SimpleNamespace(registry=SimpleNamespace(list=list))
+    providers = _build_provider_runtime(onboarding)
+    providers.specs = {"semantic": providers.specs["semantic"]}
+
+    health = providers.refresh(force=True)
+
+    assert calls == ["semantic"]
+    assert health["ontology_version"] == "loaded"
+    assert health["freshness"] == "2026-01-02"
+    assert health["last_ontology_publication"] == "2026-01-01"
+    fail = True
+    health = providers.refresh(force=True)
+    assert calls == ["semantic", "semantic"]
+    assert providers.get("semantic") is semantic
+    assert health["providers"]["semantic"]["state"] == "degraded"
+    assert health["ontology_version"] == "loaded"
+    assert health["freshness"] == "2026-01-02"
+
+
+def test_disabled_compatibility_mode_rejects_snapshot_mapping(monkeypatch, tmp_path):
+    import api.runtime as runtime_module
+    from fabric.telemetry import FabricMetrics
+
+    class MapperInvoked(Exception):
+        pass
+
+    def forbidden_mapper():
+        raise MapperInvoked
+
+    mode_env = getattr(
+        runtime_module,
+        "ENV_INVENTORY_COMPATIBILITY_READER_MODE",
+        "AIOPS_INVENTORY_COMPATIBILITY_READER_MODE",
+    )
+    monkeypatch.delenv(mode_env, raising=False)
+    monkeypatch.setattr(runtime_module, "InventoryDatasetMapper", forbidden_mapper)
+    red = "WAVE0_RED: compatibility gate not implemented"
+    try:
+        runtime_module._load_snapshot_tables()
+    except MapperInvoked:
+        pytest.fail(red)
+    except (RuntimeError, ValueError) as exc:
+        assert "compatib" in str(exc).casefold()
+    else:
+        pytest.fail(red)
+
+    monkeypatch.setenv("AIOPS_API_AUTH", "token")
+    monkeypatch.setenv("AIOPS_API_TOKENS", TOKENS)
+    monkeypatch.setenv(mode_env, "invalid-compatibility-mode")
+    try:
+        runtime_module.build_context()
+    except (RuntimeError, ValueError) as exc:
+        assert "compatib" in str(exc).casefold()
+    else:
+        pytest.fail(red)
+
+    monkeypatch.setattr(runtime_module, "InventoryDatasetMapper", InventoryDatasetMapper)
+    home = tmp_path / "sensitive-scope-id"
+    seed_local_environment(root=home, fixture="tests/fixtures/mock_arg_responses.json")
+    monkeypatch.setenv("AIOPS_HOME", str(home))
+    metrics_method = FabricMetrics.record_compatibility_reader_use
+    metric_signature = inspect.signature(metrics_method)
+    metric_events = []
+    mapper_calls = []
+    original_load = InventoryDatasetMapper.load
+
+    def record_metric(self, *args, **kwargs):
+        bound = metric_signature.bind(self, *args, **kwargs)
+        metric_events.append(
+            {name: value for name, value in bound.arguments.items() if name != "self"}
+        )
+
+    def record_mapping(self, *args, **kwargs):
+        mapper_calls.append(True)
+        return original_load(self, *args, **kwargs)
+
+    monkeypatch.setattr(FabricMetrics, "record_compatibility_reader_use", record_metric)
+    monkeypatch.setattr(InventoryDatasetMapper, "load", record_mapping)
+    for mode in ("local", "test", "rollback"):
+        metric_events.clear()
+        mapper_calls.clear()
+        monkeypatch.setenv(mode_env, mode)
+        cache = getattr(runtime_module, "_snapshot_tables_cache", None)
+        if cache is not None:
+            cache.pop(str(home), None)
+        tables, freshness = runtime_module._load_snapshot_tables()
+        assert isinstance(tables, list)
+        assert isinstance(freshness, str)
+        assert len(mapper_calls) == len(metric_events) == 1
+        assert set(metric_events[0]) == {"mode", "provider", "outcome"}
+        assert metric_events[0]["mode"] == mode
+        assert all(
+            isinstance(value, str)
+            and len(value) <= 32
+            and value.replace("_", "").replace("-", "").isalnum()
+            for value in metric_events[0].values()
+        )
+        assert "sensitive" not in repr(metric_events)
+
+
+def test_compatibility_telemetry_rejects_unbounded_dimensions():
+    from fabric.telemetry import FabricMetrics
+
+    red = "WAVE0_RED: compatibility gate not implemented"
+    if not hasattr(FabricMetrics, "record_compatibility_reader_use"):
+        pytest.fail(red)
+
+    class Instrument:
+        def __init__(self):
+            self.records = []
+
+        def add(self, value, attributes=None):
+            self.records.append((value, dict(attributes or {})))
+
+        def record(self, value, attributes=None):
+            self.records.append((value, dict(attributes or {})))
+
+    class Meter:
+        def __init__(self):
+            self.instruments = []
+
+        def create_counter(self, _name, **_kwargs):
+            instrument = Instrument()
+            self.instruments.append(instrument)
+            return instrument
+
+        def create_histogram(self, _name, **_kwargs):
+            return self.create_counter(_name, **_kwargs)
+
+    meter = Meter()
+    metrics = FabricMetrics(meter=meter)
+    safe = {"mode": "local", "provider": "inventory", "outcome": "success"}
+    metrics.record_compatibility_reader_use(**safe)
+    records = [record for instrument in meter.instruments for record in instrument.records]
+    assert records == [(1, safe)]
+
+    for dimension in safe:
+        unsafe = {**safe, dimension: "/subscriptions/sensitive-scope-id"}
+        try:
+            metrics.record_compatibility_reader_use(**unsafe)
+        except (TypeError, ValueError):
+            pass
+        records = [record for instrument in meter.instruments for record in instrument.records]
+        assert "sensitive-scope-id" not in repr(records)
+        assert all(set(attributes) == set(safe) for _, attributes in records)
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_snapshot_mapping_records_closed_compatibility_outcome(monkeypatch, fails):
+    import api.runtime as runtime_module
+
+    events = []
+    metrics = SimpleNamespace(
+        record_compatibility_reader_use=lambda **event: events.append(event)
+    )
+    monkeypatch.setattr(runtime_module, "_compatibility_reader_metrics", lambda: metrics)
+    selection = SimpleNamespace(active_generation="private-generation")
+    store = SimpleNamespace(is_remote=False)
+
+    def load(*_args, **_kwargs):
+        if fails:
+            raise RuntimeError("private-error")
+        return {"rows": []}
+
+    mapper = SimpleNamespace(load=load)
+    if fails:
+        with pytest.raises(RuntimeError, match="private-error"):
+            runtime_module._load_generation_tables(
+                store, mapper, "private-run", selection=selection
+            )
+    else:
+        runtime_module._load_generation_tables(
+            store, mapper, "private-run", selection=selection
+        )
+    assert events == [{
+        "mode": "legacy",
+        "provider": "snapshot",
+        "outcome": "failure" if fails else "success",
+    }]

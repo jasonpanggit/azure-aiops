@@ -1,20 +1,67 @@
-const { chromium } = require("/usr/local/lib/node_modules/@playwright/test");
 const { execFileSync } = require("node:child_process");
 const fs = require("node:fs");
 
-(async () => {
-  const webUrl = "https://aiops-dev-web.greenpond-732382e3.australiaeast.azurecontainerapps.io/remediation";
+/**
+ * Resolve the live test's target and authentication from explicit settings.
+ * @param {NodeJS.ProcessEnv} env
+ * @returns {{webUrl: string, tenantId: string, clientId: string, target: string, apiScope: string}}
+ */
+function loadConfig(env) {
+  const required = (name) => {
+    const value = typeof env[name] === "string" ? env[name].trim() : "";
+    if (!value) throw new Error(`${name} is required`);
+    return value;
+  };
+  const parseUrl = (name, value) => {
+    try {
+      return new URL(value);
+    } catch (error) {
+      if (error instanceof TypeError) {
+        throw new Error(`${name} must be a valid URL`, { cause: error });
+      }
+      throw error;
+    }
+  };
+  const baseUrl = parseUrl("AIOPS_WEB_URL", required("AIOPS_WEB_URL"));
+  if (!["http:", "https:"].includes(baseUrl.protocol) || baseUrl.username || baseUrl.password) {
+    throw new Error("AIOPS_WEB_URL must be an HTTP(S) URL without credentials");
+  }
+  const tenantId = required("NEXT_PUBLIC_ENTRA_TENANT_ID");
+  const clientId = required("NEXT_PUBLIC_ENTRA_CLIENT_ID");
+  const target = required("NEXT_PUBLIC_ENTRA_API_SCOPE");
+  const scopeUrl = parseUrl("NEXT_PUBLIC_ENTRA_API_SCOPE", target);
+  if (
+    !["api:", "https:"].includes(scopeUrl.protocol)
+    || !scopeUrl.hostname
+    || !scopeUrl.pathname
+    || scopeUrl.pathname.endsWith("/")
+    || scopeUrl.search
+    || scopeUrl.hash
+    || /\s/.test(target)
+  ) {
+    throw new Error("NEXT_PUBLIC_ENTRA_API_SCOPE must identify an API permission");
+  }
+  return {
+    webUrl: new URL("/remediation", baseUrl).toString(),
+    tenantId,
+    clientId,
+    target,
+    apiScope: `${target.slice(0, target.lastIndexOf("/"))}/.default`,
+  };
+}
+
+async function main() {
+  const { webUrl, tenantId, clientId, target, apiScope } = loadConfig(process.env);
+  const { chromium } = require("/usr/local/lib/node_modules/@playwright/test");
   const arcDemoTarget = process.env.TARGET_ARC === "1";
-  const apiScope = "api://306c1437-0e7d-43bd-940b-79b878166331/.default";
-  const tenantId = "ffc83107-fcc0-4d2e-8798-d582da36505e";
-  const clientId = "306c1437-0e7d-43bd-940b-79b878166331";
   const token = execFileSync("az", [
-    "account", "get-access-token", "--scope", apiScope, "--query", "accessToken", "-o", "tsv",
+    "account", "get-access-token", "--tenant", tenantId, "--scope", apiScope,
+    "--query", "accessToken", "-o", "tsv",
   ], { encoding: "utf8" }).trim();
+  if (!token) throw new Error("Azure CLI returned an empty access token");
   const homeAccountId = `authorized-operator.${tenantId}`;
   const environment = "login.microsoftonline.com";
   const accountKey = `msal.3|${homeAccountId}|${environment}|${tenantId}`.toLowerCase();
-  const target = `api://${clientId}/access_as_user`;
   const accessTokenKey = `msal.3|${homeAccountId}|${environment}|AccessToken|${clientId}|${tenantId}|${target}||`.toLowerCase();
   const expiresOn = String(Math.floor(Date.now() / 1000) + 3600);
   const account = {
@@ -240,7 +287,13 @@ const fs = require("node:fs");
     requestFailures: evidence.requestFailures, screenshots: evidence.screenshots,
   }, null, 2));
   await browser.close();
-})().catch((error) => {
-  console.error(error.stack || String(error));
-  process.exitCode = 1;
-});
+}
+
+if (require.main === module) {
+  main().catch((error) => {
+    console.error(error.stack || String(error));
+    process.exitCode = 1;
+  });
+}
+
+module.exports = { loadConfig };

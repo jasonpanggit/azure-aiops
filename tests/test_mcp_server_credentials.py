@@ -1,6 +1,7 @@
 """Unit tests for MCP server credential resolution and registry lookup."""
 
 import json
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import httpx
@@ -231,7 +232,14 @@ class TestMCPServerStateConnectionLoading:
             )
         )
         monkeypatch.setenv("AIOPS_OPERATIONS_MCP_URL", "https://api.test/api/v1/mcp")
-        monkeypatch.setenv("AIOPS_GATEWAY_ASSERTION", "test-gateway-assertion")
+        verifier = SimpleNamespace(verify=MagicMock())
+        credential = SimpleNamespace(
+            get_token=lambda _scope: SimpleNamespace(token="relay-workload-token")
+        )
+        monkeypatch.setenv("AIOPS_WORKLOAD_AUTH_MODE", "managed_identity")
+        monkeypatch.setattr(
+            mcp_app, "_configured_managed_identity", lambda: (verifier, credential, "scope")
+        )
         monkeypatch.setattr(mcp_app, "_post_upstream", upstream)
 
         response = TestClient(app).post(
@@ -244,6 +252,7 @@ class TestMCPServerStateConnectionLoading:
                 "X-MS-Client-Principal-Roles": "reader",
                 "X-AIOps-Scope": "caller-controlled",
                 "X-AIOps-Gateway-Assertion": "test-gateway-assertion",
+                "X-AIOps-Workload-Authorization": "Bearer inbound-workload-token",
             },
         )
 
@@ -255,6 +264,6 @@ class TestMCPServerStateConnectionLoading:
             "x-correlation-id": "relay-test",
             "x-ms-client-principal-name": "foundry-project",
             "x-ms-client-principal-roles": "reader",
-            "X-AIOps-Gateway-Assertion": "test-gateway-assertion",
+            "x-aiops-workload-authorization": "Bearer relay-workload-token",
             "Content-Type": "application/json",
         }

@@ -1,0 +1,206 @@
+table gold_exposure_facets
+	lineageTag: 3d811e9f-fdb0-4b3f-8bf9-01918801f6a8
+	sourceLineageTag: [dbo].[gold_exposure_facets]
+
+	column tenant_id
+		dataType: string
+		lineageTag: 6b238a91-db4f-4662-9e58-2d86c51cce3c
+		sourceLineageTag: tenant_id
+		summarizeBy: none
+		sourceColumn: tenant_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column subscription_id
+		dataType: string
+		lineageTag: 453cfe8c-1500-425d-88af-aa8740faac4d
+		sourceLineageTag: subscription_id
+		summarizeBy: none
+		sourceColumn: subscription_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column resource_id
+		dataType: string
+		lineageTag: a5d0f868-3f73-434e-9729-248826251440
+		sourceLineageTag: resource_id
+		summarizeBy: none
+		sourceColumn: resource_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column timestamp
+		dataType: string
+		lineageTag: 73d364b5-421a-42f8-8567-eac9fa4edaeb
+		sourceLineageTag: timestamp
+		summarizeBy: none
+		sourceColumn: timestamp
+
+		annotation SummarizationSetBy = Automatic
+
+	column change_version
+		dataType: string
+		lineageTag: 751111ac-b972-49f3-8384-0cf0c2937a32
+		sourceLineageTag: change_version
+		summarizeBy: none
+		sourceColumn: change_version
+
+		annotation SummarizationSetBy = Automatic
+
+	column ingestion_run_id
+		dataType: string
+		lineageTag: 65a9bc5e-d1a2-4d18-8b7f-c6c0204ccc2c
+		sourceLineageTag: ingestion_run_id
+		summarizeBy: none
+		sourceColumn: ingestion_run_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column facet_key
+		dataType: string
+		lineageTag: 496261ac-b824-40f4-9d35-21da6cd490e4
+		sourceLineageTag: facet_key
+		summarizeBy: none
+		sourceColumn: facet_key
+
+		annotation SummarizationSetBy = Automatic
+
+	column scope_key
+		dataType: string
+		lineageTag: 337665ca-27a3-471c-af4b-5087398a41ef
+		sourceLineageTag: scope_key
+		summarizeBy: none
+		sourceColumn: scope_key
+
+		annotation SummarizationSetBy = Automatic
+
+	column scope_kind
+		dataType: string
+		lineageTag: 5ccf6e24-e44c-4698-8d1b-ff6763017ca3
+		sourceLineageTag: scope_kind
+		summarizeBy: none
+		sourceColumn: scope_kind
+
+		annotation SummarizationSetBy = Automatic
+
+	column read_model_generation_id
+		dataType: string
+		lineageTag: 3618725c-e2cf-44ce-bb34-2ac877477acd
+		sourceLineageTag: read_model_generation_id
+		summarizeBy: none
+		sourceColumn: read_model_generation_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column dimension_name
+		dataType: string
+		lineageTag: 1cd03d41-17f7-4eac-96ea-640b85f7acfc
+		sourceLineageTag: dimension_name
+		summarizeBy: none
+		sourceColumn: dimension_name
+
+		annotation SummarizationSetBy = Automatic
+
+	column dimension_value
+		dataType: string
+		lineageTag: 7bcb43c9-711b-415f-8dbb-2ceef3b35ed0
+		sourceLineageTag: dimension_value
+		summarizeBy: none
+		sourceColumn: dimension_value
+
+		annotation SummarizationSetBy = Automatic
+
+	column display_value
+		dataType: string
+		lineageTag: a60f8f65-9ebb-4a06-8a7f-0355e9b2a8f4
+		sourceLineageTag: display_value
+		summarizeBy: none
+		sourceColumn: display_value
+
+		annotation SummarizationSetBy = Automatic
+
+	column raw_order_text
+		dataType: string
+		lineageTag: 8febaa6e-8151-4b7a-b477-70512635d0df
+		sourceLineageTag: raw_order_text
+		summarizeBy: none
+		sourceColumn: raw_order_text
+
+		annotation SummarizationSetBy = Automatic
+
+	column raw_order_numeric
+		dataType: double
+		lineageTag: 5d39124d-d8d9-4321-bcc0-89d7eecf790f
+		sourceLineageTag: raw_order_numeric
+		summarizeBy: sum
+		sourceColumn: raw_order_numeric
+
+		annotation SummarizationSetBy = Automatic
+
+		annotation PBI_FormatHint = {"isGeneralNumber":true}
+
+	column exposure_count
+		dataType: int64
+		formatString: 0
+		lineageTag: 46691110-69a9-409a-8092-39968a50eb09
+		sourceLineageTag: exposure_count
+		summarizeBy: sum
+		sourceColumn: exposure_count
+
+		annotation SummarizationSetBy = Automatic
+
+	column fact_count
+		dataType: int64
+		formatString: 0
+		lineageTag: 69732fd8-fa56-49cb-827a-e1f3d5b8311b
+		sourceLineageTag: fact_count
+		summarizeBy: sum
+		sourceColumn: fact_count
+
+		annotation SummarizationSetBy = Automatic
+
+	column represented_workload_count
+		dataType: int64
+		formatString: 0
+		lineageTag: 8a49c5dc-c8af-4dbd-b20a-145d8e766a5b
+		sourceLineageTag: represented_workload_count
+		summarizeBy: sum
+		sourceColumn: represented_workload_count
+
+		annotation SummarizationSetBy = Automatic
+
+	column total_workload_count
+		dataType: int64
+		formatString: 0
+		lineageTag: f848fbc3-7f27-4210-9eca-c0c9a842d221
+		sourceLineageTag: total_workload_count
+		summarizeBy: sum
+		sourceColumn: total_workload_count
+
+		annotation SummarizationSetBy = Automatic
+
+	column unknown_workload_count
+		dataType: int64
+		formatString: 0
+		lineageTag: b5a1b623-c969-40c6-91e8-105bf9493fa7
+		sourceLineageTag: unknown_workload_count
+		summarizeBy: sum
+		sourceColumn: unknown_workload_count
+
+		annotation SummarizationSetBy = Automatic
+
+	column count_unit
+		dataType: string
+		lineageTag: 077fcb5e-4228-4254-ae1f-597744d0d7f6
+		sourceLineageTag: count_unit
+		summarizeBy: none
+		sourceColumn: count_unit
+
+		annotation SummarizationSetBy = Automatic
+
+	partition gold_exposure_facets = entity
+		mode: directLake
+		source
+			entityName: gold_exposure_facets
+			expressionSource: 'DirectLake - operational_context_graph_v2'
+

@@ -1,0 +1,160 @@
+{
+  "admission": {
+    "reasons": [
+      "live_authorization_required"
+    ],
+    "status": "BLOCKED"
+  },
+  "authentication": {
+    "reasons": [
+      "production_trust_unconfigured"
+    ],
+    "status": "BLOCKED"
+  },
+  "checked_at": "2026-10-19T16:24:57.633820+00:00",
+  "input_digest": "3c1aaa35e3189df022c260a6adb426606490c6c4ab4b9556144444ec40f8c53f",
+  "input_file_sha256": "d8cb6954e7258ea337190a04702c2c612531a521d88b6e8b7d876ad8daa93c26",
+  "input_path": ".planning/phases/14-agent-led-ontology-maintenance/14-RELEASE-REQUEST.json",
+  "live": {
+    "reasons": [
+      "production_trust_unconfigured"
+    ],
+    "status": "BLOCKED"
+  },
+  "local_prerequisite_diagnostics": [
+    {
+      "reason": "prerequisite_summary_unfinished:03.1-19",
+      "status": "BLOCKED",
+      "target": "03.7"
+    },
+    {
+      "reason": "prerequisite_summary_missing:03.7-01",
+      "status": "BLOCKED",
+      "target": "03.8"
+    }
+  ],
+  "migration": {
+    "reasons": [
+      "no_migration_authorized"
+    ],
+    "status": "NONE"
+  },
+  "native": {
+    "reasons": [
+      "native_public_operation_unavailable",
+      "native_unattended_identity_unsupported",
+      "native_structured_output_unavailable",
+      "native_adapter_unimplemented"
+    ],
+    "status": "UNSUPPORTED"
+  },
+  "offline": {
+    "reasons": [
+      "offline_qualification_not_supplied"
+    ],
+    "status": "PENDING"
+  },
+  "open_questions": [
+    {
+      "id": "OQ-1",
+      "owners": [
+        "provider_integration_maintainer",
+        "security_owner"
+      ],
+      "reason": "native_operation_identity_not_established",
+      "requires": [
+        "public_operation_protocol_version",
+        "unattended_identity_lifecycle",
+        "preview_retention_region_consent",
+        "implemented_qualified_adapter"
+      ],
+      "status": "DISABLED"
+    },
+    {
+      "id": "OQ-2",
+      "owners": [
+        "provider_integration_maintainer",
+        "ontology_steward"
+      ],
+      "reason": "native_structured_adapter_not_established",
+      "requires": [
+        "supported_bounded_output",
+        "actual_citations_base_diff",
+        "adapter_qualification"
+      ],
+      "status": "DISABLED"
+    },
+    {
+      "id": "OQ-3",
+      "owners": [
+        "phase13_owner",
+        "phase03.7_owner",
+        "phase03.8_owner",
+        "phase11_owner",
+        "unified_deployment",
+        "security_owner"
+      ],
+      "reason": "owned_upstream_acceptance_required",
+      "requires": [
+        "exact_corpus_13_count_22",
+        "accepted_plan20_before_plan21_start",
+        "corrected_target_accepted_deployment",
+        "operator_pinned_live_trust"
+      ],
+      "status": "PENDING"
+    },
+    {
+      "choice": "Application depends_on Application; description-only schema review",
+      "id": "OQ-4",
+      "owners": [
+        "ontology_steward",
+        "security_owner",
+        "fabric_governance_steward"
+      ],
+      "reason": "exact_live_pair_approval_missing",
+      "requires": [
+        "independent_declaration_and_appdependencies",
+        "exact_live_pair",
+        "30_day_200_adjudication_quality",
+        "three_independent_signed_approvals"
+      ],
+      "status": "PENDING"
+    },
+    {
+      "id": "OQ-5",
+      "owners": [
+        "publisher_maintainer",
+        "unified_deployment",
+        "fabric_governance_steward"
+      ],
+      "reason": "target_preservation_recovery_unqualified",
+      "requires": [
+        "complete_captures",
+        "exclusive_writer",
+        "readback_restore",
+        "five_independent_consumers",
+        "both_failure_windows_restart",
+        "separate_exact_migration_authority_if_requested"
+      ],
+      "status": "PENDING"
+    }
+  ],
+  "phase13_count_diagnostic": {
+    "authority": "diagnostic_only",
+    "missing": [
+      "13-21-SUMMARY.md",
+      "13-22-SUMMARY.md"
+    ],
+    "present": 20,
+    "reason": "phase13_count_reconciliation_owned_upstream",
+    "required": 22
+  },
+  "prerequisite": {
+    "reasons": [
+      "authenticated_prerequisites_required"
+    ],
+    "status": "BLOCKED"
+  },
+  "requested_mode": "live-release",
+  "version": "maintenance-verification/v1"
+}

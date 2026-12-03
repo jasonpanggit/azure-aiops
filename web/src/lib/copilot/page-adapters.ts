@@ -1024,6 +1024,40 @@ export interface NetworkCopilotPageInput {
   gaps?: NetworkGapsEnvelope | null;
   findings?: NetworkFindingsEnvelope | null;
   bypass?: NetworkBypassEnvelope | null;
+  selection?: NetworkCopilotSelection | null;
+}
+
+/** Bounded graph selection projected by the Network page without importing UI components. */
+export interface NetworkCopilotSelection {
+  node: {
+    id: string;
+    label: string;
+    kind: string;
+    entityType?: string;
+    subscriptionId?: string;
+    resourceGroup?: string;
+    location?: string;
+    environment?: string;
+    businessService?: string;
+    application?: string;
+    owner?: string;
+    connectionId?: string;
+    peerCount?: number;
+    signals?: string[];
+    details?: Record<string, unknown>;
+  } | null;
+  edge: {
+    id: string;
+    source: string;
+    target: string;
+    kind: string;
+    label: string;
+    relationshipType?: string;
+    localState?: string;
+    remoteState?: string;
+    crossSubscription?: boolean;
+    details?: Record<string, unknown>;
+  } | null;
 }
 
 /** Compliance row projected by the page before the adapter assigns identity. */
@@ -3086,11 +3120,64 @@ function collectionCoverage(
   };
 }
 
+function networkResourceType(
+  entityType: string | undefined,
+  topologyKind: string | undefined,
+): string {
+  if (
+    entityType?.toLowerCase() === "vnet"
+    || entityType?.toLowerCase() === "microsoft.network/virtualnetworks"
+    || ["hub", "spoke", "isolated"].includes(topologyKind?.toLowerCase() ?? "")
+  ) {
+    return "Microsoft.Network/virtualNetworks";
+  }
+  return entityType?.includes("/") ? entityType : "Microsoft.Resources/resources";
+}
+
 function networkCoreInput(input: NetworkCopilotPageInput): CoreCopilotAdapterInput {
   const topology = input.topology?.data.topology;
   const gaps = input.gaps?.data.gaps ?? [];
   const findings = input.findings?.data.findings ?? [];
   const bypassGaps = input.bypass?.data.gaps ?? [];
+  const selectedNode = input.selection?.node ?? null;
+  const selectedEdge = input.selection?.edge ?? null;
+  const edgeEndpointIds = new Set(
+    selectedEdge
+      ? [selectedEdge.source.toLowerCase(), selectedEdge.target.toLowerCase()]
+      : [],
+  );
+  const edgeEndpointResources = (topology?.resources ?? [])
+    .filter((resource) => edgeEndpointIds.has(resource.id.toLowerCase()))
+    .slice(0, 2);
+  const knownEdgeEndpointIds = new Set(
+    edgeEndpointResources.map((resource) => resource.id.toLowerCase()),
+  );
+  const edgeEndpointVnets = [
+    ...(topology?.hubs ?? []),
+    ...(topology?.spokes ?? []),
+    ...(topology?.isolated ?? []),
+  ].filter((vnet) =>
+    edgeEndpointIds.has(vnet.vnet_id.toLowerCase())
+    && !knownEdgeEndpointIds.has(vnet.vnet_id.toLowerCase()),
+  ).slice(0, 2 - edgeEndpointResources.length);
+  const selectedNodeId = selectedNode?.id.toLowerCase() ?? "";
+  const adjacentRelationships = (topology?.relationships ?? [])
+    .filter((relationship) =>
+      selectedNodeId
+      && (
+        relationship.source.toLowerCase() === selectedNodeId
+        || relationship.target.toLowerCase() === selectedNodeId
+      ))
+    .slice(0, 12);
+  const adjacentResourceIds = new Set(
+    adjacentRelationships.flatMap((relationship) => [
+      relationship.source.toLowerCase(),
+      relationship.target.toLowerCase(),
+    ]).filter((resourceId) => resourceId !== selectedNodeId),
+  );
+  const adjacentResources = (topology?.resources ?? [])
+    .filter((resource) => adjacentResourceIds.has(resource.id.toLowerCase()))
+    .slice(0, 12);
   const records: CoreCopilotRecord[] = [
     ...(input.topology ? [{
       identity: "network-summary",
@@ -3112,7 +3199,6 @@ function networkCoreInput(input: NetworkCopilotPageInput): CoreCopilotAdapterInp
       resourceId: hub.vnet_id,
       resourceType: "Microsoft.Network/virtualNetworks",
       name: hub.name,
-      selected: true,
       priority: 1,
       data: {
         name: hub.name,
@@ -3121,6 +3207,142 @@ function networkCoreInput(input: NetworkCopilotPageInput): CoreCopilotAdapterInp
         subscription_id: hub.subscription_id,
         peer_count: hub.peer_count,
         signals: hub.signals,
+      },
+    })),
+    ...(selectedNode ? [{
+      identity: selectedNode.id,
+      namespace: "network",
+      kind: "selected_topology_node",
+      source: "network/topology-selection",
+      resourceId: isCanonicalAzureResourceId(selectedNode.id)
+        ? selectedNode.id
+        : undefined,
+      resourceType: networkResourceType(selectedNode.entityType, selectedNode.kind),
+      name: selectedNode.label,
+      selected: true,
+      priority: 0,
+      data: {
+        selected_subject: true,
+        label: selectedNode.label,
+        topology_kind: selectedNode.kind,
+        entity_type: selectedNode.entityType,
+        subscription_id: selectedNode.subscriptionId,
+        resource_group: selectedNode.resourceGroup,
+        location: selectedNode.location,
+        environment: selectedNode.environment,
+        business_service: selectedNode.businessService,
+        application: selectedNode.application,
+        owner: selectedNode.owner,
+        connection_id: selectedNode.connectionId,
+        peer_count: selectedNode.peerCount,
+        signals: selectedNode.signals ?? [],
+        details: selectedNode.details ?? {},
+      },
+    }] : []),
+    ...(selectedEdge ? [{
+      identity: selectedEdge.id,
+      namespace: "network",
+      kind: "selected_topology_relationship",
+      source: "network/topology-selection",
+      selected: true,
+      priority: 0,
+      data: {
+        selected_subject: true,
+        label: selectedEdge.label,
+        relationship_type: selectedEdge.relationshipType,
+        source_resource_id: selectedEdge.source,
+        target_resource_id: selectedEdge.target,
+        topology_kind: selectedEdge.kind,
+        local_state: selectedEdge.localState,
+        remote_state: selectedEdge.remoteState,
+        cross_subscription: selectedEdge.crossSubscription,
+        details: selectedEdge.details ?? {},
+      },
+    }] : []),
+    ...edgeEndpointResources.map((resource) => ({
+      identity: resource.id,
+      namespace: "network",
+      kind: "selected_topology_endpoint",
+      source: "network/topology-selection",
+      resourceId: isCanonicalAzureResourceId(resource.id)
+        ? resource.id
+        : undefined,
+      resourceType: networkResourceType(resource.entity_type, resource.role),
+      name: resource.name,
+      selected: true,
+      priority: 1,
+      data: {
+        selected_subject: true,
+        endpoint_role: resource.id.toLowerCase() === selectedEdge?.source.toLowerCase()
+          ? "source"
+          : "target",
+        name: resource.name,
+        entity_type: resource.entity_type,
+        role: resource.role,
+        environment: resource.environment,
+        business_service: resource.business_service,
+        application: resource.application,
+        owner: resource.owner,
+        connection_id: resource.connection_id,
+      },
+    })),
+    ...edgeEndpointVnets.map((vnet) => ({
+      identity: vnet.vnet_id,
+      namespace: "network",
+      kind: "selected_topology_endpoint",
+      source: "network/topology-selection",
+      resourceId: vnet.vnet_id,
+      resourceType: "Microsoft.Network/virtualNetworks",
+      name: vnet.name,
+      selected: true,
+      priority: 1,
+      data: {
+        selected_subject: true,
+        endpoint_role: vnet.vnet_id.toLowerCase() === selectedEdge?.source.toLowerCase()
+          ? "source"
+          : "target",
+        name: vnet.name,
+        role: vnet.role,
+        subscription_id: vnet.subscription_id,
+        connection_id: vnet.connection_id,
+        peer_count: vnet.peer_count,
+        signals: vnet.signals,
+      },
+    })),
+    ...adjacentRelationships.map((relationship) => ({
+      identity: relationship.id,
+      namespace: "network",
+      kind: "adjacent_topology_relationship",
+      source: "network/topology",
+      priority: 2,
+      data: {
+        relationship_type: relationship.relationship_type,
+        label: relationship.label,
+        source_resource_id: relationship.source,
+        target_resource_id: relationship.target,
+        details: relationship.details,
+      },
+    })),
+    ...adjacentResources.map((resource) => ({
+      identity: resource.id,
+      namespace: "network",
+      kind: "adjacent_topology_resource",
+      source: "network/topology",
+      resourceId: isCanonicalAzureResourceId(resource.id)
+        ? resource.id
+        : undefined,
+      resourceType: resource.entity_type,
+      name: resource.name,
+      priority: 3,
+      data: {
+        name: resource.name,
+        entity_type: resource.entity_type,
+        role: resource.role,
+        environment: resource.environment,
+        business_service: resource.business_service,
+        application: resource.application,
+        owner: resource.owner,
+        connection_id: resource.connection_id,
       },
     })),
     ...bypassGaps.map((gap) => networkGapRecord(gap, "network/firewall-bypass", 5)),
@@ -5225,19 +5447,28 @@ export function buildNetworkCopilotContext(
     NETWORK_STARTERS,
   );
   if (isCoreCopilotInput(input)) return context;
-  const firstHub = input.topology?.data.topology.hubs[0];
-  if (!firstHub) return context;
+  const selection = input.selection;
+  const selectedNode = selection?.node;
+  const selectedEdge = selection?.edge;
+  if (!selectedNode && !selectedEdge) return context;
+  const selectionStarter = selectedNode
+    ? {
+        label: `Explain ${selectedNode.label}`,
+        specialistId: "network",
+        tool: "network_topology",
+        toolArguments: {},
+      }
+    : {
+        label: `Explain ${selectedEdge!.label || "this connection"}`,
+        specialistId: "network",
+        tool: "network_topology",
+        toolArguments: {},
+      };
   return {
     ...context,
     starterQuestions: [
-      context.starterQuestions[0],
-      {
-        label: `What depends on ${firstHub.name}?`,
-        specialistId: "network",
-        tool: "hub_dependents",
-        toolArguments: { vnet_id: firstHub.vnet_id },
-      },
-      ...context.starterQuestions.slice(1),
+      selectionStarter,
+      ...context.starterQuestions,
     ],
   };
 }

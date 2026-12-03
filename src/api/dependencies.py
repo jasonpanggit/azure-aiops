@@ -8,6 +8,8 @@ reads Fabric, ontology tables, or ARG directly.
 
 from __future__ import annotations
 
+import logging
+import os
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Annotated, Any
@@ -19,11 +21,20 @@ from operations.specialist_manifest import LOCKED_SPECIALIST_IDS
 from semantic.semantic_engine import SemanticEngine
 
 from .auth import Authenticator
+from .delegated_identity import DelegatedFabricUserIdentity
 from .errors import ApiError, ErrorCode
+from .fabric_iq_auth import (
+    FabricDelegationDenied,
+    FabricDelegationNotEligible,
+    FabricDelegationUnavailable,
+    validated_delegated_user_identity,
+)
 from .providers import ProviderRuntime, ProviderUnavailableError
 from .rbac import Authorizer, Principal
 from .scope import Scope
 from .telemetry import ApiTelemetry
+
+_LOGGER = logging.getLogger("aiops.api.delegated_user_binding")
 
 
 @dataclass
@@ -132,6 +143,7 @@ class ApiContext:
     exposure_ontology_provider: Callable[[Scope], Any] | None = None
     exposure_remediation_provider: Callable[[], Any] | None = None
     fabric_iq_provider: Callable[[], Any] | None = None
+    azure_mcp_provider: Callable[[], Any] | None = None
     # The autonomous background verification coordinator (Phase 03.4,
     # Recommendation 3) is a provider/callable -- not a pinned instance --
     # because it is only ever invoked once at app startup to obtain the one
@@ -185,9 +197,8 @@ class ApiContext:
     def specialist_agent(self, agent_id: str) -> Any | None:
         """Resolve a specialist agent by id, or ``None`` when unavailable.
 
-        Specialist agents (vulnerability, patch, incident, change, governance,
-        remediation, executive_summary) are optional. Missing agents degrade to
-        generic Copilot narration or retrieval-only responses.
+        Specialist agents are optional. Domain specialists may degrade to
+        generic Copilot narration; executive synthesis degrades to findings.
         """
         agent_id = (agent_id or "").strip().lower()
         if agent_id in LOCKED_SPECIALIST_IDS:
@@ -203,6 +214,13 @@ class ApiContext:
         Consumers receive this contract rather than the inventory service so
         the service cannot be used to bypass the request's effective scope.
         """
+        if (
+            self.provider_runtime is None
+            and self.inventory_read_port_provider is None
+        ):
+            from intelligence.inventory.read_port import InventoryReadPort
+
+            return InventoryReadPort(self.resolve_provider("inventory"))
         return self.resolve_provider("inventory_read_port")
 
 
@@ -284,6 +302,70 @@ def read_scope(
 
 
 ReadScope = Annotated[Scope, Depends(read_scope)]
+
+
+def get_delegated_user(
+    request: Request,
+    context: Context,
+    principal: CurrentPrincipal,
+    scope: ReadScope,
+) -> DelegatedFabricUserIdentity | None:
+    """Resolve an optional, server-validated owner for gated delegated records."""
+    setting = os.environ.get("AIOPS_BIND_DELEGATED_USER_RECORDS", "").strip().casefold()
+    if setting in {"", "0", "false", "no", "off"}:
+        return None
+    if setting not in {"1", "true", "yes", "on"}:
+        _LOGGER.error("invalid AIOPS_BIND_DELEGATED_USER_RECORDS value")
+        raise ApiError(
+            ErrorCode.PROVIDER_UNAVAILABLE,
+            "Delegated user record binding configuration is invalid",
+        )
+    try:
+        return validated_delegated_user_identity(
+            headers=request.headers,
+            authenticator=context.authenticator,
+            principal=principal,
+            effective_scope=scope,
+        )
+    except FabricDelegationNotEligible as exc:
+        _LOGGER.warning("delegated user record binding unavailable: %s", exc)
+        return None
+    except FabricDelegationDenied as exc:
+        _LOGGER.warning("delegated user record binding denied: %s", exc)
+        raise ApiError(
+            ErrorCode.FORBIDDEN, "Delegated user record binding was denied"
+        ) from None
+    except FabricDelegationUnavailable as exc:
+        _LOGGER.error("delegated user record binding unavailable: %s", exc)
+        raise ApiError(
+            ErrorCode.PROVIDER_UNAVAILABLE,
+            "Delegated user record binding is unavailable",
+        ) from None
+
+
+def get_snapshot_delegated_user(
+    request: Request,
+    context: Context,
+    principal: Principal,
+    *,
+    requested_scope: Scope,
+    effective_scope: Scope,
+) -> DelegatedFabricUserIdentity | None:
+    """Preserve record ownership when a snapshot narrows an unrestricted request."""
+    binding_scope = effective_scope
+    if requested_scope.is_unrestricted() and any(
+        grant.scope.is_unrestricted() for grant in principal.grants_for("read")
+    ):
+        # This validates a noncredential owner, not the snapshot's data access.
+        binding_scope = context.authorizer.effective_scope(
+            principal, "read", requested_scope
+        )
+    return get_delegated_user(request, context, principal, binding_scope)
+
+
+DelegatedUser = Annotated[
+    DelegatedFabricUserIdentity | None, Depends(get_delegated_user)
+]
 
 
 @dataclass(frozen=True)

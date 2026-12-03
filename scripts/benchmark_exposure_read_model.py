@@ -25,10 +25,13 @@ import platform
 import resource
 import sys
 import time
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
+
+import yaml
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SRC_ROOT = REPO_ROOT / "src"
@@ -41,14 +44,22 @@ from api.exposure_query import (
     ExposureQuery,
     ExposureQueryService,
 )
-from fabric.auth import FabricAuthConfig, build_credential
+from fabric.auth import FabricAuthConfig, build_credential, validate_setup_fabric_auth
+from fabric.config import (
+    FabricConfigDocument,
+    FabricRuntimeConfig,
+    load_fabric_config_document,
+)
+from fabric.deployment_bindings import validate_setup_fabric_targets
 from fabric.sql_endpoint import (
     FABRIC_SQL_ADAPTER_ID,
     REQUIRED_EXPOSURE_SCHEMA,
     REQUIRED_ODBC_DRIVER,
+    FabricSqlReader,
     probe_exposure_readiness,
     require_exposure_ready,
 )
+from fabric.sql_endpoint_identity import sql_endpoint_value_matches
 
 PRODUCTION_ADAPTER_ID = FABRIC_SQL_ADAPTER_ID
 LOCAL_ADAPTER_ID = "deterministic_memory"
@@ -754,6 +765,15 @@ def run_fabric_sql_benchmark(
     measurements: int,
 ) -> dict[str, Any]:
     """Run the qualifying canary against the real Fabric SQL query service."""
+    production = (
+        type(reader) is FabricSqlReader
+        and reader._connect is None
+    )
+    qualification_scope = (
+        expected_rows >= DEFAULT_ROWS
+        and warmups >= DEFAULT_WARMUPS
+        and measurements >= DEFAULT_MEASUREMENTS
+    )
     rss_before = _rss_bytes()
     instrumented = InstrumentedFabricSqlReader(reader)
     service = ExposureQueryService(instrumented)
@@ -834,18 +854,34 @@ def run_fabric_sql_benchmark(
     rss_after = _rss_bytes()
     rss_delta = max(0, rss_after - rss_before)
     memory_under_budget = rss_delta <= RSS_BUDGET_BYTES
+    passed = exact and under_budget and bounded and memory_under_budget
+    certified = production and qualification_scope and passed
+    if not production:
+        reason_code = "nonproduction_reader_is_not_production_slo_evidence"
+    elif not qualification_scope:
+        reason_code = "benchmark_size_or_sampling_below_qualification_minimum"
+    elif certified:
+        reason_code = "qualified"
+    else:
+        reason_code = "benchmark_contract_or_budget_failed"
     return {
         "schema_version": "1.0.0",
         "status": (
             "pass"
-            if exact and under_budget and bounded and memory_under_budget
+            if passed and (not production or qualification_scope)
             else "fail"
         ),
         "adapter": {
-            "adapter_id": FABRIC_SQL_ADAPTER_ID,
+            "adapter_id": (
+                FABRIC_SQL_ADAPTER_ID
+                if production
+                else "deterministic_fabric_sql_contract"
+                if isinstance(reader, DeterministicFabricSqlReader)
+                else "nonproduction_fabric_sql_contract"
+            ),
             "selected_production_adapter": FABRIC_SQL_ADAPTER_ID,
-            "production": True,
-            "production_slo_evidence": True,
+            "production": production,
+            "production_slo_evidence": production and qualification_scope,
             "delta_selected": False,
         },
         "dataset": {
@@ -900,12 +936,9 @@ def run_fabric_sql_benchmark(
         "slo": {
             "target_p95_ms": SLO_MILLISECONDS,
             "observed_under_target": under_budget,
-            "production_certified": (
-                exact
-                and under_budget
-                and bounded
-                and memory_under_budget
-            ),
+            "production_certified": certified,
+            "qualification_scope_satisfied": qualification_scope,
+            "reason_code": reason_code,
         },
     }
 
@@ -972,10 +1005,11 @@ def derive_live_benchmark_inputs() -> tuple[ExposureAuthorization, str]:
     root = os.environ.get("AIOPS_HOME", "").strip()
     if not root:
         raise ValueError("AIOPS_HOME is required to derive live benchmark metadata")
+    connection_root = os.environ.get("AIOPS_CONNECTION_HOME", "").strip() or root
     authorization = derive_benchmark_authorization(
-        ConnectionRegistry(root).list(include_disabled=False)
+        ConnectionRegistry(connection_root).list(include_disabled=False)
     )
-    pointer = OneLakeDocumentStore(root).read(EXPOSURE_GOLD_POINTER_DOCUMENT)
+    pointer = OneLakeDocumentStore(root).read_or_raise(EXPOSURE_GOLD_POINTER_DOCUMENT)
     generation_id = str(pointer.get("readable_generation_id") or "").strip()
     if not generation_id:
         raise ValueError(
@@ -984,72 +1018,124 @@ def derive_live_benchmark_inputs() -> tuple[ExposureAuthorization, str]:
     return authorization, generation_id
 
 
-def _load_yaml(path: Path) -> dict[str, Any]:
-    if not path.exists():
-        return {}
-    try:
-        import yaml
-
-        loaded = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-    except Exception:  # noqa: BLE001 - probe records a safe config reason later.
-        return {}
-    return loaded if isinstance(loaded, dict) else {}
-
-
 def _endpoint_metadata(config: dict[str, Any]) -> tuple[dict[str, str], str]:
     fabric = config.get("fabric")
     fabric = fabric if isinstance(fabric, dict) else {}
     configured = fabric.get("sql_endpoint")
-    configured = configured if isinstance(configured, dict) else {}
+    if configured is not None and not isinstance(configured, dict):
+        raise TypeError("fabric.sql_endpoint must be a mapping")
+    configured = configured or {}
     environment = {
         "server": os.environ.get("FABRIC_SQL_SERVER", "").strip(),
         "database": os.environ.get("FABRIC_SQL_DATABASE", "").strip(),
         "schema": os.environ.get("FABRIC_SQL_SCHEMA", "").strip(),
     }
+    for key in ("server", "database", "schema"):
+        if configured.get(key) is not None and not isinstance(configured[key], str):
+            raise TypeError(f"fabric.sql_endpoint.{key} must be a string")
     config_values = {
-        "server": str(configured.get("server") or "").strip(),
-        "database": str(configured.get("database") or "").strip(),
-        "schema": str(configured.get("schema") or "").strip(),
+        key: (configured.get(key) or "").strip()
+        for key in ("server", "database", "schema")
     }
+    for key, variable in (
+        ("server", "FABRIC_SQL_SERVER"),
+        ("database", "FABRIC_SQL_DATABASE"),
+        ("schema", "FABRIC_SQL_SCHEMA"),
+    ):
+        supplied = environment[key]
+        selected = config_values[key] or (
+            str(fabric.get("table_schema") or "dbo").strip() if key == "schema" else ""
+        )
+        if supplied and not selected:
+            raise ValueError(
+                f"{variable} cannot be verified against fabric.sql_endpoint.{key}"
+            )
+        if supplied and not sql_endpoint_value_matches(key, supplied, selected):
+            raise ValueError(f"{variable} does not match fabric.sql_endpoint.{key}")
     source = "environment" if environment["server"] or environment["database"] else "config"
     values = environment if source == "environment" else config_values
-    values["schema"] = values["schema"] or str(fabric.get("table_schema") or "dbo").strip()
+    values["schema"] = (
+        values["schema"]
+        or config_values["schema"]
+        or str(fabric.get("table_schema") or "dbo").strip()
+    )
     if not values["server"] and not values["database"]:
         source = "none"
     return values, source
 
 
-def probe_production_adapter(config_path: Path) -> dict[str, Any]:
-    """Return the runtime-owned sanitized readiness result for Fabric SQL."""
-    config = _load_yaml(config_path)
-    endpoint, endpoint_source = _endpoint_metadata(config)
+@dataclass(frozen=True, slots=True)
+class ProductionFabricConfig:
+    """A validated configuration snapshot for one live Exposure check."""
+
+    document: FabricConfigDocument
+    auth: FabricAuthConfig
+    endpoint: Mapping[str, str]
+    endpoint_source: str
+
+
+def load_production_fabric_config(config_path: Path) -> ProductionFabricConfig:
+    """Validate deployment bindings before building a credential or probing SQL."""
     try:
-        fabric = config.get("fabric")
-        fabric = fabric if isinstance(fabric, dict) else {}
-        credential = build_credential(
-            FabricAuthConfig.from_mapping(fabric.get("auth") or {})
-        )
-    except Exception:  # noqa: BLE001 - readiness emits only stable reason codes.
+        document = load_fabric_config_document(config_path)
+    except json.JSONDecodeError:
+        raise ValueError("AIOPS_FABRIC_CONFIG_JSON is not valid JSON") from None
+    except (OSError, UnicodeError, yaml.YAMLError):
+        raise ValueError("unable to read or parse the selected Fabric configuration") from None
+    fabric = document.payload.get("fabric")
+    if not isinstance(fabric, dict):
+        raise TypeError("Fabric configuration must contain a fabric mapping")
+    auth = fabric.get("auth")
+    if auth is not None and not isinstance(auth, dict):
+        raise TypeError("fabric.auth must be a mapping")
+    capacity = fabric.get("capacity")
+    if capacity is not None and not isinstance(capacity, dict):
+        raise TypeError("fabric.capacity must be a mapping")
+    try:
+        runtime = FabricRuntimeConfig.from_document(document, path=config_path)
+    except (AttributeError, KeyError, OSError, OverflowError, TypeError, ValueError) as exc:
+        raise ValueError(
+            f"invalid Fabric runtime configuration ({type(exc).__name__})"
+        ) from None
+    auth_config = runtime.auth
+    if auth_config.mode not in {"service_principal", "managed_identity"}:
+        raise ValueError("fabric.auth.mode must be service_principal or managed_identity")
+    validate_setup_fabric_auth(auth_config, validate_managed_identity=True)
+    validate_setup_fabric_targets(
+        runtime.workspace_id,
+        lakehouse_id=runtime.lakehouse_id,
+        subscription_id=runtime.capacity.subscription_id,
+    )
+    endpoint, endpoint_source = _endpoint_metadata(document.payload)
+    return ProductionFabricConfig(
+        document, auth_config, MappingProxyType(endpoint), endpoint_source
+    )
+
+
+def probe_configured_production_adapter(config: ProductionFabricConfig) -> dict[str, Any]:
+    """Return sanitized SQL readiness for an already validated configuration."""
+    try:
+        credential = build_credential(config.auth)
+    except (TypeError, ValueError):
         credential = None
     return probe_exposure_readiness(
-        endpoint,
+        config.endpoint,
         credential,
-        endpoint_source=endpoint_source,
+        endpoint_source=config.endpoint_source,
     ).to_dict()
 
 
-def _require_production_reader(config_path: Path) -> Any:
-    config = _load_yaml(config_path)
-    endpoint, endpoint_source = _endpoint_metadata(config)
-    fabric = config.get("fabric")
-    fabric = fabric if isinstance(fabric, dict) else {}
-    credential = build_credential(
-        FabricAuthConfig.from_mapping(fabric.get("auth") or {})
-    )
+def probe_production_adapter(config_path: Path) -> dict[str, Any]:
+    """Return the runtime-owned sanitized readiness result for Fabric SQL."""
+    return probe_configured_production_adapter(load_production_fabric_config(config_path))
+
+
+def _require_production_reader(config: ProductionFabricConfig) -> Any:
+    credential = build_credential(config.auth)
     return require_exposure_ready(
-        endpoint,
+        config.endpoint,
         credential,
-        endpoint_source=endpoint_source,
+        endpoint_source=config.endpoint_source,
     )
 
 
@@ -1091,7 +1177,7 @@ def build_parser() -> argparse.ArgumentParser:
         type=_positive_int,
         default=DEFAULT_MEASUREMENTS,
     )
-    parser.add_argument("--config", default="fabric.config.yaml")
+    parser.add_argument("--config", default=os.environ.get("AIOPS_FABRIC_CONFIG", ""))
     parser.add_argument(
         "--tenant-id",
         default=os.environ.get("EXPOSURE_BENCHMARK_TENANT_ID", ""),
@@ -1128,12 +1214,19 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    config_path = Path(args.config)
-    if not config_path.is_absolute():
-        config_path = REPO_ROOT / config_path
-
     if args.probe_production_adapter or args.require_ready or args.allow_not_ready:
-        readiness_report = probe_production_adapter(config_path)
+        if not args.config.strip():
+            print(
+                "error: set --config or AIOPS_FABRIC_CONFIG to the deployment config",
+                file=sys.stderr,
+            )
+            return 1
+        try:
+            config = load_production_fabric_config(Path(args.config))
+            readiness_report = probe_configured_production_adapter(config)
+        except (TypeError, ValueError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
         if args.probe_production_adapter or not readiness_report["ready"]:
             _emit(readiness_report, as_json=args.json)
         if args.require_ready and not readiness_report["ready"]:
@@ -1182,7 +1275,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 )
                 return 3
             production_report = run_fabric_sql_benchmark(
-                _require_production_reader(config_path),
+                _require_production_reader(config),
                 authorization,
                 generation_id=generation_id,
                 expected_rows=args.rows,

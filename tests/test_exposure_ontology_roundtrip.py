@@ -15,7 +15,12 @@ from fabric_pipelines.vulnerability_pipeline import (
     CONTAINER_EXPOSURE_CURRENT_TABLE,
     materialize_container_exposure_tables,
 )
+from intelligence.vulnerability.workload_inventory import (
+    WORKLOAD_QUERY_TABLES,
+    WORKLOAD_QUERY_VERSIONS,
+)
 from ontology.entity_builder import typed_image_semantic_id
+from ontology.graph_queries import OntologyQueryService
 from ontology.ontology_sync import OntologyGraphSynchronizer
 from ontology.ontology_validator import OntologyValidator
 
@@ -93,6 +98,9 @@ def _base(resource_id: str, *, generation: str = SOURCE_GENERATION) -> dict:
 
 
 def fabric_products(*, completeness: str = "complete") -> dict[str, list[dict]]:
+    attempted_generation = (
+        EFFECTIVE_GENERATION if completeness == "complete" else ATTEMPTED_GENERATION
+    )
     provenance = json.dumps(
         {
             "connection_id": "connection-1",
@@ -193,7 +201,7 @@ def fabric_products(*, completeness: str = "complete") -> dict[str, list[dict]]:
         ],
         "silver_workload_deployments": [
             {
-                **_base(DEPLOYMENT_ID, generation=ATTEMPTED_GENERATION),
+                **_base(DEPLOYMENT_ID, generation=attempted_generation),
                 "deployment_id": DEPLOYMENT_ID,
                 "checkpoint_key": CHECKPOINT_ID,
                 "checkpoint_key_version": "1",
@@ -217,7 +225,7 @@ def fabric_products(*, completeness: str = "complete") -> dict[str, list[dict]]:
                 "defender_observed_at": DEFENDER_OBSERVED_AT,
                 "repository": "acr1.azurecr.io/platform/api",
                 "tag": "2026.09",
-                "attempted_generation": ATTEMPTED_GENERATION,
+                "attempted_generation": attempted_generation,
                 "effective_generation": EFFECTIVE_GENERATION,
                 "lkg_source_generation": (
                     EFFECTIVE_GENERATION if completeness == "stale" else ""
@@ -235,7 +243,7 @@ def fabric_products(*, completeness: str = "complete") -> dict[str, list[dict]]:
         ],
         "metadata_workload_source_checkpoints": [
             {
-                **_base(CHECKPOINT_ID, generation=ATTEMPTED_GENERATION),
+                **_base(CHECKPOINT_ID, generation=attempted_generation),
                 "checkpoint_key": CHECKPOINT_ID,
                 "checkpoint_key_version": "1",
                 "contract_version": "1.0.0",
@@ -245,7 +253,7 @@ def fabric_products(*, completeness: str = "complete") -> dict[str, list[dict]]:
                 "source_table": "ContainerImageInventory",
                 "query_version": "container-insights-container-image-inventory-v1",
                 "status": completeness,
-                "attempted_generation": ATTEMPTED_GENERATION,
+                "attempted_generation": attempted_generation,
                 "effective_generation": EFFECTIVE_GENERATION,
                 "attempted_at": "2026-09-05T10:04:00Z",
                 "completed_at": "2026-09-05T10:05:00Z",
@@ -271,6 +279,21 @@ def fabric_products(*, completeness: str = "complete") -> dict[str, list[dict]]:
             }
         ],
     }
+    original_checkpoint = products["metadata_workload_source_checkpoints"][0]
+    for family, suffix in (
+        ("container_inventory", "container-inventory"),
+        ("kube_pod_inventory", "kube-pods"),
+    ):
+        checkpoint = deepcopy(original_checkpoint)
+        key = f"workload-checkpoint:v1:{suffix}"
+        checkpoint.update({
+            "resource_id": key,
+            "checkpoint_key": key,
+            "source_family": family,
+            "source_table": WORKLOAD_QUERY_TABLES[family],
+            "query_version": WORKLOAD_QUERY_VERSIONS[family],
+        })
+        products["metadata_workload_source_checkpoints"].append(checkpoint)
     products[CONTAINER_EXPOSURE_CURRENT_TABLE] = (
         materialize_container_exposure_tables(
             products,
@@ -515,7 +538,7 @@ def test_canonical_fabric_ontology_round_trip_is_lossless_and_idempotent() -> No
     )
     edge_evidence = json.loads(exact_edge["payload_json"])
     assert edge_evidence["evidence_identity"] == DEPLOYMENT_ID
-    assert edge_evidence["attempted_generation"] == ATTEMPTED_GENERATION
+    assert edge_evidence["attempted_generation"] == EFFECTIVE_GENERATION
     assert edge_evidence["effective_generation"] == EFFECTIVE_GENERATION
     assert edge_evidence["event_interval"] == {
         "from": DEFENDER_OBSERVED_AT,
@@ -526,6 +549,84 @@ def test_canonical_fabric_ontology_round_trip_is_lossless_and_idempotent() -> No
         "image_observation_id": "image-observation-7",
     }
     assert edge_evidence["completeness"] == "complete"
+
+
+def test_partial_checkpoint_retains_prior_deployment_without_claiming_freshness() -> None:
+    products = fabric_products()
+    deployment = products["silver_workload_deployments"][0]
+    checkpoint = products["metadata_workload_source_checkpoints"][0]
+    deployment.update({
+        "attempted_generation": "attempted-partial",
+        "effective_generation": "previous-complete",
+        "lkg_source_generation": "previous-complete",
+        "carried_forward": True,
+    })
+    checkpoint.update({
+        "status": "partial",
+        "completeness": "partial",
+        "attempted_generation": "attempted-partial",
+        "effective_generation": "attempted-partial",
+        "unknown_reason_counts_json": json.dumps({"unverified_workload_scope": 1}),
+    })
+
+    mapper = GranularExposureOntologyMapper()
+    graph = mapper.project(products, ontology_generation_id="ontology-partial")
+    restored = mapper.to_fabric(graph)
+
+    assert restored["silver_workload_deployments"] == [deployment]
+    assert restored["metadata_workload_source_checkpoints"] == products[
+        "metadata_workload_source_checkpoints"
+    ]
+    impact = OntologyQueryService(graph.entities, graph.relationships).image_vulnerability_impact(
+        "CVE-2026-4242"
+    )
+    assert impact["represented_count"] == 0
+    assert impact["excluded_count"] >= 1
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    ["lkg-generation", "attempt", "no-partial-witness", "foreign-witness"],
+)
+def test_carried_deployment_requires_matching_provenance_and_source_status(
+    invalid: str,
+) -> None:
+    products = fabric_products()
+    deployment = products["silver_workload_deployments"][0]
+    checkpoint = products["metadata_workload_source_checkpoints"][0]
+    deployment.update({
+        "attempted_generation": "attempted-partial",
+        "effective_generation": "previous-complete",
+        "lkg_source_generation": "previous-complete",
+        "carried_forward": True,
+    })
+    checkpoint.update({
+        "status": "partial",
+        "completeness": "partial",
+        "attempted_generation": "attempted-partial",
+        "effective_generation": "attempted-partial",
+    })
+    if invalid == "lkg-generation":
+        deployment["lkg_source_generation"] = "forged"
+    elif invalid == "attempt":
+        checkpoint["attempted_generation"] = "another-attempt"
+    else:
+        checkpoint.update({"status": "complete", "completeness": "complete"})
+        if invalid == "foreign-witness":
+            foreign = deepcopy(checkpoint)
+            foreign.update({
+                "resource_id": "foreign-checkpoint",
+                "checkpoint_key": "foreign-checkpoint",
+                "workspace_id": "another-workspace",
+                "status": "partial",
+                "completeness": "partial",
+            })
+            products["metadata_workload_source_checkpoints"].append(foreign)
+
+    with pytest.raises(ValueError, match="checkpoint effective generation"):
+        GranularExposureOntologyMapper().project(
+            products, ontology_generation_id="ontology-invalid"
+        )
 
 
 def test_granular_mapping_rejects_missing_or_conflicting_exact_references() -> None:

@@ -6,6 +6,21 @@
 # dev fabric.config.yaml, which uses a service-principal secret for
 # non-Azure-hosted local runs.
 fabric:
+  # Terraform supplies a complete per-deployment runtime configuration.
+  require_runtime_bindings: true
+  medallion_health:
+    freshness_slo:
+      tables:
+        # Daily inventory publication at 14:30 UTC, plus two hours of delay
+        # allowance: 1440 minutes * (26 / 24) = 26 hours. Scope only to
+        # declared inventory-publication products; other producers keep
+        # their existing policy. This is not consumer-readiness evidence.
+        bronze_resources:
+          cadence_minutes: 1440
+          slo_multiplier: 1.0833333333333333
+        silver_vm_inventory:
+          cadence_minutes: 1440
+          slo_multiplier: 1.0833333333333333
   semantic:
     max_results: 50
     max_traversal_nodes: 500
@@ -25,30 +40,22 @@ fabric:
     max_serialized_bytes: 1000000
   auth:
     mode: managed_identity
-    tenant_id: "ffc83107-fcc0-4d2e-8798-d582da36505e"
-    # Explicit client ID required: the Container App's identity block can
-    # carry more than one identity, so an empty value is ambiguous and
-    # ManagedIdentityCredential falls back to an App Service credential path
-    # that isn't present in Container Apps, failing with
-    # "App Service managed identity configuration not found in environment".
-    managed_identity_client_id: "4318b70e-9626-4866-abfd-b10dfc0a9d66"
+    tenant_id: ""
+    managed_identity_client_id: ""
 
-  workspace_id: "1c328da7-2490-48dc-9ba6-de8c1f333756"
-  workspace_name: "aiops-dev-ops"
-  # Fresh, disposable validation lakehouse created for API cutover testing.
-  lakehouse_id: "6317eaf6-e597-4b4e-a07d-c53027c01feb"
-  lakehouse_name: "operational_context_graph_v2"
-  # Authoritative Fabric SQL analytics endpoint for the deployed Exposure
-  # read model. This is endpoint metadata only; authentication stays on the
-  # Container App's user-assigned managed identity.
+  workspace_id: ""
+  workspace_name: ""
+  lakehouse_id: ""
+  lakehouse_name: ""
+  # Endpoint metadata is populated from the deployed Lakehouse.
   sql_endpoint:
-    server: "a4y4r76a7qxe3b4y2wbnunsqly-u6gteheqetoerg5g32gb6mzxky.datawarehouse.fabric.microsoft.com"
-    database: "b4089445-1001-45a6-a0ea-2b4a0851eace"
+    server: ""
+    database: ""
     schema: "dbo"
   capacity:
-    subscription_id: "a87a8e64-a52a-4aa8-a760-5e8919d23cd1"
-    resource_group: "aiops-dev-rg"
-    capacity_name: "aiopsdevcapg6ludc"
+    subscription_id: ""
+    resource_group: ""
+    capacity_name: ""
   create_lakehouse_if_missing: false
   table_schema: ""
   ontology:
@@ -60,7 +67,7 @@ fabric:
     adapter: fabric_sql
     rollback_mode: false
 
-  source_data_root: "abfss://1c328da7-2490-48dc-9ba6-de8c1f333756@onelake.dfs.fabric.microsoft.com/6317eaf6-e597-4b4e-a07d-c53027c01feb/Files/aiops/inventory-source"
+  source_data_root: ""
   registration_attempts: 20
   # Serialize Arrow/Delta buffers within the 8 GiB publication Job. Four
   # workers still exited 137 while the 83k-entity/235k-relationship graph and

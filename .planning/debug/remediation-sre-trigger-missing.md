@@ -1,8 +1,8 @@
 ---
-status: diagnosed
+status: resolved
 trigger: "Check the deployed remediation workflow and determine why it is not triggering the SRE Agent."
 created: "2026-09-20T23:47:00-07:00"
-updated: "2026-09-21T02:09:08-07:00"
+updated: "2026-09-21T03:03:00-07:00"
 ---
 
 # Debug Session: Remediation SRE Trigger Missing
@@ -459,3 +459,6 @@ reasoning_checkpoint:
   - "67ce5e39cb04e1ce8ba72816247a8a54444a9251 -- feat(remediation): add operator abandon recovery for quiescent SRE requests"
   - "645ff2202984f609f57d0bf736ef6ba873ed11ed -- feat(remediation-ui): add Abandon request self-service control"
 - abandon_final_validation: "After rebase: focused abandon/API/verifier/stale-lifecycle tests 178 passed; remediation router tests 36 passed; Ruff passed; remediation page Vitest 85 passed; ESLint passed; tsc --noEmit passed; next build succeeded. Diff from current main: 11 files, 1427 insertions, 10 deletions. No Azure or live-data mutation."
+- abandon_routing_fix: "Live cycle 1 initially failed closed with HTTP 409 verification_unavailable because `_RoutingExecutionVerifier` did not delegate the concrete SRE verifier's `read_approvals()` capability. PR #265 added persisted-provider-aware delegation plus runtime regression coverage. It merged at 051342521e9ff0827df422032f0840cf5806271b and deployed as API revision aiops-dev-api--pr265-05134252-r1, digest sha256:4167a24d12737b1f5821708b55204d912b935ffdbb41dfdd9113f1cf69bac814, at 100% traffic."
+- live_e2e_validation: "Passed twice with authenticated Playwright on 2026-09-21. Cycle 1: RME-B688F676E157A291, SRE thread c35d349e-09e1-4668-8cd0-658d530c2a5d, exact KB 5122874, abandon HTTP 200, persisted failed/unknown/operator_abandoned with failure_class=operator_abandoned_without_provider_cancellation and 5 stable events. Cycle 2: RME-43F1F0D2F0BA429B, SRE thread 508f7a14-d5f3-4e86-b734-a87643f61ce7, exact install_patches: 5122874, abandon HTTP 200 with provider_cancelled=false, persisted failed/unknown/operator_abandoned and 5 stable events after the scheduled verifier timestamp and a full reload. Both preserved provider thread IDs and restored Start a new run."
+- live_e2e_non_blocking_gaps: "Terminal abandon payloads retain a stale future next_verification_at even though terminal status stops polling and history growth. After a full reload, the workflow breadcrumb can show Verify while the body initially shows Review impact until Verify is clicked. These are cleanup issues, not blockers for safe recovery or a new governed run."

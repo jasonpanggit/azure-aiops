@@ -7,9 +7,16 @@ import argparse
 import hashlib
 import json
 import re
+import sys
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
+
+_SOURCE_ROOT = Path(__file__).resolve().parents[1] / "src"
+if str(_SOURCE_ROOT) not in sys.path:
+    sys.path.insert(0, str(_SOURCE_ROOT))
+
+from storage.root_identity import capability_roots_are_disjoint
 
 MARKER_VALUE = (
     "marker=ontology-prompt-injection;"
@@ -103,28 +110,75 @@ def _canonical_hash(value: object) -> str:
 
 
 def _resources(module: Mapping[str, Any] | None) -> Iterable[Mapping[str, Any]]:
-    if not module:
+    if module is None:
         return
-    yield from module.get("resources") or ()
-    for child in module.get("child_modules") or ():
+    if not isinstance(module, Mapping):
+        raise PlanValidationError("Terraform module is invalid")
+    resources = module.get("resources")
+    children = module.get("child_modules")
+    if resources is not None and not isinstance(resources, list):
+        raise PlanValidationError("Terraform module resources are invalid")
+    if children is not None and not isinstance(children, list):
+        raise PlanValidationError("Terraform child modules are invalid")
+    for resource in resources or ():
+        if not isinstance(resource, Mapping):
+            raise PlanValidationError("Terraform resource is invalid")
+        yield resource
+    for child in children or ():
+        if not isinstance(child, Mapping):
+            raise PlanValidationError("Terraform child module is invalid")
         yield from _resources(child)
 
 
 def _resource_map(plan: Mapping[str, Any]) -> dict[str, Mapping[str, Any]]:
-    root = (plan.get("planned_values") or {}).get("root_module")
-    return {
-        str(resource.get("address")): resource
-        for resource in _resources(root)
-        if resource.get("address")
-    }
+    planned = plan.get("planned_values")
+    if planned is not None and not isinstance(planned, Mapping):
+        raise PlanValidationError("Terraform planned values are invalid")
+    root = (planned or {}).get("root_module")
+    if root is not None and not isinstance(root, Mapping):
+        raise PlanValidationError("Terraform root module is invalid")
+    if not root and "resource_changes" not in plan:
+        # Refresh-only plans retain observed resources in prior_state.
+        prior = plan.get("prior_state")
+        if prior is not None and not isinstance(prior, Mapping):
+            raise PlanValidationError("Terraform prior state is invalid")
+        values = (prior or {}).get("values")
+        if values is not None and not isinstance(values, Mapping):
+            raise PlanValidationError("Terraform prior state values are invalid")
+        root = (values or {}).get("root_module")
+    result: dict[str, Mapping[str, Any]] = {}
+    for resource in _resources(root):
+        address = resource.get("address")
+        if not isinstance(address, str) or not address or address in result:
+            raise PlanValidationError("Terraform resource addresses are invalid or ambiguous")
+        result[address] = resource
+    return result
 
 
 def _change_map(plan: Mapping[str, Any]) -> dict[str, tuple[str, ...]]:
     changes: dict[str, tuple[str, ...]] = {}
-    for resource in plan.get("resource_changes") or ():
-        actions = tuple((resource.get("change") or {}).get("actions") or ())
+    resources = plan.get("resource_changes")
+    if resources is not None and not isinstance(resources, list):
+        raise PlanValidationError("Terraform resource changes are invalid")
+    seen: set[str] = set()
+    for resource in resources or ():
+        if not isinstance(resource, Mapping):
+            raise PlanValidationError("Terraform resource change is invalid")
+        address = resource.get("address")
+        change = resource.get("change")
+        actions = change.get("actions") if isinstance(change, Mapping) else None
+        if (
+            not isinstance(address, str)
+            or not address
+            or address in seen
+            or not isinstance(actions, list)
+            or any(not isinstance(action, str) or not action for action in actions)
+        ):
+            raise PlanValidationError("Terraform resource changes are invalid or ambiguous")
+        seen.add(address)
+        actions = tuple(actions)
         if actions and actions != ("no-op",):
-            changes[str(resource.get("address"))] = actions
+            changes[address] = actions
     return changes
 
 
@@ -135,6 +189,110 @@ def _values(resource: Mapping[str, Any]) -> Mapping[str, Any]:
             f"{resource.get('address', 'resource')} has no planned values"
         )
     return values
+
+
+def reviewed_container_app_target(
+    values: Mapping[str, Any],
+    *,
+    subscription_id: str,
+    resource_group: str,
+    resource_type: str,
+) -> tuple[str, str]:
+    """Resolve an exact Container App or Job identity from reviewed values."""
+
+    if resource_type not in {"containerApps", "jobs"}:
+        raise PlanValidationError("unsupported reviewed Container Apps resource")
+    name = str(values.get("name") or "")
+    actual_group = str(values.get("resource_group_name") or "")
+    resource_id = str(values.get("id") or "")
+    if (
+        not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?", name)
+        or not subscription_id
+        or not resource_group
+        or actual_group.casefold() != resource_group.casefold()
+    ):
+        raise PlanValidationError("reviewed Container Apps target is incomplete")
+    expected_id = (
+        f"/subscriptions/{subscription_id}/resourceGroups/{resource_group}"
+        f"/providers/Microsoft.App/{resource_type}/{name}"
+    )
+    if resource_id.casefold() != expected_id.casefold():
+        raise PlanValidationError("reviewed Container Apps resource ID differs from target")
+    return name, resource_id
+
+
+def reviewed_job_secret_refs(values: Mapping[str, Any]) -> tuple[tuple[str, str], ...]:
+    """Reject unreviewed init containers and mounts and retain exact secret names."""
+
+    template = values.get("template")
+    if not isinstance(template, list) or len(template) != 1:
+        raise PlanValidationError("reviewed Job template is invalid")
+    block = template[0]
+    if not isinstance(block, Mapping) or block.get("init_container") or block.get("volume"):
+        raise PlanValidationError("reviewed Job init containers and volumes are unsupported")
+    containers = block.get("container")
+    if not isinstance(containers, list) or len(containers) != 1:
+        raise PlanValidationError("reviewed Job must have one container")
+    container = containers[0]
+    if not isinstance(container, Mapping) or container.get("volume_mounts"):
+        raise PlanValidationError("reviewed Job cannot mount additional volumes")
+    rows = container.get("env")
+    if rows is None:
+        rows = []
+    if not isinstance(rows, list):
+        raise PlanValidationError("reviewed Job environment is invalid")
+    names: set[str] = set()
+    refs: list[tuple[str, str]] = []
+    for row in rows:
+        if not isinstance(row, Mapping):
+            raise PlanValidationError("reviewed Job environment is invalid")
+        name = str(row.get("name") or "")
+        if not name or name in names:
+            raise PlanValidationError("reviewed Job environment names are not unique")
+        names.add(name)
+        secret = row.get("secret_name")
+        if secret:
+            if not isinstance(secret, str) or row.get("value") not in (None, ""):
+                raise PlanValidationError("reviewed Job secret reference is invalid")
+            refs.append((name, secret))
+    return tuple(sorted(refs))
+
+
+def live_job_secret_refs(job: Mapping[str, Any]) -> tuple[tuple[str, str], ...]:
+    """Reject live init containers and mounts and retain exact secret names."""
+
+    properties = job.get("properties")
+    properties = properties if isinstance(properties, Mapping) else {}
+    template = properties.get("template")
+    template = template if isinstance(template, Mapping) else {}
+    if template.get("initContainers") or template.get("volumes"):
+        raise PlanValidationError("live Job init containers and volumes are unsupported")
+    containers = template.get("containers")
+    if not isinstance(containers, list) or len(containers) != 1:
+        raise PlanValidationError("live Job must have one container")
+    container = containers[0]
+    if not isinstance(container, Mapping) or container.get("volumeMounts"):
+        raise PlanValidationError("live Job cannot mount additional volumes")
+    rows = container.get("env")
+    if rows is None:
+        rows = []
+    if not isinstance(rows, list):
+        raise PlanValidationError("live Job environment is invalid")
+    names: set[str] = set()
+    refs: list[tuple[str, str]] = []
+    for row in rows:
+        if not isinstance(row, Mapping):
+            raise PlanValidationError("live Job environment is invalid")
+        name = str(row.get("name") or "")
+        if not name or name in names:
+            raise PlanValidationError("live Job environment names are not unique")
+        names.add(name)
+        secret = row.get("secretRef")
+        if secret:
+            if not isinstance(secret, str) or row.get("value") not in (None, ""):
+                raise PlanValidationError("live Job secret reference is invalid")
+            refs.append((name, secret))
+    return tuple(sorted(refs))
 
 
 def _single(value: Any, label: str) -> Mapping[str, Any]:
@@ -153,6 +311,7 @@ def _container(values: Mapping[str, Any], label: str) -> Mapping[str, Any]:
 
 def _environment(container: Mapping[str, Any]) -> dict[str, str]:
     result: dict[str, str] = {}
+    seen_critical: set[str] = set()
     for row in container.get("env") or ():
         if not isinstance(row, Mapping):
             raise PlanValidationError("container environment row must be an object")
@@ -160,24 +319,28 @@ def _environment(container: Mapping[str, Any]) -> dict[str, str]:
         value = row.get("value")
         if not name:
             raise PlanValidationError("container environment name must be explicit")
+        critical = (
+            name in {
+                "AIOPS_CONNECTION_HOME",
+                "AIOPS_SOURCE_CONNECTION_HOME",
+                "AIOPS_IDENTITY_CLASS",
+                "AZURE_CLIENT_ID",
+            }
+            or name.startswith("AIOPS_ONTOLOGY_")
+        )
+        if critical and name in seen_critical:
+            raise PlanValidationError(f"duplicate environment variable: {name}")
+        if critical:
+            seen_critical.add(name)
         if not isinstance(value, str) and row.get("secret_name"):
             continue
         if value is None:
-            # A URI containing a newly-created Fabric workspace or lakehouse ID
-            # is necessarily unknown before apply. Preserve the distinct env
-            # slot in the complete template hash; live validation replaces it
-            # with the resolved hash after the foundational resources exist.
+            # Preserve unknown template slots; capability roots are rejected
+            # until their resolved values can be checked for isolation.
             result[name] = f"<known-after-apply:{name}>"
             continue
         if not isinstance(value, str):
             raise PlanValidationError("all ontology environment values must be explicit")
-        if name in result and (
-            name == "AIOPS_CONNECTION_HOME"
-            or name.startswith("AIOPS_ONTOLOGY_")
-            or name == "AIOPS_IDENTITY_CLASS"
-            or name == "AZURE_CLIENT_ID"
-        ):
-            raise PlanValidationError(f"duplicate environment variable: {name}")
         result[name] = value
     return result
 
@@ -193,6 +356,13 @@ def _require_digest(image: object, expected: str, label: str) -> None:
 def _template_projection(values: Mapping[str, Any]) -> dict[str, Any]:
     container = _container(values, "job")
     identity = _single(values.get("identity"), "job.identity")
+    environment = container.get("env")
+    if environment is None:
+        environment = []
+    if not isinstance(environment, list) or any(
+        not isinstance(row, Mapping) for row in environment
+    ):
+        raise PlanValidationError("job environment is invalid")
     trigger = {
         "manual": values.get("manual_trigger_config") or [],
         "schedule": values.get("schedule_trigger_config") or [],
@@ -210,7 +380,7 @@ def _template_projection(values: Mapping[str, Any]) -> dict[str, Any]:
             "command": container.get("command"),
             "args": container.get("args"),
             "env": sorted(
-                container.get("env") or (),
+                environment,
                 key=lambda row: str(row.get("name") or ""),
             ),
         },
@@ -225,6 +395,9 @@ def _validate_fixture(
     argument: str,
     coordinator_identity: str,
     expected_digest: str,
+    source_connection_home: str,
+    tenant_id: str | None,
+    subscription_id: str | None,
 ) -> str:
     values = _values(resource)
     if values.get("event_trigger_config") not in (None, []):
@@ -262,6 +435,36 @@ def _validate_fixture(
         raise PlanValidationError(f"{terraform_name} arguments or override changed")
     _require_digest(container.get("image"), expected_digest, terraform_name)
     env = _environment(container)
+    if any(row.get("secret_name") for row in container.get("env") or ()):
+        raise PlanValidationError(
+            f"{terraform_name} fixture environment cannot contain secret references"
+        )
+    validate_fixture_environment(
+        env,
+        source_connection_home=source_connection_home,
+        tenant_id=tenant_id,
+        subscription_id=subscription_id,
+    )
+    return _canonical_hash(_template_projection(values))
+
+
+def _resolved_disjoint_capability_roots(roots: Iterable[str]) -> bool:
+    values = tuple(roots)
+    return all(
+        value.strip() and not value.startswith("<known-after-apply:")
+        for value in values
+    ) and capability_roots_are_disjoint(values)
+
+
+def validate_fixture_environment(
+    environment: Mapping[str, str],
+    *,
+    source_connection_home: str,
+    tenant_id: str | None = None,
+    subscription_id: str | None = None,
+) -> None:
+    """Validate an exact legacy or target-bound fixture environment."""
+
     required = {
         "AIOPS_ONTOLOGY_ENVIRONMENT",
         "AIOPS_CONNECTION_HOME",
@@ -269,21 +472,60 @@ def _validate_fixture(
         "AIOPS_ONTOLOGY_FIXTURE_HOME",
         "AZURE_CLIENT_ID",
     }
-    if set(env) != required:
+    binding_names = {
+        "AIOPS_ONTOLOGY_FIXTURE_TENANT_ID",
+        "AIOPS_ONTOLOGY_FIXTURE_SUBSCRIPTION_ID",
+    }
+    modern = required | binding_names
+    sourced = modern | {"AIOPS_SOURCE_CONNECTION_HOME"}
+    if set(environment) not in (required, modern, sourced) or any(
+        not value.strip() for value in environment.values()
+    ):
         raise PlanValidationError(
-            f"{terraform_name} environment override surface changed"
+            "fixture environment override surface changed"
         )
-    if env["AIOPS_ONTOLOGY_ENVIRONMENT"] != "validation":
-        raise PlanValidationError(f"{terraform_name} environment is not validation")
-    if not env["AIOPS_CONNECTION_HOME"].endswith(
+    if environment["AIOPS_ONTOLOGY_ENVIRONMENT"] != "validation":
+        raise PlanValidationError("fixture environment is not validation")
+    if not environment["AIOPS_CONNECTION_HOME"].endswith(
         "/Files/aiops/validation/connection-registry"
     ):
-        raise PlanValidationError(f"{terraform_name} validation root changed")
-    if not env["AIOPS_ONTOLOGY_FIXTURE_HOME"].endswith(
+        raise PlanValidationError("fixture validation root changed")
+    if not environment["AIOPS_ONTOLOGY_FIXTURE_HOME"].endswith(
         "/Files/aiops/validation/fixture-control"
     ):
-        raise PlanValidationError(f"{terraform_name} fixture root changed")
-    return _canonical_hash(_template_projection(values))
+        raise PlanValidationError("fixture control root changed")
+    for name in binding_names & environment.keys():
+        if not re.fullmatch(
+            r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}",
+            environment[name],
+        ):
+            raise PlanValidationError("fixture target binding is not a GUID")
+    if binding_names <= environment.keys() and (
+        not tenant_id
+        or not subscription_id
+        or environment["AIOPS_ONTOLOGY_FIXTURE_TENANT_ID"].casefold()
+        != tenant_id.casefold()
+        or environment["AIOPS_ONTOLOGY_FIXTURE_SUBSCRIPTION_ID"].casefold()
+        != subscription_id.casefold()
+    ):
+        raise PlanValidationError("fixture target binding differs from the reviewed target")
+    roots = [
+        environment[name]
+        for name in (
+            "AIOPS_CONNECTION_HOME",
+            "AIOPS_ONTOLOGY_STATE_HOME",
+            "AIOPS_ONTOLOGY_FIXTURE_HOME",
+        )
+    ]
+    source = environment.get("AIOPS_SOURCE_CONNECTION_HOME")
+    if source is not None:
+        if source != source_connection_home:
+            raise PlanValidationError("fixture source registry differs from the API registry")
+        roots.append(source)
+    if not _resolved_disjoint_capability_roots(roots):
+        raise PlanValidationError(
+            "fixture capability roots must be explicit, resolved, distinct and non-overlapping"
+        )
 
 
 def _validate_api(
@@ -304,8 +546,19 @@ def _validate_api(
         "AIOPS_ONTOLOGY_PUBLICATION_HOME",
     )
     roots = {name: env.get(name, "") for name in required}
-    if any(not value for value in roots.values()) or len(set(roots.values())) != 4:
-        raise PlanValidationError("API ontology roots must be explicit and distinct")
+    optional_roots = [
+        env[name]
+        for name in (
+            "AIOPS_ONTOLOGY_VALIDATION_CONNECTION_HOME",
+            "AIOPS_ONTOLOGY_VALIDATION_FIXTURE_HOME",
+        )
+        if name in env
+    ]
+    all_roots = [*roots.values(), *optional_roots]
+    if not _resolved_disjoint_capability_roots(all_roots):
+        raise PlanValidationError(
+            "API ontology roots must be explicit, resolved, distinct and non-overlapping"
+        )
     forbidden = (
         "AIOPS_ONTOLOGY_DISPATCH_HOME",
         "AIOPS_ONTOLOGY_FIXTURE_HOME",
@@ -313,7 +566,9 @@ def _validate_api(
         "AIOPS_ONTOLOGY_PUBLISHER_CLIENT_ID",
         "AIOPS_PUBLISHER_CREDENTIAL",
     )
-    if any(env.get(name) for name in forbidden):
+    if any(
+        row.get("name") in forbidden for row in container.get("env") or ()
+    ):
         raise PlanValidationError("API publisher, dispatch, drill, or fixture authority found")
     return {name: _canonical_hash(value) for name, value in roots.items()}
 
@@ -366,6 +621,24 @@ def validate_saved_plan(
     web_digest = str(expected_image_digests.get("web") or "")
     if not _DIGEST_RE.fullmatch(api_digest) or not _DIGEST_RE.fullmatch(web_digest):
         raise PlanValidationError("reviewed API and web digests are required")
+    image_names = {"api", "web", *_WORKER_NAMES, *_FIXTURE_EXPECTATIONS}
+    if set(expected_image_digests) - image_names or any(
+        not _DIGEST_RE.fullmatch(str(value)) for value in expected_image_digests.values()
+    ):
+        raise PlanValidationError("reviewed image digest mapping is invalid")
+
+    variables = plan.get("variables")
+    if variables is not None and not isinstance(variables, Mapping):
+        raise PlanValidationError("Terraform plan variables are invalid")
+    target_variables: dict[str, str | None] = {}
+    for name in ("tenant_id", "subscription_id"):
+        row = (variables or {}).get(name)
+        if row is not None and not isinstance(row, Mapping):
+            raise PlanValidationError("Terraform target variable is invalid")
+        value = row.get("value") if row is not None else None
+        if value is not None and not isinstance(value, str):
+            raise PlanValidationError("Terraform target variable is invalid")
+        target_variables[name] = value
 
     resources = _resource_map(plan)
     changes = _change_map(plan)
@@ -408,7 +681,7 @@ def validate_saved_plan(
                 + name
                 + ("[0]" if name == "ontology_rbac_validation" else "")
             ],
-            api_digest,
+            str(expected_image_digests.get(name, api_digest)),
             name,
         )
         for name in _WORKER_NAMES
@@ -422,6 +695,38 @@ def validate_saved_plan(
     )
     if coordinator_env.get("AIOPS_ONTOLOGY_ENVIRONMENT") != environment:
         raise PlanValidationError("coordinator environment classification changed")
+    coordinator_roots = [
+        coordinator_env.get(name, "")
+        for name in (
+            "AIOPS_CONNECTION_HOME",
+            "AIOPS_ONTOLOGY_COMMAND_HOME",
+            "AIOPS_ONTOLOGY_STATE_HOME",
+            "AIOPS_ONTOLOGY_DISPATCH_HOME",
+        )
+    ]
+    if not _resolved_disjoint_capability_roots(coordinator_roots):
+        raise PlanValidationError(
+            "coordinator capability roots must be explicit, resolved, distinct and non-overlapping"
+        )
+    publisher_env = _environment(
+        _container(
+            _values(resources["azurerm_container_app_job.ontology_publisher"]),
+            "ontology_publisher",
+        )
+    )
+    publisher_roots = [
+        publisher_env.get(name, "")
+        for name in (
+            "AIOPS_CONNECTION_HOME",
+            "AIOPS_ONTOLOGY_COMMAND_HOME",
+            "AIOPS_ONTOLOGY_DISPATCH_HOME",
+            "AIOPS_ONTOLOGY_PUBLICATION_HOME",
+        )
+    ]
+    if not _resolved_disjoint_capability_roots(publisher_roots):
+        raise PlanValidationError(
+            "publisher capability roots must be explicit, resolved, distinct and non-overlapping"
+        )
     connection_root = coordinator_env.get("AIOPS_CONNECTION_HOME", "")
     if environment == "validation":
         if not connection_root.endswith(
@@ -464,7 +769,12 @@ def validate_saved_plan(
                 display_name=display_name,
                 argument=argument,
                 coordinator_identity=coordinator_identity,
-                expected_digest=api_digest,
+                expected_digest=str(expected_image_digests.get(terraform_name, api_digest)),
+                source_connection_home=_environment(
+                    _container(_values(resources["azurerm_container_app.api"]), "api")
+                )["AIOPS_CONNECTION_HOME"],
+                tenant_id=target_variables["tenant_id"],
+                subscription_id=target_variables["subscription_id"],
             )
     else:
         fixture_addresses = {
@@ -591,6 +901,78 @@ def validate_deployment_evidence(
         for value in image_digests.values()
     ):
         raise PlanValidationError("live image digest evidence is invalid")
+    return dict(evidence)
+
+
+def validate_live_qualification(evidence: Mapping[str, Any]) -> dict[str, Any]:
+    """Validate a read-only requalification without claiming a new apply."""
+
+    _reject_sensitive_evidence(evidence)
+    if (
+        evidence.get("schema_version") != "2.0.0"
+        or evidence.get("status") != "qualified"
+        or evidence.get("qualification_mode") != "read_only_live_validation"
+        or not isinstance(evidence.get("generated_at"), str)
+    ):
+        raise PlanValidationError("live qualification schema or status is invalid")
+    plans = evidence.get("plans")
+    if not isinstance(plans, Mapping) or set(plans) != {"validation"}:
+        raise PlanValidationError("live qualification requires only the validation target")
+    plan = plans["validation"]
+    if (
+        not isinstance(plan, Mapping)
+        or plan.get("environment") != "validation"
+        or plan.get("accepted_addresses") != sorted(EXPECTED_VALIDATION_ADDRESSES)
+        or plan.get("changed_addresses") != []
+        or plan.get("delete_count") != 0
+        or plan.get("replace_count") != 0
+        or plan.get("no_runtime_job_start_grants") is not True
+        or not _DIGEST_RE.fullmatch(str(plan.get("plan_digest")))
+    ):
+        raise PlanValidationError("live qualification plan must be nonmutating and exact")
+    live = evidence.get("live")
+    if not isinstance(live, Mapping) or live.get("applied") is not False:
+        raise PlanValidationError("read-only qualification cannot claim an apply")
+    for name in (
+        "no_runtime_job_start_grants",
+        "deployment_principal_fixture_access",
+        "api_apps_identity",
+        "api_has_no_publisher_credential",
+        "reviewed_plan_matches_live",
+    ):
+        if live.get(name) is not True:
+            raise PlanValidationError(f"live qualification assertion failed: {name}")
+    expected_names = {
+        "coordinator", "publisher", "rbac_validator", *_FIXTURE_EXPECTATIONS,
+    }
+    before = live.get("template_hashes_before")
+    after = live.get("template_hashes_after")
+    if (
+        not isinstance(before, Mapping)
+        or set(before) != expected_names
+        or before != after
+        or any(not _DIGEST_RE.fullmatch(str(value)) for value in before.values())
+    ):
+        raise PlanValidationError("live qualification templates are missing or unstable")
+    roots = live.get("root_hashes")
+    plan_roots = plan.get("root_hashes")
+    if (
+        not isinstance(roots, Mapping)
+        or not isinstance(plan_roots, Mapping)
+        or roots != {
+            name: value for name, value in plan_roots.items()
+            if name != "coordinator_connection"
+        }
+        or any(not _DIGEST_RE.fullmatch(str(value)) for value in roots.values())
+    ):
+        raise PlanValidationError("live qualification roots differ from the reviewed plan")
+    images = live.get("image_digests")
+    if (
+        not isinstance(images, Mapping)
+        or set(images) != expected_names | {"api", "web"}
+        or any(not _DIGEST_RE.fullmatch(str(value)) for value in images.values())
+    ):
+        raise PlanValidationError("live qualification image evidence is incomplete")
     return dict(evidence)
 
 

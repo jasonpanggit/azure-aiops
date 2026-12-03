@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { SituationTable } from "@/components/SituationTable";
 import { CopilotDrawer } from "@/components/ui/CopilotDrawer";
+import { CopilotInsights } from "@/components/ui/CopilotInsights";
 import { CopilotDrawerButton } from "@/components/ui/CopilotDrawerButton";
 import { EvidenceBar } from "@/components/ui/EvidenceBar";
 import { MetricCard } from "@/components/ui/MetricCard";
@@ -17,10 +18,22 @@ import { connectionsApi, networkApi, situationsApi, vulnerabilityApi } from "@/l
 import { rankDurableSituations } from "@/lib/situations";
 import type {
   Envelope,
+  CopilotEvidenceSnapshotV2,
   NetworkSummary,
   SubscriptionConnection,
   VulnerabilitySummary,
 } from "@/lib/types";
+
+const overviewSnapshot: CopilotEvidenceSnapshotV2 = {
+  version: "2",
+  page_kind: "resource",
+  page_id: "operations-overview",
+  coverage: { visible_count: 0, total_count: 0, complete: false },
+  freshness: [],
+  selected_entities: [],
+  evidence: [],
+  material_claims: [],
+};
 
 interface DashboardState {
   situations?: Envelope<import("@/lib/types").DurableSituation[]>;
@@ -113,7 +126,7 @@ export default function Home() {
           <>
             <CopilotDrawerButton onClick={() => setCopilotOpen(true)} label="Ask Copilot what needs attention" />
             <Link className="button button-primary" href="/situations">
-              Open Situation queue
+              Open situation queue
             </Link>
           </>
         }
@@ -171,12 +184,35 @@ export default function Home() {
 
           <CopilotDrawer
             open={copilotOpen}
+            showPageInsight={false}
             onClose={() => setCopilotOpen(false)}
             contextLabel="Operations overview"
             requestedScope={overviewCopilot.requestedScope}
-            snapshot={overviewCopilot.snapshot}
+            snapshot={overviewSnapshot}
             starterQuestions={overviewCopilot.starterQuestions}
           />
+
+          <section className="dashboard-section" aria-labelledby="priority-situations">
+            <div className="section-heading">
+              <div>
+                <h2 id="priority-situations">Priority situations</h2>
+                <p>Review situations ranked by severity, business impact, and recency.</p>
+              </div>
+              <Link className="section-link" href="/situations">
+                View all situations
+              </Link>
+            </div>
+            <div className="card">
+              {situations.length > 0 ? (
+                <SituationTable situations={situations.slice(0, 6)} compact />
+              ) : (
+                <StatePanel
+                  title="No active situations in this scope"
+                  message="No incident correlations are currently available. Review data coverage and freshness below."
+                />
+              )}
+            </div>
+          </section>
 
           <section className="dashboard-section">
             <div className="metric-grid">
@@ -224,28 +260,6 @@ export default function Home() {
                   </Link>
                 }
               />
-            </div>
-          </section>
-
-          <section className="dashboard-section">
-            <div className="section-heading">
-              <div>
-                <h2>Priority situations</h2>
-                <p>Ranked by severity, business blast radius, and recency—not alert volume.</p>
-              </div>
-              <Link className="section-link" href="/situations">
-                View all
-              </Link>
-            </div>
-            <div className="card">
-              {situations.length > 0 ? (
-                <SituationTable situations={situations.slice(0, 6)} compact />
-              ) : (
-                <StatePanel
-                  title="No active situations in this scope"
-                  message="No incident correlations are currently available. Data coverage and freshness remain visible below."
-                />
-              )}
             </div>
           </section>
 
@@ -345,6 +359,14 @@ export default function Home() {
           </section>
         </>
       )}
+      <CopilotInsights
+        snapshot={overviewSnapshot}
+        requestedScope={overviewCopilot.requestedScope}
+        contextLabel="Operations overview"
+        focusCopy="Grounded in authorized server-side overview sources."
+        ready={!loading}
+        onOpenCopilot={() => setCopilotOpen(true)}
+      />
     </div>
   );
 }

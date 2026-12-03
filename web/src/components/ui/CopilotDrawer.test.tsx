@@ -6,15 +6,32 @@ import {
   ThreadContinuityProvider,
   useThreadContinuity,
 } from "@/lib/copilot/thread-context";
+import {
+  beginOverviewRequest,
+  clearRejectedOverviewRequest,
+} from "@/lib/copilot/overview-recovery";
 import { ScopeProvider } from "@/lib/scope-context";
 import { ApiError } from "@/lib/types";
 import { CopilotDrawer } from "./CopilotDrawer";
+import { CopilotInsights } from "./CopilotInsights";
 
-const { investigateContext } = vi.hoisted(() => ({ investigateContext: vi.fn() }));
+const { investigateContext, investigatePageInsight } = vi.hoisted(() => ({
+  investigateContext: vi.fn(),
+  investigatePageInsight: vi.fn(),
+}));
 const { investigateCanonical } = vi.hoisted(() => ({ investigateCanonical: vi.fn() }));
+const recoveryMocks = vi.hoisted(() => ({
+  requestReceipt: vi.fn(),
+  retainedThread: vi.fn(),
+  retainedThreads: vi.fn(),
+}));
 vi.mock("@/lib/services", async () => {
   const actual = await vi.importActual<typeof import("@/lib/services")>("@/lib/services");
-  return { ...actual, copilotApi: { ...actual.copilotApi, investigateContext } };
+  return {
+    ...actual,
+    investigatePageInsight,
+    copilotApi: { ...actual.copilotApi, investigateContext, ...recoveryMocks },
+  };
 });
 vi.mock("@/lib/copilot/page-adapters", async () => {
   const actual = await vi.importActual<typeof import("@/lib/copilot/page-adapters")>("@/lib/copilot/page-adapters");
@@ -32,6 +49,17 @@ const snapshot = {
   evidence: [{ evidence_id: "network:gap:1", section: "network", data: { finding: "Firewall bypass" }, status: "ok" as const }],
   question: "default",
   rechecks: [],
+};
+
+const overviewRejectionSnapshot = {
+  version: "2" as const,
+  page_kind: "resource" as const,
+  page_id: "operations-overview",
+  coverage: { visible_count: 0, total_count: 0, complete: false },
+  freshness: [],
+  selected_entities: [],
+  evidence: [],
+  material_claims: [],
 };
 
 class DrawerTestLockManager {
@@ -97,13 +125,34 @@ function SessionEndControl({ children }: { children: ReactNode }) {
 }
 
 describe("CopilotDrawer", () => {
+  it("allows a page to own its insight panel without disabling the drawer", async () => {
+    const pageSnapshot = { ...snapshot, page_kind: "resource" as const, evidence: [] };
+    const { container, rerender } = render(
+      <ScopeProvider>
+        <div data-copilot-insights-slot />
+        <CopilotDrawer open={false} onClose={() => undefined} starterQuestions={[]} snapshot={pageSnapshot} />
+      </ScopeProvider>,
+    );
+    expect(await screen.findByText("Operations Copilot insights")).toBeInTheDocument();
+    rerender(
+      <ScopeProvider>
+        <div data-copilot-insights-slot />
+        <CopilotDrawer open showPageInsight={false} onClose={() => undefined} starterQuestions={[]} snapshot={pageSnapshot} />
+      </ScopeProvider>,
+    );
+    expect(container.querySelector("[data-copilot-insights-slot]")).toBeEmptyDOMElement();
+    expect(screen.getByRole("dialog", { name: "Operations Copilot" })).toBeInTheDocument();
+  });
+
   beforeEach(() => {
+    let nonce = 0;
     const lockManager = new DrawerTestLockManager();
     vi.stubGlobal("navigator", Object.create(
       globalThis.navigator,
       { locks: { configurable: true, value: lockManager } },
     ));
     vi.stubGlobal("crypto", {
+      getRandomValues: (buffer: Uint8Array) => buffer.fill(++nonce),
       subtle: {
         digest: async (_algorithm: string, value: BufferSource) => {
           const input = new Uint8Array(value as ArrayBuffer);
@@ -275,6 +324,31 @@ describe("CopilotDrawer", () => {
     expect(await screen.findByText("UAT cannot reach PROD on the evidence available.")).toBeInTheDocument();
     expect(screen.queryByText("Verified finding")).not.toBeInTheDocument();
     expect(screen.queryByText("Firewall bypass")).not.toBeInTheDocument();
+  });
+
+  it("does not attribute unverified contextual synthesis to Foundry", async () => {
+    investigateContext.mockResolvedValue({
+      data: {
+        findings: [],
+        tool_calls: [],
+        synthesis_mode: "unattributed",
+        synthesis_agent: "",
+        synthesis: { mode: "unattributed", narration: "Cited contextual finding." },
+        warnings: [],
+      },
+      evidence: [],
+      warnings: [],
+    });
+    render(
+      <TestProviders>
+        <CopilotDrawer open onClose={vi.fn()} contextLabel="Network" snapshot={snapshot} starterQuestions={[]} />
+      </TestProviders>,
+    );
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "What happened?" } });
+    fireEvent.click(screen.getByRole("button", { name: /^Send$/ }));
+
+    expect(await screen.findByText("Cited contextual finding.")).toBeInTheDocument();
+    expect(screen.queryByText(/Narrated by/)).not.toBeInTheDocument();
   });
 
   it("renders cited deterministic fallback with explicit coverage and uncertainty", async () => {
@@ -1091,5 +1165,758 @@ describe("CopilotDrawer", () => {
 
     expect(investigateCanonical).toHaveBeenCalledTimes(1);
     expect(starter).toBeDisabled();
+  });
+
+  it("persists an overview key and continues only the exact returned revision", async () => {
+    investigateCanonical.mockReset();
+    window.sessionStorage.clear();
+    const threadId = "thr-dddddddddddddddddddddddddddddddd";
+    const overviewSnapshot = {
+      version: "2" as const,
+      page_kind: "resource" as const,
+      page_id: "operations-overview",
+      coverage: { visible_count: 0, total_count: 0, complete: false },
+      freshness: [],
+      selected_entities: [],
+      evidence: [],
+      material_claims: [],
+    };
+    investigateCanonical.mockImplementation(async (request) => ({
+      ...canonicalResult(threadId, "server:overview"),
+      data: {
+        ...canonicalResult(threadId, "server:overview").data,
+        request_key: request.request_key,
+        question: request.question,
+        thread_revision: (request.expected_thread_revision ?? 0) + 1,
+        status: "partial",
+        synthesis: {
+          status: "degraded",
+          claims: [{ summary: "One situation requires review." }],
+        },
+      },
+    }));
+    render(
+      <ScopeProvider>
+        <CopilotDrawer
+          open
+          showPageInsight={false}
+          onClose={vi.fn()}
+          requestedScope={{ subscription: ["sub-a"] }}
+          snapshot={overviewSnapshot}
+          starterQuestions={[{ label: "Review overview" }]}
+        />
+      </ScopeProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Review overview/ }));
+    expect(await screen.findByText("One situation requires review.")).toBeInTheDocument();
+    const first = investigateCanonical.mock.calls[0][0];
+    expect(first.request_key).toMatch(/^req-[0-9]{13}-[a-f0-9]{32}$/);
+    expect(first).not.toHaveProperty("thread_id");
+    expect(window.sessionStorage.getItem("aiops.copilot.overview.pending")).toBeNull();
+
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "And now?" } });
+    fireEvent.click(screen.getByRole("button", { name: /^Send$/ }));
+    await waitFor(() => expect(investigateCanonical).toHaveBeenCalledTimes(2));
+    const second = investigateCanonical.mock.calls[1][0];
+    expect(second.thread_id).toBe(threadId);
+    expect(second.expected_thread_revision).toBe(1);
+    expect(second.request_key).not.toBe(first.request_key);
+  });
+
+  it.each([
+    ["verified", { mode: "foundry", coordinator: { name: "executive", version: "2", model: "model" } }, true],
+    ["unattributed", {}, false],
+  ])("labels %s overview synthesis honestly", async (_case, provenance, attributed) => {
+    investigateCanonical.mockReset();
+    window.sessionStorage.clear();
+    const threadId = "thr-dddddddddddddddddddddddddddddddd";
+    investigateCanonical.mockImplementation(async (request) => ({
+      ...canonicalResult(threadId, "server:overview"),
+      data: {
+        ...canonicalResult(threadId, "server:overview").data,
+        request_key: request.request_key,
+        question: request.question,
+        synthesis: {
+          status: "synthesized",
+          claims: [{ summary: "One situation requires review." }],
+          ...provenance,
+        },
+      },
+    }));
+    render(
+      <ScopeProvider>
+        <CopilotDrawer
+          open
+          showPageInsight={false}
+          onClose={vi.fn()}
+          requestedScope={{ subscription: ["sub-a"] }}
+          snapshot={overviewRejectionSnapshot}
+          starterQuestions={[{ label: "Review overview" }]}
+        />
+      </ScopeProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Review overview/ }));
+    expect(await screen.findByText("One situation requires review.")).toBeInTheDocument();
+    expect(Boolean(screen.queryByText("Narrated by executive."))).toBe(attributed);
+  });
+
+  it.each([
+    [400, "invalid_request"],
+    [409, "conflict"],
+  ] as const)("unblocks the drawer after a key-bound pre-admission %i", async (status, code) => {
+    investigateCanonical.mockReset();
+    window.sessionStorage.clear();
+    investigateCanonical
+      .mockImplementationOnce(async (request) => {
+        throw new ApiError(status, code, "The overview request was rejected.", {
+          admission_status: "rejected_before_admission",
+          request_key: request.request_key,
+        });
+      })
+      .mockImplementationOnce(async (request) => ({
+        ...canonicalResult("thr-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "server:new"),
+        data: {
+          ...canonicalResult("thr-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "server:new").data,
+          request_key: request.request_key,
+          question: request.question,
+        },
+      }));
+    render(
+      <ScopeProvider>
+        <CopilotDrawer
+          open
+          showPageInsight={false}
+          onClose={vi.fn()}
+          snapshot={overviewRejectionSnapshot}
+          starterQuestions={[{ label: "Review overview" }]}
+        />
+      </ScopeProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Review overview/ }));
+    expect(await screen.findByText("The overview request was rejected.")).toBeInTheDocument();
+    expect(screen.getByText("The request was rejected before admission. No provider work was dispatched."))
+      .toBeInTheDocument();
+    expect(window.sessionStorage.getItem("aiops.copilot.overview.pending")).toBeNull();
+    expect(investigateCanonical).toHaveBeenCalledTimes(1);
+    const firstKey = investigateCanonical.mock.calls[0][0].request_key;
+
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "Review again" } });
+    fireEvent.click(screen.getByRole("button", { name: /^Send$/ }));
+    await waitFor(() => expect(investigateCanonical).toHaveBeenCalledTimes(2));
+    expect(investigateCanonical.mock.calls[1][0].request_key).not.toBe(firstKey);
+  });
+
+  it("clears a fenced stale-revision key without rebasing or replacing continuity", async () => {
+    investigateCanonical.mockReset();
+    window.sessionStorage.clear();
+    const threadId = "thr-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    investigateCanonical
+      .mockImplementationOnce(async (request) => ({
+        ...canonicalResult(threadId, "server:first"),
+        data: {
+          ...canonicalResult(threadId, "server:first").data,
+          request_key: request.request_key,
+          question: request.question,
+        },
+      }))
+      .mockImplementationOnce(async (request) => {
+        throw new ApiError(409, "conflict", "The retained revision changed.", {
+          admission_status: "rejected_before_admission",
+          request_key: request.request_key,
+        });
+      });
+    render(
+      <TestProviders>
+        <CopilotDrawer
+          open
+          showPageInsight={false}
+          onClose={vi.fn()}
+          snapshot={overviewRejectionSnapshot}
+          starterQuestions={[{ label: "Review overview" }]}
+        />
+      </TestProviders>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Review overview/ }));
+    await waitFor(() => expect(screen.getByLabelText("root continuity")).toHaveTextContent(threadId));
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "And now?" } });
+    fireEvent.click(screen.getByRole("button", { name: /^Send$/ }));
+    expect(await screen.findByText("The retained revision changed.")).toBeInTheDocument();
+    expect(investigateCanonical.mock.calls[1][0]).toMatchObject({
+      thread_id: threadId, expected_thread_revision: 1,
+    });
+    expect(screen.getByLabelText("root continuity")).toHaveTextContent(threadId);
+    expect(JSON.parse(window.sessionStorage.getItem(COPILOT_THREAD_STORAGE_KEY) || "{}"))
+      .toEqual({ thread_id: threadId, thread_revision: 1 });
+    expect(window.sessionStorage.getItem("aiops.copilot.overview.pending")).toBeNull();
+    expect(investigateCanonical).toHaveBeenCalledTimes(2);
+  });
+
+  it("inspects a lost rejection without dispatching or rebasing the drawer thread", async () => {
+    investigateCanonical.mockReset();
+    investigatePageInsight.mockReset();
+    Object.values(recoveryMocks).forEach((mock) => mock.mockReset());
+    window.sessionStorage.clear();
+    const threadId = "thr-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    investigateCanonical
+      .mockImplementationOnce(async (request) => ({
+        ...canonicalResult(threadId, "server:first"),
+        data: {
+          ...canonicalResult(threadId, "server:first").data,
+          request_key: request.request_key,
+          question: request.question,
+        },
+      }))
+      .mockRejectedValueOnce(new Error("The rejection response was lost."));
+    const drawer = (
+      <CopilotDrawer
+        open
+        showPageInsight={false}
+        onClose={vi.fn()}
+        snapshot={overviewRejectionSnapshot}
+        starterQuestions={[{ label: "Review overview" }]}
+      />
+    );
+    const view = render(<TestProviders>{drawer}</TestProviders>);
+    fireEvent.click(screen.getByRole("button", { name: /Review overview/ }));
+    await waitFor(() => expect(screen.getByLabelText("root continuity")).toHaveTextContent(threadId));
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "And now?" } });
+    fireEvent.click(screen.getByRole("button", { name: /^Send$/ }));
+    expect(await screen.findByText("The rejection response was lost.")).toBeInTheDocument();
+    const request = investigateCanonical.mock.calls[1][0];
+    expect(request).toMatchObject({ thread_id: threadId, expected_thread_revision: 1 });
+    view.rerender(
+      <TestProviders>
+        {drawer}
+        <CopilotInsights snapshot={overviewRejectionSnapshot} />
+      </TestProviders>,
+    );
+    expect(await screen.findByText("A drawer request is unresolved. Inspect it in the Copilot drawer."))
+      .toBeInTheDocument();
+    recoveryMocks.requestReceipt.mockResolvedValue({
+      data: {
+        request_key: request.request_key,
+        status: "rejected_before_admission",
+        durability: "durable",
+        thread_id: "",
+        thread_revision: 0,
+      },
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Inspect request outcome" }));
+    expect(await screen.findByText("The server confirmed that this request was rejected before admission."))
+      .toBeInTheDocument();
+    expect(screen.getByText("The request was rejected before admission. No provider work was dispatched."))
+      .toBeInTheDocument();
+    expect(window.sessionStorage.getItem("aiops.copilot.overview.pending")).toBeNull();
+    expect(screen.getByLabelText("root continuity")).toHaveTextContent(threadId);
+    expect(JSON.parse(window.sessionStorage.getItem(COPILOT_THREAD_STORAGE_KEY) || "{}"))
+      .toEqual({ thread_id: threadId, thread_revision: 1 });
+    expect(recoveryMocks.requestReceipt).toHaveBeenCalledWith(request.request_key, {});
+    expect(recoveryMocks.retainedThread).not.toHaveBeenCalled();
+    expect(recoveryMocks.retainedThreads).not.toHaveBeenCalled();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Refresh insights" })).toBeEnabled());
+    await act(async () => { await new Promise((resolve) => window.setTimeout(resolve, 10)); });
+    expect(investigateCanonical).toHaveBeenCalledTimes(2);
+    expect(investigatePageInsight).not.toHaveBeenCalled();
+  });
+
+  it("does not clear a newer key when a drawer inspection completes late", async () => {
+    investigateCanonical.mockReset();
+    Object.values(recoveryMocks).forEach((mock) => mock.mockReset());
+    window.sessionStorage.clear();
+    const earlier = beginOverviewRequest({}, "drawer");
+    let resolveReceipt: ((value: unknown) => void) | undefined;
+    recoveryMocks.requestReceipt.mockReturnValue(new Promise((resolve) => { resolveReceipt = resolve; }));
+    render(
+      <ScopeProvider>
+        <CopilotDrawer
+          open
+          showPageInsight={false}
+          onClose={vi.fn()}
+          snapshot={overviewRejectionSnapshot}
+          starterQuestions={[{ label: "Review overview" }]}
+        />
+      </ScopeProvider>,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Inspect request outcome" }));
+    let current: ReturnType<typeof beginOverviewRequest> | undefined;
+    await act(async () => {
+      expect(clearRejectedOverviewRequest(earlier, new ApiError(400, "invalid_request", "Rejected", {
+        request_key: earlier.requestKey,
+        admission_status: "rejected_before_admission",
+      }))).toBe(true);
+      current = beginOverviewRequest({}, "insight");
+      resolveReceipt?.({
+        data: {
+          request_key: earlier.requestKey,
+          status: "rejected_before_admission",
+          durability: "durable",
+          thread_id: "",
+          thread_revision: 0,
+        },
+      });
+      await Promise.resolve();
+    });
+    expect(current?.requestKey).not.toBe(earlier.requestKey);
+    expect(window.sessionStorage.getItem("aiops.copilot.overview.pending"))
+      .toContain(current?.requestKey);
+    expect(investigateCanonical).not.toHaveBeenCalled();
+  });
+
+  it("keeps a drawer key pending when its inspection returns after session end", async () => {
+    investigateCanonical.mockReset();
+    Object.values(recoveryMocks).forEach((mock) => mock.mockReset());
+    window.sessionStorage.clear();
+    const pending = beginOverviewRequest({}, "drawer");
+    let resolveReceipt: ((value: unknown) => void) | undefined;
+    recoveryMocks.requestReceipt.mockReturnValue(new Promise((resolve) => { resolveReceipt = resolve; }));
+    render(
+      <TestProviders>
+        <SessionEndControl>
+          <CopilotDrawer
+            open
+            showPageInsight={false}
+            onClose={vi.fn()}
+            snapshot={overviewRejectionSnapshot}
+            starterQuestions={[{ label: "Review overview" }]}
+          />
+        </SessionEndControl>
+      </TestProviders>,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Inspect request outcome" }));
+    fireEvent.click(screen.getByRole("button", { name: "End session" }));
+    await act(async () => {
+      resolveReceipt?.({
+        data: {
+          request_key: pending.requestKey,
+          status: "rejected_before_admission",
+          durability: "durable",
+          thread_id: "",
+          thread_revision: 0,
+        },
+      });
+      await Promise.resolve();
+    });
+    expect(window.sessionStorage.getItem("aiops.copilot.overview.pending"))
+      .toContain(pending.requestKey);
+    expect(screen.queryByText("The server confirmed that this request was rejected before admission."))
+      .not.toBeInTheDocument();
+    expect(investigateCanonical).not.toHaveBeenCalled();
+  });
+
+  it.each(["wrong key", "accepted", "missing"] as const)(
+    "keeps the drawer pending when inspection returns %s",
+    async (kind) => {
+      investigateCanonical.mockReset();
+      Object.values(recoveryMocks).forEach((mock) => mock.mockReset());
+      window.sessionStorage.clear();
+      investigateCanonical.mockRejectedValue(new Error("The response was lost."));
+      render(
+        <ScopeProvider>
+          <CopilotDrawer
+            open
+            showPageInsight={false}
+            onClose={vi.fn()}
+            snapshot={overviewRejectionSnapshot}
+            starterQuestions={[{ label: "Review overview" }]}
+          />
+        </ScopeProvider>,
+      );
+      fireEvent.click(screen.getByRole("button", { name: /Review overview/ }));
+      await screen.findByText("The response was lost.");
+      const requestKey = investigateCanonical.mock.calls[0][0].request_key;
+      if (kind === "missing") {
+        recoveryMocks.requestReceipt.mockRejectedValue(new ApiError(404, "not_found", "Missing"));
+      } else {
+        recoveryMocks.requestReceipt.mockResolvedValue({
+          data: {
+            request_key: kind === "wrong key"
+              ? "req-0000000000000-00000000000000000000000000000000" : requestKey,
+            status: kind === "accepted" ? "accepted_outcome_unconfirmed" : "rejected_before_admission",
+            durability: "durable",
+            thread_id: "",
+            thread_revision: 0,
+          },
+        });
+        recoveryMocks.retainedThreads.mockResolvedValue({ data: { threads: [], has_more: false } });
+      }
+
+      fireEvent.click(screen.getByRole("button", { name: "Inspect request outcome" }));
+      await waitFor(() => expect(screen.getByRole("button", { name: "Inspect request outcome" }))
+        .toBeEnabled());
+      expect(recoveryMocks.requestReceipt).toHaveBeenCalledWith(requestKey, {});
+      if (kind === "accepted") expect(recoveryMocks.retainedThreads).toHaveBeenCalledOnce();
+      else expect(recoveryMocks.retainedThreads).not.toHaveBeenCalled();
+      expect(window.sessionStorage.getItem("aiops.copilot.overview.pending")).toContain(requestKey);
+      expect(investigateCanonical).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("does not inspect a drawer request from another scope", async () => {
+    investigateCanonical.mockReset();
+    Object.values(recoveryMocks).forEach((mock) => mock.mockReset());
+    window.sessionStorage.clear();
+    const pending = beginOverviewRequest({ subscription: ["sub-a"] }, "drawer");
+    render(
+      <ScopeProvider>
+        <CopilotDrawer
+          open
+          showPageInsight={false}
+          onClose={vi.fn()}
+          requestedScope={{ subscription: ["sub-b"] }}
+          snapshot={overviewRejectionSnapshot}
+          starterQuestions={[{ label: "Review overview" }]}
+        />
+      </ScopeProvider>,
+    );
+    expect(await screen.findByText("Return to the original scope to inspect the request."))
+      .toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Inspect request outcome" })).not.toBeInTheDocument();
+    expect(window.sessionStorage.getItem("aiops.copilot.overview.pending")).toContain(pending.requestKey);
+    expect(recoveryMocks.requestReceipt).not.toHaveBeenCalled();
+    expect(investigateCanonical).not.toHaveBeenCalled();
+  });
+
+  it("clears a late fenced rejection without restoring a signed-out transcript", async () => {
+    investigateCanonical.mockReset();
+    window.sessionStorage.clear();
+    let rejectRequest: ((reason: unknown) => void) | undefined;
+    investigateCanonical.mockReturnValue(new Promise((_, reject) => { rejectRequest = reject; }));
+    render(
+      <TestProviders>
+        <SessionEndControl>
+          <CopilotDrawer
+            open
+            showPageInsight={false}
+            onClose={vi.fn()}
+            snapshot={overviewRejectionSnapshot}
+            starterQuestions={[{ label: "Review overview" }]}
+          />
+        </SessionEndControl>
+      </TestProviders>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Review overview/ }));
+    const request = investigateCanonical.mock.calls[0][0];
+    fireEvent.click(screen.getByRole("button", { name: "End session" }));
+    await act(async () => {
+      rejectRequest?.(new ApiError(400, "invalid_request", "Old session rejection", {
+        admission_status: "rejected_before_admission",
+        request_key: request.request_key,
+      }));
+      await Promise.resolve();
+    });
+    expect(window.sessionStorage.getItem("aiops.copilot.overview.pending")).toBeNull();
+    expect(screen.queryByText("Old session rejection")).not.toBeInTheDocument();
+    expect(investigateCanonical).toHaveBeenCalledTimes(1);
+  });
+
+  it("unblocks both overview surfaces without automatically dispatching another request", async () => {
+    investigateCanonical.mockReset();
+    investigatePageInsight.mockReset();
+    window.sessionStorage.clear();
+    let rejectRequest: ((reason: unknown) => void) | undefined;
+    investigateCanonical.mockReturnValue(new Promise((_, reject) => { rejectRequest = reject; }));
+    const drawer = (
+      <CopilotDrawer
+        open
+        showPageInsight={false}
+        onClose={vi.fn()}
+        snapshot={overviewRejectionSnapshot}
+        starterQuestions={[{ label: "Review overview" }]}
+      />
+    );
+    const view = render(<ScopeProvider>{drawer}</ScopeProvider>);
+    fireEvent.click(screen.getByRole("button", { name: /Review overview/ }));
+    const request = investigateCanonical.mock.calls[0][0];
+    view.rerender(
+      <ScopeProvider>
+        {drawer}
+        <CopilotInsights snapshot={overviewRejectionSnapshot} />
+      </ScopeProvider>,
+    );
+    expect(await screen.findByText("A drawer request is unresolved. Inspect it in the Copilot drawer."))
+      .toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Refresh insights" })).toBeDisabled();
+    await act(async () => {
+      rejectRequest?.(new ApiError(400, "invalid_request", "Scope mismatch", {
+        admission_status: "rejected_before_admission",
+        request_key: request.request_key,
+      }));
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Refresh insights" })).toBeEnabled());
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "Review later" } });
+    expect(screen.getByRole("button", { name: /^Send$/ })).toBeEnabled();
+    expect(investigateCanonical).toHaveBeenCalledTimes(1);
+    expect(investigatePageInsight).not.toHaveBeenCalled();
+  });
+
+  it.each(["wrong key", "post-admission conflict", "unauthenticated", "timeout"] as const)(
+    "keeps the drawer pending for %s",
+    async (kind) => {
+      investigateCanonical.mockReset();
+      Object.values(recoveryMocks).forEach((mock) => mock.mockReset());
+      window.sessionStorage.clear();
+      investigateCanonical.mockImplementation(async (request) => {
+        if (kind === "timeout") throw new Error("Overview request failed.");
+        if (kind === "unauthenticated") {
+          throw new ApiError(401, "unauthenticated", "Overview request failed.");
+        }
+        throw new ApiError(409, "conflict", "Overview request failed.", kind === "wrong key"
+          ? {
+              admission_status: "rejected_before_admission",
+              request_key: "req-0000000000000-00000000000000000000000000000000",
+            }
+          : { request_key: request.request_key });
+      });
+      recoveryMocks.requestReceipt.mockRejectedValue(new ApiError(404, "not_found", "Missing"));
+      render(
+        <ScopeProvider>
+          <CopilotDrawer
+            open
+            showPageInsight={false}
+            onClose={vi.fn()}
+            snapshot={overviewRejectionSnapshot}
+            starterQuestions={[{ label: "Review overview" }]}
+          />
+        </ScopeProvider>,
+      );
+      fireEvent.click(screen.getByRole("button", { name: /Review overview/ }));
+      expect(await screen.findByText("Overview request failed.")).toBeInTheDocument();
+      const requestKey = investigateCanonical.mock.calls[0][0].request_key;
+      expect(window.sessionStorage.getItem("aiops.copilot.overview.pending")).toContain(requestKey);
+      fireEvent.click(screen.getByRole("button", { name: "Inspect request outcome" }));
+      expect(await screen.findByText(/The outcome remains unconfirmed.*no replacement request was sent/i))
+        .toBeInTheDocument();
+      expect(window.sessionStorage.getItem("aiops.copilot.overview.pending")).toContain(requestKey);
+      expect(investigateCanonical).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("does not replace another surface's newer thread when an overview response arrives late", async () => {
+    investigateCanonical.mockReset();
+    window.sessionStorage.clear();
+    let resolveRequest: ((value: unknown) => void) | undefined;
+    investigateCanonical.mockReturnValue(new Promise((resolve) => { resolveRequest = resolve; }));
+    const snapshot = {
+      version: "2" as const,
+      page_kind: "resource" as const,
+      page_id: "operations-overview",
+      coverage: { visible_count: 0, total_count: 0, complete: false },
+      freshness: [],
+      selected_entities: [],
+      evidence: [],
+      material_claims: [],
+    };
+    const otherThread = "thr-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    function OtherSurface() {
+      const continuity = useThreadContinuity();
+      return (
+        <>
+          <button type="button" onClick={() => continuity.acceptServerState({
+            threadId: otherThread, threadRevision: 4,
+          })}>Change active investigation</button>
+          <CopilotDrawer
+            open
+            showPageInsight={false}
+            onClose={vi.fn()}
+            snapshot={snapshot}
+            starterQuestions={[{ label: "Review overview" }]}
+          />
+        </>
+      );
+    }
+    render(<TestProviders><OtherSurface /></TestProviders>);
+    fireEvent.click(screen.getByRole("button", { name: /Review overview/ }));
+    const request = investigateCanonical.mock.calls[0][0];
+    fireEvent.click(screen.getByRole("button", { name: "Change active investigation" }));
+    expect(screen.getByLabelText("root continuity")).toHaveTextContent(otherThread);
+
+    await act(async () => {
+      resolveRequest?.({
+        ...canonicalResult("thr-cccccccccccccccccccccccccccccccc", "server:late"),
+        data: {
+          ...canonicalResult("thr-cccccccccccccccccccccccccccccccc", "server:late").data,
+          question: request.question,
+          request_key: request.request_key,
+        },
+      });
+      await Promise.resolve();
+    });
+    expect(screen.getByLabelText("root continuity")).toHaveTextContent(otherThread);
+    expect(screen.getByText("The active conversation changed. Its continuity was not replaced."))
+      .toBeInTheDocument();
+    expect(window.sessionStorage.getItem("aiops.copilot.overview.pending"))
+      .toContain(request.request_key);
+  });
+
+  it("does not replace another active thread while inspecting a retained overview result", async () => {
+    investigateCanonical.mockReset();
+    Object.values(recoveryMocks).forEach((mock) => mock.mockReset());
+    window.sessionStorage.clear();
+    const pending = beginOverviewRequest({}, "drawer");
+    const recoveredThread = "thr-dddddddddddddddddddddddddddddddd";
+    const otherThread = "thr-eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+    let resolveReceipt: ((value: unknown) => void) | undefined;
+    recoveryMocks.requestReceipt.mockReturnValue(new Promise((resolve) => { resolveReceipt = resolve; }));
+    recoveryMocks.retainedThread.mockResolvedValue({
+      data: {
+        thread_id: recoveredThread,
+        thread_revision: 1,
+        continuation_scope_match: true,
+        turns: [{
+          ...canonicalResult(recoveredThread, "server:retained").data,
+          request_key: pending.requestKey,
+          question: "Review overview",
+          observation_status: "historical",
+        }],
+      },
+    });
+    const snapshot = {
+      version: "2" as const,
+      page_kind: "resource" as const,
+      page_id: "operations-overview",
+      coverage: { visible_count: 0, total_count: 0, complete: false },
+      freshness: [],
+      selected_entities: [],
+      evidence: [],
+      material_claims: [],
+    };
+    function OtherSurface() {
+      const continuity = useThreadContinuity();
+      return (
+        <>
+          <button type="button" onClick={() => continuity.acceptServerState({
+            threadId: otherThread, threadRevision: 2,
+          })}>Change active investigation</button>
+          <CopilotDrawer
+            open
+            showPageInsight={false}
+            onClose={vi.fn()}
+            snapshot={snapshot}
+            starterQuestions={[{ label: "Review overview" }]}
+          />
+        </>
+      );
+    }
+    render(<TestProviders><OtherSurface /></TestProviders>);
+    fireEvent.click(await screen.findByRole("button", { name: "Inspect request outcome" }));
+    expect(recoveryMocks.requestReceipt).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: "Change active investigation" }));
+    await act(async () => {
+      resolveReceipt?.({
+        data: {
+          request_key: pending.requestKey,
+          status: "completed",
+          durability: "durable",
+          thread_id: recoveredThread,
+          thread_revision: 1,
+        },
+      });
+      await Promise.resolve();
+    });
+    expect(screen.getByLabelText("root continuity")).toHaveTextContent(otherThread);
+    expect(screen.getByText("The active conversation changed. Its continuity was not replaced."))
+      .toBeInTheDocument();
+    expect(window.sessionStorage.getItem("aiops.copilot.overview.pending"))
+      .toContain(pending.requestKey);
+    expect(investigateCanonical).not.toHaveBeenCalled();
+  });
+
+  it("does not discard overview continuity or its key on an ambiguous thread 404", async () => {
+    investigateCanonical.mockReset();
+    window.sessionStorage.clear();
+    const threadId = "thr-ffffffffffffffffffffffffffffffff";
+    window.sessionStorage.setItem(COPILOT_THREAD_STORAGE_KEY, JSON.stringify({
+      thread_id: threadId, thread_revision: 3,
+    }));
+    investigateCanonical.mockRejectedValue(new ApiError(
+      404, "not_found", "Thread not found", { field: "thread_id" },
+    ));
+    render(
+      <TestProviders>
+        <CopilotDrawer
+          open
+          showPageInsight={false}
+          onClose={vi.fn()}
+          snapshot={{
+            version: "2", page_kind: "resource", page_id: "operations-overview",
+            coverage: { visible_count: 0, total_count: 0, complete: false },
+            freshness: [], selected_entities: [], evidence: [], material_claims: [],
+          }}
+          starterQuestions={[{ label: "Review overview" }]}
+        />
+      </TestProviders>,
+    );
+    await waitFor(() => expect(screen.getByLabelText("root continuity")).toHaveTextContent(threadId));
+    fireEvent.click(screen.getByRole("button", { name: /Review overview/ }));
+    expect(await screen.findByText("Thread not found")).toBeInTheDocument();
+    expect(screen.getByLabelText("root continuity")).toHaveTextContent(threadId);
+    expect(window.sessionStorage.getItem("aiops.copilot.overview.pending")).not.toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+  });
+
+  it("keeps an unresolved overview key across remount and inspects without redispatch", async () => {
+    investigateCanonical.mockReset();
+    Object.values(recoveryMocks).forEach((mock) => mock.mockReset());
+    window.sessionStorage.clear();
+    const threadId = "thr-eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+    const overviewSnapshot = {
+      version: "2" as const,
+      page_kind: "resource" as const,
+      page_id: "operations-overview",
+      coverage: { visible_count: 0, total_count: 0, complete: false },
+      freshness: [],
+      selected_entities: [],
+      evidence: [],
+      material_claims: [],
+    };
+    let resolveRequest: ((value: unknown) => void) | undefined;
+    investigateCanonical.mockReturnValue(new Promise((resolve) => { resolveRequest = resolve; }));
+    const props = {
+      open: true,
+      showPageInsight: false,
+      onClose: vi.fn(),
+      requestedScope: { subscription: ["sub-a"] },
+      snapshot: overviewSnapshot,
+      starterQuestions: [{ label: "Review overview" }],
+    };
+    const first = render(<ScopeProvider><CopilotDrawer {...props} /></ScopeProvider>);
+    fireEvent.click(screen.getByRole("button", { name: /Review overview/ }));
+    const key = investigateCanonical.mock.calls[0][0].request_key;
+    first.unmount();
+    render(<ScopeProvider><CopilotDrawer {...props} /></ScopeProvider>);
+    expect(await screen.findByRole("button", { name: "Inspect request outcome" })).toBeInTheDocument();
+
+    const result = {
+      ...canonicalResult(threadId, "server:recovered").data,
+      question: "Review overview",
+      request_key: key,
+      observation_status: "historical",
+      synthesis: {
+        status: "degraded",
+        claims: [{ summary: "Recovered scoped finding." }],
+      },
+    };
+    await act(async () => {
+      resolveRequest?.({ data: result, evidence: [], warnings: [] });
+      await Promise.resolve();
+    });
+    expect(window.sessionStorage.getItem("aiops.copilot.overview.pending")).not.toBeNull();
+    expect(investigateCanonical).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("button", { name: /Review overview/ })).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+
+    recoveryMocks.requestReceipt.mockResolvedValue({
+      data: { request_key: key, status: "completed", durability: "durable", thread_id: threadId, thread_revision: 1 },
+    });
+    recoveryMocks.retainedThread.mockResolvedValue({
+      data: { thread_id: threadId, thread_revision: 1, continuation_scope_match: true, turns: [result] },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Inspect request outcome" }));
+    expect(await screen.findByText("Recovered scoped finding.")).toBeInTheDocument();
+    expect(screen.getByText("Recovered historical evidence; it has not been rechecked.")).toBeInTheDocument();
+    expect(window.sessionStorage.getItem("aiops.copilot.overview.pending")).toBeNull();
+    expect(investigateCanonical).toHaveBeenCalledTimes(1);
   });
 });

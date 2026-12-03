@@ -1,4 +1,4 @@
-import { render, waitFor } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ScopeProvider } from "@/lib/scope-context";
@@ -131,5 +131,24 @@ describe("Overview Copilot adapter integration", () => {
         }),
       ),
     );
+  });
+
+  it("keeps evidence before the queue and supporting analysis after it", async () => {
+    mocks.network.mockRejectedValue(new Error("Network unavailable"));
+    render(<ScopeProvider><Home /></ScopeProvider>);
+
+    const queue = await screen.findByRole("region", { name: "Priority situations" });
+    const trust = screen.getByRole("complementary", { name: "Data trust and provenance" });
+    expect(trust).toHaveTextContent("network data unavailable");
+    expect(trust.compareDocumentPosition(queue) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    for (const supporting of [
+      screen.getByText("Critical situations", { exact: true }),
+      screen.getByRole("heading", { name: "Signal concentration" }),
+      screen.getByText("Operations Copilot insights"),
+    ]) {
+      expect(queue.compareDocumentPosition(supporting) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    }
+    expect(screen.getByRole("link", { name: "View all situations" })).toHaveAttribute("href", "/situations");
+    expect(screen.getByText("No active situations in this scope")).toBeInTheDocument();
   });
 });

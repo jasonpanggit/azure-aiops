@@ -25,6 +25,26 @@ describe("integrated route launcher coverage (COP-02)", () => {
     }
   });
 
+  it("provides the shared PageHeader insight slot on every integrated route", () => {
+    const integrated = routes.filter(([, disposition]) => disposition.kind === "integrated");
+    for (const [route] of integrated) {
+      expect(
+        routeSourceFor(route),
+        `${route} must render the shared PageHeader`,
+      ).toContain("<PageHeader");
+    }
+  });
+
+  it("keeps one explicit page-owned insight and suppresses the drawer portal on every integrated route", () => {
+    for (const [route, disposition] of routes) {
+      if (disposition.kind !== "integrated") continue;
+      const source = routeSourceFor(route);
+      const insightComponent = route === "/network" ? "TopologyInsights" : "CopilotInsights";
+      expect(source.match(new RegExp(`<${insightComponent}\\b`, "g")), `${route} must own exactly one insight`).toHaveLength(1);
+      expect(source, `${route} must not add a second insight through the drawer`).toContain("showPageInsight={false}");
+    }
+  });
+
   it("keeps dedicated, redirect, and excluded routes free of an embedded launcher", () => {
     const nonIntegrated = routes.filter(([, disposition]) => disposition.kind !== "integrated");
     expect(nonIntegrated).toHaveLength(5);

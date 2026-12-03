@@ -416,7 +416,7 @@ describe("Patch priorities", () => {
     ).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Restart results" }));
     expect(navigation.replace).toHaveBeenLastCalledWith(
-      "/exposure/patch-priorities?subscription=sub-1",
+      "/exposure/patch-priorities?subscription=sub-1&active=true",
       { scroll: false },
     );
   });
@@ -451,6 +451,12 @@ describe("Patch priorities", () => {
     expect(
       screen.getByRole("searchbox", {
         name: "Search patches and vulnerabilities",
+      }),
+    ).toHaveFocus();
+    await user.tab();
+    expect(
+      screen.getByRole("checkbox", {
+        name: "Include already-installed / resolved findings",
       }),
     ).toHaveFocus();
     await user.tab();

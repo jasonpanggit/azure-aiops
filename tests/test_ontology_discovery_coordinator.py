@@ -11,7 +11,7 @@ import pytest
 from api.routers.connections import sync_connection
 from onboarding.service import SubscriptionOnboardingService
 from ontology_discovery.cli import run_once as run_cli_once
-from ontology_discovery.contracts import CheckpointResult
+from ontology_discovery.contracts import CheckpointResult, RunProcessingFailure
 from ontology_discovery.coordinator import (
     OntologyDiscoveryCoordinator,
     PublisherDispatchProcessor,
@@ -44,6 +44,70 @@ class _CompletingProcessor:
             payload={"proposal_count": 0},
             complete=True,
         )
+
+
+@pytest.mark.parametrize("outcome", ["complete", "checkpoint", "structured_failure", "failure"])
+def test_run_once_uses_renewed_revision_without_changing_fence(tmp_path, outcome):
+    store = OntologyRunStore(tmp_path / "state.json")
+    queued = _enqueue(store)
+    fences = []
+
+    class Processor:
+        async def advance(self, run):
+            renewed = store.renew_lease(
+                run["run_id"], expected_revision=run["revision"],
+                owner=run["lease_owner"], fencing_token=run["fencing_token"],
+                lease_seconds=60, now=NOW + timedelta(seconds=20),
+            )
+            fences.extend([run["fencing_token"], renewed["fencing_token"]])
+            if outcome == "structured_failure":
+                raise RunProcessingFailure(
+                    failure_class="curator_failed", checkpoint="curator_stopped",
+                    payload={}, message="curator_failed",
+                )
+            if outcome == "failure":
+                raise RuntimeError("curator_failed")
+            return CheckpointResult(checkpoint="work_recorded", complete=outcome == "complete")
+
+    counts = asyncio.run(OntologyDiscoveryCoordinator(
+        store=store, processor=Processor(), owner="worker", now=lambda: NOW,
+    ).run_once(limit=1))
+    current = store.get(queued["run_id"])
+    assert counts["skipped_contended"] == counts["errored"] == counts["lease_lost"] == 0
+    assert fences[0] == fences[1] == current["fencing_token"]
+    assert current["deadline_at"] == queued["deadline_at"]
+    assert counts["processed" if outcome in {"complete", "checkpoint"} else "retrying"] == 1
+    assert current["status"] == {
+        "complete": "succeeded", "checkpoint": "running",
+        "structured_failure": "retrying", "failure": "retrying",
+    }[outcome]
+
+
+def test_run_once_refreshing_revision_does_not_accept_replacement_owner(tmp_path):
+    store = OntologyRunStore(tmp_path / "state.json")
+    queued = _enqueue(store)
+    replacement = None
+
+    class Processor:
+        async def advance(self, run):
+            nonlocal replacement
+            replacement = store.claim(
+                run["run_id"], expected_revision=run["revision"],
+                owner="replacement", lease_seconds=60,
+                now=NOW + timedelta(seconds=61),
+            )
+            return CheckpointResult(checkpoint="stale_work", complete=True)
+
+    counts = asyncio.run(OntologyDiscoveryCoordinator(
+        store=store, processor=Processor(), owner="worker", now=lambda: NOW,
+    ).run_once(limit=1))
+    assert counts["lease_lost"] == 1
+    assert counts["processed"] == 0
+    current = store.get(queued["run_id"])
+    for key in ("status", "lease_owner", "fencing_token", "lease_expires_at", "deadline_at", "checkpoint"):
+        assert current[key] == replacement[key]
+    assert current["history"][:-1] == replacement["history"]
+    assert current["history"][-1]["consequential"] is False
 
 
 def test_run_once_is_finite_bounded_and_isolates_each_record(tmp_path):
@@ -143,6 +207,27 @@ def test_deadline_expires_without_invoking_processor(tmp_path):
     final = store.get(created["run_id"])
     assert final["status"] == "failed"
     assert final["failure_class"] == "deadline_exceeded"
+
+
+def test_coordinator_does_not_complete_after_processing_outlives_lease(tmp_path):
+    clock = [NOW]
+    store = OntologyRunStore(tmp_path / "ontology-runs.json")
+    created = _enqueue(store)
+
+    class SlowProcessor:
+        async def advance(self, run: dict) -> CheckpointResult:
+            clock[0] += timedelta(seconds=61)
+            return CheckpointResult(checkpoint="work_recorded", complete=True)
+
+    coordinator = OntologyDiscoveryCoordinator(
+        store=store, processor=SlowProcessor(), owner="worker",
+        lease_seconds=60, now=lambda: clock[0],
+    )
+    result = asyncio.run(coordinator.run_once(limit=1))
+
+    assert result["lease_lost"] == 1
+    assert result["processed"] == 0
+    assert store.get(created["run_id"])["status"] == "running"
 
 
 def test_restart_after_final_abandoned_attempt_fails_without_reclaim(tmp_path):

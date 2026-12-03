@@ -409,7 +409,7 @@ describe("ExposurePage Defender posture", () => {
     expect(screen.getByRole("link", { name: /Defender posture/ })).toHaveAttribute("href", "/exposure/defender-posture");
     expect(
       screen
-        .getAllByRole("link", { name: /Patch priorities/ })
+        .getAllByRole("link", { name: /patch priorities/i })
         .some((link) => link.getAttribute("href") === "/exposure/patch-priorities"),
     ).toBe(true);
 
@@ -506,6 +506,13 @@ describe("ExposurePage Defender posture", () => {
         within(section).getByText("Defender West connection unavailable"),
       ).toBeInTheDocument();
     }
+    const navigation = screen.getByRole("navigation", { name: "Exposure overview sections" });
+    for (const link of within(navigation).getAllByRole("link")) {
+      expect(document.querySelector(link.getAttribute("href")!)).toHaveTextContent(link.textContent!);
+    }
+    const patch = screen.getByRole("heading", { name: "Patch priority preview" });
+    expect(patch.compareDocumentPosition(screen.getByRole("heading", { name: "Asset counts" })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getAllByText("Operations Copilot insights")).toHaveLength(1);
   });
 
   it("uses the most conservative section state in the header and evidence bar", async () => {

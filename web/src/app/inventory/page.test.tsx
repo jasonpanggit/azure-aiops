@@ -1,7 +1,8 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ScopeProvider } from "@/lib/scope-context";
 import { ApiError } from "@/lib/types";
+import { buildInventoryFixtures } from "@/test/inventory-fixtures";
 
 const { os, osGroup, software, softwareGroup, paas, paasGroup, resources, narrative, lifecycleReview, confirmLifecycle, mappings, approveMapping, rejectMapping } = vi.hoisted(() => ({
   os: vi.fn(),
@@ -76,6 +77,7 @@ const collection = {
 
 describe("Inventory OS tracer", () => {
   beforeEach(() => {
+    vi.clearAllMocks();
     investigateCanonical.mockResolvedValue({
       data: {
         contract_version: "1",
@@ -674,5 +676,76 @@ describe("Inventory OS tracer", () => {
     expect(screen.getByText(/You do not need the AIOps semantic graph or operations agent/)).toBeInTheDocument();
     expect(screen.getByText("uv run aiops-inventory sync --config config.yaml")).toBeInTheDocument();
     expect(screen.getByText(/AIOPS_INVENTORY_FIXTURE=tests\/fixtures\/mock_inventory_arg.json/)).toBeInTheDocument();
+  });
+
+  it("keeps one insight after records and source-qualified supporting narrative", async () => {
+    const fixtures = buildInventoryFixtures();
+    os.mockResolvedValue({
+      ...envelope({ ...fixtures.os, groups: fixtures.os.groups.slice(0, 20) }),
+      pagination: { offset: 0, limit: 20, total: 23, next_offset: 20 },
+    });
+    const { container } = render(<ScopeProvider><InventoryPage /></ScopeProvider>);
+    await screen.findByRole("button", { name: "View machines for Windows Server Datacenter 2022-production-release-0" });
+    await waitFor(() => expect(container.querySelectorAll(".copilot-insights")).toHaveLength(1));
+    const records = screen.getByRole("region", { name: "OS records and filters" });
+    const narrative = screen.getByRole("region", { name: "Inventory risk narrative" });
+    expect(records.compareDocumentPosition(narrative) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(narrative.compareDocumentPosition(container.querySelector(".copilot-insights")!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const pager = container.querySelector(".inventory-group-list > .table-footer");
+    expect(pager).toBeInTheDocument();
+    expect(pager!.closest(".table-scroll")).toBeNull();
+  });
+
+  it("shows provenance for the active source instead of reusing OS warnings", async () => {
+    os.mockResolvedValue({ ...envelope(collection), warnings: ["OS-specific coverage warning."] });
+    software.mockResolvedValue({
+      ...envelope({ groups: [], source_status: {}, requested_scope: {} }),
+      warnings: ["Software-specific coverage warning."],
+    });
+    const { container } = render(<ScopeProvider><InventoryPage /></ScopeProvider>);
+    const header = within(container.querySelector<HTMLElement>(".page-header")!);
+    expect(await header.findByText("OS-specific coverage warning.")).toBeVisible();
+    fireEvent.click(screen.getByRole("tab", { name: "Installed Software" }));
+    expect(await header.findByText("Software-specific coverage warning.")).toBeVisible();
+    expect(header.queryByText("OS-specific coverage warning.")).toBeNull();
+  });
+
+  it("does not present unavailable OS data as a healthy zero summary", async () => {
+    os.mockRejectedValueOnce(new Error("OS snapshot unavailable."));
+    render(<ScopeProvider><InventoryPage /></ScopeProvider>);
+    expect(await screen.findByText("OS inventory unavailable")).toBeVisible();
+    expect(screen.queryByRole("region", { name: "OS inventory summary" })).toBeNull();
+    fireEvent.click(screen.getByRole("tab", { name: "Installed Software" }));
+    expect(await screen.findByRole("region", { name: "Installed software summary" })).toBeVisible();
+    expect(screen.queryByText("OS snapshot unavailable.")).toBeNull();
+  });
+
+  it("exposes an independent normalization error and retry rather than an empty success", async () => {
+    mappings.mockRejectedValueOnce(new Error("Mapping source unavailable."));
+    render(<ScopeProvider><InventoryPage /></ScopeProvider>);
+    fireEvent.click(screen.getByRole("tab", { name: "Installed Software" }));
+    expect(await screen.findByText("Normalization review is unavailable")).toBeVisible();
+    expect(screen.queryByText("No normalization mappings were returned for this scope.")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Retry normalization review" }));
+    expect(await screen.findByRole("button", { name: "Approve mapping" })).toHaveClass("button-primary");
+    expect(mappings).toHaveBeenCalledTimes(2);
+  });
+
+  it("refetches the first inline detail page after navigating backward", async () => {
+    const fixtures = buildInventoryFixtures();
+    os.mockResolvedValue(envelope(fixtures.os));
+    osGroup.mockImplementation((_key, _scope, offset: number) => Promise.resolve({
+      ...envelope({ ...fixtures.osDetail, machines: fixtures.osDetail.machines.slice(offset, offset + 25) }),
+      pagination: { offset, limit: 25, total: 27, next_offset: offset === 0 ? 25 : null },
+    }));
+    render(<ScopeProvider><InventoryPage /></ScopeProvider>);
+    fireEvent.click(await screen.findByRole("button", { name: "View machines for Windows Server Datacenter 2022-production-release-0" }));
+    expect(await screen.findByText("payments-production-worker-with-long-name-0")).toBeInTheDocument();
+    const detail = within(screen.getByRole("region", { name: "OS machine details" }));
+    fireEvent.click(detail.getByRole("button", { name: "Next page" }));
+    expect(await screen.findByText("payments-production-worker-with-long-name-25")).toBeInTheDocument();
+    fireEvent.click(within(screen.getByRole("region", { name: "OS machine details" })).getByRole("button", { name: "Previous page" }));
+    expect(await screen.findByText("payments-production-worker-with-long-name-0")).toBeInTheDocument();
+    expect(osGroup).toHaveBeenLastCalledWith("os-group-0", {}, 0, 25);
   });
 });

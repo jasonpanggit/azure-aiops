@@ -20,8 +20,19 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Protocol
 
+from api.delegated_identity import (
+    DelegatedFabricUserIdentity,
+    delegated_user_binding,
+    delegated_user_fingerprints_match,
+    is_valid_delegated_user_fingerprint,
+)
+from api.rbac import Principal
 from api.scope import Scope
-from operations.foundry_agent import SPECIALIST_CONTRACT_VERSION, specialist_catalog
+from operations.foundry_agent import (
+    EXECUTIVE_SPECIALIST_ID,
+    SPECIALIST_CONTRACT_VERSION,
+    specialist_catalog,
+)
 from operations.investigation_thread_store import (
     OBSERVATION_HISTORICAL,
     ThreadDocumentStore,
@@ -29,6 +40,9 @@ from operations.investigation_thread_store import (
 )
 from operations.maf_orchestrator import maf_mode_enabled, select_specialists_for_turn
 from operations.mcp_server import validate_tool_arguments
+from operations.owner_document_paths import (
+    ledger_document_name as _ledger_document_name,
+)
 from operations.page_context import PageSnapshot, deterministic_network_findings
 from operations.specialist_manifest import load_specialist_manifest
 from operations.tools import (
@@ -374,7 +388,14 @@ def _snapshot_observations(snapshot: PageSnapshot) -> list[dict[str, Any]]:
     return observations[:MAX_CONTEXT_TOOL_CALLS]
 
 
-def _agent_run(agent: AgentDefinition, objective: str, *, context: Any, scope: Scope) -> dict[str, Any]:
+def _agent_run(
+    agent: AgentDefinition,
+    objective: str,
+    *,
+    context: Any,
+    scope: Scope,
+    principal: Principal,
+) -> dict[str, Any]:
     started = time.monotonic()
     subject = _extract_subject(objective)
     calls: list[dict[str, Any]] = []
@@ -403,11 +424,11 @@ def _agent_run(agent: AgentDefinition, objective: str, *, context: Any, scope: S
             args, _ = validate_tool_arguments(tool, args)
         except ValueError:
             continue
-        result = call_tool(tool, args, context=context, scope=scope)
+        result = call_tool(tool, args, context=context, scope=scope, principal=principal)
         attempts = 1
         if result.status == STATUS_UNAVAILABLE:
             for _ in range(MAX_RETRIES):
-                retry = call_tool(tool, args, context=context, scope=scope)
+                retry = call_tool(tool, args, context=context, scope=scope, principal=principal)
                 attempts += 1
                 if retry.status != STATUS_UNAVAILABLE:
                     result = retry
@@ -544,6 +565,9 @@ def _synthesis(
     }
 
     if foundry_agent is None:
+        synthesis["narration_warning"] = (
+            "Foundry narration unavailable; deterministic findings returned"
+        )
         return synthesis
 
     grounding = {
@@ -648,6 +672,8 @@ def _resolve_foundry_agent(context: Any, specialist_id: str | None = None) -> An
             else:
                 if specialist is not None:
                     return specialist
+        if specialist_id == EXECUTIVE_SPECIALIST_ID:
+            return None
     provider = getattr(context, "foundry_agent", None)
     if not callable(provider):
         return None
@@ -682,14 +708,28 @@ def _resolve_context_narrator(
     return _resolve_foundry_agent(context, specialist_id), specialist_id or ""
 
 
+def delegated_ledger_binding(
+    delegated_user: DelegatedFabricUserIdentity | None,
+    principal_subject: str,
+) -> dict[str, Any]:
+    """Bind a new ledger to a validated user, when one is supplied."""
+    binding = delegated_user_binding(delegated_user, principal_subject)
+    if not binding:
+        return {}
+    return {**binding, "delegated_identity_version": 1}
+
+
 def run_autonomous_investigation(
     objective: str,
     *,
     context: Any,
     scope: Scope,
-    principal_subject: str,
+    principal: Principal,
     timeout_seconds: float = AGENT_TIMEOUT_SECONDS,
+    delegated_user: DelegatedFabricUserIdentity | None = None,
 ) -> dict[str, Any]:
+    """Run an investigation; any delegated user must come from its validated request."""
+    ledger_binding = delegated_ledger_binding(delegated_user, principal.subject)
     started = time.monotonic()
     selected = _select_agents(objective)
     independent = [agent for agent in selected if not agent.depends_on and agent.id != "executive_summary"]
@@ -698,7 +738,9 @@ def run_autonomous_investigation(
 
     executor = concurrent.futures.ThreadPoolExecutor(max_workers=min(6, max(1, len(independent))))
     futures = {
-        executor.submit(_agent_run, agent, objective, context=context, scope=scope): agent
+        executor.submit(
+            _agent_run, agent, objective, context=context, scope=scope, principal=principal
+        ): agent
         for agent in independent
     }
     try:
@@ -726,11 +768,18 @@ def run_autonomous_investigation(
     agent_runs.sort(key=lambda row: row["agent_id"])
     reconciliation = _reconcile(agent_runs)
     executive = next(agent for agent in selected if agent.id == "executive_summary")
-    executive_run = _agent_run(executive, objective, context=context, scope=scope)
+    executive_run = _agent_run(
+        executive, objective, context=context, scope=scope, principal=principal
+    )
 
     # Synthesis is computed once: it may issue a Foundry narration call, and the
     # executive run must publish exactly the same conclusion the ledger reports.
-    synthesis = _synthesis(objective, agent_runs, reconciliation, foundry_agent=_resolve_foundry_agent(context))
+    synthesis = _synthesis(
+        objective,
+        agent_runs,
+        reconciliation,
+        foundry_agent=_resolve_foundry_agent(context, EXECUTIVE_SPECIALIST_ID),
+    )
     executive_run = {
         **executive_run,
         "status": STATUS_OK,
@@ -752,7 +801,8 @@ def run_autonomous_investigation(
         "ledger_id": ledger_id,
         "objective": objective,
         "scope": scope.to_dict(),
-        "created_by": principal_subject,
+        "created_by": principal.subject,
+        **ledger_binding,
         "created_at": _now(),
         "updated_at": _now(),
         "status": "needs_human_review" if reconciliation["missing_providers"] or reconciliation["unsupported_conclusions"] else "synthesized",
@@ -774,15 +824,18 @@ def run_context_investigation(
     *,
     context: Any,
     scope: Scope,
-    principal_subject: str,
+    principal: Principal,
     timeout_seconds: float = AGENT_TIMEOUT_SECONDS,
+    delegated_user: DelegatedFabricUserIdentity | None = None,
 ) -> dict[str, Any]:
     """Run a bounded, deterministic-first contextual investigation loop.
 
     The browser snapshot is the observation.  Delegation is nevertheless real:
     selected specialists invoke only their catalogued tools, and named evidence
     requests are mapped to a small allowlist of scope-bound Network tools.
+    Any delegated user must come from the validated request.
     """
+    ledger_binding = delegated_ledger_binding(delegated_user, principal.subject)
     started = time.monotonic()
     findings = (
         deterministic_network_findings(snapshot)
@@ -870,7 +923,10 @@ def run_context_investigation(
             agent.id, agent.name, agent.role, allowed,
             agent.keywords, agent.depends_on,
         )
-        run = _agent_run(bounded_agent, snapshot.question, context=context, scope=scope)
+        run = _agent_run(
+            bounded_agent, snapshot.question, context=context, scope=scope,
+            principal=principal,
+        )
         catalog = next((item for item in specialist_catalog() if item["id"] == agent.id), {})
         run["specialist"] = {
             "id": agent.id,
@@ -906,7 +962,7 @@ def run_context_investigation(
             except ValueError:
                 continue
             result = call_tool(
-                iq_tool, args, context=context, scope=scope
+                iq_tool, args, context=context, scope=scope, principal=principal
             )
             tool_calls.append({
                 "tool": iq_tool,
@@ -941,7 +997,9 @@ def run_context_investigation(
                 status = STATUS_DENIED
                 warning = "Evidence request is not allowlisted"
             else:
-                result = call_tool(tool, {}, context=context, scope=scope)
+                result = call_tool(
+                    tool, {}, context=context, scope=scope, principal=principal
+                )
                 status = result.status
                 warning = result.warning
             call = {
@@ -1015,7 +1073,8 @@ def run_context_investigation(
         "ledger_id": ledger_id,
         "objective": snapshot.question,
         "scope": scope.to_dict(),
-        "created_by": principal_subject,
+        "created_by": principal.subject,
+        **ledger_binding,
         "created_at": _now(),
         "updated_at": _now(),
         "status": "synthesized",
@@ -1105,17 +1164,13 @@ class OrchestrationDocumentStore(LedgerDocumentStore, ThreadDocumentStore, Proto
     """Durable document operations required by ledgers and thread continuity."""
 
 
-def _ledger_document_name(ledger_id: str) -> str:
-    """Map a ledger id to its document path.
-
-    One document per ledger rather than a single collection document. A ledger
-    carries full tool-call payloads and findings, so a combined document would
-    force a read-modify-write of the entire audit history on every
-    investigation and put every replica in compare-and-swap contention. Ledger
-    ids are server-generated (``mai-<uuid12>``), so writes never collide and
-    ``put`` is safe: two writers cannot target the same document.
-    """
-    return f"ledgers/{ledger_id}.json"
+def public_ledger(ledger: Mapping[str, Any]) -> dict[str, Any]:
+    """Return ledger fields safe to send outside the authorization boundary."""
+    return {
+        key: value
+        for key, value in ledger.items()
+        if key not in {"delegated_user_sha256", "delegated_identity_version"}
+    }
 
 
 def project_ledger_read_only(ledger: Mapping[str, Any]) -> dict[str, Any]:
@@ -1127,7 +1182,7 @@ def project_ledger_read_only(ledger: Mapping[str, Any]) -> dict[str, Any]:
     historical, leaving the stored document byte-for-byte identical.
     """
 
-    projection = copy.deepcopy(dict(ledger))
+    projection = copy.deepcopy(public_ledger(ledger))
     projection["observation_status"] = OBSERVATION_HISTORICAL
     for key in ("findings", "tool_calls", "agent_runs"):
         for item in projection.get(key) or []:
@@ -1168,7 +1223,13 @@ class InvestigationLedgerStore:
         if self.documents is None:
             return
         try:
-            self.documents.put(_ledger_document_name(ledger["ledger_id"]), ledger)
+            self.documents.put(
+                _ledger_document_name(
+                    ledger["ledger_id"],
+                    delegated_user_sha256=ledger.get("delegated_user_sha256"),
+                ),
+                ledger,
+            )
         except Exception:
             _LOGGER.warning(
                 "failed to persist investigation ledger %s; it exists only in memory",
@@ -1177,6 +1238,18 @@ class InvestigationLedgerStore:
             )
 
     def add(self, ledger: dict[str, Any]) -> dict[str, Any]:
+        has_binding = "delegated_user_sha256" in ledger
+        has_version = "delegated_identity_version" in ledger
+        version = ledger.get("delegated_identity_version")
+        if has_binding:
+            if (
+                not is_valid_delegated_user_fingerprint(ledger["delegated_user_sha256"])
+                or has_version and (type(version) is not int or version != 1)
+            ):
+                raise ValueError("delegated user binding is invalid")
+            ledger["delegated_identity_version"] = 1
+        elif has_version:
+            raise ValueError("delegated user binding is invalid")
         self.ledgers[ledger["ledger_id"]] = ledger
         self.ledgers.move_to_end(ledger["ledger_id"])
         # Eviction bounds memory only. A durable store keeps every ledger, so
@@ -1186,26 +1259,69 @@ class InvestigationLedgerStore:
         self._persist(ledger)
         return ledger
 
-    def get(self, ledger_id: str, principal_subject: str) -> dict[str, Any] | None:
+    def get(
+        self,
+        ledger_id: str,
+        principal_subject: str,
+        *,
+        delegated_user_sha256: str | None = None,
+    ) -> dict[str, Any] | None:
+        if delegated_user_sha256 is not None and not is_valid_delegated_user_fingerprint(
+            delegated_user_sha256
+        ):
+            return None
         ledger = self.ledgers.get(ledger_id)
+        if ledger is not None and (
+            ("delegated_identity_version" in ledger or "delegated_user_sha256" in ledger)
+            != (delegated_user_sha256 is not None)
+        ):
+            ledger = None
         if ledger is None and self.documents is not None:
-            ledger = self._load(ledger_id)
+            ledger = self._load(
+                ledger_id, delegated_user_sha256=delegated_user_sha256
+            )
         if ledger is None or ledger.get("created_by") != principal_subject:
+            return None
+        if "delegated_identity_version" in ledger or "delegated_user_sha256" in ledger:
+            version = ledger.get("delegated_identity_version")
+            if (
+                type(version) is not int
+                or version != 1
+                or not delegated_user_fingerprints_match(
+                    ledger.get("delegated_user_sha256"), delegated_user_sha256
+                )
+            ):
+                return None
+        elif delegated_user_sha256 is not None:
             return None
         return ledger
 
-    def _load(self, ledger_id: str) -> dict[str, Any] | None:
+    def _load(
+        self, ledger_id: str, *, delegated_user_sha256: str | None = None
+    ) -> dict[str, Any] | None:
         """Rehydrate an evicted or another replica's ledger from storage."""
         assert self.documents is not None
         try:
-            payload = self.documents.read(_ledger_document_name(ledger_id))
+            payload = self.documents.read(
+                _ledger_document_name(
+                    ledger_id, delegated_user_sha256=delegated_user_sha256
+                )
+            )
         except Exception:
             _LOGGER.warning("failed to read investigation ledger %s", ledger_id, exc_info=True)
             return None
         # The document store reads a missing *or corrupt* document as {}. For a
         # cache that is fine; for an audit record it is not, so require the
         # identity to match rather than trusting whatever came back.
-        if not payload or payload.get("ledger_id") != ledger_id:
+        if (
+            not payload
+            or payload.get("ledger_id") != ledger_id
+            or (
+                "delegated_identity_version" in payload
+                or "delegated_user_sha256" in payload
+            )
+            != (delegated_user_sha256 is not None)
+        ):
             return None
         self.ledgers[ledger_id] = payload
         self.ledgers.move_to_end(ledger_id)
@@ -1213,8 +1329,18 @@ class InvestigationLedgerStore:
             self.ledgers.popitem(last=False)
         return payload
 
-    def record_decision(self, ledger_id: str, principal_subject: str, action: str, payload: dict[str, Any]) -> dict[str, Any] | None:
-        ledger = self.get(ledger_id, principal_subject)
+    def record_decision(
+        self,
+        ledger_id: str,
+        principal_subject: str,
+        action: str,
+        payload: dict[str, Any],
+        *,
+        delegated_user_sha256: str | None = None,
+    ) -> dict[str, Any] | None:
+        ledger = self.get(
+            ledger_id, principal_subject, delegated_user_sha256=delegated_user_sha256
+        )
         if ledger is None:
             return None
         decision = {"at": _now(), "action": action, "payload": payload}

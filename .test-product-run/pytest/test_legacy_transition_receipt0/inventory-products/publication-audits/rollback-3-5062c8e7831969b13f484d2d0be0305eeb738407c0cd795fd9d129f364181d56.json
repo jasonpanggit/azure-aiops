@@ -1,0 +1,16 @@
+{
+  "event": "rollback",
+  "fence": 3,
+  "owner_id": "a",
+  "post_check_required": false,
+  "predecessor": {
+    "active_generation": "failed",
+    "etag": "\"sha256:6bed13d90c525b538068f0f52031ed010927b8193cfb55958378f7bcc6deb5a3\"",
+    "fence": 2,
+    "owner_id": "a",
+    "source_generation": "source-1"
+  },
+  "product_hash": "218bcd5958ed37226948fd72d626d359f09a616a4ba282aa74a26a15c3e639de",
+  "source_generation": "source-1",
+  "target_generation": "good"
+}

@@ -9,6 +9,7 @@ from datetime import timedelta
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any
+from uuid import UUID
 
 import yaml
 
@@ -64,18 +65,52 @@ class ConnectorConfig:
             raise ValueError("identity_source must be 'arg' or 'inventory'")
 
     @classmethod
-    def load(cls, path: str | Path) -> ConnectorConfig:
+    def load(
+        cls, path: str | Path, *, env: Mapping[str, str] | None = None
+    ) -> ConnectorConfig:
+        """Load configuration using the supplied environment or the process environment."""
+        values = os.environ if env is None else env
         config_path = Path(path).expanduser().resolve()
         payload: dict[str, Any] = yaml.safe_load(config_path.read_text()) or {}
         azure = payload.get("azure") or {}
+        use_deployment_scope = azure.get("use_deployment_scope", False)
+        if not isinstance(use_deployment_scope, bool):
+            raise TypeError("azure.use_deployment_scope must be boolean")
+        subscriptions = tuple(str(x) for x in (azure.get("subscriptions") or []))
+        management_groups = tuple(
+            str(x) for x in (azure.get("management_groups") or [])
+        )
+        tenant_id = str(azure.get("tenant_id") or "")
+        if use_deployment_scope:
+            if tenant_id or subscriptions or management_groups:
+                raise ValueError(
+                    "azure.use_deployment_scope cannot be combined with a "
+                    "configured tenant, subscription, or management group"
+                )
+            resolved: list[str] = []
+            for name in (
+                "AIOPS_DEPLOYMENT_TENANT_ID",
+                "AIOPS_DEPLOYMENT_SUBSCRIPTION_ID",
+            ):
+                value = str(values.get(name) or "").strip()
+                try:
+                    identifier = UUID(value)
+                except ValueError as exc:
+                    raise ValueError(f"{name} must be a nonzero UUID") from exc
+                if not identifier.int:
+                    raise ValueError(f"{name} must be a nonzero UUID")
+                resolved.append(str(identifier))
+            tenant_id, subscription_id = resolved
+            subscriptions = (subscription_id,)
         cost = azure.get("cost_management") or {}
         storage = payload.get("storage") or {}
-        # Falling back to AIOPS_HOME keeps the refresh path's output root
-        # identical to the root the API reads the connection registry from.
-        # Divergent roots silently split the registry in two: connections get
-        # registered under one prefix and looked up under another.
+        # A scoped connector override takes precedence; otherwise AIOPS_HOME
+        # keeps refresh output aligned with the API's connection registry.
         raw_output_dir = str(
-            storage.get("output_dir") or os.environ.get("AIOPS_HOME") or "./data"
+            values.get("AIOPS_CONNECTOR_OUTPUT_DIR")
+            or storage.get("output_dir")
+            or values.get("AIOPS_HOME")
+            or "./data"
         )
         if is_onelake_uri(raw_output_dir):
             output_dir: Path | str = raw_output_dir
@@ -88,11 +123,9 @@ class ConnectorConfig:
             )
         return cls(
             output_dir=output_dir,
-            subscriptions=tuple(str(x) for x in (azure.get("subscriptions") or [])),
-            management_groups=tuple(
-                str(x) for x in (azure.get("management_groups") or [])
-            ),
-            tenant_id=str(azure.get("tenant_id") or ""),
+            subscriptions=subscriptions,
+            management_groups=management_groups,
+            tenant_id=tenant_id,
             azure_mcp_command=tuple(
                 str(item) for item in (azure.get("mcp_command") or ["azmcp"])
             ),
@@ -104,7 +137,9 @@ class ConnectorConfig:
             max_query_workers=int(azure.get("max_query_workers") or 5),
             cost_management_enabled=bool(cost.get("enabled", True)),
             cost_management_lookback_days=int(cost.get("lookback_days") or 30),
-            identity_source=str(azure.get("identity_source") or "arg"),
+            identity_source=str(
+                values.get("AIOPS_IDENTITY_SOURCE") or azure.get("identity_source") or "arg"
+            ),
             publish_timeout_seconds=int(azure.get("publish_timeout_seconds", 120)),
         )
 

@@ -2,20 +2,21 @@
 # Defines the AIOps app roles on the Entra app registration and assigns them
 # to the configured AIOPS_API_GATEWAY_GRANTS subjects.
 #
-# Why this is needed: EntraJwtAuthenticator (src/api/auth.py) reads the JWT's
-# `roles` claim and intersects it with each subject's grants from
-# AIOPS_API_GATEWAY_GRANTS (src/api/runtime.py:_gateway_grants). Entra only
-# populates a `roles` claim when the app registration defines appRoles AND the
-# signed-in user/SP has been assigned one of them. Without this one-time setup,
-# every token has an empty roles claim and every principal is rejected with
-# "Entra principal has no configured AIOps grants" regardless of what's in
-# AIOPS_API_GATEWAY_GRANTS.
+# If an Entra token has a nonempty `roles` claim, the API intersects those
+# roles with the subject's configured AIOPS_API_GATEWAY_GRANTS. Without a roles
+# claim, the resolver retains configured grants except ontology_maintainer.
+#
+# WARNING: This script replaces the application's entire appRoles array with
+# three fixed roles, omitting ontology_maintainer and approver. It assigns only
+# the highest recognized role per subject and does not exit nonzero for every
+# assignment failure. Do not run it as written on a registration with other
+# roles; use a reviewed reconciliation that preserves existing roles and grants.
 #
 # Requires an identity with Application.ReadWrite.All (or ownership of the app
 # registration) -- run this as a tenant/app admin, not the deployment SPN.
 #
 # Usage:
-#   ENTRA_WEB_CLIENT_ID=<app-id> \
+#   ENTRA_WEB_CLIENT_ID=<API-audience-app-id> \
 #   AIOPS_API_GATEWAY_GRANTS='{"admin@contoso.com":[{"role":"admin"}]}' \
 #   ./infra/scripts/configure-entra-app-roles.sh
 

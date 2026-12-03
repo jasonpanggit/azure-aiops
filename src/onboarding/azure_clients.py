@@ -2,19 +2,45 @@ from __future__ import annotations
 
 import json
 import logging
+import math
+import re
 import subprocess  # nosec B404
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
+from email.utils import parsedate_to_datetime
 from typing import Any, Protocol
 
 import httpx
 
+from intelligence.vulnerability.acquisition import QueryExecutionReceipt
+
+from .arg_partitioning import (
+    HASH_PARTITION_COUNTS,
+    hash_partition_index,
+    hash_partition_predicate,
+)
+from .arg_query_execution import (
+    ARG_API_VERSION,
+    ARG_ENDPOINT,
+    MAX_ARG_QUERY_REQUESTS,
+    sent_query_digest,
+)
 from .query_contract import QuerySpec
 
 logger = logging.getLogger(__name__)
+
+_COST_MAX_RETRY_DELAY_SECONDS = 30.0
+_COST_RETRY_AFTER_HEADERS = (
+    "Retry-After",
+    "x-ms-ratelimit-microsoft.costmanagement-qpu-retry-after",
+    "x-ms-ratelimit-microsoft.costmanagement-entity-retry-after",
+    "x-ms-ratelimit-microsoft.costmanagement-tenant-retry-after",
+    "x-ms-ratelimit-microsoft.costmanagement-client-retry-after",
+    "x-ms-ratelimit-microsoft.costmanagement-clienttype-retry-after",
+)
 
 
 @dataclass(frozen=True)
@@ -33,6 +59,62 @@ class PagedArgQueryResult:
     page_size: int
     max_pages: int
     complete: bool
+    provider_verified: bool = False
+    hash_partition_counts: tuple[int, ...] = ()
+    hash_partition_initial_total: int | None = None
+    hash_partition_final_total: int | None = None
+    query_execution: QueryExecutionReceipt | None = None
+    provider_count_conflict: bool = False
+
+
+class _ArgQueryTrace:
+    def __init__(self) -> None:
+        self._digests: list[str] | None = []
+
+    def record(self, digest: str | None) -> None:
+        if self._digests is None:
+            return
+        if digest is None or len(self._digests) >= MAX_ARG_QUERY_REQUESTS:
+            self._digests = None
+        else:
+            self._digests.append(digest)
+
+    def receipt(self) -> QueryExecutionReceipt | None:
+        if not self._digests:
+            return None
+        return QueryExecutionReceipt(tuple(self._digests))
+
+
+class _ArgPage(tuple):
+    """Keep the original two-item page interface while carrying request evidence."""
+
+    query_digest: str | None
+
+    def __new__(cls, payload: object, rows: list[dict], digest: str | None):
+        result = super().__new__(cls, (payload, rows))
+        result.query_digest = digest
+        return result
+
+
+@dataclass(frozen=True)
+class CostQueryResult:
+    """Cost rows, completed scopes, and any provider-requested retry boundary."""
+
+    rows: tuple[dict[str, Any], ...]
+    completed_subscriptions: tuple[str, ...]
+    failed_subscriptions: tuple[str, ...]
+    verified_subscriptions: tuple[str, ...] = ()
+    retry_not_before: datetime | None = None
+    retry_delay_invalid: bool = False
+
+
+class _CostQueryFailure(RuntimeError):
+    def __init__(
+        self, message: str, *, retry_not_before: datetime | None, retry_delay_invalid: bool
+    ) -> None:
+        super().__init__(message)
+        self.retry_not_before = retry_not_before
+        self.retry_delay_invalid = retry_delay_invalid
 
 
 class CommandRunner(Protocol):
@@ -89,6 +171,79 @@ class AzureMcpClient:
         return rows
 
 
+def _arg_continuation_token(payload: dict[str, Any], query_name: str) -> str | None:
+    token: str | None = None
+    for key in ("skip_token", "skipToken", "$skipToken"):
+        value = payload.get(key)
+        if value is None or value == "":
+            continue
+        if not isinstance(value, str) or not value.strip():
+            raise TypeError(f"ARG query '{query_name}' returned invalid continuation metadata")
+        if token is not None and token != value:
+            raise TypeError(f"ARG query '{query_name}' returned conflicting continuation metadata")
+        token = value
+
+    truncated: bool | None = None
+    for key in ("resultTruncated", "result_truncated"):
+        if key not in payload:
+            continue
+        value = payload[key]
+        if isinstance(value, bool):
+            current = value
+        elif isinstance(value, str) and value in ("true", "false"):
+            current = value == "true"
+        else:
+            raise TypeError(f"ARG query '{query_name}' returned invalid truncation metadata")
+        if truncated is not None and truncated != current:
+            raise TypeError(f"ARG query '{query_name}' returned conflicting truncation metadata")
+        truncated = current
+    if truncated and token is None:
+        raise RuntimeError(
+            f"ARG query '{query_name}' paging is truncated without a usable continuation token"
+        )
+    return token
+
+
+def _arg_page_total(payload: object, page: list[dict], query_name: str) -> int | None:
+    if not isinstance(payload, dict):
+        return None
+    totals = [payload[key] for key in ("totalRecords", "total_records") if key in payload]
+    if "count" not in payload or not totals or not any(
+        key in payload for key in ("resultTruncated", "result_truncated")
+    ):
+        return None
+    count = payload["count"]
+    if (
+        isinstance(count, bool)
+        or not isinstance(count, int)
+        or count != len(page)
+        or any(
+            isinstance(total, bool) or not isinstance(total, int) or total < count
+            for total in totals
+        )
+        or len(set(totals)) != 1
+    ):
+        raise TypeError(f"ARG query '{query_name}' returned invalid count metadata")
+    return totals[0]
+
+
+def _arg_count_conflict(totals: list[int], row_count: int) -> bool:
+    return bool(totals) and (len(set(totals)) != 1 or totals[0] != row_count)
+
+
+def _arg_observed_totals(payload: object) -> list[int]:
+    if not isinstance(payload, dict):
+        return []
+    return [
+        value
+        for key in ("totalRecords", "total_records")
+        if (value := payload.get(key)) is not None
+        and not isinstance(value, bool)
+        and isinstance(value, int)
+        and value >= 0
+    ]
+
+
 class AzureCliArgClient:
     """ARG query fallback because Azure MCP has no arbitrary ARG query tool."""
 
@@ -118,6 +273,9 @@ class AzureCliArgClient:
     ) -> PagedArgQueryResult:
         rows: list[dict] = []
         continuation_token: str | None = None
+        seen_tokens: set[str] = set()
+        provider_verified = True
+        totals: list[int] = []
         for page_number in range(1, self.max_pages + 1):
             command = [
                 "az",
@@ -151,28 +309,33 @@ class AzureCliArgClient:
             if any(not isinstance(item, dict) for item in page):
                 raise TypeError(f"ARG query '{spec.name}' returned an invalid page row")
             rows.extend(page)
-            raw_token = (
-                (payload or {}).get("skip_token")
-                or (payload or {}).get("skipToken")
-                or (payload or {}).get("$skipToken")
-            )
-            continuation_token = str(raw_token) if raw_token else None
+            total = _arg_page_total(payload, page, spec.name)
+            totals.extend(_arg_observed_totals(payload))
+            if total is None:
+                provider_verified = False
+            continuation_token = _arg_continuation_token(payload, spec.name)
             if not continuation_token:
+                count_conflict = _arg_count_conflict(totals, len(rows))
                 return PagedArgQueryResult(
                     rows=tuple(rows),
                     pages_fetched=page_number,
                     page_size=self.page_size,
                     max_pages=self.max_pages,
                     complete=True,
+                    provider_verified=provider_verified and not count_conflict,
+                    provider_count_conflict=count_conflict,
                 )
+            if continuation_token in seen_tokens:
+                raise RuntimeError(f"ARG query '{spec.name}' paging repeated a continuation token")
+            seen_tokens.add(continuation_token)
         raise RuntimeError(f"ARG query '{spec.name}' exceeded max_pages={self.max_pages}")
 
 
 class AzureResourceGraphClient:
     """Query Azure Resource Graph with the connection's token credential."""
 
-    endpoint = "https://management.azure.com/providers/Microsoft.ResourceGraph/resources"
-    api_version = "2022-10-01"
+    endpoint = ARG_ENDPOINT
+    api_version = ARG_API_VERSION
 
     def __init__(
         self,
@@ -192,6 +355,7 @@ class AzureResourceGraphClient:
         self.max_pages = max_pages
         self.timeout = timeout
         self.requester = requester or httpx.request
+        self._query_identity_requester = self.requester if requester is None else None
 
     def query(self, spec: QuerySpec, scope_ids: list[str]) -> list[dict]:
         return list(self.query_with_metadata(spec, scope_ids).rows)
@@ -201,59 +365,238 @@ class AzureResourceGraphClient:
         spec: QuerySpec,
         scope_ids: list[str],
     ) -> PagedArgQueryResult:
-        if not scope_ids:
-            raise ValueError(f"ARG query '{spec.name}' requires at least one subscription scope")
-
-        token = self.credential.get_token("https://management.azure.com/.default")
-        access_token = getattr(token, "token", "")
-        if not access_token:
-            raise RuntimeError("Azure AD returned an empty access token for Azure Resource Graph")
-
+        access_token = self._access_token(spec, scope_ids)
         rows: list[dict] = []
         skip_token: str | None = None
+        seen_tokens: set[str] = set()
+        provider_verified = True
+        totals: list[int] = []
+        trace = _ArgQueryTrace() if spec.name == "resources" else None
         for page_number in range(1, self.max_pages + 1):
-            options: dict[str, Any] = {"$top": self.page_size}
-            if skip_token:
-                options["$skipToken"] = skip_token
-            response = self.requester(
-                "POST",
-                self.endpoint,
-                params={"api-version": self.api_version},
-                headers={
-                    "Authorization": f"Bearer {access_token}",
-                    "Content-Type": "application/json",
-                },
-                json={
-                    "subscriptions": scope_ids,
-                    "query": spec.query,
-                    "options": options,
-                },
-                timeout=self.timeout,
+            result = self._query_page(
+                spec, scope_ids, access_token, skip_token=skip_token
             )
-            if response.is_error:
-                detail = response.text.strip() or f"HTTP {response.status_code}"
-                raise RuntimeError(f"ARG query '{spec.name}' failed: {detail}")
-            payload = response.json()
-            page = payload.get("data") if isinstance(payload, dict) else payload
-            if not isinstance(page, list):
-                raise TypeError(f"ARG query '{spec.name}' returned an invalid page")
-            if any(not isinstance(item, dict) for item in page):
-                raise TypeError(f"ARG query '{spec.name}' returned an invalid page row")
+            payload, page = result
+            if trace is not None:
+                trace.record(getattr(result, "query_digest", None))
             rows.extend(page)
+            total = _arg_page_total(payload, page, spec.name)
+            totals.extend(_arg_observed_totals(payload))
+            if total is None:
+                provider_verified = False
             skip_token = (
-                payload.get("$skipToken") or payload.get("skipToken")
+                _arg_continuation_token(payload, spec.name)
                 if isinstance(payload, dict)
                 else None
             )
             if not skip_token:
+                count_conflict = _arg_count_conflict(totals, len(rows))
                 return PagedArgQueryResult(
                     rows=tuple(rows),
                     pages_fetched=page_number,
                     page_size=self.page_size,
                     max_pages=self.max_pages,
                     complete=True,
+                    provider_verified=provider_verified and not count_conflict,
+                    query_execution=trace.receipt() if trace is not None else None,
+                    provider_count_conflict=count_conflict,
                 )
+            if skip_token in seen_tokens:
+                raise RuntimeError(f"ARG query '{spec.name}' paging repeated a continuation token")
+            seen_tokens.add(skip_token)
         raise RuntimeError(f"ARG query '{spec.name}' exceeded max_pages={self.max_pages}")
+
+    def query_partitioned_with_metadata(
+        self, spec: QuerySpec, scope_ids: list[str]
+    ) -> PagedArgQueryResult:
+        """Read a replacement inventory without paginating across changing rows."""
+        access_token = self._access_token(spec, scope_ids)
+        trace = _ArgQueryTrace() if spec.name == "resources" else None
+        result = self._query_page(spec, scope_ids, access_token)
+        payload, page = result
+        if trace is not None:
+            trace.record(getattr(result, "query_digest", None))
+        total = _arg_page_total(payload, page, spec.name)
+        continuation = (
+            _arg_continuation_token(payload, spec.name)
+            if isinstance(payload, dict)
+            else None
+        )
+        if continuation is None:
+            count_conflict = _arg_count_conflict(_arg_observed_totals(payload), len(page))
+            return PagedArgQueryResult(
+                rows=tuple(page),
+                pages_fetched=1,
+                page_size=self.page_size,
+                max_pages=self.max_pages,
+                complete=True,
+                provider_verified=total is not None and not count_conflict,
+                query_execution=trace.receipt() if trace is not None else None,
+                provider_count_conflict=count_conflict,
+            )
+        if total is None or total <= len(page):
+            raise RuntimeError(f"ARG query '{spec.name}' partition proof lacks provider metadata")
+        if re.search(r"\b(?:ago|now)\s*\(", spec.query, re.IGNORECASE):
+            raise RuntimeError(f"ARG query '{spec.name}' has a moving partition window")
+
+        for partition_count in HASH_PARTITION_COUNTS:
+            if partition_count > self.max_pages:
+                continue
+            try:
+                rows, counts = self._query_hash_partitions(
+                    spec, scope_ids, access_token, partition_count, trace=trace
+                )
+            except _ArgPartitionOverflow:
+                continue
+            result = self._query_page(spec, scope_ids, access_token)
+            final_payload, final_page = result
+            if trace is not None:
+                trace.record(getattr(result, "query_digest", None))
+            final_total = _arg_page_total(final_payload, final_page, spec.name)
+            final_continuation = (
+                _arg_continuation_token(final_payload, spec.name)
+                if isinstance(final_payload, dict)
+                else None
+            )
+            if (
+                final_total is None
+                or total != final_total
+                or total != len(rows)
+                or (final_total > len(final_page)) != (final_continuation is not None)
+            ):
+                raise RuntimeError(f"ARG query '{spec.name}' partition totals changed")
+            return PagedArgQueryResult(
+                rows=tuple(rows),
+                pages_fetched=partition_count,
+                page_size=self.page_size,
+                max_pages=self.max_pages,
+                complete=True,
+                provider_verified=True,
+                hash_partition_counts=counts,
+                hash_partition_initial_total=total,
+                hash_partition_final_total=final_total,
+                query_execution=trace.receipt() if trace is not None else None,
+            )
+        raise RuntimeError(f"ARG query '{spec.name}' partition capacity or max_pages exceeded")
+
+    def _query_hash_partitions(
+        self,
+        spec: QuerySpec,
+        scope_ids: list[str],
+        access_token: str,
+        partition_count: int,
+        *,
+        trace: _ArgQueryTrace | None = None,
+    ) -> tuple[list[dict], tuple[int, ...]]:
+        rows: list[dict] = []
+        counts: list[int] = []
+        seen_ids: set[str] = set()
+        for index in range(partition_count):
+            partition_query = (
+                f"{spec.query} | where {hash_partition_predicate(index, partition_count)}"
+            )
+            result = self._query_page(
+                spec, scope_ids, access_token, query=partition_query
+            )
+            payload, page = result
+            if trace is not None:
+                trace.record(getattr(result, "query_digest", None))
+            total = _arg_page_total(payload, page, spec.name)
+            continuation = (
+                _arg_continuation_token(payload, spec.name)
+                if isinstance(payload, dict)
+                else None
+            )
+            if total is None:
+                raise RuntimeError(f"ARG query '{spec.name}' partition proof lacks provider metadata")
+            if continuation is not None or total != len(page):
+                raise _ArgPartitionOverflow
+            if len(page) > self.page_size:
+                raise TypeError(f"ARG query '{spec.name}' partition exceeds page size")
+            for row in page:
+                resource_id = row.get("id")
+                try:
+                    bucket = hash_partition_index(resource_id, partition_count)
+                except (ValueError, UnicodeEncodeError):
+                    raise TypeError(f"ARG query '{spec.name}' partition row has no valid ID") from None
+                assert isinstance(resource_id, str)
+                identity = resource_id.casefold()
+                if bucket != index or identity in seen_ids:
+                    raise TypeError(f"ARG query '{spec.name}' partition row is misplaced or duplicated")
+                seen_ids.add(identity)
+            rows.extend(page)
+            counts.append(len(page))
+        return rows, tuple(counts)
+
+    def _access_token(self, spec: QuerySpec, scope_ids: list[str]) -> str:
+        if not scope_ids:
+            raise ValueError(f"ARG query '{spec.name}' requires at least one subscription scope")
+        token = self.credential.get_token("https://management.azure.com/.default")
+        access_token = getattr(token, "token", "")
+        if not access_token:
+            raise RuntimeError("Azure AD returned an empty access token for Azure Resource Graph")
+        return access_token
+
+    def _query_page(
+        self,
+        spec: QuerySpec,
+        scope_ids: list[str],
+        access_token: str,
+        *,
+        query: str | None = None,
+        skip_token: str | None = None,
+    ) -> tuple[object, list[dict]]:
+        options: dict[str, Any] = {"$top": self.page_size}
+        if skip_token:
+            options["$skipToken"] = skip_token
+        expected_scope = tuple(scope_ids)
+        expected_options = dict(options)
+        requester = self.requester
+        response = requester(
+            "POST",
+            self.endpoint,
+            params={"api-version": self.api_version},
+            headers={
+                "Authorization": f"Bearer {access_token}",
+                "Content-Type": "application/json",
+            },
+            json={
+                "subscriptions": list(scope_ids),
+                "query": query if query is not None else spec.query,
+                "options": dict(options),
+            },
+            timeout=self.timeout,
+        )
+        if response.is_error:
+            detail = response.text.strip() or f"HTTP {response.status_code}"
+            raise RuntimeError(f"ARG query '{spec.name}' failed: {detail}")
+        payload = response.json()
+        page = payload.get("data") if isinstance(payload, dict) else payload
+        if not isinstance(page, list):
+            raise TypeError(f"ARG query '{spec.name}' returned an invalid page")
+        if any(not isinstance(item, dict) for item in page):
+            raise TypeError(f"ARG query '{spec.name}' returned an invalid page row")
+        digest = (
+            sent_query_digest(
+                response,
+                endpoint=self.endpoint,
+                api_version=self.api_version,
+                scope_ids=expected_scope,
+                options=expected_options,
+            )
+            if (
+                spec.name == "resources"
+                and self._query_identity_requester is not None
+                and requester is self._query_identity_requester
+                and self.requester is requester
+            )
+            else None
+        )
+        return _ArgPage(payload, page, digest)
+
+
+class _ArgPartitionOverflow(Exception):
+    pass
 
 
 class AzureCostManagementClient:
@@ -274,6 +617,7 @@ class AzureCostManagementClient:
         max_retries: int = 3,
         retry_sleep: Callable[[float], None] = time.sleep,
         max_workers: int = 4,
+        now: Callable[[], datetime] | None = None,
     ) -> None:
         self.credential = credential
         self.timeout = timeout
@@ -285,6 +629,7 @@ class AzureCostManagementClient:
         self.max_retries = max_retries
         self.retry_sleep = retry_sleep
         self.max_workers = max_workers
+        self.now = now or (lambda: datetime.now(UTC))
 
     def query_actual_costs(
         self,
@@ -293,6 +638,24 @@ class AzureCostManagementClient:
         end: datetime | None = None,
         lookback: timedelta = timedelta(days=30),
     ) -> list[dict[str, Any]]:
+        result = self.query_actual_costs_with_status(
+            subscription_ids, end=end, lookback=lookback
+        )
+        if result.failed_subscriptions and not result.completed_subscriptions:
+            raise RuntimeError(
+                "Cost Management query failed for every subscription in scope: "
+                + ", ".join(result.failed_subscriptions)
+            )
+        return list(result.rows)
+
+    def query_actual_costs_with_status(
+        self,
+        subscription_ids: list[str],
+        *,
+        end: datetime | None = None,
+        lookback: timedelta = timedelta(days=30),
+    ) -> CostQueryResult:
+        """Return rows together with successful and failed subscription scopes."""
         if not subscription_ids:
             raise ValueError("Cost Management query requires at least one subscription scope")
         if lookback.days < 1:
@@ -307,9 +670,13 @@ class AzureCostManagementClient:
         start_date = end_date - lookback + timedelta(days=1)
         rows: list[dict[str, Any]] = []
         failures: list[str] = []
+        completed: list[str] = []
+        verified: list[str] = []
+        retry_boundaries: list[datetime] = []
+        retry_delay_invalid = False
         workers = max(1, min(self.max_workers, len(subscription_ids)))
 
-        def query(subscription_id: str) -> list[dict[str, Any]]:
+        def query(subscription_id: str) -> tuple[list[dict[str, Any]], bool]:
             return self._query_subscription(
                 subscription_id,
                 access_token=access_token,
@@ -329,21 +696,31 @@ class AzureCostManagementClient:
             for future in as_completed(futures):
                 subscription_id = futures[future]
                 try:
-                    rows.extend(future.result())
+                    subscription_rows, schema_verified = future.result()
+                    rows.extend(subscription_rows)
+                    completed.append(subscription_id)
+                    if schema_verified:
+                        verified.append(subscription_id)
                 except (RuntimeError, TypeError) as exc:
                     failures.append(subscription_id)
+                    if isinstance(exc, _CostQueryFailure):
+                        if exc.retry_not_before is not None:
+                            retry_boundaries.append(exc.retry_not_before)
+                        retry_delay_invalid |= exc.retry_delay_invalid
                     logger.warning(
                         "Cost Management query failed for subscription '%s'; "
                         "continuing with remaining subscriptions: %s",
                         subscription_id,
                         exc,
                     )
-        if failures and len(failures) == len(subscription_ids):
-            raise RuntimeError(
-                "Cost Management query failed for every subscription in scope: "
-                + ", ".join(sorted(failures))
-            )
-        return rows
+        return CostQueryResult(
+            rows=tuple(rows),
+            completed_subscriptions=tuple(sorted(completed)),
+            failed_subscriptions=tuple(sorted(failures)),
+            verified_subscriptions=tuple(sorted(verified)),
+            retry_not_before=max(retry_boundaries, default=None),
+            retry_delay_invalid=retry_delay_invalid,
+        )
 
     def _query_subscription(
         self,
@@ -352,7 +729,7 @@ class AzureCostManagementClient:
         access_token: str,
         start: date,
         end: date,
-    ) -> list[dict[str, Any]]:
+    ) -> tuple[list[dict[str, Any]], bool]:
         response = self._request_with_retry(
             subscription_id,
             access_token=access_token,
@@ -361,6 +738,25 @@ class AzureCostManagementClient:
         )
         if response.is_error:
             detail = response.text.strip() or f"HTTP {response.status_code}"
+            if response.status_code in {429, 503}:
+                moment = self.now()
+                delay = _cost_retry_delay(response, self.max_retries, now=moment)
+                retry_not_before = None
+                retry_delay_invalid = delay is None
+                if delay is not None:
+                    try:
+                        if moment.tzinfo is None or moment.utcoffset() is None:
+                            raise ValueError("Cost Management retry clock must be timezone-aware")
+                        retry_not_before = moment + timedelta(
+                            microseconds=math.ceil(delay * 1_000_000)
+                        )
+                    except (OverflowError, ValueError):
+                        retry_delay_invalid = True
+                raise _CostQueryFailure(
+                    f"Cost Management query for subscription '{subscription_id}' failed: {detail}",
+                    retry_not_before=retry_not_before,
+                    retry_delay_invalid=retry_delay_invalid,
+                )
             raise RuntimeError(
                 f"Cost Management query for subscription '{subscription_id}' failed: {detail}"
             )
@@ -368,19 +764,54 @@ class AzureCostManagementClient:
         properties = payload.get("properties") if isinstance(payload, dict) else None
         if not isinstance(properties, dict):
             raise TypeError("Cost Management returned an invalid payload")
-        columns = [
-            str(column.get("name") or "")
-            for column in properties.get("columns") or []
-            if isinstance(column, dict)
-        ]
-        raw_rows = properties.get("rows") or []
+        if payload.get("nextLink") or properties.get("nextLink"):
+            raise RuntimeError("Cost Management query returned unconsumed continuation")
+        raw_columns = properties.get("columns")
+        raw_rows = properties.get("rows")
+        if not isinstance(raw_columns, list) or not raw_columns:
+            raise TypeError("Cost Management returned an invalid columns payload")
         if not isinstance(raw_rows, list):
             raise TypeError("Cost Management returned an invalid rows payload")
-        return [
+        if any(
+            not isinstance(column, dict)
+            or not isinstance(column.get("name"), str)
+            or not column["name"].strip()
+            for column in raw_columns
+        ):
+            raise TypeError("Cost Management returned invalid columns")
+        columns = [column["name"] for column in raw_columns]
+        if len(set(columns)) != len(columns) or any(
+            not isinstance(raw, list) or len(raw) != len(columns) for raw in raw_rows
+        ):
+            raise TypeError("Cost Management returned invalid rows")
+        rows = [
             _cost_row(subscription_id, columns, raw)
             for raw in raw_rows
-            if isinstance(raw, list)
         ]
+        verified = {
+            "PreTaxCost", "UsageDate", "Currency", "ResourceId",
+            "ResourceGroupName", "ServiceName",
+        }.issubset(columns)
+        if verified:
+            cost_index = columns.index("PreTaxCost")
+            for raw, row in zip(raw_rows, rows, strict=True):
+                try:
+                    usage_date = date.fromisoformat(row["usageDate"])
+                    cost = raw[cost_index]
+                    if isinstance(cost, bool) or not math.isfinite(float(cost)):
+                        raise ValueError("invalid cost")
+                    if not row["currency"].strip():
+                        raise ValueError("missing currency")
+                    if not start <= usage_date <= end:
+                        raise ValueError("cost date outside requested window")
+                except (TypeError, ValueError, OverflowError):
+                    verified = False
+                    break
+        if not verified:
+            logger.warning(
+                "Cost Management response cannot prove complete daily cost coverage"
+            )
+        return rows, verified
 
     def _request_with_retry(
         self,
@@ -426,7 +857,18 @@ class AzureCostManagementClient:
             )
             if response.status_code not in {429, 503} or attempt >= self.max_retries:
                 return response
-            self.retry_sleep(_retry_delay(response, attempt))
+            delay = _cost_retry_delay(response, attempt)
+            if delay is None:
+                logger.warning("Cost Management retry skipped: invalid retry-after header")
+                return response
+            if delay > _COST_MAX_RETRY_DELAY_SECONDS:
+                logger.warning(
+                    "Cost Management retry skipped: requested %.3f seconds exceeds %.1f-second limit",
+                    delay,
+                    _COST_MAX_RETRY_DELAY_SECONDS,
+                )
+                return response
+            self.retry_sleep(delay)
         if response is None:
             raise RuntimeError("Cost Management request was not attempted")
         return response
@@ -618,10 +1060,13 @@ def _parse_metrics_payload(payload: dict[str, Any]) -> dict[str, Any]:
 
 def _cost_row(subscription_id: str, columns: list[str], raw: list[Any]) -> dict[str, Any]:
     values = {name: raw[index] for index, name in enumerate(columns) if index < len(raw)}
+    cost = values.get("PreTaxCost")
+    if cost is None or cost == "":
+        cost = values.get("Cost") or 0
     return {
         "subscriptionId": subscription_id,
         "usageDate": _cost_usage_date(values.get("UsageDate")),
-        "cost": values.get("PreTaxCost") or values.get("Cost") or 0,
+        "cost": cost,
         "currency": str(values.get("Currency") or ""),
         "resourceId": str(values.get("ResourceId") or ""),
         "resourceGroup": str(values.get("ResourceGroupName") or ""),
@@ -641,6 +1086,34 @@ def _cost_usage_date(value: Any) -> str:
     return text
 
 
+def _cost_retry_delay(
+    response: httpx.Response, attempt: int, *, now: datetime | None = None
+) -> float | None:
+    delays: list[float] = []
+    for header in _COST_RETRY_AFTER_HEADERS:
+        raw = response.headers.get(header)
+        if raw is None:
+            continue
+        try:
+            delay = float(raw)
+        except ValueError:
+            if header != "Retry-After":
+                return None
+            try:
+                retry_at = parsedate_to_datetime(raw)
+                if retry_at.tzinfo is None:
+                    return None
+                delay = max((retry_at - (now or datetime.now(UTC))).total_seconds(), 0.0)
+            except (TypeError, ValueError, OverflowError):
+                return None
+        if not math.isfinite(delay) or delay < 0:
+            return None
+        delays.append(delay)
+    if delays:
+        return max(delays)
+    return min(2.0 ** min(attempt, 5), _COST_MAX_RETRY_DELAY_SECONDS)
+
+
 def _retry_delay(response: httpx.Response, attempt: int) -> float:
     # Cost Management does not always send a standard ``Retry-After``; its
     # throttling budget is published through vendor-specific headers instead,
@@ -648,6 +1121,7 @@ def _retry_delay(response: httpx.Response, attempt: int) -> float:
     # allows, burning the whole retry budget on guaranteed-429 attempts.
     for header in (
         "Retry-After",
+        "x-ms-ratelimit-microsoft.costmanagement-qpu-retry-after",
         "x-ms-ratelimit-microsoft.costmanagement-entity-retry-after",
         "x-ms-ratelimit-microsoft.costmanagement-tenant-retry-after",
         "x-ms-ratelimit-microsoft.costmanagement-client-retry-after",

@@ -45,6 +45,8 @@ import type {
   CanonicalCopilotRequest,
   CanonicalCopilotResult,
   CanonicalCopilotCitation,
+  CopilotRequestReceipt,
+  CopilotRetainedThread,
   CanonicalInvestigationSemantics,
   CanonicalInvestigationSynthesis,
   CopilotSnapshotCoverageV2,
@@ -609,6 +611,26 @@ export function investigateCanonical(
     method: "POST",
     query: scopeToSearchParams(scope),
     body: request,
+    retryUnauthorized: request.snapshot.page_kind !== "resource"
+      || request.snapshot.page_id !== "operations-overview",
+  });
+}
+
+/** Canonical request used by automatic page insight cards.
+ *
+ * Kept separate from interactive drawer investigations so UI tests and
+ * telemetry can distinguish background page synthesis from operator turns.
+ */
+export function investigatePageInsight(
+  request: CanonicalCopilotRequest,
+  scope: ScopeSelection,
+): Promise<Envelope<CanonicalCopilotResult>> {
+  return apiRequest<CanonicalCopilotResult>("/copilot/investigations", {
+    method: "POST",
+    query: scopeToSearchParams(scope),
+    body: request,
+    retryUnauthorized: request.snapshot.page_kind !== "resource"
+      || request.snapshot.page_id !== "operations-overview",
   });
 }
 
@@ -635,6 +657,32 @@ export interface CopilotToolSpec {
 }
 
 export const copilotApi = {
+  /** Reads a request receipt without dispatching the investigation again. */
+  requestReceipt: (requestKey: string, scope: ScopeSelection = {}) => {
+    const query = scopeToSearchParams(scope);
+    query.set("receipt_format", "2");
+    return apiRequest<CopilotRequestReceipt>(`/copilot/requests/${encodeURIComponent(requestKey)}`, {
+      query,
+    });
+  },
+
+  /** Reads the exact retained revision without renewing the thread. */
+  retainedThread: (threadId: string, revision: number, scope: ScopeSelection = {}) => {
+    const query = scopeToSearchParams(scope);
+    query.set("expected_revision", String(revision));
+    return apiRequest<CopilotRetainedThread>(
+      `/copilot/threads/${encodeURIComponent(threadId)}/history`,
+      { query },
+    );
+  },
+
+  /** Lists one bounded page of the caller's retained threads for recovery. */
+  retainedThreads: (scope: ScopeSelection = {}) =>
+    apiRequest<{ threads: Array<{ thread_id: string; thread_revision: number }>; has_more: boolean }>(
+      "/copilot/threads",
+      { query: scopeToSearchParams(scope) },
+    ),
+
   /**
    * Asks the Operations Copilot. The API grounds an Azure AI Foundry prompt
    * agent on governed context, so `answer` is a narration of `results` — never
@@ -735,6 +783,25 @@ export interface CanonicalInvestigationView {
   threadRevision?: number;
 }
 
+/** Return provider metadata only when the canonical synthesis carries it in full. */
+export function canonicalSynthesisCoordinator(
+  synthesis: CanonicalInvestigationSynthesis | null | undefined,
+): { name: string; version: string; model: string } | null {
+  const coordinator = synthesis?.coordinator;
+  if (
+    synthesis?.status !== "synthesized"
+    || synthesis.mode !== "foundry"
+    || typeof coordinator?.name !== "string"
+    || typeof coordinator.version !== "string"
+    || typeof coordinator.model !== "string"
+    || !coordinator.name.trim()
+    || !coordinator.version.trim()
+    || !coordinator.model.trim()
+    || coordinator.model.trim().toLowerCase() === "deterministic"
+  ) return null;
+  return coordinator;
+}
+
 /**
  * Convert a canonical investigation result into the fields every dedicated
  * surface renders the same way: narration (only when synthesis actually ran),
@@ -752,16 +819,22 @@ export function toCanonicalInvestigationView(data: CopilotInvestigation): Canoni
   const narrationText = synthesized
     ? synthesis!.claims.map((claim) => claim.summary.trim()).filter(Boolean).join(" ")
     : "";
+  const coordinator = canonicalSynthesisCoordinator(synthesis);
   const narration: CopilotAnswer | null = data.answer
     ?? (narrationText
-      ? { text: narrationText, agent_name: "Executive synthesis", model: "Canonical", grounded: true }
+      ? {
+          text: narrationText,
+          agent_name: coordinator?.name ?? "Executive synthesis",
+          model: coordinator?.model ?? "Canonical",
+          grounded: true,
+        }
       : null);
   const policyStatus = data.policy_status ?? "accepted";
   const fallbackReason = data.fallback_reason ?? "";
   const degraded = policyStatus === "fallback" || synthesis?.status === "degraded";
   const degradationNote = synthesis?.warning?.trim()
     || (policyStatus === "fallback"
-      ? "Deterministic specialist evidence is shown; Foundry narration was not produced."
+      ? "A deterministic plan was used to gather specialist evidence."
       : "");
   return {
     toolCalls: data.tool_calls ?? [],

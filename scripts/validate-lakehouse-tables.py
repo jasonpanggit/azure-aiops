@@ -2,8 +2,10 @@
 """Compare Delta tables present in a Fabric lakehouse against code expectations.
 
 Usage:
-    AZURE_CLIENT_SECRET=<secret> .venv/bin/python scripts/validate-lakehouse-tables.py \
-        [--config fabric.config.yaml] [--lakehouse-id <id>]
+    .venv/bin/python scripts/validate-lakehouse-tables.py \
+        --config <setup-config> [--lakehouse-id <id>]
+
+The config may instead be selected with AIOPS_FABRIC_CONFIG.
 
 Reports:
   - tables actually present in the lakehouse
@@ -16,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path, PurePosixPath
 
@@ -27,7 +30,10 @@ from fabric.auth import (
     FabricAuthConfig,
     build_credential,
     build_delta_storage_options,
+    validate_setup_fabric_auth,
 )
+from fabric.deployment_bindings import validate_setup_fabric_targets
+from fabric.fabric_client import canonical_fabric_id
 from ontology.publication_manifest import PublicationManifestStore
 from storage.delta_writer import DeltaWriter
 from storage.onelake_writer import OneLakeWriter
@@ -36,17 +42,11 @@ from storage.onelake_writer import OneLakeWriter
 def known_table_names() -> set[str]:
     """Tables with a versioned schema declared in code."""
     from fabric.schema_registry import SCHEMAS
+    from intelligence.inventory.fabric_contracts import (
+        INVENTORY_FABRIC_SCHEMAS_BY_TABLE,
+    )
 
-    names = set(SCHEMAS)
-    try:
-        from intelligence.inventory.fabric_contracts import (
-            INVENTORY_FABRIC_SCHEMAS_BY_TABLE,
-        )
-
-        names |= set(INVENTORY_FABRIC_SCHEMAS_BY_TABLE)
-    except Exception:  # noqa: BLE001 - the registry is the primary source
-        pass
-    return names
+    return set(SCHEMAS) | set(INVENTORY_FABRIC_SCHEMAS_BY_TABLE)
 
 
 def list_lakehouse_tables(writer: OneLakeWriter, lakehouse_id: str) -> set[str]:
@@ -123,24 +123,57 @@ def undispositioned_missing_tables(
 
 
 def main() -> int:
+    """Report table classifications for an explicitly selected Fabric target."""
     parser = argparse.ArgumentParser()
-    parser.add_argument("--config", default="fabric.config.yaml")
+    parser.add_argument("--config", default=os.environ.get("AIOPS_FABRIC_CONFIG", ""))
     parser.add_argument("--lakehouse-id", default="")
     parser.add_argument("--json-out", default="")
     args = parser.parse_args()
 
-    raw = yaml.safe_load(Path(args.config).read_text()) or {}
-    fabric_cfg = raw.get("fabric") or {}
-
-    workspace_id = fabric_cfg.get("workspace_id")
-    lakehouse_id = args.lakehouse_id or fabric_cfg.get("lakehouse_id")
-    if not workspace_id or not lakehouse_id:
-        print("error: workspace_id and lakehouse_id are required")
+    if not args.config.strip():
+        print(
+            "error: set --config or AIOPS_FABRIC_CONFIG to the deployment config",
+            file=sys.stderr,
+        )
+        return 1
+    config_path = Path(args.config)
+    if not config_path.is_file():
+        print(f"error: {config_path} not found", file=sys.stderr)
+        return 1
+    try:
+        raw = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, yaml.YAMLError) as exc:
+        print(f"error: unable to read Fabric config ({type(exc).__name__})", file=sys.stderr)
+        return 1
+    if not isinstance(raw, dict) or not isinstance(raw.get("fabric"), dict):
+        print("error: Fabric config must contain a fabric mapping", file=sys.stderr)
+        return 1
+    fabric_cfg = raw["fabric"]
+    raw_auth = fabric_cfg.get("auth")
+    if raw_auth is not None and not isinstance(raw_auth, dict):
+        print("error: fabric.auth must be a mapping", file=sys.stderr)
+        return 1
+    auth_cfg = FabricAuthConfig.from_mapping(raw_auth or {})
+    try:
+        workspace_id = canonical_fabric_id(fabric_cfg.get("workspace_id"), "fabric.workspace_id")
+        lakehouse_id = canonical_fabric_id(
+            args.lakehouse_id or fabric_cfg.get("lakehouse_id"), "fabric.lakehouse_id"
+        )
+        validate_setup_fabric_auth(auth_cfg)
+        validate_setup_fabric_targets(workspace_id, lakehouse_id=lakehouse_id)
+    except (TypeError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
         return 1
 
-    credential = build_credential(
-        FabricAuthConfig.from_mapping(fabric_cfg.get("auth") or {})
-    )
+    try:
+        known = known_table_names()
+    except ImportError as exc:
+        print(
+            f"error: unable to load required Fabric and inventory schemas ({type(exc).__name__})",
+            file=sys.stderr,
+        )
+        return 1
+    credential = build_credential(auth_cfg)
     writer = OneLakeWriter(
         workspace_id=workspace_id,
         lakehouse_id=lakehouse_id,
@@ -148,9 +181,7 @@ def main() -> int:
         lakehouse_name=fabric_cfg.get("lakehouse_name", ""),
         credential=credential,
     )
-
     present = list_lakehouse_tables(writer, lakehouse_id)
-    known = known_table_names()
 
     # Ontology entity/relationship tables are generated per subject/predicate at
     # sync time, so they have a pattern-based schema rather than a registry entry.

@@ -272,14 +272,42 @@ describe("CVE detail", () => {
     renderPage();
 
     expect(await screen.findByRole("heading", { name: "Scoped findings" })).toBeInTheDocument();
+    const navigation = screen.getByRole("navigation", { name: "CVE detail sections" });
+    for (const link of within(navigation).getAllByRole("link")) {
+      expect(document.querySelector(link.getAttribute("href")!)).toHaveTextContent(link.textContent!);
+    }
+    expect(screen.getByText(/Nothing executes from Exposure/)).toBeVisible();
+    expect(screen.getAllByText("Operations Copilot insights")).toHaveLength(1);
     for (const heading of ["Attack path", "NVD and CVSS", "EPSS", "CISA KEV", "KB mapping"]) {
       expect(screen.getByRole("heading", { name: heading })).toBeInTheDocument();
     }
+    // Represented/expected are intentionally shared from the CVE-wide target
+    // completeness overview, so every section shows the same scope coverage.
     expect(screen.getAllByText(/1 of 2 connections represented/).length).toBeGreaterThanOrEqual(6);
-    expect(screen.getAllByText(/2 excluded/).length).toBeGreaterThanOrEqual(6);
-    expect(screen.getAllByText("Defender West connection unavailable").length).toBeGreaterThanOrEqual(6);
+    // Excluded counts and reasons must come from each section's own contract,
+    // not be borrowed from the shared overview. Only "Scoped findings" has its
+    // own completeness with excluded connections in this fixture.
+    const findingsSection = screen.getByRole("region", { name: "Scoped findings section" });
+    expect(within(findingsSection).getAllByText(/2 excluded/).length).toBeGreaterThanOrEqual(1);
+    expect(within(findingsSection).getByText("Defender West connection unavailable")).toBeInTheDocument();
+    for (const heading of ["Attack path", "NVD and CVSS", "EPSS", "CISA KEV", "KB mapping"]) {
+      const region = screen.getByRole("region", { name: `${heading} section` });
+      expect(within(region).queryByText(/excluded/)).not.toBeInTheDocument();
+    }
     expect(screen.getByText("9.8/10")).toBeInTheDocument();
     expect(screen.getByLabelText("Exploit probability value")).toHaveTextContent(/73\s*%/);
+  });
+
+  it("does not borrow the CVE-wide affected-target total for sections without their own count (e.g. Attack path)", async () => {
+    renderPage();
+
+    const attackRegion = await screen.findByRole("region", { name: "Attack path section" });
+    // The shared overview's total (4, from `contract().counts.total`) must not
+    // leak into a section whose own response carries no total/count at all.
+    expect(within(attackRegion).queryByText(/4 total/)).not.toBeInTheDocument();
+
+    const findingsRegion = screen.getByRole("region", { name: "Scoped findings section" });
+    expect(within(findingsRegion).getByText(/4 total/)).toBeInTheDocument();
   });
 
   it("keeps scoped core and healthy siblings usable when EPSS is unavailable", async () => {

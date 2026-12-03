@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 
+import httpx
 import pytest
 
 from api.scope import Scope
@@ -14,6 +17,7 @@ from intelligence.inventory.software_normalization import normalize_configuratio
 from intelligence.inventory.sources.arg import inventory_os_specs
 from intelligence.lifecycle import EOLCatalog, LifecycleStatus
 from onboarding.config import ConnectorConfig
+from onboarding.monitor_logs import AzureMonitorLogsClient
 from storage.datasets import DatasetStore
 
 FIXTURE = Path(__file__).parent / "fixtures" / "mock_inventory_arg.json"
@@ -80,6 +84,30 @@ def test_source_failure_is_not_successful_empty(service: InventoryService) -> No
 
     assert result["data"]["source_status"]["arc"]["state"] == "partial"
     assert result["data"]["source_status"]["arc"]["error"]
+    assert any("partial" in warning for warning in result["warnings"])
+
+
+def test_fabric_inventory_payload_preserves_software_source_status() -> None:
+    service = InventoryService(
+        {
+            "software_source_status": [
+                {
+                    "source_type": "logs",
+                    "state": "partial",
+                    "observed_at": "2026-11-02T14:32:23Z",
+                    "query_version": "inventory-software-v1",
+                    "error": "workspace query incomplete",
+                    "workspace_count": 2,
+                }
+            ]
+        }
+    )
+
+    result = service.software_collection(Scope.unrestricted())
+    status = result["data"]["source_status"]["logs"]
+    assert status["state"] == "partial"
+    assert status["error"] == "workspace query incomplete"
+    assert status["workspace_count"] == 2
     assert any("partial" in warning for warning in result["warnings"])
 
 
@@ -408,10 +436,11 @@ class _InventorySource:
         return [{"subscriptionId": "sub-a"}]
 
     def fetch(self, specs, subscription_ids: list[str]) -> dict[str, list[dict]]:
-        return {
+        rows = {
             "inventory_native_vm_os": self.rows,
             "inventory_log_analytics_workspaces": self.law_workspaces,
         }
+        return {spec.name: list(rows.get(spec.name, [])) for spec in specs}
 
 
 class _LogsSource:
@@ -493,6 +522,617 @@ def test_workspace_failures_retain_last_known_rows_and_mark_degraded(
     assert "access denied" in status["error"]
 
 
+def test_product_publication_preserves_connection_software_after_source_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fabric.auth import FabricAuthConfig
+    from fabric.config import FabricRuntimeConfig
+    from fabric.product_publisher import FabricProductPublisher
+    from intelligence.inventory.combine import (
+        publish_combined_inventory_product,
+        publish_combined_inventory_snapshot,
+    )
+    from intelligence.inventory.fabric_publication import (
+        inventory_product_table_contracts,
+    )
+
+    connection_root = tmp_path / "connection"
+    target_root = tmp_path / "combined"
+    config = FabricRuntimeConfig(
+        auth=FabricAuthConfig(mode="managed_identity"),
+        source_data_root=target_root,
+        workspace_id="workspace",
+        lakehouse_id="lakehouse",
+        local_onelake_root=tmp_path / "lakehouse",
+    )
+    monkeypatch.setattr(FabricRuntimeConfig, "load", lambda _path: config)
+    software = json.loads(SOFTWARE_FIXTURE.read_text(encoding="utf-8"))[:1]
+    _ingestion(connection_root, _LogsSource({"workspace-1": software})).refresh()
+
+    def publish_current() -> tuple[dict, list[dict]]:
+        manifest = publish_combined_inventory_snapshot(
+            {"connection-1": connection_root}, target_root
+        )
+        result = publish_combined_inventory_product(
+            target_root, "fabric.yaml", source_run_id=manifest["runId"]
+        )
+        publisher = FabricProductPublisher(
+            DatasetStore(target_root),
+            product_name="inventory",
+            table_contracts=inventory_product_table_contracts(),
+        )
+        product = publisher.read_manifest(result["inventoryProduct"]["generationId"])
+        table = next(
+            table for table in product.tables
+            if table.logical_name == "inventory/software_observations"
+        )
+        return manifest, publisher._read_table(table, product.product_generation_id).rows()
+
+    _, previous = publish_current()
+    assert len(previous) == 1
+    _ingestion(connection_root, _LogsSource(failures={"workspace-1"})).refresh()
+    manifest, retained = publish_current()
+    assert [(row["resource_id"], row["canonical_identity"]) for row in retained] == [
+        (row["resource_id"], row["canonical_identity"]) for row in previous
+    ]
+    assert all(row["product_generation_id"] == manifest["runId"] for row in retained)
+    statuses = DatasetStore(target_root).read_dataset("inventory/software_source_status")
+    assert statuses[0]["state"] == "degraded"
+
+
+def test_missing_logs_columns_preserve_previous_software(tmp_path: Path) -> None:
+    import httpx
+
+    from onboarding.monitor_logs import AzureMonitorLogsClient
+
+    logs_rows = json.loads(SOFTWARE_FIXTURE.read_text(encoding="utf-8"))[:1]
+    _ingestion(tmp_path, _LogsSource({"workspace-1": logs_rows})).refresh()
+    store = DatasetStore(tmp_path)
+    previous = store.read_dataset("inventory/software_observations")
+
+    class Credential:
+        def get_token(self, scope):
+            return type("Token", (), {"token": "test-token"})()
+
+    def requester(method, url, **kwargs):
+        return httpx.Response(
+            200,
+            json={"tables": [{"columns": [{"name": "TimeGenerated"}], "rows": []}]},
+        )
+
+    ingestion = _ingestion(tmp_path, _LogsSource())
+    ingestion.logs_client = AzureMonitorLogsClient(Credential(), requester=requester)
+    ingestion.refresh()
+    assert store.read_dataset("inventory/software_observations") == previous
+    status = store.read_dataset("inventory/software_source_status")[0]
+    assert status["state"] == "degraded"
+    assert "required columns" in status["error"]
+
+
+def test_partial_software_refresh_retains_previous_snapshot_until_complete(
+    tmp_path: Path,
+) -> None:
+    fixture = json.loads(SOFTWARE_FIXTURE.read_text(encoding="utf-8"))
+    workspaces = [{"workspaceId": "workspace-1"}, {"workspaceId": "workspace-2"}]
+    _ingestion(
+        tmp_path,
+        _LogsSource({"workspace-1": [fixture[0]], "workspace-2": [fixture[3]]}),
+        law_workspaces=workspaces,
+    ).refresh()
+    store = DatasetStore(tmp_path)
+    previous = store.read_dataset("inventory/software_observations")
+    assert len(previous) == 2
+    refreshed = {
+        **fixture[0],
+        "CurrentVersion": "20.00",
+        "SoftwareName": "7-Zip 20.00",
+        "TimeGenerated": "2026-08-26T10:00:00Z",
+    }
+
+    _ingestion(
+        tmp_path,
+        _LogsSource({"workspace-1": [refreshed]}, failures={"workspace-2"}),
+        law_workspaces=workspaces,
+    ).refresh()
+
+    loaded = InventoryService.from_store(store)
+    assert loaded is not None
+    assert store.read_dataset("inventory/software_observations") == previous
+    assert store.read_dataset("inventory/software_source_status")[0]["row_count"] == 1
+    status = loaded.software_source_status()["logs"]
+    assert status["state"] == "partial"
+    assert status["row_count"] == 2
+    assert status["observed_at"] == max(row["observed_at"] for row in previous)
+    assert "workspace-2" in status["error"]
+
+    _ingestion(
+        tmp_path,
+        _LogsSource({"workspace-1": [refreshed], "workspace-2": []}),
+        law_workspaces=workspaces,
+    ).refresh()
+    recovered = InventoryService.from_store(store)
+    assert recovered is not None
+    assert [(row.software_name, row.software_version) for row in recovered.snapshot.software_observations] == [
+        ("7-Zip", "20.00")
+    ]
+    assert recovered.software_source_status()["logs"]["state"] == "ready"
+
+
+@pytest.mark.parametrize("recovery_has_rows", [False, True])
+@pytest.mark.parametrize("same_staging", [False, True])
+def test_partial_software_retains_fabric_with_or_without_staging_baseline(
+    tmp_path: Path, recovery_has_rows: bool, same_staging: bool,
+) -> None:
+    from api.scope import Scope
+    from intelligence.inventory.fabric_publication import InventoryFabricPublisher
+    from intelligence.inventory.onelake_publication import InventoryOneLakePublisher
+    from intelligence.inventory.service import InventoryService
+    from storage.delta_writer import DeltaWriter
+    from storage.onelake_writer import OneLakeWriter
+
+    fixture = json.loads(SOFTWARE_FIXTURE.read_text(encoding="utf-8"))
+    workspaces = [{"workspaceId": "workspace-1"}, {"workspaceId": "workspace-2"}]
+    onelake = OneLakeWriter("workspace", "lakehouse", local_root=tmp_path / "lakehouse")
+    delta = DeltaWriter()
+    target = InventoryOneLakePublisher(onelake, delta_writer=delta)
+    software_uri = onelake.table_uri("inventory", "software_observations")
+    status_uri = onelake.table_uri("inventory", "software_source_status")
+
+    first = _ingestion(
+        tmp_path / "first",
+        _LogsSource({"workspace-1": [fixture[0]], "workspace-2": [fixture[3]]}),
+        law_workspaces=workspaces,
+    )
+    first.publisher = InventoryFabricPublisher(first.store, onelake=target)
+    first.refresh()
+    previous = delta.read(software_uri)
+    previous_version = delta.version(software_uri)
+    assert len(previous) == 2
+
+    staging_root = tmp_path / ("first" if same_staging else "new-staging")
+    partial = _ingestion(
+        staging_root,
+        _LogsSource({"workspace-1": [fixture[0]]}, failures={"workspace-2"}),
+        law_workspaces=workspaces,
+    )
+    partial.publisher = InventoryFabricPublisher(partial.store, onelake=target)
+    result = partial.refresh()
+
+    assert delta.read(software_uri) == previous
+    assert delta.version(software_uri) == previous_version + 1
+    write = result.manifest["fabricTableWrites"]["inventory_software_observations"]
+    assert write["skipped"] is True
+    assert write["retained"] is True
+    assert write["version"] == previous_version + 1
+    status = delta.read(status_uri)[0]
+    assert status["state"] == "partial"
+    assert status["row_count"] == 1
+    assert "retained" in status["error"].lower()
+    assert "staged" in status["error"].lower()
+    visible_status = InventoryService(
+        {"software_observations": previous, "software_source_status": [status]}
+    ).software_collection(Scope.unrestricted())["data"]["source_status"]["logs"]
+    assert visible_status["row_count"] == 2
+
+    refreshed = {
+        **fixture[0],
+        "CurrentVersion": "20.00",
+        "SoftwareName": "7-Zip 20.00",
+        "TimeGenerated": "2026-08-26T10:00:00Z",
+    }
+    recovered = _ingestion(
+        staging_root,
+        _LogsSource(
+            {"workspace-1": [refreshed] if recovery_has_rows else [], "workspace-2": []}
+        ),
+        law_workspaces=workspaces,
+    )
+    recovered.publisher = InventoryFabricPublisher(recovered.store, onelake=target)
+    recovered.refresh()
+
+    software = delta.read(software_uri)
+    assert [(row["software_name"], row["software_version"]) for row in software] == (
+        [("7-Zip", "20.00")] if recovery_has_rows else []
+    )
+    assert delta.version(software_uri) > previous_version
+    assert delta.read(status_uri)[0]["state"] == "ready"
+
+
+def test_partial_software_can_bootstrap_fabric_without_a_prior_table(
+    tmp_path: Path,
+) -> None:
+    from intelligence.inventory.fabric_publication import InventoryFabricPublisher
+    from intelligence.inventory.onelake_publication import InventoryOneLakePublisher
+    from storage.delta_writer import DeltaWriter
+    from storage.onelake_writer import OneLakeWriter
+
+    fixture = json.loads(SOFTWARE_FIXTURE.read_text(encoding="utf-8"))
+    onelake = OneLakeWriter("workspace", "lakehouse", local_root=tmp_path / "lakehouse")
+    delta = DeltaWriter()
+    ingestion = _ingestion(
+        tmp_path / "staging",
+        _LogsSource({"workspace-1": [fixture[0]]}, failures={"workspace-2"}),
+        law_workspaces=[{"workspaceId": "workspace-1"}, {"workspaceId": "workspace-2"}],
+    )
+    ingestion.publisher = InventoryFabricPublisher(
+        ingestion.store,
+        onelake=InventoryOneLakePublisher(onelake, delta_writer=delta),
+    )
+
+    result = ingestion.refresh()
+
+    assert len(delta.read(onelake.table_uri("inventory", "software_observations"))) == 1
+    assert delta.read(onelake.table_uri("inventory", "software_source_status"))[0]["state"] == (
+        "partial"
+    )
+    write = result.manifest["fabricTableWrites"]["inventory_software_observations"]
+    assert write["skipped"] is False
+    assert write.get("retained") is not True
+
+
+def test_partial_software_retains_an_existing_empty_fabric_table(
+    tmp_path: Path,
+) -> None:
+    from intelligence.inventory.fabric_contracts import contract_for_logical_name
+    from intelligence.inventory.fabric_publication import InventoryFabricPublisher
+    from intelligence.inventory.onelake_publication import InventoryOneLakePublisher
+    from storage.delta_writer import DeltaWriter
+    from storage.onelake_writer import OneLakeWriter
+
+    fixture = json.loads(SOFTWARE_FIXTURE.read_text(encoding="utf-8"))
+    onelake = OneLakeWriter("workspace", "lakehouse", local_root=tmp_path / "lakehouse")
+    delta = DeltaWriter()
+    target = InventoryOneLakePublisher(onelake, delta_writer=delta)
+    software_uri = onelake.table_uri("inventory", "software_observations")
+    target.publish_table(contract_for_logical_name("inventory/software_observations"), [])
+    version = delta.version(software_uri)
+    ingestion = _ingestion(
+        tmp_path / "staging",
+        _LogsSource({"workspace-1": [fixture[0]]}, failures={"workspace-2"}),
+        law_workspaces=[{"workspaceId": "workspace-1"}, {"workspaceId": "workspace-2"}],
+    )
+    ingestion.publisher = InventoryFabricPublisher(ingestion.store, onelake=target)
+
+    result = ingestion.refresh()
+
+    assert delta.read(software_uri) == []
+    assert delta.version(software_uri) == version + 1
+    assert result.manifest["fabricTableWrites"]["inventory_software_observations"]["retained"]
+    status = delta.read(onelake.table_uri("inventory", "software_source_status"))[0]
+    assert status["state"] == "partial"
+    assert "retained" in status["error"].lower()
+
+
+@pytest.mark.parametrize("status_kind", ["missing", "empty", "other-source"])
+def test_missing_software_status_retains_fabric_and_reports_unavailable(
+    tmp_path: Path, status_kind: str,
+) -> None:
+    from intelligence.inventory.fabric_publication import InventoryFabricPublisher
+    from intelligence.inventory.onelake_publication import InventoryOneLakePublisher
+    from storage.delta_writer import DeltaWriter
+    from storage.onelake_writer import OneLakeWriter
+
+    fixture = json.loads(SOFTWARE_FIXTURE.read_text(encoding="utf-8"))
+    onelake = OneLakeWriter("workspace", "lakehouse", local_root=tmp_path / "lakehouse")
+    delta = DeltaWriter()
+    target = InventoryOneLakePublisher(onelake, delta_writer=delta)
+    software_uri = onelake.table_uri("inventory", "software_observations")
+    ingestion = _ingestion(
+        tmp_path / "staging",
+        _LogsSource({"workspace-1": [fixture[0], fixture[3]]}),
+        law_workspaces=[{"workspaceId": "workspace-1"}],
+    )
+    publisher = InventoryFabricPublisher(ingestion.store, onelake=target)
+    ingestion.publisher = publisher
+    ingestion.refresh()
+    previous = delta.read(software_uri)
+    version = delta.version(software_uri)
+    datasets = {"inventory/software_observations": previous[:1]}
+    if status_kind == "empty":
+        datasets["inventory/software_source_status"] = []
+    elif status_kind == "other-source":
+        prior_status = delta.read(onelake.table_uri("inventory", "software_source_status"))[0]
+        datasets["inventory/software_source_status"] = [
+            {**prior_status, "source_type": "arc"}
+        ]
+
+    result = publisher.publish(datasets, persist_compatibility=False)
+
+    assert delta.read(software_uri) == previous
+    assert delta.version(software_uri) == version
+    assert result["fabricTableWrites"]["inventory_software_observations"]["retained"]
+    status = next(
+        row for row in delta.read(onelake.table_uri("inventory", "software_source_status"))
+        if row["source_type"] == "logs"
+    )
+    assert status["state"] == "unavailable"
+    assert "missing" in status["error"].lower()
+    assert "retained" in status["error"].lower()
+
+
+def test_retained_fabric_software_marks_other_connections_stale(
+    tmp_path: Path,
+) -> None:
+    from api.scope import Scope
+    from intelligence.inventory.fabric_publication import InventoryFabricPublisher
+    from intelligence.inventory.onelake_publication import InventoryOneLakePublisher
+    from intelligence.inventory.service import InventoryService
+    from storage.delta_writer import DeltaWriter
+    from storage.onelake_writer import OneLakeWriter
+
+    fixture = json.loads(SOFTWARE_FIXTURE.read_text(encoding="utf-8"))
+    onelake = OneLakeWriter("workspace", "lakehouse", local_root=tmp_path / "lakehouse")
+    delta = DeltaWriter()
+    target = InventoryOneLakePublisher(onelake, delta_writer=delta)
+    software_uri = onelake.table_uri("inventory", "software_observations")
+    status_uri = onelake.table_uri("inventory", "software_source_status")
+    ingestion = _ingestion(
+        tmp_path / "staging",
+        _LogsSource({"workspace-1": [fixture[0], fixture[3]]}),
+        law_workspaces=[{"workspaceId": "workspace-1"}],
+    )
+    publisher = InventoryFabricPublisher(ingestion.store, onelake=target)
+    ingestion.publisher = publisher
+    ingestion.refresh()
+    previous = delta.read(software_uri)
+    source_status = delta.read(status_uri)[0]
+    statuses = [
+        {
+            **source_status,
+            "state": "partial",
+            "error": "workspace unavailable",
+            "requested_scope": {"subscription": ["sub-a"], "subscription_connection": ["a"]},
+        },
+        {
+            **source_status,
+            "state": "ready",
+            "requested_scope": {"subscription": ["sub-b"], "subscription_connection": ["b"]},
+        },
+    ]
+
+    publisher.publish(
+        {
+            "inventory/software_source_status": statuses,
+            "inventory/software_observations": [
+                {
+                    **previous[0],
+                    "resource_id": previous[0]["resource_id"].upper(),
+                    "canonical_identity": previous[0]["canonical_identity"].upper(),
+                }
+            ],
+        },
+        persist_compatibility=False,
+    )
+
+    assert delta.read(software_uri) == previous
+    published_statuses = delta.read(status_uri)
+    assert [row["state"] for row in published_statuses] == ["partial", "stale"]
+    assert all("retained" in row["error"].lower() for row in published_statuses)
+    assert statuses[1]["state"] == "ready"
+    service = InventoryService(
+        {"software_observations": previous, "software_source_status": published_statuses}
+    )
+    status_b = service.software_collection(Scope.from_mapping({"subscription": ["sub-b"]}))[
+        "data"
+    ]["source_status"]["logs"]
+    assert status_b["state"] == "stale"
+
+
+@pytest.mark.parametrize(
+    "invalid_workspace",
+    [{}, {"workspaceId": "  "}, {"workspaceId": 123}, {"workspaceId": "../other"}],
+)
+@pytest.mark.parametrize("new_rows", [True, False])
+def test_missing_workspace_id_does_not_replace_previous_software(
+    tmp_path: Path, invalid_workspace: dict, new_rows: bool
+) -> None:
+    fixture = json.loads(SOFTWARE_FIXTURE.read_text(encoding="utf-8"))
+    _ingestion(
+        tmp_path,
+        _LogsSource({"workspace-1": [fixture[0]], "workspace-2": [fixture[3]]}),
+        law_workspaces=[{"workspaceId": "workspace-1"}, {"workspaceId": "workspace-2"}],
+    ).refresh()
+    store = DatasetStore(tmp_path)
+    previous = store.read_dataset("inventory/software_observations")
+    logs = _LogsSource({"workspace-1": [fixture[0]] if new_rows else []})
+
+    _ingestion(
+        tmp_path,
+        logs,
+        law_workspaces=[{"workspaceId": "workspace-1"}, invalid_workspace],
+    ).refresh()
+
+    assert logs.calls == ["workspace-1"]
+    assert store.read_dataset("inventory/software_observations") == previous
+    status = store.read_dataset("inventory/software_source_status")[0]
+    assert status["state"] == ("partial" if new_rows else "degraded")
+    assert "workspace ID" in status["error"]
+
+
+def test_only_invalid_workspace_ids_are_reported_without_querying(
+    tmp_path: Path,
+) -> None:
+    logs = _LogsSource()
+    _ingestion(tmp_path, logs, law_workspaces=[{}]).refresh()
+    status = DatasetStore(tmp_path).read_dataset("inventory/software_source_status")[0]
+    assert logs.calls == []
+    assert status["state"] == "unavailable"
+    assert "workspace ID" in status["error"]
+
+
+def test_partial_software_refresh_rejects_a_different_scope(
+    tmp_path: Path,
+) -> None:
+    fixture = json.loads(SOFTWARE_FIXTURE.read_text(encoding="utf-8"))
+    _ingestion(tmp_path, _LogsSource({"workspace-1": [fixture[0]]})).refresh()
+    store = DatasetStore(tmp_path)
+    previous = store.read_dataset("inventory/software_observations")
+    new_scope_row = {
+        **fixture[0],
+        "_ResourceId": fixture[0]["_ResourceId"].replace("sub-a", "sub-b"),
+        "_SubscriptionId": "sub-b",
+    }
+    ingestion = _ingestion(
+        tmp_path,
+        _LogsSource({"workspace-1": [new_scope_row]}, failures={"workspace-2"}),
+        law_workspaces=[{"workspaceId": "workspace-1"}, {"workspaceId": "workspace-2"}],
+    )
+    ingestion.config = replace(ingestion.config, subscriptions=("sub-b",))
+
+    with pytest.raises(RuntimeError, match="scope changed"):
+        ingestion.refresh()
+
+    assert store.read_dataset("inventory/software_observations") == previous
+    ingestion.logs_client = _LogsSource({"workspace-1": [new_scope_row], "workspace-2": []})
+    ingestion.refresh()
+    rows = store.read_dataset("inventory/software_observations")
+    assert len(rows) == 1
+    assert rows[0]["subscription_id"] == "sub-b"
+
+
+def test_shared_workspace_software_is_limited_to_connection_subscriptions(
+    tmp_path: Path,
+) -> None:
+    fixture = json.loads(SOFTWARE_FIXTURE.read_text(encoding="utf-8"))
+    resource_scoped = {**fixture[3], "_SubscriptionId": ""}
+    subscription_scoped = {**fixture[0], "_SubscriptionId": "SUB-A"}
+    foreign_subscription = "00000000-0000-0000-0000-000000000002"
+    foreign = {
+        **fixture[3],
+        "_ResourceId": fixture[3]["_ResourceId"].replace("sub-a", foreign_subscription),
+        "_SubscriptionId": foreign_subscription,
+        "SoftwareName": "Foreign software",
+    }
+
+    _ingestion(
+        tmp_path, _LogsSource({"workspace-1": [resource_scoped, subscription_scoped, foreign]})
+    ).refresh()
+
+    store = DatasetStore(tmp_path)
+    software = store.read_dataset("inventory/software_observations")
+    assert {row["software_name"] for row in software} == {"7-Zip", "Contoso Agent"}
+    assert store.read_dataset("inventory/software_source_status")[0]["state"] == "ready"
+
+
+def test_shared_workspace_with_only_other_subscriptions_is_ready_empty(
+    tmp_path: Path,
+) -> None:
+    fixture = json.loads(SOFTWARE_FIXTURE.read_text(encoding="utf-8"))
+    _ingestion(tmp_path, _LogsSource({"workspace-1": [fixture[0]]})).refresh()
+    foreign_subscription = "00000000-0000-0000-0000-000000000002"
+    foreign = {
+        **fixture[3],
+        "_ResourceId": fixture[3]["_ResourceId"].replace("sub-a", foreign_subscription),
+        "_SubscriptionId": foreign_subscription,
+    }
+
+    _ingestion(
+        tmp_path,
+        _LogsSource(
+            {"workspace-1": [foreign, {**foreign, "_SubscriptionId": ""}, {**foreign, "_ResourceId": ""}]}
+        ),
+    ).refresh()
+
+    store = DatasetStore(tmp_path)
+    assert store.read_dataset("inventory/software_observations") == []
+    assert store.read_dataset("inventory/software_source_status")[0]["state"] == "ready"
+
+
+@pytest.mark.parametrize(
+    "ambiguous_kind",
+    [
+        "missing",
+        "conflicting",
+        "conflicting-reversed",
+        "invalid-subscription",
+        "invalid-resource",
+        "malformed-resource",
+        "misplaced-subscription",
+        "malformed-subscription",
+        "malformed-resource-subscription",
+    ],
+)
+@pytest.mark.parametrize("has_scoped_rows", [False, True])
+def test_ambiguous_workspace_software_retains_previous_observations(
+    tmp_path: Path, ambiguous_kind: str, has_scoped_rows: bool,
+) -> None:
+    fixture = json.loads(SOFTWARE_FIXTURE.read_text(encoding="utf-8"))
+    _ingestion(tmp_path, _LogsSource({"workspace-1": [fixture[0], fixture[3]]})).refresh()
+    store = DatasetStore(tmp_path)
+    previous = store.read_dataset("inventory/software_observations")
+    scope_fields = {
+        "missing": {"_ResourceId": "", "_SubscriptionId": ""},
+        "conflicting": {
+            "_ResourceId": fixture[3]["_ResourceId"].replace("sub-a", "sub-b"),
+            "_SubscriptionId": "sub-a",
+        },
+        "conflicting-reversed": {"_SubscriptionId": "sub-b"},
+        "invalid-subscription": {"_SubscriptionId": 123},
+        "invalid-resource": {"_ResourceId": []},
+        "malformed-resource": {"_ResourceId": "not-an-arm-id"},
+        "misplaced-subscription": {"_ResourceId": "/not-an-arm-id/subscriptions/sub-a/vm"},
+        "malformed-subscription": {"_ResourceId": "", "_SubscriptionId": "not-a-subscription"},
+        "malformed-resource-subscription": {
+            "_ResourceId": "/subscriptions/not-a-subscription/vm",
+            "_SubscriptionId": "",
+        },
+    }
+    ambiguous = {**fixture[3], **scope_fields[ambiguous_kind]}
+
+    current = [fixture[0], ambiguous] if has_scoped_rows else [ambiguous]
+    _ingestion(tmp_path, _LogsSource({"workspace-1": current})).refresh()
+
+    assert store.read_dataset("inventory/software_observations") == previous
+    status = store.read_dataset("inventory/software_source_status")[0]
+    assert status["state"] == ("partial" if has_scoped_rows else "degraded")
+    assert status["row_count"] == int(has_scoped_rows)
+    assert "subscription" in status["error"].lower()
+
+
+@pytest.mark.parametrize("partial_status", [200, 206])
+def test_partial_logs_response_preserves_inventory_snapshot(
+    tmp_path: Path, partial_status: int
+) -> None:
+    fixture = json.loads(SOFTWARE_FIXTURE.read_text(encoding="utf-8"))
+    workspaces = [{"workspaceId": "workspace-1"}, {"workspaceId": "workspace-2"}]
+    _ingestion(
+        tmp_path,
+        _LogsSource({"workspace-1": [fixture[0]], "workspace-2": [fixture[3]]}),
+        law_workspaces=workspaces,
+    ).refresh()
+    store = DatasetStore(tmp_path)
+    previous = store.read_dataset("inventory/software_observations")
+
+    def requester(_method: str, url: str, **_kwargs):
+        is_partial = "workspace-2" in url
+        row = fixture[3] if is_partial else fixture[0]
+        payload = {
+            "tables": [
+                {
+                    "columns": [{"name": name} for name in row],
+                    "rows": [] if is_partial else [list(row.values())],
+                }
+            ]
+        }
+        if is_partial:
+            if partial_status == 200:
+                payload["error"] = {"code": "PartialError", "message": "private detail"}
+            return httpx.Response(partial_status, json=payload)
+        return httpx.Response(200, json=payload)
+
+    credential = SimpleNamespace(get_token=lambda _scope: SimpleNamespace(token="test-token"))
+    _ingestion(
+        tmp_path,
+        AzureMonitorLogsClient(credential, requester=requester),
+        law_workspaces=workspaces,
+    ).refresh()
+
+    assert store.read_dataset("inventory/software_observations") == previous
+    status = store.read_dataset("inventory/software_source_status")[0]
+    assert status["state"] == "partial"
+    assert "private detail" not in status["error"]
+
+
 def test_successful_empty_workspace_replaces_previous_rows_as_ready_empty(
     tmp_path: Path,
 ) -> None:
@@ -528,6 +1168,8 @@ def test_multiple_discovered_workspaces_report_partial_without_browser_input(
     status = loaded.software_source_status()["logs"]
     assert status["state"] == "partial"
     assert status["workspace_count"] == 2
+    assert status["row_count"] == 1
+    assert len(loaded.snapshot.software_observations) == 1
 
 
 def test_no_discovered_workspaces_is_unavailable_and_never_queries_arbitrary_id(
@@ -539,7 +1181,9 @@ def test_no_discovered_workspaces_is_unavailable_and_never_queries_arbitrary_id(
 
     assert logs.calls == []
     assert loaded is not None
-    assert loaded.software_source_status()["logs"]["state"] == "unavailable"
+    status = loaded.software_source_status()["logs"]
+    assert status["state"] == "unavailable"
+    assert "for software inventory" in status["error"]
     assert loaded.snapshot.software_observations == ()
 
 
@@ -571,7 +1215,7 @@ def test_discovered_workspaces_are_deduplicated(tmp_path: Path) -> None:
         law_workspaces=[
             {"workspaceId": "discovered-ws"},
             {"workspaceId": "workspace-1"},
-            {"workspaceId": "workspace-1"},
+            {"workspaceId": "WORKSPACE-1"},
         ],
     )
 
@@ -601,6 +1245,9 @@ def test_narrative_aggregates_are_scoped_bounded_and_row_free() -> None:
     assert "software_rows" not in aggregates
     assert all("resource_id" not in group for group in aggregates["os_groups"])
     assert aggregates["source_status"]["arc"]["row_count"] == 2
+    assert aggregates["os_source_status"]["arc"]["row_count"] == 2
+    assert aggregates["software_source_status"]
+    assert sum(aggregates["lifecycle_counts"].values()) == 4
 
 
 def test_narrative_aggregate_limits_bound_group_payload() -> None:
@@ -621,6 +1268,12 @@ def test_narrative_aggregate_limits_bound_group_payload() -> None:
         for index in range(30)
     ]
     service = InventoryService(rows)
+    aggregates = service.narrative_aggregates(
+        Scope.from_mapping({"subscription": ["sub-a"]})
+    )
+    assert len(aggregates["os_groups"]) == 12
+    assert aggregates["os_group_count"] == 30
+    assert sum(aggregates["lifecycle_counts"].values()) == 30
     captured: dict[str, object] = {}
 
     class FakeNarrator:

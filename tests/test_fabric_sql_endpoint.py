@@ -372,13 +372,38 @@ def test_exposure_config_is_default_off_and_strict(tmp_path):
         )
 
 
-def test_deployed_config_requires_fabric_sql_without_delta_rollback():
-    config = FabricRuntimeConfig.load(
-        Path(__file__).parents[1] / "fabric.config.deploy.yaml"
-    )
+def test_deployed_config_requires_fabric_sql_without_delta_rollback(
+    deployed_fabric_config,
+):
+    config = deployed_fabric_config
     assert config.exposure.enabled is True
     assert config.exposure.adapter == "fabric_sql"
     assert config.exposure.rollback_mode is False
+
+
+def test_runtime_uses_configured_sql_endpoint_if_item_metadata_is_incomplete(
+    monkeypatch, tmp_path
+):
+    config = _write_fabric_config(
+        tmp_path / "configured.yaml",
+        """
+  sql_endpoint:
+    server: configured-server
+    database: configured-db
+    schema: configured_schema
+""",
+    )
+    captured = []
+    reader = object()
+    monkeypatch.setattr(
+        fabric_runtime, "build_sql_reader",
+        lambda endpoint, _credential: captured.append(endpoint) or reader,
+    )
+    assert fabric_runtime._build_lakehouse_sql_reader({}, object(), config) is reader
+    assert captured == [{
+        "server": "configured-server", "database": "configured-db",
+        "schema": "configured_schema",
+    }]
 
 
 def test_runtime_requires_readiness_only_for_enabled_nonrollback_exposure(
@@ -426,6 +451,15 @@ def test_runtime_requires_readiness_only_for_enabled_nonrollback_exposure(
             lakehouse, object(), enabled_config
         )
         is required_reader
+    )
+    assert (
+        fabric_runtime._build_lakehouse_sql_reader(
+            lakehouse,
+            object(),
+            enabled_config,
+            mode=fabric_runtime.FabricRuntimeMode.PUBLISH,
+        )
+        is None
     )
 
     rollback_config = _write_fabric_config(

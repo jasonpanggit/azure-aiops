@@ -6,6 +6,12 @@
  */
 
 resource "azurerm_container_app" "mcp_server" {
+  lifecycle {
+    # Container App secret values are not readable back from ARM. Preserve
+    # live registry secrets rather than deleting values Terraform cannot read.
+    ignore_changes = [secret]
+  }
+
   name                         = "${local.base}-mcp-server"
   container_app_environment_id = azurerm_container_app_environment.main.id
   resource_group_name          = azurerm_resource_group.main.name
@@ -25,7 +31,7 @@ resource "azurerm_container_app" "mcp_server" {
   template {
     container {
       name   = "mcp-server"
-      image  = "${azurerm_container_registry.main.login_server}/mcp-server:${var.image_tag}"
+      image  = var.deploy_images ? (var.mcp_server_image_digest != "" ? "${local.registry_server}/mcp-server@${var.mcp_server_image_digest}" : "${local.registry_server}/mcp-server:${var.image_tag}") : local.placeholder_image
       cpu    = "0.5"
       memory = "1Gi"
 
@@ -57,9 +63,26 @@ resource "azurerm_container_app" "mcp_server" {
         value = "${local.api_base_url}/api/v1/mcp"
       }
 
-      env {
-        name  = "AIOPS_GATEWAY_ASSERTION"
-        value = local.gateway_assertion
+      dynamic "env" {
+        for_each = var.enable_apim ? [
+          { name = "AIOPS_WORKLOAD_AUTH_MODE", value = "managed_identity" },
+          { name = "AIOPS_WORKLOAD_TENANT_ID", value = var.tenant_id },
+          { name = "AIOPS_WORKLOAD_AUDIENCE", value = var.entra_api_audience },
+          { name = "AIOPS_WORKLOAD_ALLOWED_CLIENT_ID", value = azurerm_user_assigned_identity.apim[0].client_id },
+          { name = "AIOPS_WORKLOAD_ALLOWED_OBJECT_ID", value = azurerm_user_assigned_identity.apim[0].principal_id },
+        ] : []
+        content {
+          name  = env.value.name
+          value = env.value.value
+        }
+      }
+
+      dynamic "env" {
+        for_each = var.enable_apim ? [azurerm_user_assigned_identity.mcp_server.client_id] : []
+        content {
+          name  = "AIOPS_RELAY_MANAGED_IDENTITY_CLIENT_ID"
+          value = env.value
+        }
       }
 
       startup_probe {
@@ -94,8 +117,7 @@ resource "azurerm_container_app" "mcp_server" {
 
   ingress {
     # Public ingress so APIM (deployed without VNet injection) can reach this
-    # service. The relay rejects any request without APIM's high-entropy
-    # gateway assertion before it reaches the governed tool executor.
+    # service. The relay authenticates APIM before reaching the executor.
     external_enabled = true
     target_port      = 8000
     transport        = "http"

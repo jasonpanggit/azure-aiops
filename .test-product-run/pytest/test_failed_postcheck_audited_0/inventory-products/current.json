@@ -1,0 +1,10 @@
+{
+  "active_generation": "one",
+  "compatibility_alias_version": "ontology-generation-alias/v1",
+  "fence": 5,
+  "generation": "one",
+  "owner_id": "a",
+  "previous_generation": "three",
+  "prior_generation": "three",
+  "source_generation": "source-1"
+}

@@ -1,0 +1,255 @@
+table metadata_workload_source_checkpoints
+	lineageTag: 64685339-278f-44be-afab-54f212dc45f0
+	sourceLineageTag: [dbo].[metadata_workload_source_checkpoints]
+
+	column tenant_id
+		dataType: string
+		lineageTag: 8a1e6514-93e6-43e1-9301-4826d3196811
+		sourceLineageTag: tenant_id
+		summarizeBy: none
+		sourceColumn: tenant_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column subscription_id
+		dataType: string
+		lineageTag: 1a8d006e-947f-4d2a-9f8e-5941df5dc75e
+		sourceLineageTag: subscription_id
+		summarizeBy: none
+		sourceColumn: subscription_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column resource_id
+		dataType: string
+		lineageTag: 4be8a6d9-7535-40ff-ba72-59fc88f8c692
+		sourceLineageTag: resource_id
+		summarizeBy: none
+		sourceColumn: resource_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column timestamp
+		dataType: string
+		lineageTag: be3ecd19-8d26-411c-81d2-0f7268ab70cc
+		sourceLineageTag: timestamp
+		summarizeBy: none
+		sourceColumn: timestamp
+
+		annotation SummarizationSetBy = Automatic
+
+	column change_version
+		dataType: string
+		lineageTag: cbb1116c-6989-4f24-b228-6c65f901e431
+		sourceLineageTag: change_version
+		summarizeBy: none
+		sourceColumn: change_version
+
+		annotation SummarizationSetBy = Automatic
+
+	column ingestion_run_id
+		dataType: string
+		lineageTag: ffe6dae3-282f-4dc6-b1e7-7d4f14de56bf
+		sourceLineageTag: ingestion_run_id
+		summarizeBy: none
+		sourceColumn: ingestion_run_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column checkpoint_key
+		dataType: string
+		lineageTag: 25836a22-7f8b-4980-8b28-a43bd39f3597
+		sourceLineageTag: checkpoint_key
+		summarizeBy: none
+		sourceColumn: checkpoint_key
+
+		annotation SummarizationSetBy = Automatic
+
+	column checkpoint_key_version
+		dataType: string
+		lineageTag: cb9ec71f-debf-4566-8c39-c131e4e20ec5
+		sourceLineageTag: checkpoint_key_version
+		summarizeBy: none
+		sourceColumn: checkpoint_key_version
+
+		annotation SummarizationSetBy = Automatic
+
+	column contract_version
+		dataType: string
+		lineageTag: 8ac8362b-5a91-4a05-8692-075e0c649deb
+		sourceLineageTag: contract_version
+		summarizeBy: none
+		sourceColumn: contract_version
+
+		annotation SummarizationSetBy = Automatic
+
+	column connection_id
+		dataType: string
+		lineageTag: b8e37932-35a9-42b2-b32e-51ddff282243
+		sourceLineageTag: connection_id
+		summarizeBy: none
+		sourceColumn: connection_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column workspace_id
+		dataType: string
+		lineageTag: 84a6075b-7377-427a-81c3-a5e26e5222ff
+		sourceLineageTag: workspace_id
+		summarizeBy: none
+		sourceColumn: workspace_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column source_family
+		dataType: string
+		lineageTag: 51cf906b-bbf2-47e0-abd2-6426112fa990
+		sourceLineageTag: source_family
+		summarizeBy: none
+		sourceColumn: source_family
+
+		annotation SummarizationSetBy = Automatic
+
+	column source_table
+		dataType: string
+		lineageTag: 39842adc-b5af-417d-adcc-06430343b6c3
+		sourceLineageTag: source_table
+		summarizeBy: none
+		sourceColumn: source_table
+
+		annotation SummarizationSetBy = Automatic
+
+	column query_version
+		dataType: string
+		lineageTag: 5aa7702f-79ce-40f8-831f-c9dcc36726c8
+		sourceLineageTag: query_version
+		summarizeBy: none
+		sourceColumn: query_version
+
+		annotation SummarizationSetBy = Automatic
+
+	column status
+		dataType: string
+		lineageTag: ed1ad262-316d-4696-8b0f-85506f297a44
+		sourceLineageTag: status
+		summarizeBy: none
+		sourceColumn: status
+
+		annotation SummarizationSetBy = Automatic
+
+	column attempted_generation
+		dataType: string
+		lineageTag: 49f965d5-6774-4991-bb48-0a66e46b2984
+		sourceLineageTag: attempted_generation
+		summarizeBy: none
+		sourceColumn: attempted_generation
+
+		annotation SummarizationSetBy = Automatic
+
+	column effective_generation
+		dataType: string
+		lineageTag: 014bb2d1-cec6-4422-91b5-2e165b47e16d
+		sourceLineageTag: effective_generation
+		summarizeBy: none
+		sourceColumn: effective_generation
+
+		annotation SummarizationSetBy = Automatic
+
+	column attempted_at
+		dataType: string
+		lineageTag: 7d985893-61ee-4fc7-92ba-76d534a718ae
+		sourceLineageTag: attempted_at
+		summarizeBy: none
+		sourceColumn: attempted_at
+
+		annotation SummarizationSetBy = Automatic
+
+	column completed_at
+		dataType: string
+		lineageTag: 237d7fcd-3e1b-4c2f-8892-dd76c0bf0c99
+		sourceLineageTag: completed_at
+		summarizeBy: none
+		sourceColumn: completed_at
+
+		annotation SummarizationSetBy = Automatic
+
+	column last_success_at
+		dataType: string
+		lineageTag: cb3be654-1290-4e34-8db3-9fd68ab69918
+		sourceLineageTag: last_success_at
+		summarizeBy: none
+		sourceColumn: last_success_at
+
+		annotation SummarizationSetBy = Automatic
+
+	column row_count
+		dataType: int64
+		formatString: 0
+		lineageTag: 371dd660-64c4-4d3b-b048-5139942aa3e5
+		sourceLineageTag: row_count
+		summarizeBy: sum
+		sourceColumn: row_count
+
+		annotation SummarizationSetBy = Automatic
+
+	column carried_forward
+		dataType: boolean
+		formatString: """TRUE"";""TRUE"";""FALSE"""
+		lineageTag: 7af51655-5eda-4729-b10c-4d76488b19f1
+		sourceLineageTag: carried_forward
+		summarizeBy: none
+		sourceColumn: carried_forward
+
+		annotation SummarizationSetBy = Automatic
+
+	column lkg_source_generation
+		dataType: string
+		lineageTag: 41058c8e-33f1-45c5-93f7-a82c31b037dd
+		sourceLineageTag: lkg_source_generation
+		summarizeBy: none
+		sourceColumn: lkg_source_generation
+
+		annotation SummarizationSetBy = Automatic
+
+	column completeness
+		dataType: string
+		lineageTag: d36b04bb-a7b3-468c-ae49-60a06bb86c1b
+		sourceLineageTag: completeness
+		summarizeBy: none
+		sourceColumn: completeness
+
+		annotation SummarizationSetBy = Automatic
+
+	column safe_error_code
+		dataType: string
+		lineageTag: 4747b255-02a8-4628-85d7-b90959043c66
+		sourceLineageTag: safe_error_code
+		summarizeBy: none
+		sourceColumn: safe_error_code
+
+		annotation SummarizationSetBy = Automatic
+
+	column safe_error_summary
+		dataType: string
+		lineageTag: cc2dbfea-4784-4abf-b787-2a7794b327b9
+		sourceLineageTag: safe_error_summary
+		summarizeBy: none
+		sourceColumn: safe_error_summary
+
+		annotation SummarizationSetBy = Automatic
+
+	column unknown_reason_counts_json
+		dataType: string
+		lineageTag: 2ba9edd4-cd0b-40c5-b8c5-ee10702a889c
+		sourceLineageTag: unknown_reason_counts_json
+		summarizeBy: none
+		sourceColumn: unknown_reason_counts_json
+
+		annotation SummarizationSetBy = Automatic
+
+	partition metadata_workload_source_checkpoints = entity
+		mode: directLake
+		source
+			entityName: metadata_workload_source_checkpoints
+			expressionSource: 'DirectLake - operational_context_graph_v2'
+

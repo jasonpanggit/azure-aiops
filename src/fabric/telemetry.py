@@ -1,8 +1,16 @@
 from __future__ import annotations
 
+import logging
+import math
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+
 from opentelemetry import metrics
 
 from operations.exposure_metrics import ExposureMetrics
+
+logger = logging.getLogger(__name__)
 
 
 class FabricMetrics:
@@ -35,6 +43,123 @@ class FabricMetrics:
             "fabric.ontology.publish.preflight_rejected"
         )
         self.publish_retry = meter.create_counter("fabric.ontology.publish.retry")
+        self.compatibility_reader_use = meter.create_counter(
+            "fabric.compatibility.reader.use"
+        )
+        self.inventory_shadow_comparisons = meter.create_counter(
+            "fabric.inventory.shadow.comparisons"
+        )
+        self.inventory_shadow_reasons = meter.create_counter(
+            "fabric.inventory.shadow.reasons"
+        )
+        self.inventory_query_duration = meter.create_histogram(
+            "fabric.inventory.query.duration", unit="s"
+        )
+        self.inventory_query_rows = meter.create_histogram(
+            "fabric.inventory.query.rows.materialized", unit="{row}"
+        )
+        self.inventory_query_events = meter.create_counter(
+            "fabric.inventory.query.events"
+        )
+        self.inventory_product_duration = meter.create_histogram(
+            "fabric.inventory.product.duration", unit="s"
+        )
+        self.inventory_product_events = meter.create_counter(
+            "fabric.inventory.product.events"
+        )
+        self.inventory_product_tables = meter.create_histogram(
+            "fabric.inventory.product.tables", unit="{table}"
+        )
+
+    @contextmanager
+    def inventory_product_phase(self, phase: str) -> Iterator[None]:
+        """Measure an inventory publication boundary with closed dimensions."""
+        if phase not in {"projection", "stage", "verification", "pointer", "publication"}:
+            raise ValueError("Invalid inventory product phase")
+        started = time.perf_counter()
+        completed = False
+        try:
+            yield
+            completed = True
+        finally:
+            attributes = {
+                "phase": phase,
+                "outcome": "completed" if completed else "not_completed",
+            }
+            self._record_inventory_product_metric(
+                self.inventory_product_duration.record, time.perf_counter() - started, attributes
+            )
+            self._record_inventory_product_metric(
+                self.inventory_product_events.add, 1, attributes
+            )
+
+    @staticmethod
+    def _record_inventory_product_metric(record, value, attributes) -> None:
+        try:
+            record(value, attributes)
+        except Exception:  # noqa: BLE001 - metrics must not alter publication outcomes
+            logger.warning("Inventory product telemetry recording failed")
+
+    def record_inventory_product_tables(self, *, kind: str, count: int) -> None:
+        """Record declared or verified table counts without table identifiers."""
+        if kind not in {"declared", "verified"} or type(count) is not int or count < 0:
+            raise ValueError("Invalid inventory product table count")
+        self._record_inventory_product_metric(
+            self.inventory_product_tables.record, count, {"kind": kind}
+        )
+
+    def record_inventory_query(
+        self, *, operation: str, duration_seconds: float, rows_materialized: int, outcome: str
+    ) -> None:
+        """Record bounded SQL result materialization without query or scope values."""
+        if (
+            operation not in {"count", "page", "lookup", "scan", "containment"}
+            or outcome not in {"success", "failure"}
+            or isinstance(duration_seconds, bool)
+            or not isinstance(duration_seconds, (int, float))
+            or not math.isfinite(duration_seconds)
+            or duration_seconds < 0
+            or type(rows_materialized) is not int
+            or rows_materialized < 0
+        ):
+            raise ValueError("Invalid inventory query metric")
+        attributes = {"operation": operation, "outcome": outcome}
+        self.inventory_query_duration.record(duration_seconds, attributes)
+        self.inventory_query_rows.record(rows_materialized, attributes)
+        self.inventory_query_events.add(1, attributes)
+
+    def record_inventory_shadow(self, *, reasons: tuple[str, ...]) -> None:
+        """Record one comparison and its finite, non-identifying drift reasons."""
+        from typing import get_args
+
+        from intelligence.inventory.query_adapter import InventoryShadowReason
+
+        allowed = frozenset(get_args(InventoryShadowReason))
+        if (
+            not isinstance(reasons, tuple)
+            or any(not isinstance(reason, str) or reason not in allowed for reason in reasons)
+            or len(set(reasons)) != len(reasons)
+        ):
+            raise ValueError("Invalid inventory shadow metric reasons")
+        self.inventory_shadow_comparisons.add(
+            1, {"outcome": "blocked" if reasons else "matched"}
+        )
+        for reason in reasons:
+            self.inventory_shadow_reasons.add(1, {"reason": reason})
+
+    def record_compatibility_reader_use(
+        self, *, mode: str, provider: str, outcome: str
+    ) -> None:
+        """Record one remap using only bounded, non-identifying dimensions."""
+        allowed = {
+            "mode": {"legacy", "local", "test", "rollback"},
+            "provider": {"inventory", "snapshot"},
+            "outcome": {"success", "failure"},
+        }
+        attributes = {"mode": mode, "provider": provider, "outcome": outcome}
+        if any(value not in allowed[name] for name, value in attributes.items()):
+            raise ValueError("Invalid compatibility reader metric dimension")
+        self.compatibility_reader_use.add(1, attributes)
 
     def record_table(self, table: str, result) -> None:
         attributes = {"table": table}

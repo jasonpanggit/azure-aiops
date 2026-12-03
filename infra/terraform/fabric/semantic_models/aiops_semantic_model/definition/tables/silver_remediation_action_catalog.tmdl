@@ -1,0 +1,163 @@
+table silver_remediation_action_catalog
+	lineageTag: 364498d5-1f76-4193-9bf1-a5172eb23a15
+	sourceLineageTag: [dbo].[silver_remediation_action_catalog]
+
+	column tenant_id
+		dataType: string
+		lineageTag: 303256e4-1c64-49dc-be7b-99e638a0544d
+		sourceLineageTag: tenant_id
+		summarizeBy: none
+		sourceColumn: tenant_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column subscription_id
+		dataType: string
+		lineageTag: bb1759a6-4456-488c-970d-20eac6bab189
+		sourceLineageTag: subscription_id
+		summarizeBy: none
+		sourceColumn: subscription_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column resource_id
+		dataType: string
+		lineageTag: 37fb2390-1caa-465d-9d37-2b87fab49853
+		sourceLineageTag: resource_id
+		summarizeBy: none
+		sourceColumn: resource_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column timestamp
+		dataType: string
+		lineageTag: afe46b04-12c5-4696-ac84-65a3eaef090b
+		sourceLineageTag: timestamp
+		summarizeBy: none
+		sourceColumn: timestamp
+
+		annotation SummarizationSetBy = Automatic
+
+	column change_version
+		dataType: string
+		lineageTag: 7caec22e-9470-490a-a3f9-a99677dcceab
+		sourceLineageTag: change_version
+		summarizeBy: none
+		sourceColumn: change_version
+
+		annotation SummarizationSetBy = Automatic
+
+	column ingestion_run_id
+		dataType: string
+		lineageTag: d41f95fd-6495-4fda-a96e-c73348603ed6
+		sourceLineageTag: ingestion_run_id
+		summarizeBy: none
+		sourceColumn: ingestion_run_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column action_id
+		dataType: string
+		lineageTag: 5b42e57b-121d-4999-b690-240ff714e58b
+		sourceLineageTag: action_id
+		summarizeBy: none
+		sourceColumn: action_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column title
+		dataType: string
+		lineageTag: c10a5852-e967-4054-9a16-7b2452c05225
+		sourceLineageTag: title
+		summarizeBy: none
+		sourceColumn: title
+
+		annotation SummarizationSetBy = Automatic
+
+	column opportunity_type
+		dataType: string
+		lineageTag: e30d1b3f-2a33-41e1-a814-c68cb942fcde
+		sourceLineageTag: opportunity_type
+		summarizeBy: none
+		sourceColumn: opportunity_type
+
+		annotation SummarizationSetBy = Automatic
+
+	column trigger_json
+		dataType: string
+		lineageTag: b20f3237-b0d8-46cb-b316-d50a98c60dad
+		sourceLineageTag: trigger_json
+		summarizeBy: none
+		sourceColumn: trigger_json
+
+		annotation SummarizationSetBy = Automatic
+
+	column execution_steps_json
+		dataType: string
+		lineageTag: a9f575d3-6858-48d1-9da0-1983310498dc
+		sourceLineageTag: execution_steps_json
+		summarizeBy: none
+		sourceColumn: execution_steps_json
+
+		annotation SummarizationSetBy = Automatic
+
+	column preconditions_json
+		dataType: string
+		lineageTag: 2e42958a-db31-490a-8c46-ed5a52b2b67e
+		sourceLineageTag: preconditions_json
+		summarizeBy: none
+		sourceColumn: preconditions_json
+
+		annotation SummarizationSetBy = Automatic
+
+	column rollback_actions_json
+		dataType: string
+		lineageTag: 18a9be80-bb36-4cdb-9b2c-a1b067ba5834
+		sourceLineageTag: rollback_actions_json
+		summarizeBy: none
+		sourceColumn: rollback_actions_json
+
+		annotation SummarizationSetBy = Automatic
+
+	column success_criteria_json
+		dataType: string
+		lineageTag: c62af878-475e-481b-8efe-f25164b11987
+		sourceLineageTag: success_criteria_json
+		summarizeBy: none
+		sourceColumn: success_criteria_json
+
+		annotation SummarizationSetBy = Automatic
+
+	column failure_criteria_json
+		dataType: string
+		lineageTag: c84255f8-d8ae-4908-9158-53c0c6979390
+		sourceLineageTag: failure_criteria_json
+		summarizeBy: none
+		sourceColumn: failure_criteria_json
+
+		annotation SummarizationSetBy = Automatic
+
+	column deployment_stages_json
+		dataType: string
+		lineageTag: 9da619e2-4200-4963-9418-89105bda5a1c
+		sourceLineageTag: deployment_stages_json
+		summarizeBy: none
+		sourceColumn: deployment_stages_json
+
+		annotation SummarizationSetBy = Automatic
+
+	column effectiveness_json
+		dataType: string
+		lineageTag: 3b930d10-0eca-4d59-a5e7-69264ee477fe
+		sourceLineageTag: effectiveness_json
+		summarizeBy: none
+		sourceColumn: effectiveness_json
+
+		annotation SummarizationSetBy = Automatic
+
+	partition silver_remediation_action_catalog = entity
+		mode: directLake
+		source
+			entityName: silver_remediation_action_catalog
+			expressionSource: 'DirectLake - operational_context_graph_v2'
+

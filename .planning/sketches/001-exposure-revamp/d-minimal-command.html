@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Sketch D — Minimal Command Bar</title>
+<style>
+  :root{
+    --color-canvas:#fff; --color-surface:#fff; --color-surface-subtle:#fafafa;
+    --color-text:#0d1117; --color-text-secondary:#5b6572; --color-text-muted:#8993a1;
+    --color-border:#eaecef; --color-border-strong:#d8dce2;
+    --color-brand:#0f6cbd; --color-brand-subtle:#eff6fc;
+    --color-critical:#b42318; --color-critical-subtle:#fdecea;
+    --color-high:#c2540a; --color-high-subtle:#fdf0e6;
+    --color-success:#107c10; --color-success-subtle:#eaf6ea;
+    font-family:"Segoe UI",system-ui,-apple-system,sans-serif;
+  }
+  *{box-sizing:border-box;}
+  body{margin:0;background:var(--color-canvas);color:var(--color-text);}
+  .main{max-width:1180px;margin:0 auto;padding:36px 40px 60px;}
+  .crumb{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.08em;color:var(--color-text-muted);margin-bottom:6px;}
+  .headrow{display:flex;justify-content:space-between;align-items:flex-end;margin-bottom:20px;}
+  h1{font-size:24px;margin:0;font-weight:650;letter-spacing:-.01em;}
+  .subtitle{color:var(--color-text-secondary);font-size:13px;margin:4px 0 0;}
+  .tabs{display:flex;gap:22px;border-bottom:1px solid var(--color-border);margin-bottom:24px;}
+  .tabs a{padding:0 0 12px;font-size:13.5px;font-weight:600;color:var(--color-text-muted);text-decoration:none;border-bottom:2px solid transparent;}
+  .tabs a.active{color:var(--color-text);border-color:var(--color-brand);}
+
+  .stat-line{display:flex;gap:0;border:1px solid var(--color-border);border-radius:10px;margin-bottom:22px;overflow:hidden;}
+  .stat{flex:1;padding:14px 18px;border-right:1px solid var(--color-border);}
+  .stat:last-child{border-right:0;}
+  .stat .n{font-size:22px;font-weight:700;}
+  .stat .l{font-size:11px;color:var(--color-text-muted);margin-top:2px;text-transform:uppercase;letter-spacing:.04em;}
+  .stat.crit .n{color:var(--color-critical);}
+  .stat.high .n{color:var(--color-high);}
+
+  .toolbar{display:flex;align-items:center;gap:14px;padding-bottom:14px;margin-bottom:2px;border-bottom:1px solid var(--color-border);flex-wrap:wrap;}
+  .seg{display:inline-flex;border:1px solid var(--color-border-strong);border-radius:7px;overflow:hidden;}
+  .seg button{border:0;border-right:1px solid var(--color-border-strong);background:#fff;padding:6px 13px;font-size:12.5px;font-weight:600;color:var(--color-text-secondary);cursor:pointer;}
+  .seg button:last-child{border-right:0;}
+  .seg button.active{background:var(--color-text);color:#fff;}
+  .search input{border:1px solid var(--color-border-strong);border-radius:7px;padding:7px 11px;font-size:12.5px;width:230px;}
+  .toggle-row{display:flex;align-items:center;gap:7px;font-size:12.5px;color:var(--color-text-secondary);margin-left:auto;}
+  .checkbox{width:14px;height:14px;accent-color:var(--color-brand);}
+  .filter-chip{border:1px solid var(--color-border-strong);border-radius:7px;padding:6px 11px;font-size:12.5px;font-weight:600;color:var(--color-text-secondary);}
+
+  table{width:100%;border-collapse:collapse;}
+  thead th{text-align:left;font-size:10.5px;text-transform:uppercase;letter-spacing:.05em;color:var(--color-text-muted);padding:12px 6px;border-bottom:1px solid var(--color-border);font-weight:700;}
+  tbody td{padding:13px 6px;border-bottom:1px solid var(--color-border);vertical-align:top;font-size:13px;}
+  tbody tr:hover{background:var(--color-surface-subtle);}
+  .rank{font-variant-numeric:tabular-nums;font-weight:700;color:var(--color-text-muted);font-size:13px;}
+  .finding-title{font-weight:600;}
+  .finding-sub{color:var(--color-text-secondary);font-size:12px;margin-top:2px;}
+  .dot{display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:6px;vertical-align:middle;}
+  .dot-critical{background:var(--color-critical);}
+  .dot-high{background:var(--color-high);}
+  .sev-label{font-size:12px;font-weight:600;}
+  .target-name{font-weight:600;}
+  .target-kind{font-size:11px;color:var(--color-text-muted);display:block;}
+  .rid{font-family:ui-monospace,monospace;font-size:10.5px;color:var(--color-text-muted);display:block;max-width:190px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:2px;}
+  .plain{color:var(--color-text-muted);font-size:12px;}
+  .action-link{color:var(--color-brand);font-weight:600;font-size:12.5px;text-decoration:none;}
+</style>
+</head>
+<body>
+<div class="main">
+  <div class="crumb">Exposure Management</div>
+  <div class="headrow">
+    <div>
+      <h1>Patch priorities</h1>
+      <p class="subtitle">Priority-ranked patch and vulnerability evidence across servers and container images.</p>
+    </div>
+  </div>
+  <div class="tabs">
+    <a href="#">Overview</a><a href="#">Defender exposure</a><a class="active" href="#">Patch priorities</a>
+  </div>
+
+  <div class="stat-line">
+    <div class="stat crit"><div class="n">3</div><div class="l">Critical</div></div>
+    <div class="stat high"><div class="n">6</div><div class="l">High</div></div>
+    <div class="stat"><div class="n">2</div><div class="l">Overdue SLA</div></div>
+    <div class="stat"><div class="n">9</div><div class="l">Represented</div></div>
+    <div class="stat"><div class="n">2</div><div class="l">Assets in scope</div></div>
+  </div>
+
+  <div class="toolbar">
+    <div class="seg"><button class="active">By patch</button><button>By VM</button><button>By image</button></div>
+    <div class="search"><input placeholder="Search…" /></div>
+    <span class="filter-chip">Target: Servers ▾</span>
+    <label class="toggle-row"><input class="checkbox" type="checkbox" /> Include resolved</label>
+  </div>
+
+  <table>
+    <thead><tr><th>#</th><th>Finding</th><th>Target</th><th>Evidence</th><th>SLA</th><th>Priority</th><th></th></tr></thead>
+    <tbody>
+      <tr>
+        <td class="rank">01</td>
+        <td>
+          <div class="finding-title"><span class="dot dot-critical"></span>KB5122874</div>
+          <div class="finding-sub">2026-09 Servicing Stack Update for Windows Server 2016</div>
+        </td>
+        <td><span class="target-name">vm1</span><span class="target-kind">Server</span><span class="rid" title="/subscriptions/a87a8e64-a52a-4aa8-a760-5e8919d23cd1/…">/subscriptions/a87a8e64…5e89…</span></td>
+        <td class="plain">aum · KB evidence</td>
+        <td class="plain">Not yet scored</td>
+        <td class="plain">Not yet scored</td>
+        <td class="plain">No safe action</td>
+      </tr>
+      <tr>
+        <td class="rank">02</td>
+        <td>
+          <div class="finding-title"><span class="dot dot-high"></span>KB5123099</div>
+          <div class="finding-sub">2026-09 Cumulative Update for Windows Server 2016</div>
+        </td>
+        <td><span class="target-name">vm1</span><span class="target-kind">Server</span><span class="rid">/subscriptions/a87a8e64…5e89…</span></td>
+        <td class="plain">aum · KB evidence</td>
+        <td class="plain">Not yet scored</td>
+        <td class="plain">Not yet scored</td>
+        <td class="plain">No safe action</td>
+      </tr>
+      <tr>
+        <td class="rank">03</td>
+        <td>
+          <div class="finding-title"><span class="dot dot-high"></span>KB890830</div>
+          <div class="finding-sub">Windows Malicious Software Removal Tool x64 - v5.145</div>
+        </td>
+        <td><span class="target-name">vm2</span><span class="target-kind">Server</span><span class="rid">/subscriptions/a87a8e64…5e89…</span></td>
+        <td class="plain">aum · KB evidence</td>
+        <td class="plain">Not yet scored</td>
+        <td class="plain">Not yet scored</td>
+        <td><a class="action-link" href="#">Install →</a></td>
+      </tr>
+    </tbody>
+  </table>
+</div>
+</body>
+</html>

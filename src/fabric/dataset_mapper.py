@@ -15,6 +15,7 @@ from intelligence.vulnerability.exposure_projection import (
     project_exposure_gold,
 )
 from intelligence.vulnerability.read_port import ExposureReadPort
+from intelligence.vulnerability.workload_inventory import workload_generation_matches
 from onboarding.network_normalize import NETWORK_ENTITY_TYPES
 from ontology.confidence import compute_confidence
 from ontology.entity_builder import (
@@ -516,6 +517,7 @@ ONTOLOGY_RELATIONSHIP_TYPES = (
     ("DefenderVulnerabilityFinding", "derivedFrom", "DefenderAssessment"),
     ("ContainerImageExposure", "impacts", "Resource"),
     ("Resource", "hasImageExposure", "ContainerImageExposure"),
+    ("ContainerImageExposure", "exposes", "ContainerRegistry"),
     *(
         ("VulnerabilityObservation", "affects", asset)
         for asset in ("Resource", "VirtualMachine", "ArcServer", "ImageDigest")
@@ -1069,9 +1071,7 @@ def _granular_exposure_ontology_source_rows(
             raise ValueError(
                 "Workload deployment conflicts with checkpoint source identity"
             )
-        if str(row.get("effective_generation") or "") != str(
-            checkpoint.get("effective_generation") or ""
-        ):
+        if not workload_generation_matches(row, checkpoint, checkpoints.values()):
             raise ValueError(
                 "Workload deployment conflicts with checkpoint effective generation"
             )
@@ -1702,6 +1702,9 @@ class InventoryDatasetMapper:
         snapshot: str | Path,
         ingestion_run_id: str,
         fs: Any | None = None,
+        *,
+        source_manifest: Mapping[str, Any] | None = None,
+        source_datasets: Mapping[str, list[dict[str, Any]]] | None = None,
     ) -> dict[str, list[dict[str, Any]]]:
         """Load one connection's mapped inventory from its dataset snapshot.
 
@@ -1713,25 +1716,43 @@ class InventoryDatasetMapper:
         Callers with a remote ``DatasetStore`` must pass its ``fs`` through;
         only bare local-path callers (e.g. CLI/tests) may omit it.
         """
-        if fs is None:
-            from storage.fs import resolve_fs
+        if source_datasets is not None:
+            if source_manifest is None:
+                raise ValueError("A source manifest is required with supplied datasets")
+            manifest = dict(source_manifest)
 
-            fs, root = resolve_fs(str(snapshot))
+            def read(name: str) -> list[dict[str, Any]]:
+                if name == "entities/Situation" and name not in source_datasets:
+                    return []
+                if name not in source_datasets:
+                    raise ValueError(f"Supplied source dataset is missing: {name}")
+                return list(source_datasets[name])
         else:
-            root = str(snapshot)
-        manifest = _read_json(fs, f"{root}/manifest.json")
+            if source_manifest is not None:
+                raise ValueError("Source datasets are required with a supplied manifest")
+            if fs is None:
+                from storage.fs import resolve_fs
+
+                fs, root = resolve_fs(str(snapshot))
+            else:
+                root = str(snapshot)
+            manifest = _read_json(fs, f"{root}/manifest.json")
+
+            def read(name: str) -> list[dict[str, Any]]:
+                return _read_jsonl(fs, f"{root}/{name}.jsonl")
+
         ingestion_timestamp = str(manifest.get("startedAt") or "1970-01-01T00:00:00Z")
         entities = {
-            entity_type: _read_jsonl(fs, f"{root}/entities/{entity_type}.jsonl")
+            entity_type: read(f"entities/{entity_type}")
             for entity_type in ENTITY_FILES
         }
-        relationships = _read_jsonl(fs, f"{root}/relationships/relationships.jsonl")
-        changes = _read_jsonl(fs, f"{root}/changes/resource_changes.jsonl")
-        situations = _read_jsonl(fs, f"{root}/situations/situations.jsonl")
-        situation_evidence = _read_jsonl(fs, f"{root}/situations/evidence.jsonl")
-        situation_links = _read_jsonl(fs, f"{root}/situations/links.jsonl")
-        audit_events = _read_jsonl(fs, f"{root}/situations/audit_events.jsonl")
-        source_status = _read_jsonl(fs, f"{root}/situations/source_status.jsonl")
+        relationships = read("relationships/relationships")
+        changes = read("changes/resource_changes")
+        situations = read("situations/situations")
+        situation_evidence = read("situations/evidence")
+        situation_links = read("situations/links")
+        audit_events = read("situations/audit_events")
+        source_status = read("situations/source_status")
 
         all_resources = [
             *entities["Resource"],

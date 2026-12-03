@@ -1,0 +1,174 @@
+{
+  "version": "maintenance-release-request/v1",
+  "status": "CLOSED_PENDING_OWNER_EVIDENCE",
+  "is_authorization": false,
+  "submitted": false,
+  "owner": "Unified Deployment",
+  "owner_endorsement": null,
+  "owner_endorsed_request_digest": null,
+  "attestation": null,
+  "migration": "none",
+  "migration_authorization": null,
+  "schema_operations": [],
+  "provider": {
+    "proposed_implementation_branch": "foundry",
+    "mechanism": "Foundry proposals plus deterministic governance",
+    "production_selection_authorized": true,
+    "native_status": "UNSUPPORTED_DISABLED",
+    "native_adapter": null,
+    "user_direction_scope": "user approved Foundry and migration=none as implementation choices only; not exact-pair release, deployment, independent role approvals, evaluation or attestation"
+  },
+  "target": {
+    "tenant_id": "262a3a77-7d74-4684-8937-897d98d2a17a",
+    "subscription_id": "890c9bfc-d09c-4143-9ce5-465e75e3eecc",
+    "connection_id": null,
+    "workspace_id": null,
+    "item_id": null,
+    "original_item_prefix_only": "191c9b47",
+    "original_full_id_known": false,
+    "recorded_separate_copy_item_id": "bb479201-8ab1-4fde-ab6c-9f9a16477115",
+    "recorded_separate_copy_parts": 163,
+    "copy_is_not_release_target_authority": true,
+    "retarget_original_or_copy_or_analytical_model": false
+  },
+  "allowlist": {
+    "proposed_pair_class": ["Application", "depends_on", "Application"],
+    "approved_exact_pairs": [],
+    "approved_scopes": [],
+    "approved_versions": [],
+    "sources_required": [
+      "exact authorized dependency declaration",
+      "independently originated AppDependencies with exact inventory bindings"
+    ]
+  },
+  "implementation": {
+    "immutable_image_digest": null,
+    "running_code_digest": null,
+    "identity_digest": null,
+    "template_digest": null,
+    "root_capability_digest": null,
+    "accepted_deployment_decision_digest": null,
+    "frozen_338_package_action": "none; all Phase14 except Plan01 excluded"
+  },
+  "authentication": {
+    "trusted_live_issuer": null,
+    "public_trust_config": null,
+    "release_path": null,
+    "control_path": null,
+    "revocation_revision": null,
+    "issued_at": null,
+    "expires_at": null,
+    "approval_digests": {
+      "ontology_steward": null,
+      "security_owner": null,
+      "fabric_governance_steward": null
+    }
+  },
+  "prerequisite": {
+    "targets": ["03.7", "03.8"],
+    "required_phase13_summary_count": 22,
+    "observed_phase13_summary_count": 20,
+    "manifest_digest": null,
+    "plan_manifest_digest": null,
+    "inherited_preconditions_digest": null,
+    "accepted_plan20_finalization_digest": null,
+    "plan21_prior_plan20_binding": null,
+    "phase13_count_reconciled_by_owner": false,
+    "upstream_status": "BLOCKED; no lowering 22 to 21 or narrative waiver"
+  },
+  "qualification": {
+    "live_artifacts": [],
+    "evaluation_digest": null,
+    "consecutive_shadow_days_observed": null,
+    "expert_adjudications_observed": null,
+    "five_consumer_observer_bindings": null,
+    "candidate_product_receipts": null,
+    "retained_predecessor_product_manifest": null,
+    "postcheck_failure_restart_restore_receipt": null,
+    "materialize_before_failed_cas_restart_restore_receipt": null,
+    "remote_fencing_qualified": false
+  },
+  "bounds": {
+    "offline_owner_wait_seconds": 0,
+    "polling_attempts": 0,
+    "cloud_actions_authorized": 0,
+    "proposed_stage_order": ["default-off", "shadow", "bounded-canary", "explicit-approved-enablement"],
+    "enabled_stages": [],
+    "stage_deadlines": null,
+    "kill_revoke_authority": null,
+    "separate_restore_authority": null
+  },
+  "local_records_not_acceptance": [
+    {
+      "path": "scripts/validate_ontology_agent_maintenance.py",
+      "sha256": "af90718fa1d68023691553dc33104f56444e448fee88d6e08b43d4461d0853b5",
+      "classification": "local verifier source; not immutable deployed implementation"
+    },
+    {
+      "path": "tests/test_ontology_maintenance_release_evidence.py",
+      "sha256": "0f37e5996ea931ee95c2a993c58654106ac2594b7e269d65b957f6a07f8cc43c",
+      "classification": "isolated offline test source; not live receipts"
+    },
+    {
+      "path": "src/ontology_discovery/maintenance_release.py",
+      "sha256": "05c31b980e27981f8a7f6e6ee7dea116811513ffc69bcc1b09961387826a9381",
+      "classification": "shared verifier maintenance exception; outside frozen 338 package"
+    },
+    {
+      "path": "docs/ontology-agent-maintenance.md",
+      "sha256": "bec12a8cb722ae52c47d421508a9e9401aea9d50e8acafacc8eab5f53b6a00fc",
+      "classification": "offline runbook; not owner endorsement"
+    },
+    {
+      "path": ".planning/phases/14-agent-led-ontology-maintenance/14-01-SUMMARY.md",
+      "sha256": "4cb06c30417adf3477fba0db80ffb21990f0a9fc57f69f271776a7c429fb9272",
+      "classification": "offline-summary"
+    },
+    {
+      "path": ".planning/phases/14-agent-led-ontology-maintenance/14-02-SUMMARY.md",
+      "sha256": "a3f1e3d7ceb2e3e4e71bd224e10d71fd53faf7c0e31cbaf6f0f1995dba96f2aa",
+      "classification": "offline-summary"
+    },
+    {
+      "path": ".planning/phases/14-agent-led-ontology-maintenance/14-03-SUMMARY.md",
+      "sha256": "d2270e4682f4109d1ea4f09ec751d93da9d585272678e0c67c88e41cf4a7e6bb",
+      "classification": "offline-summary"
+    },
+    {
+      "path": ".planning/phases/14-agent-led-ontology-maintenance/14-04-SUMMARY.md",
+      "sha256": "f1d81af122abfe6995a2dc1e08dad3afda5168649a200bd8b6e975024655c7a9",
+      "classification": "offline-summary"
+    },
+    {
+      "path": ".planning/phases/14-agent-led-ontology-maintenance/14-06-SUMMARY.md",
+      "sha256": "3201d979a5b53c95329b1d1ab1966fc62a5b3f894069de482cfc118d9aa5b968",
+      "classification": "offline-real-products-and-recovery; not remote/live acceptance"
+    },
+    {
+      "path": ".planning/phases/14-agent-led-ontology-maintenance/14-RESEARCH.md",
+      "sha256": "5241073e94a1b99485b4f8f7da273f90ae28409dec76099cdfddd5fa65fb1601",
+      "classification": "research; not native qualification"
+    },
+    {
+      "path": ".planning/phases/13-autonomous-ontology-discovery-and-fabric-synchronization/13-VERIFICATION.md",
+      "sha256": "c754255935675c9f072930101ffca301d1aa748b00f9b7927e86be544ccee912",
+      "classification": "gaps_found; blocked"
+    },
+    {
+      "path": ".planning/eval/ontology-deployed-lifecycle.json",
+      "sha256": "f3072b1afc19a80e7ce3341c33e3573e6215813a20eb276e16c126654098a0dc",
+      "classification": "retained historical record; not accepted current-target Phase14 deployment"
+    }
+  ],
+  "pending_dependencies": [
+    "Upstream owners: exact passing 03.1/07/09/03.7/11/13/03.8 corpus, unchanged independent blockers",
+    "Phase13 owner: reconcile required count 22 and accepted Plan20 finalization before Plan21 start/acceptance",
+    "Unified Deployment/security: accepted corrected-target exact immutable Phase14 deployment",
+    "Security/attestor: operator-pinned live public trust, fresh revocation/control and signed attestation",
+    "Steward/security/governance: three independent digest-bound exact pair/scope/version approvals",
+    "Quality owners: real 30-day shadow, >=200 expert adjudications and inherited slice/citation/injection gates",
+    "Publisher/observers: deployed exact product/readback, both physical recovery windows across restart, remote fencing and five independent consumers",
+    "Deployment/publisher owners: qualified production maintenance observer/materializer bindings remain closed",
+    "Migration remains none; no schema or target cutover requested or authorized"
+  ]
+}

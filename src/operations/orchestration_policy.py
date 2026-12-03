@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from api.scope import Scope
+from operations.azure_mcp import AZURE_MCP_TOOLS, validate_azure_arguments
 from operations.mcp_server import REVIEWED_TOOLS, validate_tool_arguments
 from operations.orchestration_contract import (
     COVERAGE_CITATION_ID,
@@ -80,7 +81,7 @@ class OrchestrationPolicy:
     ) -> CandidatePlan:
         """Validate specialist, grant, scope, budget, DAG, and citations."""
 
-        self.validate_request(request, effective_scope)
+        requested_scope = self.validate_request(request, effective_scope)
         if candidate.mutation_intent or any(
             call.mutation
             for step in candidate.steps
@@ -108,7 +109,7 @@ class OrchestrationPolicy:
         for step in candidate.steps:
             try:
                 specialist = self.manifest.require(step.specialist_id)
-            except ValueError as exc:
+            except (TypeError, ValueError) as exc:
                 raise PolicyViolation("unknown_specialist", step.specialist_id) from exc
             if request.snapshot.page_kind not in specialist.page_mappings:
                 raise PolicyViolation("page_not_granted", request.snapshot.page_kind)
@@ -118,14 +119,22 @@ class OrchestrationPolicy:
                 if dependency not in step_ids:
                     raise PolicyViolation("unknown_dependency", dependency)
             for call in step.tool_calls:
-                if call.tool not in TOOL_REGISTRY or call.tool not in REVIEWED_TOOLS:
-                    raise PolicyViolation("unknown_tool", call.tool)
-                if call.tool not in specialist.operations_mcp_tools:
-                    raise PolicyViolation("tool_not_granted", call.tool)
-                try:
-                    validate_tool_arguments(call.tool, call.arguments)
-                except ValueError as exc:
-                    raise PolicyViolation("invalid_arguments", call.tool) from exc
+                if call.tool in AZURE_MCP_TOOLS:
+                    if AZURE_MCP_TOOLS[call.tool] not in specialist.azure_mcp_tools:
+                        raise PolicyViolation("tool_not_granted", call.tool)
+                    try:
+                        validate_azure_arguments(call.tool, call.arguments, requested_scope)
+                    except (TypeError, ValueError) as exc:
+                        raise PolicyViolation("invalid_arguments", call.tool) from exc
+                else:
+                    if call.tool not in TOOL_REGISTRY or call.tool not in REVIEWED_TOOLS:
+                        raise PolicyViolation("unknown_tool", call.tool)
+                    if call.tool not in specialist.operations_mcp_tools:
+                        raise PolicyViolation("tool_not_granted", call.tool)
+                    try:
+                        validate_tool_arguments(call.tool, call.arguments)
+                    except ValueError as exc:
+                        raise PolicyViolation("invalid_arguments", call.tool) from exc
                 if (
                     specialist.output_contract.requires_citations
                     and not call.citation_ids

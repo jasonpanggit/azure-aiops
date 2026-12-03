@@ -1,0 +1,37 @@
+{
+  "scope": {
+    "subscriptionId": "a87a8e64-a52a-4aa8-a760-5e8919d23cd1",
+    "tenantId": "ffc83107-fcc0-4d2e-8798-d582da36505e",
+    "fabricWorkspaceId": "1c328da7-2490-48dc-9ba6-de8c1f333756"
+  },
+  "resources": [
+    {
+      "id": "1398304d-1d7f-44de-bc78-ee64f074f5be",
+      "type": "Microsoft.Fabric/SemanticModel",
+      "displayName": "aiops_semantic_model",
+      "workspaceId": "1c328da7-2490-48dc-9ba6-de8c1f333756",
+      "format": "TMDL",
+      "terraformAddress": "fabric_semantic_model.aiops[0]",
+      "dependencies": [
+        {
+          "type": "Microsoft.Fabric/Workspace",
+          "id": "1c328da7-2490-48dc-9ba6-de8c1f333756",
+          "displayName": "aiops-dev-ops"
+        },
+        {
+          "type": "Microsoft.Fabric/Lakehouse",
+          "id": "6317eaf6-e597-4b4e-a07d-c53027c01feb",
+          "displayName": "operational_context_graph_v2"
+        }
+      ],
+      "definition": {
+        "exportedParts": 477,
+        "terraformSupportedParts": 476,
+        "tableParts": 472,
+        "excludedParts": [
+          ".platform"
+        ]
+      }
+    }
+  ]
+}

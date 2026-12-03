@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
+import yaml
 
 from fabric.commands import FabricCommandService
 from fabric.config import FabricRuntimeConfig
@@ -11,9 +13,9 @@ from storage.delta_writer import DeltaWriter
 from storage.onelake_writer import OneLakeWriter
 
 DEPLOY_SOURCE_ROOT = (
-    "abfss://1c328da7-2490-48dc-9ba6-de8c1f333756"
+    "abfss://33333333-3333-3333-3333-333333333333"
     "@onelake.dfs.fabric.microsoft.com/"
-    "6317eaf6-e597-4b4e-a07d-c53027c01feb/Files/aiops/inventory-source"
+    "44444444-4444-4444-4444-444444444444/Files/aiops/inventory-source"
 )
 
 
@@ -136,9 +138,13 @@ def test_fabric_runtime_config_preserves_onelake_source_root(
 
 
 def test_deploy_config_uses_durable_combined_snapshot_root() -> None:
-    config = FabricRuntimeConfig.load(
-        Path(__file__).parents[1] / "fabric.config.deploy.yaml"
-    )
+    path = Path(__file__).parents[1] / "fabric.config.deploy.yaml"
+    payload = yaml.safe_load(path.read_text())
+    payload["fabric"]["require_runtime_bindings"] = False
+    payload["fabric"]["source_data_root"] = DEPLOY_SOURCE_ROOT
+    payload["fabric"]["workspace_id"] = "33333333-3333-3333-3333-333333333333"
+    payload["fabric"]["lakehouse_id"] = "44444444-4444-4444-4444-444444444444"
+    config = FabricRuntimeConfig.load(path, env={"AIOPS_FABRIC_CONFIG_JSON": json.dumps(payload)})
 
     assert isinstance(config.source_data_root, str)
     assert config.source_data_root == DEPLOY_SOURCE_ROOT

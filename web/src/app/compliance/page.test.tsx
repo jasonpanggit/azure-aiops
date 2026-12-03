@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ScopeProvider } from "@/lib/scope-context";
 
@@ -305,5 +305,81 @@ describe("Architecture Compliance and Security Posture Intelligence", () => {
 
     await waitFor(() => expect(screen.getAllByText("Public PaaS exposure")).toHaveLength(1));
     expect(screen.getAllByText("Missing logging evidence")).toHaveLength(1);
+  });
+
+  it("links to each named section and paginates dense violations without losing risk context", async () => {
+    gaps.mockResolvedValue(envelope({
+      gaps: Array.from({ length: 45 }, (_, index) => ({
+        gap_id: `gap-dense-${index}`,
+        category: "routing",
+        severity: "high",
+        title: `Routing finding ${index}`,
+        detail: `Routing evidence ${index}`,
+        resource_id: `route-${index}`,
+        resource_name: `route-${index}`,
+        recommendation: "Review the route",
+        basis: "Observed routing",
+      })),
+    }));
+    renderPage();
+
+    const section = screen.getByRole("region", { name: "Violations" });
+    await within(section).findByRole("button", { name: /Routing finding 0 / });
+    expect(section.querySelectorAll(".compliance-row")).toHaveLength(20);
+    expect(within(section).queryByText("Routing finding 20")).not.toBeInTheDocument();
+    const total = section.querySelector(".table-footer-range")?.textContent;
+    expect(total).toMatch(/Showing 1–20 of \d+ violations/);
+    for (const link of within(screen.getByRole("navigation", { name: "Compliance sections" })).getAllByRole("link")) {
+      const target = document.querySelector(link.getAttribute("href")!);
+      expect(target?.tagName).toBe("H2");
+    }
+
+    fireEvent.click(within(section).getByRole("button", { name: "Next page" }));
+    expect(within(section).getByRole("button", { name: /Routing finding 20 / })).toHaveAttribute("aria-expanded", "true");
+    fireEvent.click(within(section).getByRole("button", { name: /Routing finding 21 / }));
+    const exceptionsSection = screen.getByRole("complementary", { name: "Exceptions and risk acceptance" });
+    expect(exceptionsSection).toHaveTextContent("Selected violation: Routing finding 21");
+    fireEvent.change(screen.getByLabelText("Exception owner"), { target: { value: "Network owner" } });
+    fireEvent.change(screen.getByLabelText("Risk acceptance reason"), { target: { value: "Temporary review" } });
+    fireEvent.change(screen.getByLabelText("Expires at"), { target: { value: "2099-12-31" } });
+    fireEvent.click(screen.getByRole("button", { name: "Accept selected risk" }));
+    expect(JSON.parse(window.localStorage.getItem("aiops.architecture-exceptions.v1")!)[0].violationId)
+      .toBe("gap-dense-21");
+
+    fireEvent.click(within(section).getByRole("button", { name: "Previous page" }));
+    expect(exceptionsSection).toHaveTextContent("Selected violation: Routing finding 0");
+    fireEvent.change(within(section).getByLabelText("Rows per page for violations"), { target: { value: "100" } });
+    expect(within(section).getByText("Routing finding 44")).toBeInTheDocument();
+    expect(within(section).queryByRole("button", { name: "Next page" })).not.toBeInTheDocument();
+  });
+
+  it("paginates governed deviations and drift independently while preserving full totals", async () => {
+    policyDeviations.mockResolvedValue(envelope(Array.from({ length: 23 }, (_, index) => ({
+      deviation_id: `deviation-${index}`,
+      kind: "policy",
+      severity: "high",
+      control: `Control ${index}`,
+      status: "open",
+    }))));
+    configurationDrift.mockResolvedValue(envelope(Array.from({ length: 23 }, (_, index) => ({
+      resource: { name: `Drift resource ${index}`, entity_type: "Virtual machine" },
+    }))));
+    renderPage();
+
+    const deviations = screen.getByRole("region", { name: "Governed compliance deviations" });
+    const driftSection = screen.getByRole("complementary", { name: "Configuration drift" });
+    await within(deviations).findByText("Policy - Control 0");
+    await within(driftSection).findByText("Drift resource 0");
+    expect(within(deviations).getByText("Showing 1–20 of 23 governed deviations")).toBeInTheDocument();
+    expect(within(driftSection).getByText("Showing 1–20 of 23 drift records")).toBeInTheDocument();
+    expect(within(deviations).queryByText("Policy - Control 22")).not.toBeInTheDocument();
+    expect(within(driftSection).queryByText("Drift resource 22")).not.toBeInTheDocument();
+    fireEvent.click(within(deviations).getByRole("button", { name: "Next page" }));
+    expect(within(deviations).getByText("Policy - Control 22")).toBeInTheDocument();
+    expect(within(driftSection).getByText("Drift resource 0")).toBeInTheDocument();
+    fireEvent.click(within(driftSection).getByRole("button", { name: "Next page" }));
+    expect(within(driftSection).getByText("Drift resource 22")).toBeInTheDocument();
+    expect(within(driftSection).queryByText("Drift resource 0")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Policy pack name")).toBeInTheDocument();
   });
 });

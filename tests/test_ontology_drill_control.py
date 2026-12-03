@@ -55,6 +55,18 @@ def test_drill_control_is_disabled_by_default_and_validation_only(tmp_path):
         )
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+def test_drill_control_rejects_nested_protected_root(tmp_path, reverse):
+    root = str(tmp_path / "dispatch")
+    drill, protected = (root + "/drill", root)
+    if reverse:
+        drill, protected = protected, drill
+    with pytest.raises(ValueError, match="isolated"):
+        PublisherDrillControl(
+            _config(tmp_path, drill_root=drill, protected_roots=(protected,))
+        )
+
+
 def test_pre_cas_drill_pauses_once_then_requires_publisher_resume(tmp_path):
     control = PublisherDrillControl(_config(tmp_path))
     command_hash = "c" * 64

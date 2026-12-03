@@ -1007,7 +1007,7 @@ def test_mapper_reads_remote_snapshot_via_provided_filesystem(tmp_path: Path) ->
         def __init__(self):
             self.attempts = []
 
-        def restore(self, uri, version):
+        def restore(self, uri, version, **_kwargs):
             self.attempts.append(uri)
             if uri == "table-2":
                 raise OSError("temporary restore failure")
@@ -1026,7 +1026,8 @@ def test_mapper_reads_remote_snapshot_via_provided_filesystem(tmp_path: Path) ->
             "bronze_one": ("table-1", 0),
             "bronze_two": ("table-2", 0),
             "bronze_three": ("table-3", 0),
-        }
+        },
+        assert_lock_held=lambda: None,
     )
 
     assert delta.attempts.count("table-2") == 3

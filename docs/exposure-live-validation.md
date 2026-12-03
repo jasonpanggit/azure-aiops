@@ -29,8 +29,10 @@ Before any shadow or canary stage, prove all of the following:
 
 1. The deployment has an authorized active connection and can acquire AUM,
    Defender, and supported Container Insights evidence.
-2. `fabric.config.deploy.yaml` contains the authoritative Fabric SQL endpoint
-   metadata and uses managed-identity authentication.
+2. The effective deployment configuration contains the Fabric SQL endpoint
+   metadata and uses managed-identity authentication. The baked
+   `fabric.config.deploy.yaml` is an unbound template; Terraform supplies the
+   complete deployment-specific runtime JSON.
 3. The API image contains Microsoft ODBC Driver 18 and its runtime libraries.
 4. `exposure-cursor-active` and `exposure-cursor-previous` resolve through
    versionless Key Vault references on the application managed identity.
@@ -137,6 +139,25 @@ The qualifying benchmark runs inside the deployed API/ACA environment with the
 application managed identity and ODBC Driver 18. It derives tenant,
 subscription, connection, and readable generation from the deployed connection
 registry and Gold pointer. Do not pass invented scope values.
+The registry uses `AIOPS_CONNECTION_HOME` when configured, falling back to
+`AIOPS_HOME`; the Gold pointer always uses `AIOPS_HOME`. A fixed collector Job
+must inherit the effective runtime Fabric endpoint and identity configuration,
+not a baked configuration from a retired tenant or workspace. Do not run
+arbitrary overridden commands inside the production API container.
+
+Set `AIOPS_FABRIC_CONFIG` to the deployment's Fabric configuration, or pass
+its path with `--config`. Relative paths are resolved from the current working
+directory; the benchmark does not implicitly load `fabric.config.yaml`. A
+nonempty `AIOPS_FABRIC_CONFIG_JSON` takes precedence over that file, as it
+does for the application, and must be a complete valid runtime binding. The
+live probe checks supplied tenant, client, subscription, workspace, and
+Lakehouse bindings before authentication. SQL endpoint environment overrides
+must match the selected configuration; an endpoint name and an ID are not
+assumed equivalent without matching metadata. Setup and the live probe compare
+hostnames case-insensitively and database UUIDs by value, but require exact
+matches for named databases. Setup rejects malformed endpoint metadata rather
+than overwriting it. These consistency checks do not independently prove that
+an endpoint belongs to the selected Lakehouse.
 
 ```bash
 python /app/scripts/benchmark_exposure_read_model.py \
@@ -154,9 +175,61 @@ Passing evidence requires:
 - p95 below 2,000 milliseconds;
 - release, configuration, and generation binding.
 
+Production qualification also requires at least five warmups and twenty
+measured requests per target-kind scenario, and at least 100,000 total rows.
+Smaller or lightly sampled production runs fail qualification. Deterministic
+readers and readers with an injected connection factory remain contract-only:
+their passing result never sets `production_certified` or
+`production_slo_evidence`. The standard command above uses the qualifying
+sample defaults; retain its adapter and qualification fields with the receipt.
+
 If Gold schema or live metadata is missing, the command exits non-zero with a
 sanitized reason. A local deterministic benchmark is useful regression
 evidence but is never production certification.
+
+### Local macOS SQL diagnostics
+
+Driver registration and a successful Entra token do not prove SQL connectivity.
+If Driver 18 returns SQLSTATE `08001` with an OpenSSL library-loading error,
+check the existing Homebrew OpenSSL installation before changing permissions or
+installing another driver. DNS and TCP port 1433 can both work while this local
+loader prerequisite fails.
+
+With OpenSSL 3 already installed, set its lookup path on the diagnostic Python
+process itself. Resolve `FABRIC_SQL_SERVER` and `FABRIC_SQL_DATABASE` from the
+current Lakehouse SQL endpoint metadata first; do not use a retired workspace.
+
+```bash
+DYLD_LIBRARY_PATH="$(brew --prefix openssl@3)/lib" \
+DYLD_FALLBACK_LIBRARY_PATH="$(brew --prefix openssl@3)/lib" \
+PYTHONPATH=src .venv/bin/python3 - <<'PY'
+import json
+import os
+
+from azure.identity import AzureCliCredential
+from fabric.sql_endpoint import probe_exposure_readiness
+
+endpoint = {
+    "server": os.environ["FABRIC_SQL_SERVER"],
+    "database": os.environ["FABRIC_SQL_DATABASE"],
+    "schema": os.environ.get("FABRIC_SQL_SCHEMA", "dbo"),
+}
+result = probe_exposure_readiness(
+    endpoint,
+    AzureCliCredential(),
+    endpoint_source="live_metadata_delegated_diagnostic",
+)
+print(json.dumps(result.to_dict(), sort_keys=True))
+raise SystemExit(0 if result.ready else 2)
+PY
+```
+
+Invoke the interpreter directly: the lookup path must reach the process that
+loads the ODBC driver. Do not disable TLS verification, create global library
+symlinks, change Fabric grants, or replace managed-identity configuration to
+repair a local loader failure. This delegated diagnostic can establish schema
+and bounded-query readiness, but cannot certify the deployed application
+identity or satisfy the managed-identity 100k benchmark gate.
 
 ## Live validator
 
@@ -165,6 +238,12 @@ Run the validator in the same managed environment:
 ```bash
 python -m scripts.validate_exposure_live --require-all --json
 ```
+
+Runtime-only validation uses the same explicit configuration selection and
+binding checks as the benchmark. Its `config_digest` hashes the exact runtime
+JSON bytes when that override is present, otherwise the selected file bytes.
+An evidence-only run with `--evidence` and a deterministic local benchmark do
+not require a Fabric configuration.
 
 The retained report must prove:
 
@@ -183,6 +262,61 @@ The retained report must prove:
 
 The validator rejects credential-like keys and raw payload fields before it
 emits a report.
+
+### Generation-bound acceptance manifest
+
+The validator checks consistency of supplied evidence; a passing synthetic
+fixture is not provider attestation. Collect live receipts with the existing
+Gold/query pipeline and retain their sanitized references. Never fill a missing
+receipt with a test result, historical rollout, or invented operator signature.
+
+`binding.source_run_ids` requires non-empty `aum`, `defender_digest`,
+`container_insights`, `publication`, and `benchmark` run IDs. The corresponding
+source sections carry matching `source_run_id` values; `persistence` and
+`ontology` carry the publication run ID, and `benchmark` carries its run ID.
+The binding generation must match `persistence.generation_id`,
+`ontology.generation_id`, `benchmark.dataset.generation_id`, and
+`phase4.digest_to_workload.generation_id`.
+
+The exact traversal additionally requires positive integer
+`silver_workload_deployments`, `digest_to_deployment_edges`, and
+`deployment_to_application_edges`. Its non-negative integer `represented`,
+`unknown`, and `excluded` counts must sum to `total`, with `represented > 0`.
+Booleans, numeric strings, nulls, and missing counts are not evidence.
+
+Retain the production benchmark output, not just its pass flag: exactly
+100,000 server plus container-image rows; matching returned and unique counts;
+zero duplicate/omission counts; both target-kind p95 measurements strictly
+below 2,000 ms; and bounded `page_size + 1` transfer with no full-table
+materialization or Delta fallback. These fields use the existing benchmark
+script's `dataset`, `full_walk`, `timings`, `query_contract`, and `work` shapes.
+
+`rollout` requires `status: pass`, the binding `generation_id`, matching
+`candidate_generation_id`, and a distinct retained `prior_generation_id`.
+Its `canary` and `rollback` objects each require `status: pass`,
+`observed: true`, a timezone-aware ISO `observed_at`, and distinct non-empty
+`evidence_ref` values. Canary's `active_reader_generation_id` is the candidate.
+Rollback's `from_generation_id` is the candidate and its
+`active_reader_generation_id` is the retained prior generation. Rollback must
+be observed after canary, with `preserve_evidence: true`,
+`destructive_actions: []`, and `post_rollback_health: pass`.
+
+`operator_checkpoint` requires `status: approved`, `operator_authorized: true`,
+`authenticated: true`, the binding `generation_id`, `observed_at` at or after
+rollback, and a non-empty sanitized `evidence_ref`. All eight Plan 28 checklist
+keys must be `pass`: `authenticated_overview`,
+`defender_and_container_evidence`, `cve_kb_detail`,
+`source_completeness_and_freshness`, `exact_workload_traversal`,
+`governed_review_only_container_handoff`, `generation_and_aggregate_match`,
+and `secret_and_raw_payload_absence`. A machine check cannot manufacture this
+operator outcome. Historical nested checkpoint fields are not current approval.
+
+The report separates three gates to avoid a circular deployment prerequisite:
+`automated_preflight_ready` excludes future rollout and operator evidence;
+`operator_checkpoint_ready` additionally requires observed canary/rollback;
+`phase4_ready` requires every check, including the authenticated operator.
+Missing later evidence still produces `status: blocked` and exit 2 with
+`--require-all`; neither preflight flag authorizes a rollout or closes the phase.
 
 ## Promotion order
 

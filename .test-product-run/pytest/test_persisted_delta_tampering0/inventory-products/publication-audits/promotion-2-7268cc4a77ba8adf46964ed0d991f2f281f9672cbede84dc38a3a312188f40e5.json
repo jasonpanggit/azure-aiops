@@ -1,0 +1,16 @@
+{
+  "event": "promotion",
+  "fence": 2,
+  "owner_id": "a",
+  "post_check_required": false,
+  "predecessor": {
+    "active_generation": "one",
+    "etag": "\"sha256:c2789bd8d0f83cc2d583a711c95a46b2e83ad8556735dc6ee72a01b3a69db908\"",
+    "fence": 1,
+    "owner_id": "a",
+    "source_generation": "source-1"
+  },
+  "product_hash": "c3e24d160011176ad009e91b5a329f69e84e023cc1ed801b0c859412e6e090ec",
+  "source_generation": "source-1",
+  "target_generation": "two"
+}

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import sys
 import time
 import uuid
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
@@ -11,8 +12,12 @@ from typing import Any, ClassVar, TypeVar
 from urllib.parse import unquote, urlparse
 
 import pyarrow as pa
+import pyarrow.dataset as ds
 import pyarrow.parquet as pq
 from deltalake import CommitProperties, DeltaTable, write_deltalake
+
+from .bounded_reads import BoundedReadLimitError
+from .locking import LeaseLostError
 
 _T = TypeVar("_T")
 _APPEND_INVOCATION_ID = "delta_writer_append_invocation_id"
@@ -24,6 +29,7 @@ class DeltaWriteMode(StrEnum):
     OVERWRITE = "overwrite"
     APPEND = "append"
     MERGE = "merge"
+    CREATE_IF_ABSENT = "create_if_absent"
     # Upsert matched keys and delete target rows absent from this run's
     # source, i.e. a full-snapshot semantics like OVERWRITE but expressed as
     # a merge so unchanged rows are never rewritten. Use for full-state
@@ -87,8 +93,17 @@ class DeltaWriter:
         required_columns: frozenset[str] | tuple[str, ...] | None = REQUIRED_COLUMNS,
         append_replay_columns: Collection[str] = (),
         append_replay_json_fields: Mapping[str, Collection[str]] | None = None,
+        skip_unchanged: bool = True,
+        before_commit: Callable[[], None] | None = None,
+        fenced_snapshot: bool = False,
     ) -> DeltaWriteResult:
+        """Write rows, optionally fencing lease-guarded publications.
+
+        Fencing requires all successor writers to use the same lease and fenced mode.
+        """
         write_mode = DeltaWriteMode(mode)
+        if fenced_snapshot and before_commit is None:
+            raise ValueError("A fenced snapshot requires a lease guard")
         if write_mode is DeltaWriteMode.APPEND:
             if not rows and schema is None:
                 return DeltaWriteResult(rows_processed=0, skipped=True)
@@ -108,6 +123,8 @@ class DeltaWriter:
                         append_replay_json_fields or {}
                     ).items()
                 },
+                before_commit=before_commit,
+                fenced_snapshot=fenced_snapshot,
             )
 
         normalized = [dict(row) for row in rows]
@@ -125,6 +142,9 @@ class DeltaWriter:
                 key_columns=key_columns,
                 partition_by=partition_by,
                 schema=schema,
+                skip_unchanged=skip_unchanged,
+                before_commit=before_commit,
+                fenced_snapshot=fenced_snapshot,
             )
         )
 
@@ -138,6 +158,8 @@ class DeltaWriter:
         schema: pa.Schema | None,
         replay_columns: frozenset[str],
         replay_json_fields: Mapping[str, frozenset[str]],
+        before_commit: Callable[[], None] | None,
+        fenced_snapshot: bool,
     ) -> DeltaWriteResult:
         batch_size = self.append_batch_size
         if (
@@ -198,6 +220,11 @@ class DeltaWriter:
         )
 
         if unique_indices and not pending_indices:
+            if fenced_snapshot:
+                assert before_commit is not None
+                assert version is not None
+                table = DeltaTable(uri, version=version, storage_options=self.storage_options)
+                version = self._fence_snapshot(table, before_commit)
             return DeltaWriteResult(
                 rows_processed=len(rows),
                 skipped=True,
@@ -225,6 +252,8 @@ class DeltaWriter:
                 expected_version=version,
                 replay_columns=replay_columns,
                 replay_json_fields=replay_json_fields,
+                before_commit=before_commit,
+                fenced_snapshot=fenced_snapshot,
             )
 
         result = self._retry(append_once)
@@ -313,6 +342,8 @@ class DeltaWriter:
         expected_version: int | None,
         replay_columns: frozenset[str],
         replay_json_fields: Mapping[str, frozenset[str]],
+        before_commit: Callable[[], None] | None,
+        fenced_snapshot: bool,
     ) -> DeltaWriteResult:
         if recover_committed:
             committed = self._committed_append_result(uri, invocation_id)
@@ -328,10 +359,15 @@ class DeltaWriter:
         pending_indices = list(incoming_indices)
         if table is not None:
             if not incoming_indices:
+                if fenced_snapshot:
+                    assert before_commit is not None
+                    version = self._fence_snapshot(table, before_commit)
+                else:
+                    version = table.version()
                 return DeltaWriteResult(
                     rows_processed=0,
                     skipped=True,
-                    version=table.version(),
+                    version=version,
                 )
             if (
                 table.version() != expected_version
@@ -375,10 +411,15 @@ class DeltaWriter:
                             if _row_key(rows[index], key_columns) not in existing_keys
                         )
             if not pending_indices:
+                if fenced_snapshot:
+                    assert before_commit is not None
+                    version = self._fence_snapshot(table, before_commit)
+                else:
+                    version = table.version()
                 return DeltaWriteResult(
                     rows_processed=len(incoming_indices),
                     skipped=True,
-                    version=table.version(),
+                    version=version,
                 )
 
         source_schema = schema or _infer_append_schema(
@@ -400,10 +441,12 @@ class DeltaWriter:
             ),
         )
         rows_added = len(pending_indices)
+        if before_commit is not None:
+            before_commit()
         write_deltalake(
-            uri,
+            table if fenced_snapshot and table is not None else uri,
             source,
-            mode="append",
+            mode="error" if fenced_snapshot and table is None else "append",
             partition_by=list(partition_by) or None,
             schema_mode="merge",
             storage_options=self.storage_options,
@@ -411,7 +454,8 @@ class DeltaWriter:
                 custom_metadata={
                     _APPEND_INVOCATION_ID: invocation_id,
                     _APPEND_ROWS_ADDED: str(rows_added),
-                }
+                },
+                max_commit_retries=0 if fenced_snapshot else None,
             ),
         )
         table = DeltaTable(uri, storage_options=self.storage_options)
@@ -602,7 +646,9 @@ class DeltaWriter:
         table_uri: str | Path,
         *,
         version: int | None = None,
+        columns: Sequence[str] | None = None,
     ) -> list[dict[str, Any]]:
+        """Read a Delta table, optionally projecting only required columns."""
         if (
             version is not None
             and (
@@ -625,11 +671,68 @@ class DeltaWriter:
             version=version,
             storage_options=self.storage_options,
         )
+        projected_columns = list(columns) if columns is not None else None
         if urlparse(uri).scheme in {"", "file"}:
             actions = pa.table(table.get_add_actions(flatten=True))
             files = [str(Path(uri) / path) for path in actions.column("path").to_pylist()]
-            return pq.read_table(files).to_pylist() if files else []
-        return table.to_pyarrow_table().to_pylist()
+            return (
+                pq.read_table(files, columns=projected_columns).to_pylist()
+                if files
+                else []
+            )
+        return table.to_pyarrow_table(columns=projected_columns).to_pylist()
+
+    def read_batches(
+        self,
+        table_uri: str | Path,
+        *,
+        version: int,
+        columns: Sequence[str] | None = None,
+        batch_size: int,
+        max_files: int,
+    ) -> Iterator[pa.RecordBatch]:
+        """Stream a pinned Delta version with row-batch and active-file limits.
+
+        Delta logs, the active-file list, Parquet metadata, individual
+        allocations, remote I/O and elapsed time are not hard-bounded.
+        Consumers must enforce their own decoded-byte and output limits.
+        """
+        if type(version) is not int or not 0 <= version < sys.maxsize:
+            raise ValueError("Delta read version must be a non-negative integer")
+        if (
+            type(batch_size) is not int
+            or not 0 < batch_size < sys.maxsize
+            or type(max_files) is not int
+            or not 0 < max_files < sys.maxsize
+        ):
+            raise ValueError("Delta scan limits must be positive integers")
+        self._refresh_storage_options()
+        if not self.exists(table_uri):
+            raise FileNotFoundError("Version-qualified Delta table does not exist")
+        table = DeltaTable(
+            str(table_uri),
+            version=version,
+            storage_options=self.storage_options,
+        )
+        files = table.file_uris()
+        if len(files) > max_files:
+            raise BoundedReadLimitError("Delta active file limit exceeded")
+        if not files:
+            return
+        dataset = table.to_pyarrow_dataset()
+        scanner = dataset.scanner(
+            columns=list(columns) if columns is not None else None,
+            batch_size=batch_size,
+            batch_readahead=0,
+            fragment_readahead=0,
+            use_threads=False,
+            cache_metadata=False,
+            fragment_scan_options=ds.ParquetFragmentScanOptions(
+                use_buffered_stream=True,
+                pre_buffer=False,
+            ),
+        )
+        yield from scanner.to_batches()
 
     def exists(self, table_uri: str | Path) -> bool:
         return DeltaTable.is_deltatable(str(table_uri), storage_options=self.storage_options)
@@ -640,9 +743,39 @@ class DeltaWriter:
             return None
         return DeltaTable(str(table_uri), storage_options=self.storage_options).version()
 
-    def restore(self, table_uri: str | Path, version: int) -> None:
+    def clear(
+        self,
+        table_uri: str | Path,
+        *,
+        before_commit: Callable[[], None],
+    ) -> None:
+        """Empty a table with a lease-guarded, version-pinned transaction."""
         self._refresh_storage_options()
-        DeltaTable(str(table_uri), storage_options=self.storage_options).restore(version)
+        table = DeltaTable(str(table_uri), storage_options=self.storage_options)
+        schema = pa.schema(table.schema().to_arrow())
+        before_commit()
+        write_deltalake(
+            table,
+            pa.Table.from_batches([], schema=schema),
+            mode="overwrite",
+            schema_mode="merge",
+            storage_options=self.storage_options,
+            commit_properties=CommitProperties(max_commit_retries=0),
+        )
+
+    def restore(
+        self,
+        table_uri: str | Path,
+        version: int,
+        *,
+        before_commit: Callable[[], None] | None = None,
+    ) -> None:
+        """Restore a version after checking any caller-owned lease."""
+        self._refresh_storage_options()
+        table = DeltaTable(str(table_uri), storage_options=self.storage_options)
+        if before_commit is not None:
+            before_commit()
+        table.restore(version)
 
     def _write_once(
         self,
@@ -653,14 +786,41 @@ class DeltaWriter:
         key_columns: tuple[str, ...],
         partition_by: tuple[str, ...],
         schema: pa.Schema | None,
+        skip_unchanged: bool,
+        before_commit: Callable[[], None] | None,
+        fenced_snapshot: bool,
     ) -> DeltaWriteResult:
         if mode is DeltaWriteMode.APPEND:
             raise AssertionError("APPEND must use the bounded append path")
         processed_count = len(rows)
         exists = self.exists(uri)
+        table = (
+            DeltaTable(uri, storage_options=self.storage_options)
+            if exists and fenced_snapshot
+            else None
+        )
+        if mode is DeltaWriteMode.CREATE_IF_ABSENT and exists:
+            table = table or DeltaTable(uri, storage_options=self.storage_options)
+            if fenced_snapshot:
+                assert before_commit is not None
+                version = self._fence_snapshot(table, before_commit)
+            else:
+                version = table.version()
+            if before_commit is not None and not fenced_snapshot:
+                before_commit()
+            return DeltaWriteResult(
+                rows_processed=processed_count,
+                skipped=True,
+                version=version,
+            )
         supports_version_compare = bool(rows) and {"resource_id", "change_version"} <= set(rows[0])
-        if mode is DeltaWriteMode.OVERWRITE and exists and supports_version_compare:
-            table = DeltaTable(uri, storage_options=self.storage_options)
+        if (
+            mode is DeltaWriteMode.OVERWRITE
+            and skip_unchanged
+            and exists
+            and supports_version_compare
+        ):
+            table = table or DeltaTable(uri, storage_options=self.storage_options)
             # A synchronous scan prevents Arrow workers from outliving short-lived
             # publication processes during interpreter shutdown.
             current = table.to_pyarrow_dataset().to_table(
@@ -678,10 +838,15 @@ class DeltaWriter:
                 (str(row["resource_id"]), str(row["change_version"])) for row in rows
             )
             if current_versions == incoming_versions:
+                if fenced_snapshot:
+                    assert before_commit is not None
+                    version = self._fence_snapshot(table, before_commit)
+                else:
+                    version = table.version()
                 return DeltaWriteResult(
                     rows_processed=processed_count,
                     skipped=True,
-                    version=table.version(),
+                    version=version,
                 )
         source = pa.Table.from_pylist(rows, schema=schema)
         if mode in (DeltaWriteMode.MERGE, DeltaWriteMode.SNAPSHOT_MERGE) and exists:
@@ -690,7 +855,7 @@ class DeltaWriter:
             predicate = " AND ".join(
                 f"target.{column} = source.{column}" for column in key_columns
             )
-            table = DeltaTable(uri, storage_options=self.storage_options)
+            table = table or DeltaTable(uri, storage_options=self.storage_options)
             builder = (
                 table.merge(
                     source,
@@ -698,6 +863,11 @@ class DeltaWriter:
                     source_alias="source",
                     target_alias="target",
                     merge_schema=True,
+                    commit_properties=(
+                        CommitProperties(max_commit_retries=0)
+                        if fenced_snapshot
+                        else None
+                    ),
                 )
                 .when_matched_update_all(
                     predicate="target.change_version <> source.change_version"
@@ -711,29 +881,47 @@ class DeltaWriter:
                 # this write didn't touch, matching OVERWRITE's full-replace
                 # semantics without rewriting rows that did not change.
                 builder = builder.when_not_matched_by_source_delete()
+            if before_commit is not None:
+                before_commit()
             metrics = builder.execute()
             added = int(metrics.get("num_target_rows_inserted", 0))
             changed = int(metrics.get("num_target_rows_updated", 0))
             removed = int(metrics.get("num_target_rows_deleted", 0))
-            table.update_incremental()
+            if fenced_snapshot and not (added or changed or removed):
+                assert before_commit is not None
+                version = self._fence_snapshot(table, before_commit)
+            else:
+                table.update_incremental()
+                version = table.version()
             return DeltaWriteResult(
                 rows_processed=len(rows),
                 rows_added=added,
                 rows_changed=changed,
                 rows_removed=removed,
-                version=table.version(),
+                version=version,
             )
 
         previous_count = 0
         if exists:
-            previous_count = DeltaTable(uri, storage_options=self.storage_options).count()
+            table = table or DeltaTable(uri, storage_options=self.storage_options)
+            previous_count = table.count()
+        if before_commit is not None:
+            before_commit()
         write_deltalake(
-            uri,
+            table if fenced_snapshot and table is not None else uri,
             source,
-            mode="overwrite",
+            mode=(
+                "error"
+                if mode is DeltaWriteMode.CREATE_IF_ABSENT
+                or (fenced_snapshot and not exists)
+                else "overwrite"
+            ),
             partition_by=list(partition_by) or None,
             schema_mode="merge",
             storage_options=self.storage_options,
+            commit_properties=(
+                CommitProperties(max_commit_retries=0) if fenced_snapshot else None
+            ),
         )
         table = DeltaTable(uri, storage_options=self.storage_options)
         return DeltaWriteResult(
@@ -742,6 +930,20 @@ class DeltaWriter:
             rows_removed=previous_count,
             version=table.version(),
         )
+
+    @staticmethod
+    def _fence_snapshot(
+        table: DeltaTable, before_commit: Callable[[], None],
+    ) -> int:
+        version = table.version() + 1
+        before_commit()
+        table.create_write_transaction(
+            [],
+            mode="append",
+            schema=table.schema(),
+            commit_properties=CommitProperties(max_commit_retries=0),
+        )
+        return version
 
     def _validate_columns(
         self,
@@ -763,6 +965,8 @@ class DeltaWriter:
         for attempt in range(1, self.max_attempts + 1):
             try:
                 return operation()
+            except LeaseLostError:
+                raise
             except Exception as exc:
                 if attempt == self.max_attempts or not _is_transient(exc):
                     raise

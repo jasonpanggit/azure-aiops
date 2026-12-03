@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Sketch E — Executive Gradient</title>
+<style>
+  :root{
+    --color-canvas:#f4f7fb; --color-surface:#fff; --color-surface-subtle:#f8fafc;
+    --color-text:#15202b; --color-text-secondary:#57626f; --color-text-muted:#8993a1;
+    --color-border:#e6eaf0; --color-border-strong:#cfd6e0;
+    --color-brand:#0f6cbd; --color-brand-hover:#115ea3;
+    --color-critical:#b42318; --color-critical-subtle:#fdecea;
+    --color-high:#c2540a; --color-high-subtle:#fdf0e6;
+    --color-success:#107c10;
+    --shadow-card:0 1px 2px rgb(16 37 63/6%),0 10px 26px rgb(16 37 63/7%);
+    font-family:"Segoe UI",system-ui,-apple-system,sans-serif;
+  }
+  *{box-sizing:border-box;}
+  body{margin:0;background:var(--color-canvas);color:var(--color-text);}
+  .main{max-width:1180px;margin:0 auto;padding:0 40px 60px;}
+  .hero{margin:0 -40px 26px;padding:34px 40px 46px;background:linear-gradient(120deg,#0f6cbd 0%,#1f8bd6 55%,#28a3d9 100%);color:#fff;position:relative;overflow:hidden;}
+  .hero::after{content:"";position:absolute;inset:0;background:radial-gradient(circle at 85% 20%,rgba(255,255,255,.16),transparent 55%);}
+  .hero-inner{position:relative;}
+  .crumb{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.08em;color:rgba(255,255,255,.75);margin-bottom:6px;}
+  h1{font-size:27px;margin:0;font-weight:650;letter-spacing:-.01em;}
+  .subtitle{color:rgba(255,255,255,.85);font-size:13.5px;margin:5px 0 20px;max-width:600px;}
+  .tabs{display:flex;gap:4px;background:rgba(255,255,255,.14);border-radius:10px;padding:4px;width:fit-content;margin-bottom:22px;}
+  .tabs a{padding:8px 18px;border-radius:7px;font-size:13px;font-weight:600;color:rgba(255,255,255,.85);text-decoration:none;}
+  .tabs a.active{background:#fff;color:var(--color-brand);}
+  .pill-row{display:grid;grid-template-columns:repeat(5,1fr);gap:14px;}
+  .pill{background:rgba(255,255,255,.13);border:1px solid rgba(255,255,255,.22);border-radius:12px;padding:14px 16px;backdrop-filter:blur(6px);}
+  .pill .n{font-size:23px;font-weight:700;}
+  .pill .l{font-size:11px;color:rgba(255,255,255,.8);margin-top:3px;text-transform:uppercase;letter-spacing:.04em;}
+
+  .card{background:var(--color-surface);border:1px solid var(--color-border);border-radius:14px;box-shadow:var(--shadow-card);margin-bottom:20px;overflow:hidden;}
+  .card-head{padding:18px 22px 14px;border-bottom:1px solid var(--color-border);}
+  .card-head h2{font-size:16.5px;margin:0 0 4px;}
+  .card-head p{margin:0;font-size:12.5px;color:var(--color-text-secondary);}
+
+  .toolbar{display:flex;align-items:center;gap:14px;padding:16px 22px;border-bottom:1px solid var(--color-border);background:var(--color-surface-subtle);flex-wrap:wrap;}
+  .seg{display:inline-flex;background:#fff;border:1px solid var(--color-border-strong);border-radius:9px;padding:3px;}
+  .seg button{border:0;background:transparent;padding:7px 14px;font-size:12.5px;font-weight:600;color:var(--color-text-secondary);border-radius:6px;cursor:pointer;}
+  .seg button.active{background:var(--color-brand);color:#fff;}
+  .search input{padding:7px 12px;border:1px solid var(--color-border-strong);border-radius:8px;font-size:12.5px;width:220px;}
+  .toggle-wrap{margin-left:auto;padding:8px 12px;background:#fff;border:1px solid var(--color-border-strong);border-radius:8px;display:flex;align-items:center;gap:7px;font-size:12.5px;color:var(--color-text-secondary);}
+  .filter-chip{border:1px solid var(--color-border-strong);border-radius:999px;padding:6px 12px;font-size:12px;font-weight:600;color:var(--color-text-secondary);background:#fff;}
+
+  table{width:100%;border-collapse:collapse;}
+  thead th{text-align:left;font-size:11px;text-transform:uppercase;letter-spacing:.04em;color:var(--color-text-muted);padding:11px 22px;border-bottom:1px solid var(--color-border);}
+  tbody td{padding:14px 22px;border-bottom:1px solid var(--color-border);vertical-align:top;font-size:13px;}
+  tbody tr:hover{background:#f5f9fd;}
+  .rank{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;border-radius:50%;background:var(--color-brand);color:#fff;font-weight:700;font-size:12px;}
+  .finding-title{font-weight:600;}
+  .finding-sub{color:var(--color-text-secondary);font-size:12.5px;margin-top:2px;}
+  .sev-chip{display:inline-flex;align-items:center;gap:5px;font-size:11px;font-weight:700;padding:3px 9px;border-radius:999px;text-transform:uppercase;}
+  .sev-critical{background:var(--color-critical-subtle);color:var(--color-critical);}
+  .sev-high{background:var(--color-high-subtle);color:var(--color-high);}
+  .target-name{font-weight:600;}
+  .target-kind{font-size:11px;color:var(--color-text-muted);display:block;}
+  .rid{font-family:ui-monospace,monospace;font-size:11px;color:var(--color-text-muted);display:block;max-width:190px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:2px;}
+  .badge-neutral{display:inline-block;font-size:11px;font-weight:600;color:var(--color-text-muted);background:#f0f2f5;padding:3px 9px;border-radius:6px;}
+  .action-btn{display:inline-block;padding:6px 13px;border-radius:8px;background:var(--color-brand);color:#fff;font-size:12.5px;font-weight:600;text-decoration:none;}
+</style>
+</head>
+<body>
+<div class="hero">
+  <div class="main hero-inner" style="padding:0;">
+    <div class="crumb">Exposure Management</div>
+    <h1>Patch priorities</h1>
+    <p class="subtitle">Review patch and vulnerability evidence by priority, VM, or container image with governed next actions.</p>
+    <div class="tabs"><a href="#">Overview</a><a href="#">Defender exposure</a><a class="active" href="#">Patch priorities</a></div>
+    <div class="pill-row">
+      <div class="pill"><div class="n">3</div><div class="l">Critical</div></div>
+      <div class="pill"><div class="n">6</div><div class="l">High</div></div>
+      <div class="pill"><div class="n">2</div><div class="l">Overdue SLA</div></div>
+      <div class="pill"><div class="n">9</div><div class="l">Represented</div></div>
+      <div class="pill"><div class="n">2</div><div class="l">Assets</div></div>
+    </div>
+  </div>
+</div>
+<div class="main">
+  <section class="card">
+    <div class="card-head"><h2>Scoped patch &amp; vulnerability priorities</h2><p>Priority-ranked findings across represented servers and container images.</p></div>
+    <div class="toolbar">
+      <div class="seg"><button class="active">By patch</button><button>By VM</button><button>By image</button></div>
+      <div class="search"><input placeholder="Search patches and vulnerabilities" /></div>
+      <span class="filter-chip">Target: Servers ▾</span>
+      <label class="toggle-wrap"><input type="checkbox" /> Include installed / resolved</label>
+    </div>
+    <table>
+      <thead><tr><th>Rank</th><th>Finding</th><th>Target</th><th>Evidence</th><th>SLA</th><th>Priority</th><th>Action</th></tr></thead>
+      <tbody>
+        <tr>
+          <td><span class="rank">1</span></td>
+          <td><div class="finding-title">KB5122874</div><div class="finding-sub"><span class="sev-chip sev-critical">Critical</span> 2026-09 Servicing Stack Update for Windows Server 2016</div></td>
+          <td><span class="target-name">vm1</span><span class="target-kind">Server</span><span class="rid" title="/subscriptions/a87a8e64-a52a-4aa8-a760-5e8919d23cd1/…">/subscriptions/a87a8e64…5e89…</span></td>
+          <td><span class="badge-neutral">aum · KB evidence</span></td>
+          <td><span class="badge-neutral">Not yet scored</span></td>
+          <td><span class="badge-neutral">Not yet scored</span></td>
+          <td><span class="badge-neutral">No safe action</span></td>
+        </tr>
+        <tr>
+          <td><span class="rank">2</span></td>
+          <td><div class="finding-title">KB5123099</div><div class="finding-sub"><span class="sev-chip sev-high">High</span> 2026-09 Cumulative Update for Windows Server 2016</div></td>
+          <td><span class="target-name">vm1</span><span class="target-kind">Server</span><span class="rid">/subscriptions/a87a8e64…5e89…</span></td>
+          <td><span class="badge-neutral">aum · KB evidence</span></td>
+          <td><span class="badge-neutral">Not yet scored</span></td>
+          <td><span class="badge-neutral">Not yet scored</span></td>
+          <td><span class="badge-neutral">No safe action</span></td>
+        </tr>
+        <tr>
+          <td><span class="rank">3</span></td>
+          <td><div class="finding-title">KB890830</div><div class="finding-sub"><span class="sev-chip sev-high">High</span> Windows Malicious Software Removal Tool x64 - v5.145</div></td>
+          <td><span class="target-name">vm2</span><span class="target-kind">Server</span><span class="rid">/subscriptions/a87a8e64…5e89…</span></td>
+          <td><span class="badge-neutral">aum · KB evidence</span></td>
+          <td><span class="badge-neutral">Not yet scored</span></td>
+          <td><span class="badge-neutral">Not yet scored</span></td>
+          <td><a class="action-btn" href="#">Install</a></td>
+        </tr>
+      </tbody>
+    </table>
+  </section>
+</div>
+</body>
+</html>

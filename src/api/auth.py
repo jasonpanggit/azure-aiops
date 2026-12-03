@@ -1,28 +1,27 @@
 """Authentication for the Operations API.
 
-Ships a pluggable :class:`Authenticator` protocol plus two implementations:
+Ships a pluggable :class:`Authenticator` protocol plus implementations:
 
 * :class:`StaticTokenAuthenticator` — maps bearer tokens to principals from a
   configured table. Intended for local development and tests.
-* :class:`HeaderPrincipalAuthenticator` — trusts principal identity asserted by
-  an upstream gateway (App Service Easy Auth, API Management, an ingress that
-  has already validated the Entra ID token). This is the production posture:
-  AIOps does not re-implement OIDC, it consumes a verified assertion.
-
-Token validation against Entra ID directly is deliberately *not* implemented
-here; wiring a JWKS-validating authenticator is a drop-in replacement for the
-protocol below.
+* :class:`ManagedIdentityGatewayAuthenticator` — validates the gateway workload
+  before trusting its principal identity headers.
+* :class:`EntraJwtAuthenticator` — validates direct Entra access tokens.
+* :class:`GatewayOrDirectAuthenticator` — selects the gateway or direct boundary
+  for each request.
 """
 
 from __future__ import annotations
 
 import hmac
-import secrets
+import re
 from collections.abc import Callable, Mapping
-from typing import Protocol
+from typing import Any, Protocol
+from uuid import UUID
 
 from .errors import ApiError, ErrorCode
 from .rbac import Grant, Principal
+from .workload_identity import WORKLOAD_HEADER, ManagedIdentityVerifier
 
 
 class Authenticator(Protocol):
@@ -75,48 +74,28 @@ class StaticTokenAuthenticator:
         raise ApiError(ErrorCode.UNAUTHENTICATED, "Bearer token is not recognized")
 
 
-class HeaderPrincipalAuthenticator:
-    """Consumes a principal assertion from a trusted upstream gateway.
-
-    The gateway is responsible for validating the Entra ID token; this reads the
-    resulting identity headers. Because these headers are trusted implicitly,
-    this authenticator must only ever be reachable behind that gateway.
-    """
+class ManagedIdentityGatewayAuthenticator:
+    """Trust gateway identity headers only from an authenticated workload."""
 
     def __init__(
         self,
         *,
-        subject_header: str = "x-ms-client-principal-name",
-        roles_header: str = "x-ms-client-principal-roles",
-        org_roles_header: str = "x-aiops-org-roles",
-        assertion_header: str = "x-aiops-gateway-assertion",
-        assertion_value: str = "",
-        grants_resolver: Callable[[str, list[str]], tuple[Grant, ...]] | None = None,
+        verifier: ManagedIdentityVerifier,
+        grants_resolver: Callable[[str, list[str]], tuple[Grant, ...]],
     ) -> None:
-        self.subject_header = subject_header.casefold()
-        self.roles_header = roles_header.casefold()
-        # Distinct from ``roles_header`` -- carries literal organizational
-        # role claims (Phase 03.5 CR-05 fix), never RBAC action capacities.
-        # Asserted by the same trusted upstream gateway, behind the same
-        # validated assertion, following the same comma-separated-header
-        # convention already used for ``roles_header``.
-        self.org_roles_header = org_roles_header.casefold()
-        self.assertion_header = assertion_header.casefold()
-        self.assertion_value = str(assertion_value or "").strip()
-        # Maps an authenticated gateway subject to concrete, explicitly
-        # configured grants. Header roles alone are never authorization.
+        self.subject_header = "x-ms-client-principal-name"
+        self.roles_header = "x-ms-client-principal-roles"
+        self.org_roles_header = "x-aiops-org-roles"
+        self.verifier = verifier
         self.grants_resolver = grants_resolver
 
     def authenticate(self, headers: Mapping[str, str]) -> Principal:
-        folded = {str(key).casefold(): value for key, value in headers.items()}
-        assertion = str(folded.get(self.assertion_header) or "").strip()
-        if not self.assertion_value or not secrets.compare_digest(
-            assertion, self.assertion_value
-        ):
-            raise ApiError(
-                ErrorCode.UNAUTHENTICATED,
-                "A validated gateway assertion is required",
-            )
+        self.verifier.verify(headers)
+        return self._principal_from_headers(
+            {str(key).casefold(): value for key, value in headers.items()}
+        )
+
+    def _principal_from_headers(self, folded: Mapping[str, str]) -> Principal:
         subject = str(folded.get(self.subject_header) or "").strip()
         if not subject:
             raise ApiError(
@@ -147,8 +126,31 @@ class HeaderPrincipalAuthenticator:
         return Principal(subject=subject, grants=grants, org_roles=org_roles)
 
 
+def _required_user_scope_name(audience: str, required_user_scope: str) -> str:
+    bare_audience = audience.removeprefix("api://")
+    prefixes = (f"{audience}/", f"api://{bare_audience}/")
+    scope_name = next(
+        (
+            required_user_scope[len(prefix) :]
+            for prefix in prefixes
+            if required_user_scope.startswith(prefix)
+        ),
+        "",
+    )
+    if (
+        not re.fullmatch(r"[\x21\x23-\x5B\x5D-\x7E]{1,120}", scope_name)
+        or scope_name.startswith(".")
+    ):
+        raise ValueError("The required delegated API scope is invalid")
+    return scope_name
+
+
 class EntraJwtAuthenticator:
-    """Validate Entra access tokens and map asserted app roles to grants."""
+    """Validate Entra tokens, then apply an optional server-owned claims policy.
+
+    Default grant resolution is unchanged. An explicit policy can bind both
+    delegated assertions to the existing resolver subject instead of an OID grant.
+    """
 
     def __init__(
         self,
@@ -156,6 +158,8 @@ class EntraJwtAuthenticator:
         tenant_id: str,
         audience: str,
         grants_resolver: Callable[[str, list[str]], tuple[Grant, ...]],
+        required_user_scope: str = "",
+        claims_policy: Callable[[Mapping[str, Any]], None] | None = None,
     ) -> None:
         import jwt
 
@@ -169,6 +173,14 @@ class EntraJwtAuthenticator:
         # validation doesn't reject legitimately-issued tokens.
         bare_audience = self.audience.removeprefix("api://")
         self.valid_audiences = {self.audience, bare_audience}
+        self.claims_policy = claims_policy
+        self.required_user_scope = None
+        if required_user_scope:
+            # Microsoft Graph permissionScope values are at most 120 ASCII
+            # characters, exclude spaces/quotes/backslashes, and cannot start with ".".
+            self.required_user_scope = _required_user_scope_name(
+                self.audience, required_user_scope
+            )
         self.issuer = (
             f"https://login.microsoftonline.com/{self.tenant_id}/v2.0"
         )
@@ -177,10 +189,9 @@ class EntraJwtAuthenticator:
         )
         self.grants_resolver = grants_resolver
 
-    def authenticate(self, headers: Mapping[str, str]) -> Principal:
+    def _validated_claims(self, token: str) -> Mapping[str, Any]:
         import jwt
 
-        token = _bearer_token(headers)
         try:
             signing_key = self.jwks.get_signing_key_from_jwt(token)
             claims = jwt.decode(
@@ -195,10 +206,15 @@ class EntraJwtAuthenticator:
             # No token contents logged -- exc's class name is enough to tell
             # apart expiry, signature/JWKS-key-rollover, and audience/issuer
             # mismatches without risking secret material in logs.
-            print(f"entra_token_invalid error={type(exc).__name__} reason={exc}")
+            print(f"entra_token_invalid error={type(exc).__name__}")
             raise ApiError(
                 ErrorCode.UNAUTHENTICATED, "Entra access token is invalid"
             ) from exc
+        if self.claims_policy is not None:
+            self.claims_policy(claims)
+        return claims
+
+    def _principal_from_claims(self, claims: Mapping[str, Any]) -> Principal:
         subject = str(
             claims.get("preferred_username")
             or claims.get("upn")
@@ -233,47 +249,116 @@ class EntraJwtAuthenticator:
             # "roles present but no matching AIOPS_API_GATEWAY_GRANTS entry"
             # (subject/casefold mismatch, or a role not listed for that
             # subject) without ever exposing token secrets.
-            print(
-                "entra_grant_denied "
-                f"subject={subject!r} roles={roles!r} oid={claims.get('oid')!r} "
-                f"has_grants_resolver={self.grants_resolver is not None}"
-            )
+            if self.claims_policy is None:
+                print(
+                    "entra_grant_denied "
+                    f"subject={subject!r} roles={roles!r} oid={claims.get('oid')!r} "
+                    f"has_grants_resolver={self.grants_resolver is not None}"
+                )
+            else:
+                print("entra_grant_denied")
             raise ApiError(
                 ErrorCode.UNAUTHENTICATED,
                 "Entra principal has no configured AIOps grants",
             )
         return Principal(subject=subject, grants=grants, org_roles=org_roles)
 
+    def authenticate(self, headers: Mapping[str, str]) -> Principal:
+        token = _bearer_token(headers)
+        return self._principal_from_claims(self._validated_claims(token))
+
+    def _validated_user_object_id(self, claims: Mapping[str, Any]) -> str:
+        scopes = claims.get("scp")
+        object_id = claims.get("oid")
+        identity_type = claims.get("idtyp")
+        if (
+            not isinstance(scopes, str)
+            or self.required_user_scope is None
+            or self.required_user_scope not in scopes.split()
+            or (
+                identity_type is not None
+                and (
+                    not isinstance(identity_type, str)
+                    or identity_type.strip().casefold() != "user"
+                )
+            )
+            or not isinstance(object_id, str)
+            or not object_id.strip()
+        ):
+            raise ApiError(
+                ErrorCode.FORBIDDEN,
+                "A validated delegated user assertion is required",
+            )
+        try:
+            stable_object_id = UUID(object_id)
+            if stable_object_id.int == 0:
+                raise ValueError
+            return str(stable_object_id)
+        except ValueError:
+            raise ApiError(
+                ErrorCode.FORBIDDEN,
+                "A validated delegated user assertion is required",
+            ) from None
+
+    def _validated_user_assertion(
+        self, headers: Mapping[str, str], expected_principal: Principal
+    ) -> tuple[str, Principal]:
+        token = _bearer_token(headers)
+        claims = self._validated_claims(token)
+        principal = self._principal_from_claims(claims)
+        if principal != expected_principal:
+            raise ApiError(
+                ErrorCode.FORBIDDEN,
+                "A validated delegated user assertion is required",
+            )
+        stable_subject = self._validated_user_object_id(claims)
+        roles = [
+            str(role).strip().casefold()
+            for role in claims.get("roles") or ()
+            if str(role).strip()
+        ]
+        grant_subject = (
+            principal.subject if self.claims_policy is not None else stable_subject
+        )
+        stable_grants = tuple(self.grants_resolver(grant_subject, roles))
+        if not stable_grants:
+            raise ApiError(
+                ErrorCode.FORBIDDEN,
+                (
+                    "The delegated user has no object-ID-bound grants"
+                    if self.claims_policy is None
+                    else "The delegated user has no configured grants"
+                ),
+            )
+        return token, Principal(
+            subject=stable_subject,
+            grants=stable_grants,
+            org_roles=principal.org_roles,
+        )
+
 
 class GatewayOrDirectAuthenticator:
-    """Accepts either a validated gateway assertion or a direct Entra token.
+    """Authenticate gateway requests or direct Entra browser requests.
 
-    APIM fronts only the governed MCP route, and its inbound policy *deletes*
-    the caller's ``Authorization`` header before forwarding a gateway
-    assertion. Browser traffic reaches the API directly and can only ever
-    present an Entra bearer token. A single global mode cannot serve both:
-    ``gateway`` locks every browser call out with "A validated gateway
-    assertion is required", while ``entra`` rejects APIM-forwarded MCP calls
-    that carry no bearer token at all.
-
-    Routing on the presence of the gateway assertion header keeps both trust
-    boundaries intact rather than weakening either. A request bearing the
-    header is validated against the configured assertion secret exactly as
-    before -- a forged or absent value still fails -- and every other request
-    must pass full Entra JWT validation.
+    Gateway headers select a trust boundary; they are never proof by
+    themselves. Legacy assertion headers cannot fall back to direct auth.
     """
 
     def __init__(
         self,
         *,
-        gateway: HeaderPrincipalAuthenticator,
+        gateway: ManagedIdentityGatewayAuthenticator,
         direct: EntraJwtAuthenticator,
     ) -> None:
         self.gateway = gateway
         self.direct = direct
 
-    def authenticate(self, headers: Mapping[str, str]) -> Principal:
+    def is_gateway_request(self, headers: Mapping[str, str]) -> bool:
+        """Identify gateway requests without treating caller headers as proof."""
         folded = {str(key).casefold(): value for key, value in headers.items()}
-        if str(folded.get(self.gateway.assertion_header) or "").strip():
+        return WORKLOAD_HEADER in folded or "x-aiops-gateway-assertion" in folded
+
+    def authenticate(self, headers: Mapping[str, str]) -> Principal:
+        if self.is_gateway_request(headers):
             return self.gateway.authenticate(headers)
         return self.direct.authenticate(headers)

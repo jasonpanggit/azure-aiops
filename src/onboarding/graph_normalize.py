@@ -1011,6 +1011,7 @@ def _cost_actual(row: dict, observed: str) -> dict:
         {
             "id": f"costactual://{subscription_id}/{usage_date}/{digest}",
             "name": f"{usage_date} {service_name or resource_id or subscription_id}",
+            "tenantId": str(row.get("tenantId") or ""),
             "subscriptionId": subscription_id,
             "properties": row.get("properties") or {},
         },

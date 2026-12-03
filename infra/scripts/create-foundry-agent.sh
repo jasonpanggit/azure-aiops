@@ -12,14 +12,19 @@
 #   FOUNDRY_AGENT_NAME        agent name
 #   FOUNDRY_AGENT_MODEL       model deployment name
 #   FOUNDRY_AGENT_PROMPT      system instructions
-#   AZURE_TENANT_ID / AZURE_CLIENT_ID / AZURE_CLIENT_SECRET
+#   AZURE_TENANT_ID
+#   AZURE_CLIENT_ID / AZURE_CLIENT_SECRET (default service-principal auth)
 #
 # Optional:
+#   FOUNDRY_AUTH_MODE            "service_principal" (default), or "azure_cli"
+#                                for a single create-only agent
 #   FOUNDRY_SPECIALISTS_JSON     map of specialists (name/version/model/prompt/tools)
 #   FOUNDRY_AGENT_TOOLS_JSON_B64 base64 JSON array of MCP tool definitions for
 #                                this single agent (only set on the recursive
 #                                per-specialist invocation)
 #   FOUNDRY_AGENT_SPECIALIST_ID  manifest specialist ID for this invocation
+#   FOUNDRY_REQUIRE_NEW_AGENT    "1" to create a single new agent only; a
+#                                name conflict fails without adding a version
 #   FOUNDRY_AGENT_VERSION_RECORD tab-separated file the per-agent invocation
 #                                appends
 #                                "<id>\t<name>\t<actual provider version id>\t<candidate stamp>"
@@ -31,6 +36,10 @@
 #   FOUNDRY_CANDIDATE_RECORD     JSON file holding the candidate mapping this
 #                                run published (default:
 #                                "<promotion record>.candidate")
+#   FOUNDRY_SELECTIVE_EXECUTIVE_PROVIDER_VERSION  exact provider version of
+#                                an already-created isolated executive. Reuse
+#                                all other entries from the validated promotion
+#                                record and publish no agent versions.
 #   FOUNDRY_SPECIALIST_MANIFEST_DIGEST  digest of the manifest being rolled out
 #   FOUNDRY_SPECIALIST_RELEASE   reviewed release stamp for the candidate set
 #   FOUNDRY_MODEL_DEPLOYMENT_NAME  real Azure model deployment name, handed to
@@ -46,7 +55,8 @@
 #                                already published.
 #   FOUNDRY_REQUIRE_LIVE_PARITY  "1" to treat a BLOCKED live gate as fatal
 #                                (default "0": the version set is created but
-#                                promotion is held)
+#                                promotion is held). Selective mode always
+#                                treats a blocked gate as fatal.
 #
 # Rollout order is validate -> create -> validate live -> promote:
 #
@@ -79,13 +89,78 @@ set -euo pipefail
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo_root="$(cd "${script_dir}/../.." && pwd)"
 
-for var in FOUNDRY_PROJECT_ENDPOINT FOUNDRY_AGENT_NAME FOUNDRY_AGENT_MODEL \
-           FOUNDRY_AGENT_PROMPT AZURE_TENANT_ID AZURE_CLIENT_ID AZURE_CLIENT_SECRET; do
-  if [[ -z "${!var:-}" ]]; then
-    echo "create-foundry-agent: ${var} is required" >&2
+require_nonempty() {
+  if [[ -z "$2" ]]; then
+    echo "create-foundry-agent: $1 is required" >&2
     exit 1
   fi
-done
+}
+
+require_nonempty FOUNDRY_PROJECT_ENDPOINT "${FOUNDRY_PROJECT_ENDPOINT:-}"
+require_nonempty FOUNDRY_AGENT_NAME "${FOUNDRY_AGENT_NAME:-}"
+require_nonempty FOUNDRY_AGENT_MODEL "${FOUNDRY_AGENT_MODEL:-}"
+require_nonempty FOUNDRY_AGENT_PROMPT "${FOUNDRY_AGENT_PROMPT:-}"
+require_nonempty AZURE_TENANT_ID "${AZURE_TENANT_ID:-}"
+
+case "${FOUNDRY_REQUIRE_NEW_AGENT:-0}" in
+  0) ;;
+  1)
+    if [[ -n "${FOUNDRY_SPECIALISTS_JSON:-}" ]]; then
+      echo "create-foundry-agent: create-only mode accepts a single agent, not a specialist catalog" >&2
+      exit 1
+    fi
+    ;;
+  *)
+    echo "create-foundry-agent: FOUNDRY_REQUIRE_NEW_AGENT must be 0 or 1" >&2
+    exit 1
+    ;;
+esac
+
+if [[ -n "${FOUNDRY_SELECTIVE_EXECUTIVE_PROVIDER_VERSION:-}" ]] && \
+   [[ -z "${FOUNDRY_SPECIALISTS_JSON:-}" || "${FOUNDRY_REQUIRE_NEW_AGENT:-0}" != "0" ]]; then
+  echo "create-foundry-agent: selective executive mode requires a specialist catalog" >&2
+  exit 1
+fi
+
+case "${FOUNDRY_AUTH_MODE:-service_principal}" in
+  service_principal)
+    require_nonempty AZURE_CLIENT_ID "${AZURE_CLIENT_ID:-}"
+    require_nonempty AZURE_CLIENT_SECRET "${AZURE_CLIENT_SECRET:-}"
+    ;;
+  azure_cli)
+    if [[ "${FOUNDRY_REQUIRE_NEW_AGENT:-0}" != "1" ]]; then
+      echo "create-foundry-agent: Azure CLI authentication requires create-only mode" >&2
+      exit 1
+    fi
+    cli_tenant="$(az account show --query tenantId --output tsv --only-show-errors)"
+    if [[ "$(printf '%s' "${cli_tenant}" | tr '[:upper:]' '[:lower:]')" != \
+          "$(printf '%s' "${AZURE_TENANT_ID}" | tr '[:upper:]' '[:lower:]')" ]]; then
+      echo "create-foundry-agent: Azure CLI tenant does not match the selected setup" >&2
+      exit 1
+    fi
+    ;;
+  *)
+    echo "create-foundry-agent: FOUNDRY_AUTH_MODE must be service_principal or azure_cli" >&2
+    exit 1
+    ;;
+esac
+
+if [[ "${FOUNDRY_AGENT_SPECIALIST_ID:-}" == "executive_summary" ]]; then
+  FOUNDRY_AGENT_TOOLS_JSON_B64="${FOUNDRY_AGENT_TOOLS_JSON_B64:-}" \
+  python3 -c '
+import base64
+import json
+import os
+
+try:
+    encoded = os.environ["FOUNDRY_AGENT_TOOLS_JSON_B64"]
+    tools = json.loads(base64.b64decode(encoded, validate=True)) if encoded else []
+except (ValueError, json.JSONDecodeError) as exc:
+    raise SystemExit("executive_summary tool payload is invalid") from exc
+if tools != []:
+    raise SystemExit("executive_summary requires an empty tool list")
+'
+fi
 
 # The ontology curator is a security boundary, not a general specialist.  A
 # hand-edited Terraform payload must not be able to add a writer/general-query
@@ -126,6 +201,18 @@ fi
 # Reuse this idempotent single-agent path for each entry so old callers that
 # provide only FOUNDRY_AGENT_NAME remain fully compatible.
 if [[ -n "${FOUNDRY_SPECIALISTS_JSON:-}" ]]; then
+  FOUNDRY_SPECIALISTS_JSON="${FOUNDRY_SPECIALISTS_JSON}" python3 -c '
+import json
+import os
+
+specialists = json.loads(os.environ["FOUNDRY_SPECIALISTS_JSON"])
+if not isinstance(specialists, dict):
+    raise SystemExit("create-foundry-agent: specialist catalog must be an object")
+if "executive_summary" in specialists:
+    executive = specialists["executive_summary"]
+    if not isinstance(executive, dict) or executive.get("tools", []) != []:
+        raise SystemExit("create-foundry-agent: executive_summary requires an empty tool list")
+'
   manifest_digest="${FOUNDRY_SPECIALIST_MANIFEST_DIGEST:-}"
   release_stamp="${FOUNDRY_SPECIALIST_RELEASE:-}"
   promotion_record="${FOUNDRY_PROMOTION_RECORD:-}"
@@ -135,6 +222,17 @@ if [[ -n "${FOUNDRY_SPECIALISTS_JSON:-}" ]]; then
   fi
   if [[ -z "${candidate_record}" ]]; then
     candidate_record="$(mktemp)"
+  fi
+
+  selective_executive_version="${FOUNDRY_SELECTIVE_EXECUTIVE_PROVIDER_VERSION:-}"
+  if [[ -n "${selective_executive_version}" ]]; then
+    require_nonempty FOUNDRY_PROMOTION_RECORD "${promotion_record}"
+    require_nonempty FOUNDRY_SPECIALIST_MANIFEST_DIGEST "${manifest_digest}"
+    require_nonempty FOUNDRY_MODEL_DEPLOYMENT_NAME "${FOUNDRY_MODEL_DEPLOYMENT_NAME:-}"
+    if [[ ! -f "${promotion_record}" ]]; then
+      echo "create-foundry-agent: selective executive mode requires an existing validated promotion record" >&2
+      exit 1
+    fi
   fi
 
   if [[ -n "${promotion_record}" && -f "${promotion_record}" ]]; then
@@ -184,6 +282,10 @@ print(len(json.loads(os.environ["FOUNDRY_SPECIALISTS_JSON"])))
   # manifest digest and release: an unverifiable gate must not turn every
   # apply into a fresh round of agent versions.
   if (( parity_available == 0 )); then
+    if [[ -n "${selective_executive_version}" ]]; then
+      echo "create-foundry-agent: selective executive mode requires the parity validator; nothing published" >&2
+      exit 1
+    fi
     already_published=0
     if [[ -f "${candidate_record}" ]]; then
       CANDIDATE_RECORD="${candidate_record}" \
@@ -235,35 +337,216 @@ sys.exit(0 if ok else 1)
   fi
 
   # ---------------------------------------------------------------------------
-  # Step 2: publish the candidate versions and capture the ACTUAL immutable
-  # provider version ID Foundry returns for each one.
+  # Step 2: either assemble a selective candidate from the validated baseline,
+  # or publish candidate versions and capture their actual provider IDs.
   # ---------------------------------------------------------------------------
-  version_record="$(mktemp)"
-  trap 'rm -f "${version_record}"' EXIT
+  selective_prompt_sha=""
+  selective_candidate_sha=""
+  selective_baseline_sha=""
+  selective_already_promoted="0"
+  if [[ -n "${selective_executive_version}" ]]; then
+    selective_metadata="$(
+      PROMOTION_RECORD="${promotion_record}" \
+      CANDIDATE_RECORD="${candidate_record}" \
+      MANIFEST_PATH="${repo_root}/src/operations/specialists.v1.json" \
+      MANIFEST_DIGEST="${manifest_digest}" \
+      RELEASE_STAMP="${release_stamp}" \
+      SELECTIVE_EXECUTIVE_VERSION="${selective_executive_version}" \
+      ROLLBACK_ROTATION="${FOUNDRY_ROLLBACK_ROTATION:-}" \
+      python3 - <<'PY'
+import hashlib
+import json
+import os
+import pathlib
+import re
 
-  # The shared Operations Copilot narrator is versioned alongside the page
-  # specialists. Active and rollback revisions pin it through the same
-  # validated artifact rather than resolving its name to "latest".
-  FOUNDRY_AGENT_SPECIALIST_ID="operations_copilot" \
-  FOUNDRY_AGENT_VERSION="${release_stamp:+${release_stamp}.}coordinator" \
-  FOUNDRY_AGENT_VERSION_RECORD="${version_record}" \
-  FOUNDRY_SPECIALISTS_JSON="" \
-  "$0"
+def fail(message):
+    raise SystemExit(f"create-foundry-agent: selective executive {message}")
 
-  while IFS=$'\t' read -r specialist_id specialist_name specialist_version specialist_model specialist_prompt_b64 specialist_tools_b64; do
-    [[ -z "${specialist_name}" ]] && continue
-    specialist_prompt=$(printf '%s' "${specialist_prompt_b64}" | python3 -c \
-      'import base64,sys; print(base64.b64decode(sys.stdin.read()).decode())')
-    FOUNDRY_AGENT_SPECIALIST_ID="${specialist_id}" \
-    FOUNDRY_AGENT_NAME="${specialist_name}" \
-    FOUNDRY_AGENT_VERSION="${specialist_version}" \
-    FOUNDRY_AGENT_MODEL="${specialist_model:-$FOUNDRY_AGENT_MODEL}" \
-    FOUNDRY_AGENT_PROMPT="${specialist_prompt:-$FOUNDRY_AGENT_PROMPT}" \
-    FOUNDRY_AGENT_TOOLS_JSON_B64="${specialist_tools_b64}" \
+promotion_path = pathlib.Path(os.environ["PROMOTION_RECORD"])
+candidate_path = pathlib.Path(os.environ["CANDIDATE_RECORD"])
+if candidate_path.resolve() == promotion_path.resolve() or (
+    candidate_path.exists() and os.path.samefile(candidate_path, promotion_path)
+):
+    fail("candidate record must differ from the promotion record")
+try:
+    baseline_bytes = promotion_path.read_bytes()
+    baseline = json.loads(baseline_bytes)
+    manifest_bytes = pathlib.Path(os.environ["MANIFEST_PATH"]).read_bytes()
+    manifest = json.loads(manifest_bytes)
+    catalog = json.loads(os.environ["FOUNDRY_SPECIALISTS_JSON"])
+except (OSError, ValueError) as exc:
+    fail(f"input is unreadable ({type(exc).__name__})")
+if hashlib.sha256(manifest_bytes).hexdigest() != os.environ["MANIFEST_DIGEST"]:
+    fail("manifest digest does not match the reviewed manifest")
+if not isinstance(baseline, dict) or baseline.get("status") != "validated":
+    fail("baseline promotion record is not validated")
+agents = baseline.get("agents")
+coordinator = baseline.get("coordinator")
+if not isinstance(catalog, dict) or not isinstance(agents, dict) or not isinstance(coordinator, dict):
+    fail("baseline or catalog is malformed")
+manifest_ids = {item["id"] for item in manifest["specialists"]}
+if set(catalog) != manifest_ids or set(agents) != manifest_ids:
+    fail("baseline and catalog must contain exactly the manifest specialists")
+
+def provider_version(value):
+    return (
+        isinstance(value, str)
+        and value.casefold() != "latest"
+        and bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,255}", value))
+    )
+
+if (
+    coordinator.get("agent_name") != os.environ["FOUNDRY_AGENT_NAME"]
+    or not provider_version(coordinator.get("provider_version_id"))
+):
+    fail("baseline coordinator does not match the reviewed coordinator")
+stamps = {item.get("version") for item in catalog.values() if isinstance(item, dict)}
+for specialist_id, spec in catalog.items():
+    entry = agents[specialist_id]
+    if not isinstance(spec, dict) or not isinstance(entry, dict):
+        fail("baseline specialist entry is malformed")
+    if not provider_version(entry.get("provider_version_id")) or entry["provider_version_id"] in stamps:
+        fail("baseline contains an invalid provider version")
+    if not isinstance(entry.get("agent_name"), str) or not entry["agent_name"]:
+        fail("baseline contains an invalid agent name")
+    if specialist_id != "executive_summary" and entry["agent_name"] != spec.get("name"):
+        fail("baseline does not match the reviewed specialist names")
+
+executive = catalog.get("executive_summary")
+version = os.environ["SELECTIVE_EXECUTIVE_VERSION"]
+if (
+    not isinstance(executive, dict)
+    or not isinstance(executive.get("name"), str)
+    or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,255}", executive["name"])
+    or not isinstance(executive.get("prompt"), str)
+    or not executive["prompt"]
+    or executive.get("tools") != []
+    or executive.get("model") != os.environ["FOUNDRY_MODEL_DEPLOYMENT_NAME"]
+    or not provider_version(version)
+    or version in stamps
+):
+    fail("candidate definition or provider version is invalid")
+other_names = {
+    entry["agent_name"].casefold()
+    for specialist_id, entry in agents.items()
+    if specialist_id != "executive_summary"
+}
+other_names.add(coordinator["agent_name"].casefold())
+if executive["name"].casefold() in other_names:
+    fail("candidate name must be isolated from the baseline agents")
+
+previous_executive = agents["executive_summary"]
+same_executive_name = (
+    executive["name"].casefold() == previous_executive["agent_name"].casefold()
+)
+already_promoted = (
+    executive["name"] == previous_executive["agent_name"]
+    and version == previous_executive["provider_version_id"]
+)
+if same_executive_name and not already_promoted:
+    fail("candidate name must be isolated from the baseline agents")
+
+promoted_candidate = baseline.get("candidate")
+if already_promoted:
+    if (
+        baseline.get("promotion") != "promoted"
+        or baseline.get("reason") != "live_parity_verified"
+        or baseline.get("parity") != {"offline": "pass", "live": "pass"}
+        or baseline.get("manifest_digest") != os.environ["MANIFEST_DIGEST"]
+        or baseline.get("release") != os.environ["RELEASE_STAMP"]
+        or not isinstance(promoted_candidate, dict)
+        or promoted_candidate.get("promotion") != "promoted"
+        or promoted_candidate.get("reason") != "live_parity_verified"
+        or promoted_candidate.get("manifest_digest") != os.environ["MANIFEST_DIGEST"]
+        or promoted_candidate.get("release") != os.environ["RELEASE_STAMP"]
+        or promoted_candidate.get("agents") != agents
+        or promoted_candidate.get("coordinator") != coordinator
+        or not isinstance(promoted_candidate.get("baseline_sha256"), str)
+        or not re.fullmatch(r"[0-9a-f]{64}", promoted_candidate["baseline_sha256"])
+        or not isinstance(promoted_candidate.get("record_sha256"), str)
+        or not re.fullmatch(r"[0-9a-f]{64}", promoted_candidate["record_sha256"])
+    ):
+        fail("already-selected executive lacks matching selective promotion provenance")
+    rotation = os.environ["ROLLBACK_ROTATION"]
+    if rotation and rotation != baseline.get("rollback_rotation", ""):
+        fail("rollback rotation requires a new promotion")
+
+agents = dict(agents)
+agents["executive_summary"] = {
+    "agent_name": executive["name"],
+    "provider_version_id": version,
+    "candidate_version": executive.get("version", ""),
+}
+candidate = {
+    "status": "candidate",
+    "promotion": "held",
+    "reason": "not_yet_validated",
+    "manifest_digest": os.environ["MANIFEST_DIGEST"],
+    "release": os.environ["RELEASE_STAMP"],
+    "agent_count": len(agents),
+    "agents": agents,
+    "coordinator": coordinator,
+    "baseline_sha256": (
+        promoted_candidate["baseline_sha256"]
+        if already_promoted else hashlib.sha256(baseline_bytes).hexdigest()
+    ),
+    "executive_prompt_sha256": hashlib.sha256(executive["prompt"].encode()).hexdigest(),
+}
+serialized = json.dumps(candidate, indent=2, sort_keys=True)
+try:
+    if candidate_path.exists():
+        candidate_bytes = candidate_path.read_bytes()
+        if json.loads(candidate_bytes) != candidate:
+            fail("candidate record already exists with different content")
+        if already_promoted and (
+            promoted_candidate.get("executive_prompt_sha256") != candidate["executive_prompt_sha256"]
+            or promoted_candidate["record_sha256"] != hashlib.sha256(candidate_bytes).hexdigest()
+        ):
+            fail("candidate record does not match the selective promotion receipt")
+    else:
+        if already_promoted:
+            fail("already-selected executive requires its original candidate record")
+        with candidate_path.open("x", encoding="utf-8") as handle:
+            handle.write(serialized)
+        candidate_bytes = serialized.encode()
+except (OSError, ValueError) as exc:
+    fail(f"candidate record cannot be written ({type(exc).__name__})")
+print(
+    candidate["executive_prompt_sha256"],
+    hashlib.sha256(baseline_bytes).hexdigest(),
+    hashlib.sha256(candidate_bytes).hexdigest(),
+    int(already_promoted),
+)
+PY
+    )"
+    read -r selective_prompt_sha selective_baseline_sha selective_candidate_sha selective_already_promoted \
+      <<<"${selective_metadata}"
+  else
+    version_record="$(mktemp)"
+    trap 'rm -f "${version_record}"' EXIT
+
+    # The shared coordinator is pinned alongside the page specialists.
+    FOUNDRY_AGENT_SPECIALIST_ID="operations_copilot" \
+    FOUNDRY_AGENT_VERSION="${release_stamp:+${release_stamp}.}coordinator" \
     FOUNDRY_AGENT_VERSION_RECORD="${version_record}" \
     FOUNDRY_SPECIALISTS_JSON="" \
     "$0"
-  done < <(FOUNDRY_SPECIALISTS_JSON="$FOUNDRY_SPECIALISTS_JSON" python3 -c '
+
+    while IFS=$'\t' read -r specialist_id specialist_name specialist_version specialist_model specialist_prompt_b64 specialist_tools_b64; do
+      [[ -z "${specialist_name}" ]] && continue
+      specialist_prompt=$(printf '%s' "${specialist_prompt_b64}" | python3 -c \
+        'import base64,sys; print(base64.b64decode(sys.stdin.read()).decode())')
+      FOUNDRY_AGENT_SPECIALIST_ID="${specialist_id}" \
+      FOUNDRY_AGENT_NAME="${specialist_name}" \
+      FOUNDRY_AGENT_VERSION="${specialist_version}" \
+      FOUNDRY_AGENT_MODEL="${specialist_model:-$FOUNDRY_AGENT_MODEL}" \
+      FOUNDRY_AGENT_PROMPT="${specialist_prompt:-$FOUNDRY_AGENT_PROMPT}" \
+      FOUNDRY_AGENT_TOOLS_JSON_B64="${specialist_tools_b64}" \
+      FOUNDRY_AGENT_VERSION_RECORD="${version_record}" \
+      FOUNDRY_SPECIALISTS_JSON="" \
+      "$0"
+    done < <(FOUNDRY_SPECIALISTS_JSON="$FOUNDRY_SPECIALISTS_JSON" python3 -c '
 import base64, json, os
 d = json.loads(os.environ["FOUNDRY_SPECIALISTS_JSON"])
 for specialist_id, v in d.items():
@@ -275,15 +558,12 @@ for specialist_id, v in d.items():
     print(f"{specialist_id}\t{name}\t{version}\t{model}\t{prompt_b64}\t{tools_b64}")
 ')
 
-  # The candidate mapping: specialist ID -> agent name + ACTUAL provider
-  # version ID. This is what the live gate validates and, if it passes, what
-  # becomes the promoted mapping. It is written before the gate runs so an
-  # interrupted run still records exactly what was published.
-  CANDIDATE_RECORD="${candidate_record}" \
-  VERSION_RECORD="${version_record}" \
-  MANIFEST_DIGEST="${manifest_digest}" \
-  RELEASE_STAMP="${release_stamp}" \
-  python3 -c '
+    # Record the actual published provider IDs before the live gate.
+    CANDIDATE_RECORD="${candidate_record}" \
+    VERSION_RECORD="${version_record}" \
+    MANIFEST_DIGEST="${manifest_digest}" \
+    RELEASE_STAMP="${release_stamp}" \
+    python3 -c '
 import json, os, pathlib
 
 agents = {}
@@ -322,6 +602,7 @@ pathlib.Path(os.environ["CANDIDATE_RECORD"]).write_text(
     encoding="utf-8",
 )
 '
+  fi
 
   # ---------------------------------------------------------------------------
   # Step 3: the live gate, pinned to the exact provider version IDs above.
@@ -333,6 +614,7 @@ pathlib.Path(os.environ["CANDIDATE_RECORD"]).write_text(
   if (( parity_available == 1 )); then
     set +e
     FOUNDRY_CANDIDATE_MAPPING="${candidate_record}" \
+    FOUNDRY_EXPECTED_EXECUTIVE_PROMPT_SHA256="${selective_prompt_sha}" \
       "${parity_python}" "${parity_validator}" --live \
       --candidate-mapping "${candidate_record}" >/dev/null
     live_status=$?
@@ -349,7 +631,8 @@ pathlib.Path(os.environ["CANDIDATE_RECORD"]).write_text(
     exit 1
   fi
 
-  if [[ "${parity_live}" == "blocked" && "${FOUNDRY_REQUIRE_LIVE_PARITY:-0}" == "1" ]]; then
+  if [[ "${parity_live}" == "blocked" ]] && \
+     [[ "${FOUNDRY_REQUIRE_LIVE_PARITY:-0}" == "1" || -n "${selective_executive_version}" ]]; then
     echo "create-foundry-agent: live specialist parity is BLOCKED and required; promotion held" >&2
     exit 1
   fi
@@ -372,7 +655,8 @@ pathlib.Path(os.environ["CANDIDATE_RECORD"]).write_text(
     reason="live_parity_blocked"
   fi
 
-  if [[ -n "${promotion_record}" ]]; then
+  if [[ -n "${promotion_record}" ]] && \
+     [[ -z "${selective_executive_version}" || "${promotion}" == "promoted" ]]; then
     PROMOTION_STATUS="${promotion}" \
     PROMOTION_REASON="${reason}" \
     PARITY_OFFLINE="${parity_offline}" \
@@ -381,18 +665,29 @@ pathlib.Path(os.environ["CANDIDATE_RECORD"]).write_text(
     MANIFEST_DIGEST="${manifest_digest}" \
     RELEASE_STAMP="${release_stamp}" \
     ROLLBACK_ROTATION="${FOUNDRY_ROLLBACK_ROTATION:-}" \
+    SELECTIVE_BASELINE_SHA="${selective_baseline_sha}" \
+    SELECTIVE_CANDIDATE_SHA="${selective_candidate_sha}" \
+    SELECTIVE_ALREADY_PROMOTED="${selective_already_promoted}" \
     RECORD_PATH="${promotion_record}" \
     python3 -c '
-import json, os, pathlib, tempfile
+import hashlib, json, os, pathlib, sys, tempfile
 
 promotion_record_path = pathlib.Path(os.environ["RECORD_PATH"])
 previous = {}
-if promotion_record_path.exists():
-    previous = json.loads(promotion_record_path.read_text(encoding="utf-8"))
+try:
+    previous_bytes = promotion_record_path.read_bytes()
+except FileNotFoundError:
+    if os.environ["SELECTIVE_BASELINE_SHA"]:
+        raise SystemExit("create-foundry-agent: selective executive baseline disappeared during validation")
+else:
+    if os.environ["SELECTIVE_BASELINE_SHA"] and hashlib.sha256(previous_bytes).hexdigest() != os.environ["SELECTIVE_BASELINE_SHA"]:
+        raise SystemExit("create-foundry-agent: selective executive baseline changed during validation")
+    previous = json.loads(previous_bytes)
 
-candidate = json.loads(
-    pathlib.Path(os.environ["CANDIDATE_RECORD"]).read_text(encoding="utf-8")
-)
+candidate_bytes = pathlib.Path(os.environ["CANDIDATE_RECORD"]).read_bytes()
+if os.environ["SELECTIVE_CANDIDATE_SHA"] and hashlib.sha256(candidate_bytes).hexdigest() != os.environ["SELECTIVE_CANDIDATE_SHA"]:
+    raise SystemExit("create-foundry-agent: selective executive candidate changed during validation")
+candidate = json.loads(candidate_bytes)
 candidate_agents = candidate.get("agents") or {}
 candidate_coordinator = candidate.get("coordinator") or {}
 previous_agents = previous.get("agents") or {}
@@ -402,6 +697,11 @@ reason = os.environ["PROMOTION_REASON"]
 requested_rotation = os.environ.get("ROLLBACK_ROTATION", "")
 previous_rotation = previous.get("rollback_rotation", "")
 rotate_rollback = bool(requested_rotation) and requested_rotation != previous_rotation
+
+if os.environ["SELECTIVE_ALREADY_PROMOTED"] == "1":
+    if rotate_rollback:
+        raise SystemExit("create-foundry-agent: rollback rotation requires a new promotion")
+    sys.exit(0)
 
 if promotion == "promoted":
     # The gate passed against these exact provider IDs: they become the
@@ -462,6 +762,12 @@ record = {
         "coordinator": candidate_coordinator,
     },
 }
+if os.environ["SELECTIVE_CANDIDATE_SHA"]:
+    record["candidate"].update({
+        "baseline_sha256": candidate["baseline_sha256"],
+        "executive_prompt_sha256": candidate["executive_prompt_sha256"],
+        "record_sha256": os.environ["SELECTIVE_CANDIDATE_SHA"],
+    })
 temporary_path = None
 try:
     with tempfile.NamedTemporaryFile(
@@ -483,7 +789,11 @@ finally:
 '
   fi
 
-  echo "create-foundry-agent: rollout ${promotion} (${reason}; offline parity ${parity_offline}, live parity ${parity_live})"
+  if [[ "${selective_already_promoted}" == "1" ]]; then
+    echo "create-foundry-agent: existing selective promotion revalidated; promotion and rollback unchanged"
+  else
+    echo "create-foundry-agent: rollout ${promotion} (${reason}; offline parity ${parity_offline}, live parity ${parity_live})"
+  fi
   exit 0
 fi
 
@@ -497,14 +807,20 @@ response_file="$(mktemp)"
 trap 'rm -f "${response_file}"' EXIT
 
 # The agent data plane uses its own audience, not the ARM one.
-token=$(curl -sS --fail-with-body \
-  -X POST "https://login.microsoftonline.com/${AZURE_TENANT_ID}/oauth2/v2.0/token" \
-  -H 'Content-Type: application/x-www-form-urlencoded' \
-  --data-urlencode 'grant_type=client_credentials' \
-  --data-urlencode "client_id=${AZURE_CLIENT_ID}" \
-  --data-urlencode "client_secret=${AZURE_CLIENT_SECRET}" \
-  --data-urlencode 'scope=https://ai.azure.com/.default' \
-  | python3 -c 'import json,sys; print(json.load(sys.stdin)["access_token"])')
+if [[ "${FOUNDRY_AUTH_MODE:-service_principal}" == "azure_cli" ]]; then
+  token="$(az account get-access-token --resource 'https://ai.azure.com' \
+    --query accessToken --output tsv --only-show-errors)"
+else
+  token=$(printf '%s' "${AZURE_CLIENT_SECRET}" | curl -sS --fail-with-body \
+    -X POST "https://login.microsoftonline.com/${AZURE_TENANT_ID}/oauth2/v2.0/token" \
+    -H 'Content-Type: application/x-www-form-urlencoded' \
+    --data-urlencode 'grant_type=client_credentials' \
+    --data-urlencode "client_id=${AZURE_CLIENT_ID}" \
+    --data-urlencode 'client_secret@-' \
+    --data-urlencode 'scope=https://ai.azure.com/.default' \
+    | python3 -c 'import json,sys; print(json.load(sys.stdin)["access_token"])')
+fi
+require_nonempty "Foundry access token" "${token}"
 
 create_body=$(
   FOUNDRY_AGENT_NAME="$FOUNDRY_AGENT_NAME" \
@@ -520,10 +836,10 @@ definition = {
     "instructions": os.environ["FOUNDRY_AGENT_PROMPT"],
 }
 tools_b64 = os.environ.get("FOUNDRY_AGENT_TOOLS_JSON_B64", "")
-if tools_b64:
-    tools = json.loads(base64.b64decode(tools_b64).decode())
-    if tools:
-        definition["tools"] = tools
+tools = json.loads(base64.b64decode(tools_b64, validate=True)) if tools_b64 else []
+if not isinstance(tools, list):
+    raise ValueError("FOUNDRY_AGENT_TOOLS_JSON_B64 must contain a JSON array")
+definition["tools"] = tools
 
 # Built with json.dumps rather than a heredoc so the instructions — which are
 # multi-line and contain quotes — are escaped correctly.
@@ -550,10 +866,10 @@ definition = {
     "instructions": os.environ["FOUNDRY_AGENT_PROMPT"],
 }
 tools_b64 = os.environ.get("FOUNDRY_AGENT_TOOLS_JSON_B64", "")
-if tools_b64:
-    tools = json.loads(base64.b64decode(tools_b64).decode())
-    if tools:
-        definition["tools"] = tools
+tools = json.loads(base64.b64decode(tools_b64, validate=True)) if tools_b64 else []
+if not isinstance(tools, list):
+    raise ValueError("FOUNDRY_AGENT_TOOLS_JSON_B64 must contain a JSON array")
+definition["tools"] = tools
 
 print(json.dumps({"definition": definition}))
 PY
@@ -580,9 +896,9 @@ while true; do
     body="${version_body}"
   fi
 
-  http_status=$(curl -sS -o "${response_file}" -w '%{http_code}' \
+  http_status=$(printf 'Authorization: Bearer %s\n' "${token}" | curl -sS -o "${response_file}" -w '%{http_code}' \
     -X POST "${url}" \
-    -H "Authorization: Bearer ${token}" \
+    -H @- \
     -H 'Content-Type: application/json' \
     -d "${body}") || http_status=000
 
@@ -599,7 +915,7 @@ while true; do
     # usable provider version ID fails the run closed.
     set +e
     provider_version_id=$(
-      RESPONSE_FILE="${response_file}" python3 -c '
+      RESPONSE_FILE="${response_file}" EXPECTED_AGENT_NAME="${FOUNDRY_AGENT_NAME}" python3 -c '
 import json, os, re, sys
 
 try:
@@ -608,20 +924,35 @@ except (OSError, ValueError):
     sys.exit(2)
 if not isinstance(payload, dict):
     sys.exit(2)
+expected = os.environ["EXPECTED_AGENT_NAME"]
+if payload.get("name") != expected:
+    sys.exit(3)
+
+if "versions" in payload:
+    versions = payload["versions"]
+    latest = versions.get("latest") if isinstance(versions, dict) else None
+    if not isinstance(latest, dict) or latest.get("name") != expected:
+        sys.exit(3)
+    payload = latest
 
 # Ordered by specificity: the version resource own identifier first, the
-# fully-qualified resource id last.
+# fully-qualified version resource id last. A bare id is an opaque object id,
+# not evidence of an immutable provider version.
 for key in ("version", "agentVersion", "agent_version", "versionId", "version_id", "id"):
     value = payload.get(key)
     if isinstance(value, str):
         normalized = value.strip()
+        if key == "id" and "/" not in normalized:
+            continue
         if "/" in normalized:
             path = "/" + normalized.strip("/")
-            marker = "/versions/"
+            marker = f"/agents/{expected}/versions/"
             if marker not in path:
                 continue
             normalized = path.rsplit(marker, 1)[-1].strip("/")
-        if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,255}", normalized):
+        if normalized.casefold() != "latest" and re.fullmatch(
+            r"[A-Za-z0-9][A-Za-z0-9._:-]{0,255}", normalized
+        ):
             print(normalized)
             sys.exit(0)
 sys.exit(3)
@@ -648,9 +979,18 @@ sys.exit(3)
   fi
 
   if [[ "${mode}" == "create" && "${http_status}" == "409" ]]; then
+    if [[ "${FOUNDRY_REQUIRE_NEW_AGENT:-0}" == "1" ]]; then
+      echo "create-foundry-agent: agent already exists; create-only mode will not add a version" >&2
+      exit 1
+    fi
     echo "create-foundry-agent: agent already exists, adding a new version instead"
     mode="version"
     continue
+  fi
+
+  if [[ "${FOUNDRY_REQUIRE_NEW_AGENT:-0}" == "1" && "${http_status}" == 4* && "${http_status}" != "404" && "${http_status}" != "429" ]]; then
+    echo "create-foundry-agent: create-only request failed (HTTP ${http_status})" >&2
+    exit 1
   fi
 
   if (( attempt >= max_attempts )); then

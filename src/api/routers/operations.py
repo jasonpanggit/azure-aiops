@@ -55,17 +55,22 @@ def _require(context: Context, attribute: str, capability: str, scope: Scope) ->
             and context.hybrid_remediation_provider is not None
         ):
             return context.hybrid_remediation_provider(subscription_ids)
-    elif (
-        capability == "remediation"
-        and context.hybrid_remediation_provider is not None
-        and scope.is_unrestricted()
-    ):
+    elif scope.is_unrestricted():
         # No subscription picked in the operating-context selector: fall back
-        # to every onboarded subscription instead of the static Fabric
-        # snapshot, so "all subscriptions" shows live plans rather than 0.
+        # to every onboarded subscription instead of a deferred static Fabric
+        # snapshot, so "all subscriptions" remains a usable live view.
         all_subscription_ids = _onboarded_subscription_ids(context)
         if all_subscription_ids:
-            return context.hybrid_remediation_provider(all_subscription_ids)
+            if (
+                capability == "incidents"
+                and context.hybrid_incident_provider is not None
+            ):
+                return context.hybrid_incident_provider(all_subscription_ids)
+            if (
+                capability == "remediation"
+                and context.hybrid_remediation_provider is not None
+            ):
+                return context.hybrid_remediation_provider(all_subscription_ids)
     return context.resolve_provider(capability)
 
 

@@ -2,6 +2,7 @@ import { readdirSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { buildTopologyEnvelope } from "@/test/network-fixtures";
 import {
   buildChangesCopilotContext,
   buildComplianceCopilotContext,
@@ -303,6 +304,74 @@ describe("inventory Copilot page adapter", () => {
         starter.specialistId === "network"
         && !/write|update|delete|execute/i.test(starter.tool ?? ""),
       )).toBe(true);
+    });
+
+    it("selects only the active topology node and includes bounded adjacent context", () => {
+      const topology = buildTopologyEnvelope();
+      const selected = topology.data.topology.hubs[0];
+      const context = buildNetworkCopilotContext({
+        scope: { subscription: [selected.subscription_id] },
+        tab: "topology",
+        gapOffset: 0,
+        gapLimit: 20,
+        findingOffset: 0,
+        findingLimit: 20,
+        topology,
+        selection: {
+          node: {
+            id: selected.vnet_id,
+            label: selected.name,
+            kind: "hub",
+            entityType: "VNet",
+            subscriptionId: selected.subscription_id,
+            connectionId: selected.connection_id,
+            peerCount: selected.peer_count,
+            signals: selected.signals,
+          },
+          edge: null,
+        },
+      });
+
+      expect(context.snapshot.selected_resources).toEqual([
+        expect.objectContaining({
+          resource_id: selected.vnet_id.toLowerCase(),
+          resource_type: "Microsoft.Network/virtualNetworks",
+          name: selected.name,
+        }),
+      ]);
+      expect(context.snapshot.evidence).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            section: "network/topology-selection",
+            data: expect.objectContaining({
+              claim_type: "selected_topology_node",
+              selected_subject: true,
+              label: selected.name,
+            }),
+          }),
+        ]),
+      );
+      expect(context.starterQuestions[0]).toMatchObject({
+        label: `Explain ${selected.name}`,
+        specialistId: "network",
+        tool: "network_topology",
+      });
+    });
+
+    it("does not treat every topology hub as selected when the graph has no selection", () => {
+      const context = buildNetworkCopilotContext({
+        scope: {},
+        tab: "topology",
+        gapOffset: 0,
+        gapLimit: 20,
+        findingOffset: 0,
+        findingLimit: 20,
+        topology: buildTopologyEnvelope(),
+        selection: null,
+      });
+
+      expect(context.snapshot.selected_resources).toEqual([]);
+      expect(context.selectedEntities).toEqual([]);
     });
 
     it("preserves Compliance policy/resource evidence, aggregate coverage, selection, and governance hints", () => {

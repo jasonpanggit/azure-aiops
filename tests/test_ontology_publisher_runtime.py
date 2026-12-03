@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 
@@ -26,6 +27,7 @@ from ontology_discovery.publisher_worker import PublisherIntakeAdapter, Publishe
 from storage.datasets import DatasetStore
 from storage.locking import MonotonicFenceAllocator
 from storage.onelake_documents import OneLakeDocumentStore
+from storage.onelake_writer import OneLakeWriter
 
 NOW = datetime(2026, 9, 7, 7, 0, tzinfo=UTC)
 CONSUMERS = ("api", "fabric", "agent", "export", "semantic")
@@ -394,6 +396,64 @@ def test_publisher_runtime_rebinds_fabric_managed_identity_and_exact_roots(tmp_p
     )
 
 
+@pytest.mark.parametrize("alias", ["nested", "onelake-scheme", "percent-encoded"])
+def test_publisher_runtime_rejects_overlapping_capability_roots(tmp_path, alias):
+    root = "abfss://workspace@onelake.dfs.fabric.microsoft.com/lake/Files/dispatch"
+    if alias == "nested":
+        publication = root + "/publication"
+    elif alias == "percent-encoded":
+        publication = root.replace("/dispatch", "/dis%70atch/publication")
+    else:
+        publication = root.replace("abfss://", "abfs://", 1)
+    with pytest.raises(ValueError, match="pairwise distinct"):
+        PublisherRuntimeConfig.from_env(
+            {
+                "AIOPS_CONNECTION_HOME": str(tmp_path / "connections"),
+                "AIOPS_ONTOLOGY_COMMAND_HOME": str(tmp_path / "commands"),
+                "AIOPS_ONTOLOGY_DISPATCH_HOME": root,
+                "AIOPS_ONTOLOGY_PUBLICATION_HOME": publication,
+                "AIOPS_FABRIC_CONFIG": str(tmp_path / "fabric.yaml"),
+                "AIOPS_IDENTITY_CLASS": "publisher",
+                "AIOPS_ONTOLOGY_PUBLISHER_CLIENT_ID": "publisher-client-id",
+                "AZURE_CLIENT_ID": "publisher-client-id",
+                "AIOPS_RUNTIME_MODE": "local",
+            }
+        )
+
+
+def test_publisher_builder_rejects_direct_overlapping_configuration(tmp_path):
+    roots = {
+        "connection": str(tmp_path / "connections"),
+        "command": str(tmp_path / "commands"),
+        "dispatch": str(tmp_path / "dispatch"),
+        "publication": str(tmp_path / "dispatch" / "publication"),
+    }
+    config = PublisherRuntimeConfig(
+        roots=roots,
+        fabric_config=str(tmp_path / "unused.yaml"),
+        publisher_client_id="publisher",
+        runtime_mode="local",
+        capabilities={},
+    )
+    bindings = publisher_cli.MaintenanceRuntimeBindings(
+        authorizer=SimpleNamespace(authorize=lambda: None, authorize_restore=lambda: None),
+        definition_fingerprint=lambda: "fingerprint",
+        expected_target={
+            name: "value"
+            for name in (
+                "tenant_id",
+                "subscription_id",
+                "connection_id",
+                "workspace_id",
+                "item_id",
+                "definition_fingerprint",
+            )
+        },
+    )
+    with pytest.raises(ValueError, match="publisher capability roots"):
+        publisher_cli.build_publisher_runtime(config, maintenance=bindings)
+
+
 def test_explicit_rollback_uses_newer_fence_and_restores_retained_generation(
     tmp_path,
 ):
@@ -486,7 +546,12 @@ def test_runtime_builder_passes_only_publisher_identity_to_fabric(
     )
 
     class Fabric:
-        service = object()
+        service = SimpleNamespace(
+            onelake=OneLakeWriter(
+                "workspace", "lakehouse", local_root=tmp_path / "lakehouse"
+            ),
+            delta=object(),
+        )
 
     def capture(config):
         captured.append(config)
@@ -504,6 +569,8 @@ def test_runtime_builder_passes_only_publisher_identity_to_fabric(
             "AIOPS_ONTOLOGY_PUBLISHER_CLIENT_ID": "publisher-client-id",
             "AZURE_CLIENT_ID": "publisher-client-id",
             "AIOPS_RUNTIME_MODE": "local",
+            "AIOPS_ONTOLOGY_VALIDATION_SOURCE_ROOT": str(tmp_path / "inventory"),
+            "AIOPS_ONTOLOGY_VALIDATION_CONNECTION_ID": "connection-a",
         }
     )
 
@@ -512,6 +579,7 @@ def test_runtime_builder_passes_only_publisher_identity_to_fabric(
     assert len(captured) == 1
     assert captured[0].auth == FabricAuthConfig(
         mode="managed_identity",
+        tenant_id="tenant",
         managed_identity_client_id="publisher-client-id",
     )
 

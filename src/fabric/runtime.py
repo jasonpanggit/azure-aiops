@@ -3,6 +3,7 @@ from __future__ import annotations
 import inspect
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from enum import Enum
 from pathlib import Path
 from types import MethodType
 from typing import Any
@@ -18,11 +19,19 @@ from storage.onelake_writer import OneLakeWriter
 from .auth import build_credential, build_delta_storage_options
 from .config import FabricRuntimeConfig
 from .data_quality import DataQualityValidator
+from .deployment_bindings import validate_setup_fabric_runtime
 from .fabric_client import FabricClient
 from .lakehouse_manager import LakehouseManager
 from .sql_endpoint import build_sql_reader, require_exposure_ready
 from .sync_service import FabricSyncService
 from .workspace_manager import WorkspaceManager
+
+
+class FabricRuntimeMode(Enum):
+    """Distinguish serving readers from publication bootstrap."""
+
+    READ = "read"
+    PUBLISH = "publish"
 
 
 def _select_factory_kwargs(
@@ -421,7 +430,12 @@ class FabricRuntime:
         return agent
 
 
-def build_runtime(config: FabricRuntimeConfig) -> FabricRuntime:
+def build_runtime(
+    config: FabricRuntimeConfig,
+    *,
+    mode: FabricRuntimeMode = FabricRuntimeMode.READ,
+) -> FabricRuntime:
+    """Build a reader runtime or a publisher that can repair Exposure tables."""
     lifecycle_catalog = _lifecycle_catalog(config)
     if config.local_onelake_root is not None:
         workspace = {
@@ -463,6 +477,7 @@ def build_runtime(config: FabricRuntimeConfig) -> FabricRuntime:
             remediation_repository,
         )
 
+    validate_setup_fabric_runtime(config)
     credential = build_credential(config.auth)
     client = FabricClient(credential)
     workspace = WorkspaceManager(client).resolve(
@@ -522,7 +537,7 @@ def build_runtime(config: FabricRuntimeConfig) -> FabricRuntime:
         lifecycle_catalog=lifecycle_catalog,
         remediation_decision_reader=remediation_repository.decisions.list,
         remediation_plan_reader=remediation_repository.ontology_projection,
-        sql_reader=_build_lakehouse_sql_reader(lakehouse, credential, config),
+        sql_reader=_build_lakehouse_sql_reader(lakehouse, credential, config, mode=mode),
     )
     return FabricRuntime(
         config,
@@ -560,7 +575,11 @@ def _remediation_decisions(root: Any) -> list[dict[str, Any]]:
 
 
 def _build_lakehouse_sql_reader(
-    lakehouse: dict, credential: Any, config: FabricRuntimeConfig
+    lakehouse: dict,
+    credential: Any,
+    config: FabricRuntimeConfig,
+    *,
+    mode: FabricRuntimeMode = FabricRuntimeMode.READ,
 ):
     """Build the SQL reader under generic or production Exposure policy.
 
@@ -568,18 +587,24 @@ def _build_lakehouse_sql_reader(
     ``properties.sqlEndpointProperties``. It is provisioned asynchronously,
     so generic callers and explicit Exposure rollback may receive ``None`` and
     use Delta. Enabled production Exposure instead requires every SQL
-    prerequisite and raises a sanitized readiness error during startup.
+    prerequisite and raises a sanitized readiness error during reader startup.
+    Publication must be able to repair those prerequisites first.
     """
     if not config.sql_endpoint_enabled:
         return None
     properties = (lakehouse.get("properties") or {}).get("sqlEndpointProperties") or {}
     server = str(properties.get("connectionString") or "").strip()
     database = str(properties.get("id") or lakehouse.get("displayName") or "").strip()
+    schema = config.table_schema or "dbo"
+    if not server or not database:
+        server = config.sql_endpoint.server
+        database = config.sql_endpoint.database
+        schema = config.sql_endpoint.schema
     endpoint = (
         {
             "server": server,
             "database": database,
-            "schema": config.table_schema or "dbo",
+            "schema": schema,
         }
         if server and database
         else None
@@ -587,6 +612,8 @@ def _build_lakehouse_sql_reader(
     if config.exposure.enabled and config.exposure.rollback_mode:
         return None
     if config.exposure.enabled and not config.exposure.rollback_mode:
+        if mode is FabricRuntimeMode.PUBLISH:
+            return None
         return require_exposure_ready(endpoint, credential)
     return build_sql_reader(endpoint, credential)
 

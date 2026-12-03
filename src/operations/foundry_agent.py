@@ -27,6 +27,7 @@ import os
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import Callable, Iterable, Mapping
 from concurrent.futures import ThreadPoolExecutor
@@ -61,6 +62,19 @@ MAX_CONTEXT_CHARS = 24_000
 _MAX_CONTEXT_CHARS = MAX_CONTEXT_CHARS
 _MUTATION_WORDS = ("delete", "create", "update", "modify", "execute", "apply", "remediate")
 _TRUE_ENV_VALUES = frozenset({"1", "true", "yes", "on"})
+
+
+def narration_only_required() -> bool:
+    """Keep mediated Azure retrieval and hosted tool execution mutually exclusive."""
+
+    return any(
+        os.environ.get(name, "").strip()
+        for name in (
+            "AIOPS_AZURE_MCP_URL",
+            "AIOPS_AZURE_MCP_AUDIENCE",
+            "AIOPS_AZURE_MCP_API_CLIENT_ID",
+        )
+    )
 
 
 def _version_pinning_required() -> bool:
@@ -299,6 +313,8 @@ def parse_specialist_findings(
 
 def normalize_cited_findings(
     tool_results: Iterable[Mapping[str, Any]],
+    *,
+    selected_resource_ids: Iterable[str] = (),
 ) -> list[dict[str, Any]]:
     """Project specialist tool results into normalized, cited findings.
 
@@ -311,6 +327,11 @@ def normalize_cited_findings(
     material finding and is omitted entirely.
     """
 
+    selected_ids = {
+        str(resource_id).casefold()
+        for resource_id in selected_resource_ids
+        if str(resource_id).strip()
+    }
     findings: list[dict[str, Any]] = []
     for result in tool_results:
         if not isinstance(result, Mapping):
@@ -330,12 +351,79 @@ def normalize_cited_findings(
         if not refs:
             continue
         status = str(result.get("status") or "")
+        summary = f"{specialist_id} reported {status} from {tool}."
+        data = result.get("data")
+        if tool == "network_topology" and isinstance(data, Mapping):
+            topology_summary = data.get("summary")
+            topology = data.get("topology")
+            selected_summaries: list[str] = []
+            if isinstance(topology, Mapping) and selected_ids:
+                candidates: list[Mapping[str, Any]] = []
+                for key in ("resources", "hubs", "spokes", "isolated"):
+                    value = topology.get(key)
+                    if isinstance(value, list):
+                        candidates.extend(
+                            item for item in value if isinstance(item, Mapping)
+                        )
+                for item in candidates:
+                    resource_id = str(
+                        item.get("id")
+                        or item.get("resource_id")
+                        or item.get("vnet_id")
+                        or ""
+                    )
+                    if resource_id.casefold() not in selected_ids:
+                        continue
+                    name = str(item.get("name") or resource_id.rsplit("/", 1)[-1])
+                    role = str(item.get("role") or item.get("entity_type") or "resource")
+                    peer_count = item.get("peer_count")
+                    peer_detail = (
+                        f", peer_count={peer_count}"
+                        if isinstance(peer_count, int)
+                        else ""
+                    )
+                    selected_summaries.append(
+                        f"selected {role} {name}{peer_detail}"
+                    )
+                    if len(selected_summaries) >= 4:
+                        break
+            if isinstance(topology_summary, Mapping):
+                safe_counts = [
+                    f"{key}={value}"
+                    for key, value in topology_summary.items()
+                    if (
+                        key.endswith("_count")
+                        and isinstance(value, (int, float))
+                        and not isinstance(value, bool)
+                    )
+                ][:8]
+                if safe_counts:
+                    summary = (
+                        f"Scoped network topology reported {status}: "
+                        + ", ".join(safe_counts)
+                        + "."
+                    )
+            if selected_summaries:
+                summary = (
+                    summary.rstrip(".")
+                    + "; "
+                    + "; ".join(selected_summaries)
+                    + "."
+                )
+        elif tool == "hub_dependents" and isinstance(data, Mapping):
+            hub_name = str(data.get("hub_name") or "").strip()
+            dependent_count = data.get("dependent_count")
+            if hub_name and isinstance(dependent_count, int):
+                summary = (
+                    f"Hub {hub_name} has {dependent_count} scoped dependent "
+                    f"network{'s' if dependent_count != 1 else ''}."
+                )
         findings.append(
             {
                 "finding_id": call_id,
                 "specialist_id": specialist_id,
                 "status": status,
-                "summary": f"{specialist_id} reported {status} from {tool}.",
+                "summary": summary,
                 "evidence_refs": refs,
                 "observation_status": str(
                     result.get("observation_status") or "current"
@@ -534,14 +622,22 @@ class FoundryPromptAgent:
             if specialist
             else ""
         )
-        agent_name = specialist_name or os.environ.get(ENV_AGENT_NAME, "").strip()
+        agent_name = specialist_name or (
+            ""
+            if specialist == EXECUTIVE_SPECIALIST_ID
+            else os.environ.get(ENV_AGENT_NAME, "").strip()
+        )
         if not endpoint or not agent_name:
             return None
         agent_version = (
             os.environ.get(f"FOUNDRY_{specialist.upper()}_AGENT_VERSION", "").strip()
             if specialist
-            else os.environ.get("FOUNDRY_AGENT_VERSION", "").strip()
+            else ""
         )
+        if not agent_version and (
+            not specialist or specialist == "operations_copilot"
+        ):
+            agent_version = os.environ.get("FOUNDRY_AGENT_VERSION", "").strip()
         if _version_pinning_required() and not agent_version:
             return None
         try:
@@ -586,6 +682,7 @@ class FoundryPromptAgent:
         payload: dict[str, Any],
         *,
         timeout_seconds: float | None = None,
+        agent_version_override: str | None = None,
     ) -> dict[str, Any]:
         timeout = (
             self.timeout_seconds
@@ -593,13 +690,16 @@ class FoundryPromptAgent:
             else min(self.timeout_seconds, max(0.001, timeout_seconds))
         )
         deadline = time.monotonic() + timeout
+        headers = {
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {self._tokens.token()}",
+        }
+        if agent_version_override is not None:
+            headers["x-agent-version-override"] = agent_version_override
         request = urllib.request.Request(
             url,
             data=json.dumps(payload).encode("utf-8"),
-            headers={
-                "Content-Type": "application/json",
-                "Authorization": f"Bearer {self._tokens.token()}",
-            },
+            headers=headers,
             method="POST",
         )
         try:
@@ -641,6 +741,7 @@ class FoundryPromptAgent:
         *,
         versioned: bool = True,
         timeout_seconds: float | None = None,
+        agent_version_override: str | None = None,
     ) -> dict[str, Any]:
         url = f"{self.project_endpoint}{path}"
         if versioned:
@@ -652,6 +753,11 @@ class FoundryPromptAgent:
         # a full timeout per concurrent request.
         self._breaker.before_call()
 
+        post_options = (
+            {"agent_version_override": agent_version_override}
+            if agent_version_override is not None
+            else {}
+        )
         attempt = 0
         deadline = (
             time.monotonic() + max(0.0, timeout_seconds)
@@ -661,7 +767,7 @@ class FoundryPromptAgent:
         while True:
             try:
                 if deadline is None:
-                    result = self._post_once(url, payload)
+                    result = self._post_once(url, payload, **post_options)
                 else:
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
@@ -672,6 +778,7 @@ class FoundryPromptAgent:
                         url,
                         payload,
                         timeout_seconds=remaining,
+                        **post_options,
                     )
             except _RetryableFoundryError as exc:
                 attempt += 1
@@ -700,6 +807,75 @@ class FoundryPromptAgent:
         """Verify the configured identity can acquire a Foundry data-plane token."""
         self._tokens.token()
 
+    def _verify_executive_definition(self, *, timeout_seconds: float | None) -> None:
+        timeout = (
+            self.timeout_seconds
+            if timeout_seconds is None
+            else min(self.timeout_seconds, max(0.001, timeout_seconds))
+        )
+        deadline = time.monotonic() + timeout
+        token = self._tokens.token()
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise FoundryAgentError("Executive agent verification exceeded its time budget")
+        name = urllib.parse.quote(self.agent_name, safe="")
+        version = urllib.parse.quote(self.agent_version, safe="")
+        url = (
+            f"{self.project_endpoint}/agents/{name}/versions/{version}"
+            f"?api-version={self.api_version}"
+        )
+        request = urllib.request.Request(
+            url, headers={"Authorization": f"Bearer {token}"}, method="GET"
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=remaining) as response:
+                body = _read_response_until(response, deadline=deadline)
+        except urllib.error.HTTPError as exc:
+            raise FoundryAgentError(
+                f"Executive agent definition verification failed with HTTP {exc.code}"
+            ) from exc
+        except (urllib.error.URLError, OSError, TimeoutError) as exc:
+            raise FoundryAgentError(
+                "Executive agent definition could not be verified"
+            ) from exc
+        try:
+            metadata = json.loads(body)
+        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+            raise FoundryAgentError(
+                "Executive agent definition verification returned malformed metadata"
+            ) from exc
+        definition = metadata.get("definition") if isinstance(metadata, dict) else None
+        if (
+            not isinstance(metadata, dict)
+            or metadata.get("name") != self.agent_name
+            or metadata.get("version") != self.agent_version
+            or not isinstance(definition, dict)
+            or definition.get("kind") != "prompt"
+            or definition.get("tools") != []
+        ):
+            raise FoundryAgentError(
+                "Executive agent requires an exact, tool-free prompt definition"
+            )
+
+    def _post_executive(
+        self,
+        path: str,
+        payload: dict[str, Any],
+        *,
+        deadline: float | None,
+        post_options: dict[str, Any],
+    ) -> dict[str, Any]:
+        remaining = None if deadline is None else deadline - time.monotonic()
+        if remaining is not None and remaining <= 0:
+            raise FoundryAgentError("Executive agent verification exceeded its time budget")
+        self._verify_executive_definition(timeout_seconds=remaining)
+        if deadline is None:
+            return self._post(path, payload, **post_options)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise FoundryAgentError("Executive agent verification exceeded its time budget")
+        return self._post(path, payload, timeout_seconds=remaining, **post_options)
+
     def answer(
         self,
         *,
@@ -715,25 +891,68 @@ class FoundryPromptAgent:
         system prompt (created at deploy time) cannot be overridden by anything
         that came out of the knowledge layer.
         """
-        prompt = self.build_prompt(question, context)
-        payload = {
-            "agent_reference": {"type": "agent_reference", "name": self.agent_name},
-            "input": [{"role": "user", "content": prompt}],
-        }
         if self.agent_version:
-            payload["agent_reference"]["version"] = self.agent_version
+            version = self.agent_version
+            if (
+                version.casefold() in {"latest", "@latest"}
+                or not version.isascii()
+                or any(ord(char) <= 32 or ord(char) == 127 for char in version)
+            ):
+                raise FoundryAgentError(
+                    "Foundry agent requires an exact immutable provider version"
+                )
+            agent_name = urllib.parse.quote(self.agent_name, safe="")
+            path = f"/agents/{agent_name}/endpoint/protocols/openai/responses"
+            post_options = {"versioned": True, "agent_version_override": version}
+        else:
+            path = "/openai/v1/responses"
+            post_options = {"versioned": False}
+
+        is_executive = self.specialist_id.strip().casefold() == EXECUTIVE_SPECIALIST_ID
+        narration_only = is_executive or narration_only_required()
+        payload: dict[str, Any] = {
+            "input": [{"role": "user", "content": self.build_prompt(question, context)}],
+        }
+        if narration_only:
+            payload["tool_choice"] = "none"
+            payload["store"] = False
+        if is_executive and not self.agent_version:
+            raise FoundryAgentError(
+                "Executive agent requires an exact, tool-free prompt definition"
+            )
+        if not self.agent_version:
+            payload["agent_reference"] = {
+                "type": "agent_reference",
+                "name": self.agent_name,
+            }
         if max_output_tokens is not None:
             payload["max_output_tokens"] = max(1, int(max_output_tokens))
         if timeout_seconds is None:
-            response = self._post("/openai/v1/responses", payload, versioned=False)
+            response = (
+                self._post_executive(
+                    path, payload, deadline=None, post_options=post_options
+                )
+                if is_executive
+                else self._post(path, payload, **post_options)
+            )
         else:
             budget = max(0.001, timeout_seconds)
-            future = _FOUNDRY_CALL_EXECUTOR.submit(
-                self._post,
-                "/openai/v1/responses",
-                payload,
-                versioned=False,
-                timeout_seconds=budget,
+            future = (
+                _FOUNDRY_CALL_EXECUTOR.submit(
+                    self._post_executive,
+                    path,
+                    payload,
+                    deadline=time.monotonic() + budget,
+                    post_options=post_options,
+                )
+                if is_executive
+                else _FOUNDRY_CALL_EXECUTOR.submit(
+                    self._post,
+                    path,
+                    payload,
+                    timeout_seconds=budget,
+                    **post_options,
+                )
             )
             try:
                 response = future.result(timeout=budget)
@@ -742,6 +961,32 @@ class FoundryPromptAgent:
                 raise FoundryAgentError(
                     "Foundry agent request exceeded its time budget"
                 ) from exc
+        if self.agent_version:
+            reference = response.get("agent_reference")
+            if (
+                not isinstance(reference, Mapping)
+                or reference.get("name") != self.agent_name
+                or reference.get("version") != self.agent_version
+            ):
+                raise FoundryAgentError(
+                    "Foundry response has a missing or mismatched agent reference"
+                )
+        output_items = response.get("output") or ()
+        if any(
+            isinstance(item, Mapping) and item.get("type") == "mcp_approval_request"
+            for item in output_items
+        ):
+            raise FoundryAgentError(
+                "Foundry agent requires MCP tool approval, which this runtime cannot provide"
+            )
+        if narration_only and any(
+            isinstance(item, Mapping)
+            and str(item.get("type") or "").endswith("_call")
+            for item in output_items
+        ):
+            raise FoundryAgentError(
+                "Foundry tool execution is disabled for this runtime"
+            )
         text = _extract_text(response)
         if not text:
             raise FoundryAgentError("Foundry agent returned an empty answer")
@@ -836,7 +1081,11 @@ class MicrosoftAgentFrameworkFoundryAgent:
             if specialist
             else ""
         )
-        agent_name = specialist_name or os.environ.get(ENV_AGENT_NAME, "").strip()
+        agent_name = specialist_name or (
+            ""
+            if specialist == EXECUTIVE_SPECIALIST_ID
+            else os.environ.get(ENV_AGENT_NAME, "").strip()
+        )
         if not endpoint or not agent_name:
             return None
         agent_version = (
@@ -891,7 +1140,18 @@ class MicrosoftAgentFrameworkFoundryAgent:
     def validate_access(self) -> None:
         self._build_sdk_agent()
 
+    def _require_tool_capable_runtime(self) -> None:
+        if self.specialist_id.strip().casefold() == EXECUTIVE_SPECIALIST_ID:
+            raise FoundryAgentError(
+                "Executive synthesis requires the REST client to enforce tool-free execution"
+            )
+        if narration_only_required():
+            raise FoundryAgentError(
+                "Mediated Azure retrieval requires the tool-free REST client"
+            )
+
     async def _run_agent(self, prompt: str, *, max_output_tokens: int | None = None) -> Any:
+        self._require_tool_capable_runtime()
         sdk_agent = self._build_sdk_agent()
         if max_output_tokens is None:
             return await sdk_agent.run(prompt)
@@ -909,6 +1169,7 @@ class MicrosoftAgentFrameworkFoundryAgent:
         max_output_tokens: int | None = None,
         timeout_seconds: float | None = None,
     ) -> AgentAnswer:
+        self._require_tool_capable_runtime()
         prompt = self.build_prompt(question, context)
         try:
             awaitable = self._run_agent(
@@ -980,13 +1241,15 @@ def select_foundry_agent_class(
         MicrosoftAgentFrameworkFoundryAgent
     ),
 ) -> type[FoundryPromptAgent | MicrosoftAgentFrameworkFoundryAgent]:
-    """Select a runtime that can enforce the configured immutable version.
+    """Select a runtime that can enforce version and executive tool policy.
 
     The preview Agent Framework path does not provide a stable wire-level
     guarantee that the configured provider version is sent on every request.
     Once Terraform activates an exact provider ID, use the REST client whose
-    outbound ``agent_reference`` includes that ID. Unversioned legacy callers
-    may continue using the preview path while it remains enabled.
+    endpoint request includes that ID. It also ignores per-run tool-choice
+    restrictions for agent references, so aggregation-only executive calls
+    require REST even when unversioned. Azure mediation likewise requires the
+    REST path; other legacy callers may continue using the preview path.
     """
 
     specialist = (specialist_id or "").strip().casefold()
@@ -995,13 +1258,37 @@ def select_foundry_agent_class(
         if specialist
         else os.environ.get("FOUNDRY_AGENT_VERSION", "").strip()
     )
-    if version:
+    if specialist == "operations_copilot" and not version:
+        version = os.environ.get("FOUNDRY_AGENT_VERSION", "").strip()
+    if version or specialist == EXECUTIVE_SPECIALIST_ID or narration_only_required():
         return rest_agent_class
     return maf_agent_class if prefer_maf else rest_agent_class
 
 
 def _run_awaitable(awaitable: Any) -> Any:
     return asyncio.run(awaitable)
+
+
+def _compact_oversized_context_value(value: Any) -> Any:
+    """Retain summary fields when one nested value cannot fit the prompt."""
+
+    if isinstance(value, Mapping):
+        return {
+            str(key): _compact_oversized_context_value(child)
+            for key, child in value.items()
+        }
+    if isinstance(value, list):
+        if not value:
+            return []
+        compacted = [_compact_oversized_context_value(value[0])]
+        if len(value) > 1:
+            compacted.append(
+                {"_truncation": f"{len(value) - 1} additional items omitted"}
+            )
+        return compacted
+    if isinstance(value, str) and len(value) > 512:
+        return f"{value[:496]}…(truncated)"
+    return value
 
 
 def _serialize_bounded_context(context: Any) -> str:
@@ -1032,7 +1319,17 @@ def _serialize_bounded_context(context: Any) -> str:
                     ensure_ascii=False,
                 )
                 if len(candidate_serialized) > MAX_CONTEXT_CHARS:
-                    break
+                    compacted_item = _compact_oversized_context_value(item)
+                    candidate = deepcopy(bounded)
+                    candidate[key].append(compacted_item)
+                    candidate_serialized = json.dumps(
+                        candidate,
+                        default=str,
+                        ensure_ascii=False,
+                    )
+                    if len(candidate_serialized) <= MAX_CONTEXT_CHARS:
+                        bounded = candidate
+                    continue
                 bounded = candidate
             continue
         candidate = {**bounded, key: value}
@@ -1051,16 +1348,10 @@ def _serialize_bounded_context(context: Any) -> str:
 def _build_prompt(
     *, question: str, context: Any, specialist_id: str = "network"
 ) -> str:
-    """Frame the page context as a starting point, not a ceiling.
+    """Frame the page context according to the specialist's role.
 
-    The context is what the operator is currently looking at. It seeds the
-    answer but must not bound it: an earlier revision said "using only the
-    operational context below", which forbade the agent from calling its own
-    governed MCP tools. Entity questions ("what depends on demo-vnet?") are
-    then unanswerable whenever the pre-computed context happens to describe a
-    different resource, and the run collapses into a findings dump. The tools
-    are already scope-bound and allowlisted by APIM, so letting the agent
-    reach for them is governed, not unbounded.
+    Tool-capable specialists can supplement the displayed context. The
+    aggregation-only executive must instead use the supplied evidence.
     """
     serialized = _serialize_bounded_context(context)
     if specialist_id == "operations_copilot":
@@ -1078,6 +1369,36 @@ def _build_prompt(
         optional_sources = (
             ", ".join(specialist.knowledge_policy.optional_sources) or "none"
         )
+    mediated_narration = (
+        specialist_id != EXECUTIVE_SPECIALIST_ID and narration_only_required()
+    )
+    if mediated_narration:
+        operations_tools = "none (retrieval is performed by the API)"
+        optional_sources = "supplied context only"
+    if specialist_id == EXECUTIVE_SPECIALIST_ID:
+        context_guidance = (
+            "Use only the supplied operational context and specialist findings. "
+            "You have no tools; if the evidence does not establish an answer, "
+            "say so plainly. Ground every claim in the supplied evidence. "
+            "Never speculate.\n\n"
+        )
+    elif mediated_narration:
+        context_guidance = (
+            "Use only the supplied operational context and tool results. "
+            "You have no tools; if the evidence does not establish an answer, "
+            "say so plainly. Ground every claim in the supplied evidence. "
+            "Never speculate.\n\n"
+        )
+    else:
+        context_guidance = (
+            "The operational context below is what the operator currently has on "
+            "screen. Treat it as a starting point. When it does not contain the "
+            "answer, call your governed tools to retrieve what does - especially "
+            "when the question names a resource that is absent from the context. "
+            "Ground every claim in the context or in a tool result, and say so "
+            "plainly when the answer cannot be established either way. Never "
+            "speculate.\n\n"
+        )
     return (
         f"You are the {display_name} specialist. "
         f"Purpose: {purpose}\n"
@@ -1087,18 +1408,36 @@ def _build_prompt(
         "deterministic evidence; never invent a successful lookup.\n\n"
         "Answer the operator's "
         "question directly and specifically.\n\n"
-        "The operational context below is what the operator currently has on "
-        "screen. Treat it as a starting point. When it does not contain the "
-        "answer, call your governed tools to retrieve what does - especially "
-        "when the question names a resource that is absent from the context. "
-        "Ground every claim in the context or in a tool result, and say so "
-        "plainly when the answer cannot be established either way. Never "
-        "speculate.\n\n"
+        f"{context_guidance}"
         "Answer the question that was asked. Do not reply with an inventory "
         "of unrelated findings.\n\n"
         f"QUESTION:\n{question}\n\n"
         f"PAGE CONTEXT (JSON):\n{serialized}"
     )
+
+
+def verified_executive_coordinator(agent: object, answer: object) -> dict[str, str] | None:
+    """Return exact Foundry executive metadata from a successful provider answer.
+
+    Callers must separately validate the answer's claims and citations.
+    """
+    if (
+        type(agent) is FoundryPromptAgent
+        and agent.specialist_id.strip().casefold() == EXECUTIVE_SPECIALIST_ID
+        and isinstance(answer, AgentAnswer)
+        and answer.agent_name == agent.agent_name
+        and answer.agent_version == agent.agent_version
+        and bool(answer.agent_version)
+        and isinstance(answer.model, str)
+        and bool(answer.model.strip())
+        and answer.model.strip().casefold() != "deterministic"
+    ):
+        return {
+            "name": answer.agent_name,
+            "version": answer.agent_version,
+            "model": answer.model.strip(),
+        }
+    return None
 
 
 def _extract_text(response: dict[str, Any]) -> str:

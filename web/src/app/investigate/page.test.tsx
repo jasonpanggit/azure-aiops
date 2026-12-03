@@ -208,6 +208,21 @@ describe("Executive Investigation Workspace", () => {
     expect(screen.getByText("CVE-2026-0001")).toBeInTheDocument();
     expect(screen.getAllByText("securityresources").length).toBeGreaterThan(0);
     expect(screen.getByText("Patch payment servers")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Business service: Payments" })).toBeInTheDocument();
+    expect(screen.getByLabelText("Entry point")).toHaveValue("BusinessService");
+    expect(screen.getByRole("button", { name: "Generate conclusion" })).toHaveClass("button-ai");
+    expect(screen.getByRole("button", { name: "Refresh conclusion" })).toHaveClass("button-secondary");
+    expect(screen.getByRole("button", { name: "Executive", pressed: true })).toHaveClass("segmented-active");
+    fireEvent.click(screen.getByRole("button", { name: "Engineer", pressed: false }));
+    expect(screen.getByRole("button", { name: "Engineer", pressed: true })).toHaveClass("segmented-active");
+    fireEvent.click(screen.getByRole("button", { name: "Executive", pressed: false }));
+    const navigation = screen.getByRole("navigation", { name: "Investigation sections" });
+    for (const link of navigation.querySelectorAll("a")) {
+      expect(document.querySelector(link.getAttribute("href")!)).toBeInTheDocument();
+    }
+    expect(screen.getByText("Browser-session actions, not service-recorded audit history.")).toBeVisible();
+    expect(screen.getByText("Open saved investigations").closest("details")).not.toHaveAttribute("open");
+    expect(screen.getByText("View local activity").closest("details")).not.toHaveAttribute("open");
 
     fireEvent.click(screen.getByRole("button", { name: "Generate conclusion" }));
 
@@ -223,11 +238,16 @@ describe("Executive Investigation Workspace", () => {
     );
 
     // Canonical degradation, citations, and uncertainty render consistently.
-    expect(screen.getByLabelText("Investigation degradation")).toHaveTextContent(/deterministic|narration was not produced/i);
+    expect(screen.getByLabelText("Investigation degradation")).toHaveTextContent(
+      "A deterministic plan was used to gather specialist evidence.",
+    );
     expect(screen.getByLabelText("Investigation citations")).toHaveTextContent("azure-resource-graph");
     expect(screen.getByLabelText("Investigation uncertainty")).toHaveTextContent(/visible subset is incomplete/i);
 
     fireEvent.click(screen.getByRole("button", { name: "Save view locally" }));
     await waitFor(() => expect(window.localStorage.getItem("aiops.investigations.v1")).toContain("BusinessService: Payments"));
+    fireEvent.click(screen.getByText("Open saved investigations"));
+    fireEvent.click(screen.getByRole("button", { name: /BusinessService: Payments/ }));
+    expect(screen.getByLabelText("Subject")).toHaveValue("Payments");
   });
 });

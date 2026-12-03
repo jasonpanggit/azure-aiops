@@ -5,8 +5,11 @@ import threading
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import httpx
+
+from onboarding.azure_clients import AzureCostManagementClient
 from onboarding.config import ConnectorConfig
-from onboarding.discovery_source import AzureResourceGraphSource
+from onboarding.discovery_source import AzureResourceGraphSource, CostActualsSource
 from onboarding.ingestion_service import IngestionService, _merge_changes
 from onboarding.query_catalog import QueryCatalog
 
@@ -49,13 +52,11 @@ def test_end_to_end_mock_ingestion_tracks_incremental_state(tmp_path: Path) -> N
     payload = json.loads(FIXTURE.read_text())
     source = FakeSource(payload)
     config = ConnectorConfig(output_dir=tmp_path, subscriptions=("sub-1",))
-    clock_values = iter([
-        datetime(2026, 8, 17, 1, tzinfo=UTC),
-        datetime(2026, 8, 17, 2, tzinfo=UTC),
-    ])
-    service = IngestionService(config, source=source, clock=lambda: next(clock_values))
+    now = datetime(2026, 8, 17, 1, tzinfo=UTC)
+    service = IngestionService(config, source=source, clock=lambda: now)
 
     first = service.run()
+    now = datetime(2026, 8, 17, 2, tzinfo=UTC)
     second = service.run()
 
     state = json.loads((tmp_path / "state/state.json").read_text())
@@ -140,6 +141,41 @@ def test_cost_management_failure_does_not_fail_discovery(tmp_path: Path) -> None
     assert vm["id"]
 
 
+def test_cost_management_long_retry_does_not_block_ingestion(tmp_path: Path) -> None:
+    class Token:
+        token = "connection-token"
+
+    class Credential:
+        def get_token(self, scope: str):
+            return Token()
+
+    requests: list[str] = []
+    sleeps: list[float] = []
+
+    def requester(method: str, url: str, **kwargs):
+        requests.append(url)
+        return httpx.Response(429, headers={"Retry-After": "3600"})
+
+    cost_source = CostActualsSource(
+        cost=AzureCostManagementClient(
+            Credential(), requester=requester, retry_sleep=sleeps.append
+        )
+    )
+    service = IngestionService(
+        ConnectorConfig(output_dir=tmp_path, subscriptions=("sub-1",)),
+        source=FakeSource(json.loads(FIXTURE.read_text())),
+        cost_source=cost_source,
+        clock=lambda: datetime(2026, 8, 17, 1, tzinfo=UTC),
+    )
+
+    manifest = service.run()
+
+    assert manifest["status"] == "completed"
+    assert len(requests) == 1
+    assert sleeps == []
+    assert (tmp_path / "current/entities/CostActual.jsonl").read_text() == ""
+
+
 def test_incremental_run_preserves_prior_resource_change_history(tmp_path: Path) -> None:
     payload = json.loads(FIXTURE.read_text())
 
@@ -152,13 +188,11 @@ def test_incremental_run_preserves_prior_resource_change_history(tmp_path: Path)
 
     source = DeltaSource(payload)
     config = ConnectorConfig(output_dir=tmp_path, subscriptions=("sub-1",))
-    times = iter([
-        datetime(2026, 8, 17, 1, tzinfo=UTC),
-        datetime(2026, 8, 17, 2, tzinfo=UTC),
-    ])
-    service = IngestionService(config, source=source, clock=lambda: next(times))
+    now = datetime(2026, 8, 17, 1, tzinfo=UTC)
+    service = IngestionService(config, source=source, clock=lambda: now)
 
     service.run()
+    now = datetime(2026, 8, 17, 2, tzinfo=UTC)
     service.run()
 
     changes = (tmp_path / "current/changes/resource_changes.jsonl").read_text().splitlines()

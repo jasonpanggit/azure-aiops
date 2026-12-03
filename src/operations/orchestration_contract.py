@@ -17,6 +17,7 @@ MAX_EVIDENCE_ROW_BYTES = 8 * 1024
 MAX_SELECTED_ENTITIES = 50
 MAX_MATERIAL_CLAIMS = 200
 MAX_RETAINED_CITATIONS = 64
+MAX_RESULT_UNCERTAINTY = 32
 COVERAGE_CITATION_ID = "snapshot:coverage"
 
 
@@ -343,7 +344,9 @@ class OrchestrationResult(ContractModel):
     selected_specialists: list[str] = Field(default_factory=list, max_length=8)
     selected_tools: list[str] = Field(default_factory=list, max_length=16)
     tool_results: list[dict[str, Any]] = Field(default_factory=list, max_length=16)
-    uncertainty: list[str] = Field(default_factory=list, max_length=32)
+    uncertainty: list[str] = Field(
+        default_factory=list, max_length=MAX_RESULT_UNCERTAINTY
+    )
     coverage: SnapshotCoverage
     citations: list[Citation] = Field(default_factory=list, max_length=256)
     thread_id: str = Field(pattern=r"^thr-[a-f0-9]{32}$")

@@ -15,9 +15,19 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from fabric.deployment_bindings import (
+    FabricDeploymentBindingError,
+    validate_setup_fabric_runtime,
+)
 from onboarding.ontology_metadata import generate_ontology_metadata
 from onboarding.service import SubscriptionOnboardingService
-from storage.datasets import COMBINED_ACTIVATION_QUERY_VERSION, DatasetStore
+from storage.datasets import (
+    COMBINED_ACTIVATION_QUERY_VERSION,
+    SOURCE_PROVENANCE_CONTRACT,
+    DatasetStore,
+    source_run_binding,
+    validate_source_run_bindings,
+)
 from storage.onelake_documents import OneLakeDocumentStore
 
 from .graph_normalize import ENTITY_TYPES, NormalizedGraph
@@ -70,7 +80,7 @@ _COUNT_FIELDS = frozenset(
         "failure_count",
     }
 )
-_SAFE_ERROR_CODES = frozenset({"ACTIVATION_FAILED"})
+_SAFE_ERROR_CODES = frozenset({"ACTIVATION_FAILED", "FABRIC_BINDING_INVALID"})
 _TABLE_NAME_PATTERN = re.compile(r"^[a-z][a-z0-9_]{0,127}$")
 _EXPOSURE_PASSTHROUGH_KEYS = {
     "exposure/source_partition_rows": "row_key",
@@ -370,10 +380,25 @@ def publish_combined_snapshot(
     service: SubscriptionOnboardingService,
     connection_ids: list[str],
     target_root: str | Path,
+    *,
+    pinned_datasets: Mapping[str, list[dict[str, Any]]] | None = None,
+    pinned_inventory_manifest: Mapping[str, Any] | None = None,
+    source_run_ids: Mapping[str, str] | None = None,
+    source_manifest_hashes: Mapping[str, str] | None = None,
+    assert_lock_held: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
-    """Publish one isolated, deduplicated snapshot from synced connections."""
+    """Publish a deduplicated snapshot with optional generation-bound datasets.
+
+    The caller must verify pinned inventory rows against the supplied manifest.
+    """
     if not connection_ids:
         raise ValueError("At least one subscription connection is required")
+    validate_source_run_bindings(connection_ids, source_run_ids, source_manifest_hashes)
+    if pinned_inventory_manifest is not None:
+        if not pinned_datasets or source_run_ids is None or source_manifest_hashes is None:
+            raise ValueError("Pinned inventory requires datasets and bound discovery generations")
+        inventory_run, inventory_hash = source_run_binding(pinned_inventory_manifest)
+    source_provenance: list[dict[str, Any]] = []
     entities: dict[str, dict[str, dict[str, Any]]] = {
         name: {} for name in ENTITY_TYPES
     }
@@ -389,13 +414,60 @@ def publish_combined_snapshot(
         connection = service.registry.get(connection_id)
         root = service.sync_coordinator.connection_output_dir(connection)
         store = DatasetStore(root)
-        generation = store.current_generation()
+        generation = (
+            store.generation_path(source_run_ids[connection_id])
+            if source_run_ids is not None
+            else store.current_generation()
+        )
         if generation is None:
             raise ValueError(
                 f"Connection '{connection_id}' has no successful discovery snapshot"
             )
-        manifest = _read_manifest(store, generation)
-        source_runs.append(str(manifest.get("runId") or connection_id))
+        selected_manifest = _read_manifest(store, generation)
+        source_run = selected_manifest.get("runId")
+        if not isinstance(source_run, str) or not source_run:
+            raise ValueError("Source snapshot generation identity is missing")
+        if source_run_ids is not None and source_run != source_run_ids[connection_id]:
+            raise ValueError("Selected discovery source run does not match its manifest")
+        if (
+            source_manifest_hashes is not None
+            and selected_manifest.get("integrityHash")
+            != source_manifest_hashes[connection_id]
+        ):
+            raise ValueError("Selected discovery source run manifest does not match acquisition")
+        declarations = selected_manifest.get("datasets")
+        if not isinstance(declarations, Mapping):
+            raise TypeError("Source snapshot dataset declarations are invalid")
+        selected_datasets: list[str] = []
+        for name in declarations:
+            if not isinstance(name, str):
+                raise TypeError("Source snapshot dataset name is invalid")
+            if (
+                name.startswith("entities/") and name.split("/", 1)[1] in entities
+            ) or name in {
+                "relationships/relationships",
+                "changes/resource_changes",
+                *exposure_rows,
+            }:
+                selected_datasets.append(name)
+        manifest, source_datasets = store.read_verified_generation(
+            source_run,
+            required_datasets=selected_datasets,
+        )
+        if manifest != selected_manifest:
+            raise ValueError("Selected source snapshot does not match its generation")
+        if pinned_inventory_manifest is not None:
+            source_provenance.append({
+                "connectionId": connection_id,
+                "runId": source_run,
+                "manifestIntegrityHash": manifest["integrityHash"],
+                "startedAt": manifest.get("startedAt") or None,
+                "completedAt": manifest.get("completedAt") or None,
+                "subscriptions": manifest.get("subscriptions"),
+                "queryVersion": manifest.get("queryVersion") or None,
+                "representation": "normalized_snapshot",
+            })
+        source_runs.append(source_run)
         latest_started_at = max(
             latest_started_at, str(manifest.get("startedAt") or "")
         )
@@ -405,7 +477,7 @@ def publish_combined_snapshot(
                 entity_type = dataset_name.split("/", 1)[1]
                 if entity_type not in entities:
                     continue
-                for row in store.read_dataset(dataset_name):
+                for row in source_datasets[dataset_name]:
                     identifier = str(row.get("id") or "")
                     if identifier:
                         existing = entities[entity_type].get(identifier)
@@ -427,12 +499,12 @@ def publish_combined_snapshot(
                             )
                         entities[entity_type][identifier] = row
             elif dataset_name == "relationships/relationships":
-                for row in store.read_dataset(dataset_name):
+                for row in source_datasets[dataset_name]:
                     identifier = str(row.get("relationshipId") or "")
                     if identifier:
                         relationships[identifier] = row
             elif dataset_name == "changes/resource_changes":
-                for row in store.read_dataset(dataset_name):
+                for row in source_datasets[dataset_name]:
                     identifier = "|".join(
                         str(row.get(key) or "")
                         for key in ("id", "changeId", "timestamp", "connection_id")
@@ -440,7 +512,7 @@ def publish_combined_snapshot(
                     changes[identifier] = row
             elif dataset_name in exposure_rows:
                 key_field = _EXPOSURE_PASSTHROUGH_KEYS[dataset_name]
-                for row in store.read_dataset(dataset_name):
+                for row in source_datasets[dataset_name]:
                     identifier = "|".join(
                         (
                             str(row.get("connection_id") or connection_id),
@@ -491,6 +563,14 @@ def publish_combined_snapshot(
             for name, rows in exposure_rows.items()
         },
     }
+    if pinned_datasets:
+        overlapping = datasets.keys() & pinned_datasets.keys()
+        if overlapping:
+            raise ValueError(
+                "pinned datasets overlap discovery datasets: "
+                + ", ".join(sorted(overlapping))
+            )
+        datasets.update(pinned_datasets)
     return DatasetStore(target_root).publish(
         datasets,
         {},
@@ -502,8 +582,23 @@ def publish_combined_snapshot(
             "queryVersion": COMBINED_ACTIVATION_QUERY_VERSION,
             "sourceConnectionIds": sorted(connection_ids),
             "sourceRunIds": sorted(source_runs),
+            **(
+                {
+                    "pinnedInventorySource": {
+                        "runId": inventory_run,
+                        "manifestIntegrityHash": inventory_hash,
+                    },
+                    "sourceProvenance": {
+                        "contract": SOURCE_PROVENANCE_CONTRACT,
+                        "sources": source_provenance,
+                    },
+                }
+                if pinned_inventory_manifest is not None
+                else {}
+            ),
         },
         ontology=generate_ontology_metadata(graph.entities),
+        **({"assert_lock_held": assert_lock_held} if assert_lock_held is not None else {}),
     )
 
 
@@ -533,12 +628,14 @@ def activate_runtime(
     reporter.start("activation")
     try:
         from fabric.config import FabricRuntimeConfig
-        from fabric.runtime import build_runtime
+        from fabric.runtime import FabricRuntimeMode, build_runtime
 
         exact_generation = str(replay_source_run_id)
         source_store: DatasetStore | None = None
         if exact_generation:
             config = FabricRuntimeConfig.load(fabric_config)
+            if config.local_onelake_root is None:
+                validate_setup_fabric_runtime(config)
             source_store = DatasetStore(config.source_data_root)
             combined = source_store.verify_combined_activation_generation(
                 exact_generation
@@ -556,6 +653,8 @@ def activate_runtime(
 
             validations = {}
             syncs = {}
+            source_run_ids: dict[str, str] = {}
+            source_manifest_hashes: dict[str, str] = {}
             total_connections = len(selected)
             for position, connection_id in enumerate(selected, start=1):
                 reporter.start("connection_validation")
@@ -574,6 +673,14 @@ def activate_runtime(
                 syncs[connection_id] = sync
                 if sync.get("status") != "succeeded":
                     raise RuntimeError("Connection discovery failed")
+                try:
+                    source_run, manifest_hash = source_run_binding(sync.get("manifest"))
+                except (TypeError, ValueError) as exc:
+                    raise RuntimeError(
+                        "Connection discovery did not provide a valid source generation"
+                    ) from exc
+                source_run_ids[connection_id] = source_run
+                source_manifest_hashes[connection_id] = manifest_hash
                 reporter.complete(
                     "connection_discovery",
                     completed=position,
@@ -582,10 +689,14 @@ def activate_runtime(
 
             reporter.start("combined_snapshot")
             config = FabricRuntimeConfig.load(fabric_config)
+            if config.local_onelake_root is None:
+                validate_setup_fabric_runtime(config)
             combined = publish_combined_snapshot(
                 service,
                 selected,
                 config.source_data_root,
+                source_run_ids=source_run_ids,
+                source_manifest_hashes=source_manifest_hashes,
             )
             reporter.complete(
                 "combined_snapshot",
@@ -594,7 +705,7 @@ def activate_runtime(
             )
 
         reporter.start("fabric_publication")
-        runtime = build_runtime(config)
+        runtime = build_runtime(config, mode=FabricRuntimeMode.PUBLISH)
         if source_store is not None:
             # Recheck the exact immutable input after runtime construction and
             # immediately before Fabric mapping. Remote DatasetStore publish
@@ -630,10 +741,15 @@ def activate_runtime(
         return result
     except Exception as exc:
         stage = reporter.current_stage
-        elapsed_seconds = reporter.fail(stage)
+        error_code = (
+            "FABRIC_BINDING_INVALID"
+            if isinstance(exc, FabricDeploymentBindingError)
+            else "ACTIVATION_FAILED"
+        )
+        elapsed_seconds = reporter.fail(stage, error_code=error_code)
         raise ActivationFailure(
             stage=stage,
-            error_code="ACTIVATION_FAILED",
+            error_code=error_code,
             elapsed_seconds=elapsed_seconds,
         ) from exc
     finally:

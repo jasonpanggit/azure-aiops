@@ -76,6 +76,16 @@ Folders provide the requested medallion organization. Queryable Delta tables liv
 
 Current-state tables use idempotent full-snapshot overwrite, so resources absent from the latest authoritative ARG generation are removed. The ResourceChanges feed uses merge/upsert. Failures before catalog/registration commit trigger best-effort Delta rollback. After that publication boundary, tables are retained and a failed state is recorded for idempotent Ontology/shortcut retry, preventing an externally published definition from referencing rolled-back data.
 
+When rolling back a newly created table, the writer commits an empty Delta
+snapshot instead of deleting its directory. The empty table remains visible;
+the version-pinned commit prevents a delayed rollback from deleting a newer
+fenced publication.
+
+Lease-guarded Exposure Gold staging also uses Delta snapshot fencing for its
+product tables and generation metadata; unguarded staging is unchanged.
+
+Guarded domain catalog writes increment a `revision` and condition replacement on the observed ETag. Writers that bypass this guarded path are not fenced.
+
 Every business table contains:
 
 - `tenant_id`

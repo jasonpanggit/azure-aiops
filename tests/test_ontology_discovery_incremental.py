@@ -21,9 +21,11 @@ from ontology_discovery.coordinator import (
 from ontology_discovery.incremental import (
     BatchRejectionReason,
     EvidenceBatchRejected,
+    apply_incremental_graph,
     canonical_graph_hash,
     classify_incremental,
     compare_graph_parity,
+    graph_row_hashes,
     normalize_graph_state,
     split_evidence_batches,
 )
@@ -189,7 +191,7 @@ def test_incremental_classifier_records_all_delta_classes_and_provenance() -> No
         stale_ids={"same"},
         source_generation_id="generation-2",
         observed_at=OBSERVED_AT,
-        freshness="stale",
+        freshness="current",
         coverage="complete",
     )
 
@@ -200,23 +202,77 @@ def test_incremental_classifier_records_all_delta_classes_and_provenance() -> No
     assert delta.stale == ("same",)
     assert delta.source_generation_id == "generation-2"
     assert delta.observed_at == OBSERVED_AT
-    assert delta.freshness == "stale"
+    assert delta.freshness == "current"
     assert delta.coverage == "complete"
     assert delta.apply_to({"same": "1", "changed": "1", "gone": "1", "waiting": "1"}) == {
         "same": "1",
         "changed": "2",
         "added": "1",
+        "waiting": "1",
     }
 
 
+def test_authoritative_delta_preserves_stale_and_unresolved_rows() -> None:
+    previous = {
+        "entities/stale-missing": "old",
+        "entities/stale-changed": "old",
+        "entities/unresolved": "old",
+        "entities/retired": "old",
+    }
+    delta = classify_incremental(
+        previous_row_hashes=previous,
+        current_row_hashes={"entities/stale-changed": "new"},
+        source_generation_id="generation-2",
+        observed_at=OBSERVED_AT,
+        freshness="current",
+        coverage="complete",
+        stale_ids={"entities/stale-missing", "entities/stale-changed"},
+        unresolved_ids={"entities/unresolved"},
+    )
+
+    assert delta.retired == ("entities/retired",)
+    assert delta.apply_to(previous) == {
+        "entities/stale-missing": "old",
+        "entities/stale-changed": "old",
+        "entities/unresolved": "old",
+    }
+
+
+def test_replay_does_not_remove_a_protected_row_from_an_inconsistent_delta() -> None:
+    from dataclasses import replace
+
+    previous = normalize_graph_state(
+        entities=[{"resource_id": "keep"}], relationships=[], pending_relationships=[]
+    )
+    current = normalize_graph_state(
+        entities=[], relationships=[], pending_relationships=[]
+    )
+    delta = classify_incremental(
+        previous_row_hashes={"entities/keep": "old"},
+        current_row_hashes={},
+        source_generation_id="generation-2",
+        observed_at=OBSERVED_AT,
+        freshness="current",
+        coverage="complete",
+    )
+    protected = replace(delta, stale=("entities/keep",))
+
+    assert apply_incremental_graph(
+        previous_graph=previous, current_graph=current, delta=protected
+    ) == previous
+
+
 @pytest.mark.parametrize("coverage", ["partial", "degraded"])
-def test_non_authoritative_scan_never_retires_missing_rows(coverage: str) -> None:
+@pytest.mark.parametrize("freshness", ["fresh", "current", "unknown"])
+def test_non_authoritative_scan_never_retires_missing_rows(
+    coverage: str, freshness: str
+) -> None:
     delta = classify_incremental(
         previous_row_hashes={"kept": "1", "missing-from-scan": "1"},
         current_row_hashes={"kept": "1"},
         source_generation_id="generation-degraded",
         observed_at=OBSERVED_AT,
-        freshness="unknown",
+        freshness=freshness,
         coverage=coverage,
     )
 
@@ -225,6 +281,56 @@ def test_non_authoritative_scan_never_retires_missing_rows(coverage: str) -> Non
     assert delta.apply_to(
         {"kept": "1", "missing-from-scan": "1"}
     ) == {"kept": "1", "missing-from-scan": "1"}
+
+
+@pytest.mark.parametrize("freshness", ["fresh", "current", " FRESH ", "CURRENT"])
+def test_complete_fresh_scan_can_classify_retirements(freshness: str) -> None:
+    delta = classify_incremental(
+        previous_row_hashes={"kept": "1", "missing-from-scan": "1"},
+        current_row_hashes={"kept": "1"},
+        source_generation_id="generation-2",
+        observed_at=OBSERVED_AT,
+        freshness=freshness,
+        coverage="complete",
+    )
+
+    assert delta.authoritative
+    assert delta.retired == ("missing-from-scan",)
+    assert delta.apply_to({"kept": "1", "missing-from-scan": "1"}) == {"kept": "1"}
+
+
+@pytest.mark.parametrize(
+    "freshness",
+    ["stale", "stale_or_unbound", "degraded", "unknown", "aging", "unexpected"],
+)
+def test_complete_scan_with_unqualified_freshness_preserves_missing_graph_rows(
+    freshness: str,
+) -> None:
+    previous = normalize_graph_state(
+        entities=[{"resource_id": "keep"}, {"resource_id": "missing"}],
+        relationships=[{"resource_id": "rel-missing"}],
+        pending_relationships=[],
+    )
+    current = normalize_graph_state(
+        entities=[{"resource_id": "keep"}], relationships=[], pending_relationships=[]
+    )
+    previous_hashes = graph_row_hashes(previous)
+    delta = classify_incremental(
+        previous_row_hashes=previous_hashes,
+        current_row_hashes=graph_row_hashes(current),
+        source_generation_id="generation-2",
+        observed_at=OBSERVED_AT,
+        freshness=freshness,
+        coverage="complete",
+    )
+
+    assert not delta.authoritative
+    assert delta.retired == ()
+    assert set(delta.unresolved) == {"entities/missing", "relationships/rel-missing"}
+    assert delta.apply_to(previous_hashes) == previous_hashes
+    assert apply_incremental_graph(
+        previous_graph=previous, current_graph=current, delta=delta
+    ) == previous
 
 
 @pytest.mark.parametrize(
@@ -310,6 +416,43 @@ def test_split_is_scope_first_deterministic_bounded_and_lossless() -> None:
         for record in batch.evidence_records
     } == {str(record["evidence_id"]) for record in evidence}
     assert json.dumps([batch.to_dict() for batch in first], sort_keys=True)
+
+
+def test_evidence_batch_ids_are_isolated_between_runs_with_same_source_generation(
+    tmp_path,
+) -> None:
+    store = OntologyRunStore(tmp_path / "ontology-runs.json")
+    first_run = _create_run(store)
+    second_run, _ = store.get_or_create_run(
+        connection_id="connection-a",
+        source_generation_id="generation-coordinator",
+        trigger="scheduled",
+        requested_by="scheduler",
+        run_discriminator="maintenance-incremental",
+        now=OBSERVED_AT,
+    )
+    inputs = {
+        "changed_entities": [_entity("entity-a")],
+        "candidate_pairs": [],
+        "evidence_records": [_evidence("evidence-a", "entity-a")],
+        "source_generation_id": "generation-coordinator",
+        "observed_at": OBSERVED_AT,
+        "freshness": "fresh",
+        "coverage": "complete",
+    }
+
+    first_batch = split_evidence_batches(**inputs, run_id=first_run["run_id"])[0]
+    second_batch = split_evidence_batches(**inputs, run_id=second_run["run_id"])[0]
+
+    assert first_batch.batch_id != second_batch.batch_id
+    store.save_evidence_batch(
+        run_id=first_run["run_id"], batch=first_batch.to_dict(), now=OBSERVED_AT
+    )
+    store.save_evidence_batch(
+        run_id=second_run["run_id"], batch=second_batch.to_dict(), now=OBSERVED_AT
+    )
+    assert len(store.list_evidence_batches(run_id=first_run["run_id"])) == 1
+    assert len(store.list_evidence_batches(run_id=second_run["run_id"])) == 1
 
 
 def test_split_rejects_malformed_or_indivisible_records_with_typed_reason() -> None:
@@ -402,21 +545,32 @@ def test_coordinator_persists_every_bounded_batch_before_curator_dispatch(
     class Curator:
         def __init__(self) -> None:
             self.batch_ids: list[str] = []
+            self.batches_valid = True
 
         async def propose(self, claimed: dict, batch: dict) -> dict:
-            persisted = store.list_evidence_batches(run_id=claimed["run_id"])
-            assert batch["batch_id"] in {row["batch_id"] for row in persisted}
-            assert len(batch["changed_entities"]) <= MAX_CHANGED_ENTITIES
-            assert len(batch["candidate_pairs"]) <= MAX_CANDIDATE_PAIRS
-            assert len(batch["evidence_records"]) <= MAX_EVIDENCE_RECORDS
+            # The curator receives only scoped advisory context; run identity
+            # remains in this trusted test closure, not provider input.
+            persisted = store.list_evidence_batches(run_id=run["run_id"])
+            self.batches_valid = self.batches_valid and (
+                batch["batch_id"] in {row["batch_id"] for row in persisted}
+                and len(batch["changed_entities"]) <= MAX_CHANGED_ENTITIES
+                and len(batch["candidate_pairs"]) <= MAX_CANDIDATE_PAIRS
+                and len(batch["evidence_records"]) <= MAX_EVIDENCE_RECORDS
+            )
             self.batch_ids.append(batch["batch_id"])
-            return {"status": "insufficient_evidence"}
+            return {
+                "batch_id": batch["batch_id"],
+                "status": "insufficient_evidence",
+                "proposals": [],
+                "missing_evidence": [],
+            }
 
     curator = Curator()
     processor = BoundedEvidenceProcessor(
         store=store,
         evidence_provider=Provider(),
         curator=curator,
+        now=lambda: OBSERVED_AT,
     )
     coordinator = OntologyDiscoveryCoordinator(
         store=store,
@@ -428,6 +582,7 @@ def test_coordinator_persists_every_bounded_batch_before_curator_dispatch(
     result = asyncio.run(coordinator.run_once(limit=1))
 
     assert result["processed"] == 1
+    assert curator.batches_valid
     persisted = OntologyRunStore(store.path).list_evidence_batches(
         run_id=run["run_id"]
     )
@@ -455,13 +610,19 @@ def test_batch_replay_is_idempotent_and_malformed_input_gets_safe_checkpoint(
             }
 
     class Curator:
-        async def propose(self, _run: dict, _batch: dict) -> dict:
-            return {"status": "insufficient_evidence"}
+        async def propose(self, _run: dict, batch: dict) -> dict:
+            return {
+                "batch_id": batch["batch_id"],
+                "status": "insufficient_evidence",
+                "proposals": [],
+                "missing_evidence": [],
+            }
 
     processor = BoundedEvidenceProcessor(
         store=store,
         evidence_provider=ReplayProvider(),
         curator=Curator(),
+        now=lambda: OBSERVED_AT,
     )
     asyncio.run(processor.advance(run))
     asyncio.run(processor.advance(run))

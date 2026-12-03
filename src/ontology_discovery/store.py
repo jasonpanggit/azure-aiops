@@ -9,7 +9,7 @@ import os
 import tempfile
 import threading
 import time
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -17,6 +17,17 @@ from typing import Any
 
 from storage.locking import RunLock
 from storage.onelake_documents import DocumentConflictError, OneLakeDocumentStore
+
+from .contracts import (
+    COORDINATOR_FIXTURE_FENCE_SCHEMA_VERSION,
+    COORDINATOR_STATE_SCHEMA_VERSION,
+    COORDINATOR_STATE_SCHEMA_VERSIONS,
+    coordinator_state_collections,
+    is_canonical_fixture_identity,
+    normalize_eligible_epoch,
+    validate_coordinator_state_header,
+    validate_fixture_retirements,
+)
 
 RUN_QUEUED = "queued"
 RUN_RUNNING = "running"
@@ -96,10 +107,27 @@ class PairReleaseConflict(RuntimeError):
         self.record = copy.deepcopy(dict(record))
 
 
+class _RunState(dict[str, Any]):
+    """Mutable coordinator state bound to the exact document read."""
+
+    def __init__(
+        self, payload: Mapping[str, Any], *, etag: str | None, schema_version: str | None
+    ) -> None:
+        super().__init__(payload)
+        self.etag = etag
+        self.persisted_revision = self["revision"]
+        self.persisted_fence = self["next_fencing_token"]
+        self.persisted_schema_version = schema_version
+        self.persisted_fixture_retirements = copy.deepcopy(
+            self.get("fixture_retirements", [])
+        )
+
+
 class OntologyRunStore:
     """Versioned run records with deterministic identity and fenced ownership."""
 
-    SCHEMA_VERSION = "1.3.0"
+    SCHEMA_VERSION = COORDINATOR_STATE_SCHEMA_VERSION
+    _READABLE_SCHEMA_VERSIONS = COORDINATOR_STATE_SCHEMA_VERSIONS
 
     def __init__(
         self,
@@ -143,6 +171,7 @@ class OntologyRunStore:
         source_generation_id: str,
         trigger: str,
         requested_by: str,
+        run_discriminator: str = "",
         deadline_at: datetime | None = None,
         metadata: Mapping[str, Any] | None = None,
         now: datetime | None = None,
@@ -153,9 +182,20 @@ class OntologyRunStore:
         generation = _required(source_generation_id, "source_generation_id")
         requested = _required(requested_by, "requested_by")
         normalized_trigger = _required(trigger, "trigger").casefold()
+        discriminator = str(run_discriminator or "").strip()
+        if discriminator and (
+            len(discriminator) > 128
+            or any(
+                character not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_"
+                for character in discriminator
+            )
+        ):
+            raise ValueError("run_discriminator must be an opaque token")
         if normalized_trigger not in TRIGGERS:
             raise ValueError("trigger must be initial, manual, or scheduled")
         identity = f"{connection}|{generation}"
+        if discriminator:
+            identity = f"{identity}|{discriminator}"
         run_id = "ODR-" + hashlib.sha256(identity.encode()).hexdigest()[:16].upper()
         deadline = deadline_at or moment + timedelta(seconds=self.default_deadline_seconds)
         deadline = _aware(deadline)
@@ -164,6 +204,7 @@ class OntologyRunStore:
 
         with self._claim_lock():
             state = self._read_state()
+            _require_unretired_fixture_connections(state, [connection])
             existing = next(
                 (
                     row
@@ -698,30 +739,23 @@ class OntologyRunStore:
         registry_revision: int,
         registry_hash: str,
         now: datetime,
+        epoch_discriminator: str = "",
     ) -> dict[str, Any]:
         """Create one immutable eligible-set snapshot or return the active epoch."""
 
         moment = _aware(now)
-        normalized = sorted(
-            {
-                _required(value, "connection_id").casefold()
-                for value in member_ids
-            }
+        record = self.build_eligible_epoch(
+            member_ids=member_ids,
+            registry_revision=registry_revision,
+            registry_hash=registry_hash,
+            now=moment,
+            epoch_discriminator=epoch_discriminator,
         )
-        identity_payload = json.dumps(
-            {
-                "members": normalized,
-                "registry_revision": int(registry_revision),
-                "registry_hash": _required(registry_hash, "registry_hash"),
-            },
-            sort_keys=True,
-            separators=(",", ":"),
-        )
-        epoch_id = "ODE-" + hashlib.sha256(
-            identity_payload.encode()
-        ).hexdigest()[:20].upper()
+        normalized = record["member_order"]
+        epoch_id = record["epoch_id"]
         with self._claim_lock():
             state = self._read_state()
+            _require_unretired_fixture_connections(state, normalized)
             active = next(
                 (
                     row
@@ -731,32 +765,83 @@ class OntologyRunStore:
                 None,
             )
             if active is not None:
+                _require_unretired_fixture_connections(state, active["member_order"])
                 return copy.deepcopy(active)
-            record = {
-                "epoch_id": epoch_id,
-                "registry_revision": int(registry_revision),
-                "registry_hash": registry_hash,
-                "member_order": normalized,
-                "cursor": 0,
-                "status": "active" if normalized else "drained",
-                "revision": 0,
-                "created_at": moment.isoformat(),
-                "updated_at": moment.isoformat(),
-                "members": {
-                    connection_id: {
-                        "connection_id": connection_id,
-                        "outcome": "pending",
-                        "reason_code": "",
-                        "attempt_count": 0,
-                        "next_attempt_at": moment.isoformat(),
-                        "updated_at": moment.isoformat(),
-                    }
-                    for connection_id in normalized
-                },
-            }
+            existing = next(
+                (
+                    row
+                    for row in state["eligible_epochs"]
+                    if row["epoch_id"] == epoch_id
+                ),
+                None,
+            )
+            if existing is not None:
+                return copy.deepcopy(existing)
             state["eligible_epochs"].append(record)
             self._persist_advanced(state, moment)
             return copy.deepcopy(record)
+
+    @staticmethod
+    def build_eligible_epoch(
+        *,
+        member_ids: list[str],
+        registry_revision: int,
+        registry_hash: str,
+        now: datetime,
+        epoch_discriminator: str = "",
+    ) -> dict[str, Any]:
+        """Build the exact initial epoch without writing coordinator state."""
+        moment = _aware(now)
+        discriminator = str(epoch_discriminator or "").strip()
+        if discriminator and (
+            len(discriminator) > 128
+            or any(
+                character not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_"
+                for character in discriminator
+            )
+        ):
+            raise ValueError("epoch_discriminator must be an opaque token")
+        normalized = sorted(
+            {
+                _required(value, "connection_id").casefold()
+                for value in member_ids
+            }
+        )
+        identity: dict[str, Any] = {
+            "members": normalized,
+            "registry_revision": int(registry_revision),
+            "registry_hash": _required(registry_hash, "registry_hash"),
+        }
+        if discriminator:
+            identity["maintenance_discriminator"] = discriminator
+        identity_payload = json.dumps(identity, sort_keys=True, separators=(",", ":"))
+        epoch_id = "ODE-" + hashlib.sha256(
+            identity_payload.encode()
+        ).hexdigest()[:20].upper()
+        return {
+            "epoch_id": epoch_id,
+            "epoch_discriminator": discriminator,
+            "registry_revision": int(registry_revision),
+            "registry_hash": registry_hash,
+            "member_order": normalized,
+            "cursor": 0,
+            "status": "active" if normalized else "drained",
+            "revision": 0,
+            "created_at": moment.isoformat(),
+            "updated_at": moment.isoformat(),
+            "selection_history": [],
+            "members": {
+                connection_id: {
+                    "connection_id": connection_id,
+                    "outcome": "pending",
+                    "reason_code": "",
+                    "attempt_count": 0,
+                    "next_attempt_at": moment.isoformat(),
+                    "updated_at": moment.isoformat(),
+                }
+                for connection_id in normalized
+            },
+        }
 
     def claim_next_epoch_member(
         self,
@@ -780,6 +865,8 @@ class OntologyRunStore:
             if epoch is None or epoch["status"] != "active":
                 return None
             order = epoch["member_order"]
+            _require_unretired_fixture_connections(state, order)
+            cursor_before = int(epoch["cursor"])
             for _ in range(len(order)):
                 index = int(epoch["cursor"]) % len(order)
                 connection_id = order[index]
@@ -790,6 +877,8 @@ class OntologyRunStore:
                 next_attempt = datetime.fromisoformat(member["next_attempt_at"])
                 if next_attempt > moment:
                     continue
+                member["selection_cursor_before"] = cursor_before
+                member["selection_cursor_after"] = epoch["cursor"]
                 epoch["revision"] += 1
                 epoch["updated_at"] = moment.isoformat()
                 self._persist_advanced(state, moment)
@@ -804,6 +893,8 @@ class OntologyRunStore:
         outcome: str,
         reason_code: str = "",
         next_attempt_at: datetime | None = None,
+        actor: str = "",
+        authorization_receipt: str = "",
         now: datetime,
     ) -> dict[str, Any]:
         """Persist one exact terminal/exclusion result or a rotated retry."""
@@ -831,6 +922,7 @@ class OntologyRunStore:
             )
             if epoch is None or connection not in epoch["members"]:
                 raise RunClaimConflict("eligible_epoch_member_missing", {})
+            _require_unretired_fixture_connections(state, [connection])
             member = epoch["members"][connection]
             if member["outcome"] != "pending":
                 return copy.deepcopy(epoch)
@@ -843,6 +935,17 @@ class OntologyRunStore:
                 else moment.isoformat()
             )
             member["updated_at"] = moment.isoformat()
+            epoch["selection_history"].append(
+                {
+                    "connection_id": connection,
+                    "cursor_before": member.get("selection_cursor_before"),
+                    "cursor_after": member.get("selection_cursor_after"),
+                    "attempt": member["attempt_count"],
+                    "outcome": outcome,
+                    "actor": actor,
+                    "authorization_receipt": authorization_receipt,
+                }
+            )
             if all(
                 value["outcome"] != "pending"
                 for value in epoch["members"].values()
@@ -861,11 +964,115 @@ class OntologyRunStore:
         active = next((row for row in epochs if row["status"] == "active"), None)
         return copy.deepcopy(active or epochs[-1])
 
+    def inspect_fixture_epoch(
+        self, epoch_id: str, *, expected_member_ids: list[str]
+    ) -> dict[str, Any] | None:
+        """Read only the exact fixture epoch, rejecting other epoch state."""
+
+        target = _required(epoch_id, "epoch_id")
+        expected = sorted(
+            _required(value, "connection_id").casefold()
+            for value in expected_member_ids
+        )
+        with self._lock:
+            epochs = self._read_state()["eligible_epochs"]
+        if not epochs:
+            return None
+        if len(epochs) != 1 or epochs[0]["epoch_id"] != target:
+            raise RunClaimConflict("fixture_epoch_namespace_changed", {})
+        if sorted(epochs[0]["member_order"]) != expected:
+            raise RunClaimConflict("fixture_epoch_members_changed", epochs[0])
+        return copy.deepcopy(epochs[0])
+
+    def fence_fixture_retirement(
+        self,
+        *,
+        drill_id: str,
+        owner_hash: str,
+        fence: int,
+        connection_ids: list[str],
+        connection_hashes: list[str],
+        epoch_id: str,
+        epoch_hash: str,
+        expected_epoch: Mapping[str, Any] | None,
+        allow_missing_epoch: bool = False,
+        require_no_runs: bool = False,
+        now: datetime,
+    ) -> bool:
+        """Permanently fence fixture IDs before deletion, or resume the same fence."""
+        moment = _aware(now)
+        if not is_canonical_fixture_identity(drill_id, connection_ids):
+            raise ValueError("fixture retirement identity is invalid")
+        retirement = {
+            "drill_id": drill_id,
+            "drill_hash": hashlib.sha256(drill_id.encode()).hexdigest(),
+            "owner_hash": owner_hash,
+            "fence": fence,
+            "connection_ids": copy.deepcopy(connection_ids),
+            "connection_hashes": copy.deepcopy(connection_hashes),
+            "epoch_id": epoch_id,
+            "epoch_hash": epoch_hash,
+            "retired_at": moment.isoformat(),
+        }
+        validate_fixture_retirements([retirement])
+        target_ids = set(connection_ids)
+        with self._claim_lock():
+            state = self._read_state()
+            existing = [
+                row
+                for row in state.get("fixture_retirements", [])
+                if row["drill_id"] == drill_id
+                or target_ids.intersection(row["connection_ids"])
+            ]
+            if existing:
+                current = existing[0]
+                if len(existing) != 1 or any(
+                    current[name] != value
+                    for name, value in retirement.items()
+                    if name != "retired_at"
+                ):
+                    raise RunClaimConflict("fixture_retirement_conflict", {})
+            epochs = state["eligible_epochs"]
+            if expected_epoch is None:
+                if not allow_missing_epoch or epochs:
+                    raise RunClaimConflict("fixture_epoch_namespace_changed", {})
+            elif (
+                len(epochs) != 1
+                or epochs[0] != dict(expected_epoch)
+                or epochs[0]["epoch_id"] != epoch_id
+                or sorted(epochs[0]["member_order"]) != sorted(connection_ids)
+                or _fixture_epoch_digest(epochs[0]) != epoch_hash
+            ):
+                raise RunClaimConflict("fixture_epoch_changed", {})
+            if any(
+                row["connection_id"] in target_ids
+                and row["status"] not in TERMINAL_STATUSES
+                for row in state["runs"]
+            ):
+                raise RunClaimConflict("fixture_run_not_terminal", {})
+            if require_no_runs and any(
+                row["connection_id"] in target_ids for row in state["runs"]
+            ):
+                raise RunClaimConflict("fixture_run_present", {})
+            if existing:
+                return False
+            state.setdefault("fixture_retirements", []).append(retirement)
+            self._persist_advanced(state, moment)
+            return True
+
+    def fixture_connection_retired(self, connection_id: str) -> bool:
+        """Return whether a fixture connection has a durable retirement fence."""
+        connection = _required(connection_id, "connection_id").casefold()
+        with self._lock:
+            retirements = self._read_state().get("fixture_retirements", [])
+        return any(connection in row["connection_ids"] for row in retirements)
+
     def remove_fixture_epoch(
         self,
         epoch_id: str,
         *,
         expected_member_ids: list[str],
+        expected_epoch: Mapping[str, Any] | None = None,
         now: datetime,
     ) -> None:
         """Delete only an exact validation fixture epoch after fenced cleanup."""
@@ -886,6 +1093,24 @@ class OntologyRunStore:
                 raise RunClaimConflict("fixture_epoch_not_unique", {})
             if sorted(matches[0]["member_order"]) != expected:
                 raise RunClaimConflict("fixture_epoch_members_changed", matches[0])
+            if expected_epoch is not None and matches[0] != dict(expected_epoch):
+                raise RunClaimConflict("fixture_epoch_changed", matches[0])
+            retirements = [
+                row
+                for row in state.get("fixture_retirements", [])
+                if row["epoch_id"] == epoch_id
+                and sorted(row["connection_ids"]) == expected
+            ]
+            if len(retirements) != 1:
+                raise RunClaimConflict("fixture_retirement_required", {})
+            if retirements[0]["epoch_hash"] != _fixture_epoch_digest(matches[0]):
+                raise RunClaimConflict("fixture_epoch_changed", {})
+            if any(
+                row["connection_id"] in expected
+                and row["status"] not in TERMINAL_STATUSES
+                for row in state["runs"]
+            ):
+                raise RunClaimConflict("fixture_run_not_terminal", {})
             state["eligible_epochs"] = [
                 row
                 for row in state["eligible_epochs"]
@@ -908,12 +1133,77 @@ class OntologyRunStore:
             None,
         )
 
+    def maintenance_run_discriminator(self, connection_id: str) -> str | None:
+        """Return a stable run key for the unfinished maintenance full/incremental pair."""
+
+        connection = _required(connection_id, "connection_id").casefold()
+        connection_hash = hashlib.sha256(connection.encode()).hexdigest()
+        with self._lock:
+            state = self._read_state()
+        audits = [
+            row
+            for row in state["reconciliation_audits"]
+            if row.get("connection_hash") == connection_hash
+        ]
+        if not audits:
+            return None
+        audit = max(audits, key=lambda row: str(row.get("timestamp") or ""))
+        command_id = _required(audit.get("command_id"), "maintenance command_id")
+        command_hash = hashlib.sha256(command_id.encode()).hexdigest()
+        audit_time = _aware(datetime.fromisoformat(str(audit["timestamp"])))
+        results = sorted(
+            (
+                row
+                for row in state["reconciliation_results"]
+                if row.get("connection_hash") == connection_hash
+                and _aware(datetime.fromisoformat(str(row["created_at"])))
+                > audit_time
+            ),
+            key=lambda row: str(row["created_at"]),
+        )
+        control = next(
+            (
+                row
+                for row in state["reconciliation_controls"]
+                if row.get("connection_id") == connection
+            ),
+            None,
+        )
+        if control is None:
+            return None
+
+        def discriminator(phase: str, result_id: str = "") -> str:
+            return hashlib.sha256(
+                f"{command_hash}|{phase}|{result_id}".encode()
+            ).hexdigest()
+
+        full_result = next(
+            (row for row in results if row.get("selected_mode") == "full"),
+            None,
+        )
+        if control.get("force_full") is True:
+            latest_result_id = str(results[-1].get("result_id") or "") if results else ""
+            return discriminator("full", latest_result_id)
+        if full_result is None:
+            return None
+        full_time = _aware(datetime.fromisoformat(str(full_result["created_at"])))
+        incremental_after_full = any(
+            row.get("selected_mode") == "incremental"
+            and _aware(datetime.fromisoformat(str(row["created_at"]))) > full_time
+            for row in results
+        )
+        if incremental_after_full:
+            return None
+        return discriminator("incremental", str(full_result.get("result_id") or ""))
+
     def select_reconciliation_mode(
         self,
         *,
         connection_id: str,
         now: datetime,
         cadence_seconds: int = 86400,
+        baseline_scope: str | None = None,
+        baseline_lineage_key: str | None = None,
     ) -> dict[str, Any]:
         """Choose full/incremental solely from durable server-owned control."""
 
@@ -927,6 +1217,7 @@ class OntologyRunStore:
         connection = _required(connection_id, "connection_id").casefold()
         with self._claim_lock():
             state = self._read_state()
+            _require_unretired_fixture_connections(state, [connection])
             control = next(
                 (
                     row
@@ -942,8 +1233,48 @@ class OntologyRunStore:
                 state["reconciliation_controls"].append(control)
                 reason = "first_run"
                 mode = "full"
+            elif baseline_scope is not None and baseline_lineage_key is not None:
+                baseline_key = _baseline_key(
+                    connection,
+                    _required(baseline_scope, "baseline_scope"),
+                    _required(baseline_lineage_key, "baseline_lineage_key"),
+                )
+                baseline = next(
+                    (
+                        row
+                        for row in state["reconciliation_baselines"]
+                        if row.get("baseline_key") == baseline_key
+                    ),
+                    None,
+                )
+                if baseline is None:
+                    reason = "baseline_missing"
+                    mode = "full"
+                elif not _baseline_replayable(baseline):
+                    reason = "baseline_incompatible_or_incomplete"
+                    mode = "full"
+                elif control["force_full"]:
+                    reason = str(
+                        control.get("force_full_reason") or "maintenance_requested"
+                    )
+                    mode = "full"
+                elif not _valid_watermark(control["committed_watermark"]):
+                    reason = (
+                        "first_run"
+                        if not control["committed_watermark"]
+                        else "watermark_invalid"
+                    )
+                    mode = "full"
+                elif datetime.fromisoformat(control["next_full_due_at"]) <= moment:
+                    reason = "cadence_elapsed"
+                    mode = "full"
+                else:
+                    reason = "watermark_current"
+                    mode = "incremental"
             elif control["force_full"]:
-                reason = "maintenance_requested"
+                reason = str(
+                    control.get("force_full_reason") or "maintenance_requested"
+                )
                 mode = "full"
             elif not _valid_watermark(control["committed_watermark"]):
                 reason = (
@@ -966,6 +1297,38 @@ class OntologyRunStore:
             self._persist_advanced(state, moment)
             return copy.deepcopy(control)
 
+    def get_committed_baseline(
+        self,
+        *,
+        connection_id: str,
+        scope: str,
+        lineage_key: str,
+    ) -> dict[str, Any] | None:
+        """Read one exact, versioned predecessor graph for restart replay."""
+
+        key = _baseline_key(
+            _required(connection_id, "connection_id").casefold(),
+            _required(scope, "scope"),
+            _required(lineage_key, "lineage_key"),
+        )
+        with self._lock:
+            rows = self._read_state()["reconciliation_baselines"]
+        row = next((item for item in rows if item["baseline_key"] == key), None)
+        if row is None:
+            return None
+        if (
+            row.get("schema_version") != "ontology-graph-v1"
+            or row.get("scope", "").casefold() != scope.casefold()
+            or row.get("lineage_key") != lineage_key
+            or row.get("coverage") not in {"complete", "partial", "degraded"}
+            or not isinstance(row.get("graph"), Mapping)
+            or not isinstance(row.get("row_hashes"), Mapping)
+        ):
+            raise ValueError("committed ontology baseline is corrupt or incompatible")
+        if dict(row["row_hashes"]) != _hash_graph_rows(row["graph"]):
+            raise ValueError("committed ontology baseline hashes are corrupt")
+        return copy.deepcopy(row)
+
     def mark_full_reconciliation_due(
         self,
         *,
@@ -987,6 +1350,7 @@ class OntologyRunStore:
             raise ValueError("cadence_seconds must be between 60 and 2592000")
         with self._claim_lock():
             state = self._read_state()
+            _require_unretired_fixture_connections(state, [connection])
             existing_audit = next(
                 (
                     row
@@ -1021,6 +1385,7 @@ class OntologyRunStore:
             if cadence is not None:
                 control["cadence_seconds"] = cadence
             control["force_full"] = True
+            control["force_full_reason"] = "maintenance_requested"
             control["revision"] += 1
             control["updated_at"] = moment.isoformat()
             state["reconciliation_audits"].append(
@@ -1051,17 +1416,100 @@ class OntologyRunStore:
         full_graph: Mapping[str, Any],
         incremental_graph: Mapping[str, Any],
         dispatch_id: str,
-        now: datetime,
+        now: datetime | Callable[[], datetime],
+        baseline: Mapping[str, Any] | None = None,
+        baseline_expected_revision: int | None = None,
+        run_id: str | None = None,
+        owner: str | None = None,
+        fencing_token: int | None = None,
     ) -> dict[str, Any]:
         """Persist parity first, then advance the watermark after dispatch."""
 
         from .incremental import compare_graph_parity
 
+        if any(value is not None for value in (run_id, owner, fencing_token)) and any(
+            value is None for value in (run_id, owner, fencing_token)
+        ):
+            raise ValueError("run_id, owner and fencing_token must be provided together")
         dispatch = _required(dispatch_id, "dispatch_id")
         watermark = _required(committed_watermark, "committed_watermark")
-        moment = _aware(now)
         connection = _required(connection_id, "connection_id").casefold()
         parity = compare_graph_parity(full_graph, incremental_graph)
+        baseline_payload: dict[str, Any] | None = None
+        baseline_key = ""
+        baseline_hash = ""
+        if baseline is not None:
+            from .incremental import graph_row_hashes, normalize_graph_state
+
+            scope = _required(baseline.get("scope"), "baseline.scope")
+            lineage_key = _required(
+                baseline.get("lineage_key"), "baseline.lineage_key"
+            )
+            schema_version = _required(
+                baseline.get("schema_version"), "baseline.schema_version"
+            )
+            coverage = _required(baseline.get("coverage"), "baseline.coverage")
+            if schema_version != "ontology-graph-v1":
+                raise ValueError("baseline schema version is incompatible")
+            if coverage not in {"complete", "partial", "degraded"}:
+                raise ValueError("baseline coverage is invalid")
+            graph = normalize_graph_state(
+                entities=_graph_rows(baseline.get("graph"), "entities"),
+                relationships=_graph_rows(baseline.get("graph"), "relationships"),
+                pending_relationships=_graph_rows(
+                    baseline.get("graph"), "pending"
+                ),
+            )
+            row_hashes = graph_row_hashes(graph)
+            supplied_hashes = dict(baseline.get("row_hashes") or {})
+            if supplied_hashes != row_hashes:
+                raise ValueError("baseline row hashes do not match graph")
+            if parity["status"] == "drift_detected" and coverage == "complete":
+                graph = normalize_graph_state(
+                    entities=_graph_rows(full_graph, "entities"),
+                    relationships=_graph_rows(full_graph, "relationships"),
+                    pending_relationships=_graph_rows(full_graph, "pending"),
+                )
+                row_hashes = graph_row_hashes(graph)
+            baseline_key = _baseline_key(connection, scope, lineage_key)
+            baseline_payload = {
+                "baseline_key": baseline_key,
+                "connection_id": connection,
+                "scope": scope,
+                "lineage_key": lineage_key,
+                "schema_version": schema_version,
+                "coverage": coverage,
+                "row_hashes": row_hashes,
+                "graph": graph,
+                "source_fingerprint": _required(
+                    baseline.get("source_fingerprint"),
+                    "baseline.source_fingerprint",
+                ),
+            }
+            if "inventory_generation_id" in baseline:
+                baseline_payload["inventory_generation_id"] = _required(
+                    baseline.get("inventory_generation_id"),
+                    "baseline.inventory_generation_id",
+                )
+            if "inventory_history_lineage_id" in baseline:
+                baseline_payload["inventory_history_lineage_id"] = _required(
+                    baseline.get("inventory_history_lineage_id"),
+                    "baseline.inventory_history_lineage_id",
+                )
+            if run_id is not None:
+                baseline_payload["run_id"] = _required(run_id, "run_id")
+                baseline_payload["dispatch_id"] = dispatch
+                baseline_payload["dispatch_content_hash"] = _required(
+                    baseline.get("dispatch_content_hash"),
+                    "baseline.dispatch_content_hash",
+                )
+            baseline_hash = hashlib.sha256(
+                json.dumps(
+                    baseline_payload,
+                    sort_keys=True,
+                    separators=(",", ":"),
+                ).encode()
+            ).hexdigest()
         result_id = "ORR-" + hashlib.sha256(
             json.dumps(
                 {
@@ -1070,6 +1518,7 @@ class OntologyRunStore:
                     "committed_watermark": watermark,
                     "dispatch_id": dispatch,
                     **parity,
+                    "baseline_hash": baseline_hash,
                 },
                 sort_keys=True,
                 separators=(",", ":"),
@@ -1077,6 +1526,29 @@ class OntologyRunStore:
         ).hexdigest()[:24].upper()
         with self._claim_lock():
             state = self._read_state()
+            _require_unretired_fixture_connections(state, [connection])
+            moment = _aware(now() if callable(now) else now)
+            if run_id is not None and owner is not None and fencing_token is not None:
+                run_index = next(
+                    (
+                        position
+                        for position, row in enumerate(state["runs"])
+                        if row["run_id"] == run_id
+                    ),
+                    None,
+                )
+                if run_index is None:
+                    raise ValueError("reconciliation_run_not_found")
+                run = state["runs"][run_index]
+                if (
+                    run["connection_id"].casefold() != connection
+                    or run["source_generation_id"] != watermark
+                ):
+                    raise ValueError("reconciliation_run_binding_conflict")
+                self._assert_owned(
+                    state, run_index, run, owner=owner,
+                    fencing_token=fencing_token, moment=moment,
+                )
             control = next(
                 (
                     row
@@ -1087,8 +1559,6 @@ class OntologyRunStore:
             )
             if control is None:
                 raise RunClaimConflict("reconciliation_control_missing", {})
-            if control["committed_watermark"] != predecessor_watermark:
-                raise RunClaimConflict("reconciliation_watermark_conflict", control)
             result = next(
                 (
                     row
@@ -1097,28 +1567,67 @@ class OntologyRunStore:
                 ),
                 None,
             )
-            if result is None:
-                result = {
-                    "result_id": result_id,
-                    "connection_hash": hashlib.sha256(
-                        connection.encode()
-                    ).hexdigest(),
-                    "selected_mode": control["selected_mode"],
-                    "selection_reason": control["selection_reason"],
-                    "predecessor_watermark": predecessor_watermark,
-                    "committed_watermark": watermark,
-                    "dispatch_id": dispatch,
-                    "drift_status": parity["status"],
-                    "drift_count": parity["drift_count"],
-                    "drift_hash": parity["drift_hash"],
-                    "full_graph_hash": parity["full_graph_hash"],
-                    "incremental_graph_hash": parity[
-                        "incremental_graph_hash"
-                    ],
-                    "repair_authority": "full",
-                    "created_at": moment.isoformat(),
+            if result is not None:
+                return {
+                    "control": copy.deepcopy(control),
+                    "result": copy.deepcopy(result),
                 }
-                state["reconciliation_results"].append(result)
+            if control["committed_watermark"] != predecessor_watermark:
+                raise RunClaimConflict("reconciliation_watermark_conflict", control)
+            if baseline_payload is not None:
+                existing_baseline = next(
+                    (
+                        row
+                        for row in state["reconciliation_baselines"]
+                        if row["baseline_key"] == baseline_key
+                    ),
+                    None,
+                )
+                actual_revision = (
+                    None
+                    if existing_baseline is None
+                    else int(existing_baseline["revision"])
+                )
+                if actual_revision != baseline_expected_revision:
+                    raise RunClaimConflict(
+                        "reconciliation_baseline_revision_conflict",
+                        existing_baseline or {},
+                    )
+                baseline_record = {
+                    **baseline_payload,
+                    "revision": 1 if existing_baseline is None else actual_revision + 1,
+                    "committed_watermark": watermark,
+                    "updated_at": moment.isoformat(),
+                }
+                if existing_baseline is None:
+                    state["reconciliation_baselines"].append(baseline_record)
+                else:
+                    state["reconciliation_baselines"][
+                        state["reconciliation_baselines"].index(existing_baseline)
+                    ] = baseline_record
+            result = {
+                "result_id": result_id,
+                "connection_hash": hashlib.sha256(
+                    connection.encode()
+                ).hexdigest(),
+                "selected_mode": control["selected_mode"],
+                "selection_reason": control["selection_reason"],
+                "predecessor_watermark": predecessor_watermark,
+                "committed_watermark": watermark,
+                "dispatch_id": dispatch,
+                "drift_status": parity["status"],
+                "drift_count": parity["drift_count"],
+                "drift_hash": parity["drift_hash"],
+                "full_graph_hash": parity["full_graph_hash"],
+                "incremental_graph_hash": parity[
+                    "incremental_graph_hash"
+                ],
+                "repair_authority": "full",
+                "baseline_key": baseline_key,
+                "baseline_hash": baseline_hash,
+                "created_at": moment.isoformat(),
+            }
+            state["reconciliation_results"].append(result)
             control["committed_watermark"] = watermark
             control["full_graph_hash"] = parity["full_graph_hash"]
             control["incremental_graph_hash"] = parity[
@@ -1127,7 +1636,13 @@ class OntologyRunStore:
             control["drift_status"] = parity["status"]
             control["drift_count"] = parity["drift_count"]
             control["drift_hash"] = parity["drift_hash"]
-            control["force_full"] = False
+            control["force_full"] = parity["status"] == "drift_detected"
+            control["force_full_reason"] = (
+                "drift_detected" if control["force_full"] else ""
+            )
+            if baseline_payload is not None and baseline_payload["coverage"] != "complete":
+                control["force_full"] = True
+                control["force_full_reason"] = "baseline_incomplete"
             control["next_full_due_at"] = (
                 moment + timedelta(seconds=control["cadence_seconds"])
             ).isoformat()
@@ -1312,46 +1827,70 @@ class OntologyRunStore:
         *,
         run_id: str,
         batch: Mapping[str, Any],
-        now: datetime | None = None,
+        now: datetime | Callable[[], datetime] | None = None,
+        owner: str | None = None,
+        fencing_token: int | None = None,
+        cancellation: threading.Event | None = None,
     ) -> dict[str, Any]:
         """Persist a validated batch before any curator call."""
+        return self.save_evidence_batches(
+            run_id=run_id, batches=[batch], now=now, owner=owner,
+            fencing_token=fencing_token, cancellation=cancellation,
+        )[0]
+
+    def save_evidence_batches(
+        self, *, run_id: str, batches: list[Mapping[str, Any]],
+        now: datetime | Callable[[], datetime] | None = None,
+        owner: str | None = None, fencing_token: int | None = None,
+        cancellation: threading.Event | None = None,
+    ) -> list[dict[str, Any]]:
+        """Atomically persist up to sixteen validated batches before dispatch."""
         from .contracts import EvidenceBatch
 
-        moment = _aware(now)
-        validated = EvidenceBatch.from_dict(batch).to_dict()
-        batch_id = validated["batch_id"]
+        if (owner is None) != (fencing_token is None):
+            raise ValueError("owner and fencing_token must be provided together")
+        if not 1 <= len(batches) <= 16:
+            raise ValueError("evidence batch wave must contain one to sixteen batches")
+        validated_batches = [EvidenceBatch.from_dict(batch).to_dict() for batch in batches]
+        if len({batch["batch_id"] for batch in validated_batches}) != len(batches):
+            raise ValueError("evidence batch wave contains duplicate identities")
         with self._claim_lock():
-            state, _run_index, run = self._locate(run_id)
-            if validated["source_generation_id"] != run["source_generation_id"]:
-                raise ValueError("batch source generation does not match run")
-            existing = next(
-                (
-                    row
-                    for row in state["evidence_batches"]
-                    if row["batch_id"] == batch_id
-                ),
-                None,
-            )
-            if existing is not None:
-                if existing["run_id"] != run_id or existing["batch"] != validated:
-                    raise EvidenceBatchConflict(existing)
-                return copy.deepcopy(existing)
-            record = {
-                "batch_id": batch_id,
-                "run_id": run_id,
-                "source_generation_id": validated["source_generation_id"],
-                "scope": validated["scope"],
-                "status": "persisted",
-                "revision": 0,
-                "persisted_at": moment.isoformat(),
-                "dispatched_at": "",
-                "batch": validated,
-                "result": {},
-            }
-            state["evidence_batches"].append(record)
-            state["evidence_batches"].sort(key=lambda row: row["batch_id"])
-            self._persist_advanced(state, moment)
-            return copy.deepcopy(record)
+            state, run_index, run = self._locate(run_id)
+            _require_unretired_fixture_connections(state, [run["connection_id"]])
+            moment = _aware(now() if callable(now) else now)
+            if cancellation is not None and cancellation.is_set():
+                raise RunClaimConflict("worker_cancelled", run)
+            if owner is not None and fencing_token is not None:
+                self._assert_owned(
+                    state, run_index, run, owner=owner,
+                    fencing_token=fencing_token, moment=moment,
+                )
+            existing_by_id = {row["batch_id"]: row for row in state["evidence_batches"]}
+            records = []
+            additions = []
+            for validated in validated_batches:
+                if validated["source_generation_id"] != run["source_generation_id"]:
+                    raise ValueError("batch source generation does not match run")
+                existing = existing_by_id.get(validated["batch_id"])
+                if existing is not None:
+                    if existing["run_id"] != run_id or existing["batch"] != validated:
+                        raise EvidenceBatchConflict(existing)
+                    records.append(existing)
+                    continue
+                record = {
+                    "batch_id": validated["batch_id"], "run_id": run_id,
+                    "source_generation_id": validated["source_generation_id"],
+                    "scope": validated["scope"], "status": "persisted", "revision": 0,
+                    "persisted_at": moment.isoformat(), "dispatched_at": "",
+                    "batch": validated, "result": {},
+                }
+                records.append(record)
+                additions.append(record)
+            if additions:
+                state["evidence_batches"].extend(additions)
+                state["evidence_batches"].sort(key=lambda row: row["batch_id"])
+                self._persist_advanced(state, moment)
+            return copy.deepcopy(records)
 
     def mark_evidence_batch_dispatched(
         self,
@@ -1359,33 +1898,159 @@ class OntologyRunStore:
         *,
         expected_revision: int,
         result: Mapping[str, Any],
-        now: datetime | None = None,
+        now: datetime | Callable[[], datetime] | None = None,
+        owner: str | None = None,
+        fencing_token: int | None = None,
+        cancellation: threading.Event | None = None,
     ) -> dict[str, Any]:
         """CAS a persisted batch after the curator returns."""
-        moment = _aware(now)
+        return self.mark_evidence_batches_dispatched(
+            updates=[{
+                "batch_id": batch_id, "expected_revision": expected_revision,
+                "result": result,
+            }],
+            now=now, owner=owner, fencing_token=fencing_token,
+            cancellation=cancellation,
+        )[0]
+
+    def mark_evidence_batches_dispatched(
+        self, *, updates: list[Mapping[str, Any]],
+        now: datetime | Callable[[], datetime] | None = None,
+        owner: str | None = None, fencing_token: int | None = None,
+        cancellation: threading.Event | None = None,
+    ) -> list[dict[str, Any]]:
+        """Atomically acknowledge one run's bounded wave with per-batch CAS."""
+        if (owner is None) != (fencing_token is None):
+            raise ValueError("owner and fencing_token must be provided together")
+        if not 1 <= len(updates) <= 16:
+            raise ValueError("evidence batch wave must contain one to sixteen updates")
+        if len({update["batch_id"] for update in updates}) != len(updates):
+            raise ValueError("evidence batch wave contains duplicate identities")
         with self._claim_lock():
             state = self._read_state()
-            index = next(
-                (
-                    position
-                    for position, row in enumerate(state["evidence_batches"])
-                    if row["batch_id"] == batch_id
-                ),
-                None,
+            indices = {row["batch_id"]: i for i, row in enumerate(state["evidence_batches"])}
+            for update in updates:
+                if update["batch_id"] not in indices:
+                    raise ValueError(f"Unknown evidence batch {update['batch_id']!r}")
+            selected = [state["evidence_batches"][indices[update["batch_id"]]] for update in updates]
+            if len({record["run_id"] for record in selected}) != 1:
+                raise ValueError("evidence batch wave must belong to one run")
+            run_index = next(
+                position for position, run in enumerate(state["runs"])
+                if run["run_id"] == selected[0]["run_id"]
             )
-            if index is None:
-                raise ValueError(f"Unknown evidence batch {batch_id!r}")
-            record = copy.deepcopy(state["evidence_batches"][index])
+            run = state["runs"][run_index]
+            _require_unretired_fixture_connections(state, [run["connection_id"]])
+            moment = _aware(now() if callable(now) else now)
+            if cancellation is not None and cancellation.is_set():
+                raise RunClaimConflict("worker_cancelled", run)
+            if owner is not None and fencing_token is not None:
+                self._assert_owned(
+                    state, run_index, run, owner=owner,
+                    fencing_token=fencing_token, moment=moment,
+                )
+            records = []
+            changed = False
+            for update, existing in zip(updates, selected, strict=True):
+                if existing["source_generation_id"] != run["source_generation_id"]:
+                    raise ValueError("batch source generation does not match run")
+                if existing["revision"] != update["expected_revision"]:
+                    raise EvidenceBatchConflict(existing)
+                record = copy.deepcopy(existing)
+                if record["status"] != "dispatched":
+                    record["status"] = "dispatched"
+                    record["revision"] += 1
+                    record["dispatched_at"] = moment.isoformat()
+                    record["result"] = copy.deepcopy(dict(update["result"]))
+                    changed = True
+                records.append(record)
+            if changed:
+                for record in records:
+                    state["evidence_batches"][indices[record["batch_id"]]] = record
+                self._persist_advanced(state, moment)
+            return copy.deepcopy(records)
+
+    def get_source_snapshot(self, run_id: str) -> dict[str, Any] | None:
+        """Read and verify a run's immutable, connection-bound retry inputs."""
+        run = self.get(run_id)
+        digest = run["checkpoint"]["payload"].get("source_snapshot_digest")
+        if digest is None:
+            return None
+        if (
+            not isinstance(digest, str)
+            or len(digest) != 64
+            or any(character not in "0123456789abcdef" for character in digest)
+        ):
+            raise ValueError("source_snapshot_digest_invalid")
+        documents = self._documents or OneLakeDocumentStore(self.path.parent)
+        snapshot = documents.read_or_raise(f"ontology/source-snapshots/{digest}.json")
+        actual = hashlib.sha256(
+            json.dumps(snapshot, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+        ).hexdigest()
+        if (
+            actual != digest
+            or snapshot.get("run_id") != run_id
+            or snapshot.get("connection_id") != run["connection_id"]
+            or snapshot.get("source_generation_id") != run["source_generation_id"]
+            or snapshot.get("schema_version") != "ontology-source-snapshot.v1"
+            or not isinstance(snapshot.get("inputs"), dict)
+        ):
+            raise ValueError("source_snapshot_binding_invalid")
+        return copy.deepcopy(snapshot["inputs"])
+
+    def bind_source_snapshot(
+        self,
+        run_id: str,
+        *,
+        expected_revision: int,
+        owner: str,
+        fencing_token: int,
+        inputs: Mapping[str, Any],
+        now: datetime | Callable[[], datetime] | None = None,
+    ) -> dict[str, Any]:
+        """Persist immutable retry inputs before binding them with fenced CAS."""
+        with self._claim_lock():
+            state, index, record = self._locate(run_id)
+            _require_unretired_fixture_connections(state, [record["connection_id"]])
+            moment = _aware(now() if callable(now) else now)
+            self._assert_owned(
+                state, index, record,
+                owner=owner, fencing_token=fencing_token, moment=moment,
+            )
             if record["revision"] != expected_revision:
-                raise EvidenceBatchConflict(record)
-            if record["status"] == "dispatched":
-                return record
-            record["status"] = "dispatched"
-            record["revision"] += 1
-            record["dispatched_at"] = moment.isoformat()
-            record["result"] = copy.deepcopy(dict(result))
-            state["evidence_batches"][index] = record
-            self._persist_advanced(state, moment)
+                raise RunClaimConflict("run_revision_conflict", record)
+            payload = copy.deepcopy(record["checkpoint"]["payload"])
+            if payload.get("source_snapshot_digest") is not None or payload.get("source_binding") is not None:
+                raise ValueError("source_snapshot_already_bound")
+            snapshot = {
+                "schema_version": "ontology-source-snapshot.v1",
+                "run_id": run_id,
+                "connection_id": record["connection_id"],
+                "source_generation_id": record["source_generation_id"],
+                "inputs": copy.deepcopy(dict(inputs)),
+            }
+            digest = hashlib.sha256(
+                json.dumps(snapshot, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+            ).hexdigest()
+            documents = self._documents or OneLakeDocumentStore(self.path.parent)
+            name = f"ontology/source-snapshots/{digest}.json"
+            try:
+                documents.create_only(name, snapshot)
+            except DocumentConflictError:
+                if documents.read_or_raise(name) != snapshot:
+                    raise ValueError("source_snapshot_content_conflict") from None
+            moment = _aware(now() if callable(now) else now)
+            self._assert_owned(
+                state, index, record,
+                owner=owner, fencing_token=fencing_token, moment=moment,
+            )
+            payload["source_snapshot_digest"] = digest
+            record["checkpoint"] = {"name": "source_snapshot_captured", "payload": payload}
+            self._replace_record(
+                state, index, record, status=RUN_RUNNING, actor=owner,
+                moment=moment, checkpoint="source_snapshot_captured",
+                message="Immutable source inputs captured",
+            )
             return copy.deepcopy(record)
 
     def claim(
@@ -1395,26 +2060,32 @@ class OntologyRunStore:
         expected_revision: int,
         owner: str,
         lease_seconds: int,
-        now: datetime | None = None,
+        now: datetime | Callable[[], datetime] | None = None,
     ) -> dict[str, Any]:
+        """Claim a due run only while its deadline remains valid."""
         if isinstance(lease_seconds, bool) or not isinstance(lease_seconds, int):
             raise TypeError("lease_seconds must be an integer")
         if lease_seconds < 1:
             raise ValueError("lease_seconds must be positive")
         worker = _required(owner, "owner")
-        moment = _aware(now)
         with self._claim_lock():
             state, index, record = self._locate(run_id)
+            _require_unretired_fixture_connections(state, [record["connection_id"]])
+            moment = _aware(now() if callable(now) else now)
             expired_running = record["status"] == RUN_RUNNING and _lease_expired(
                 record, moment
             )
             if (
                 record["revision"] != expected_revision
                 or (record["status"] not in CLAIMABLE_STATUSES and not expired_running)
+                or not _is_due(record, moment)
                 or record["cancel_requested"]
                 or record["attempt_count"] >= record["max_attempts"]
             ):
                 raise RunClaimConflict("run_claim_conflict", record)
+            if moment >= _parse_timestamp(record["deadline_at"]):
+                self._record_deadline_failure(state, index, record, actor=worker, moment=moment)
+                raise RunDeadlineExceeded(record)
             state["next_fencing_token"] += 1
             record["attempt_count"] += 1
             record["lease_owner"] = worker
@@ -1446,12 +2117,12 @@ class OntologyRunStore:
         fencing_token: int,
         name: str,
         payload: Mapping[str, Any] | None = None,
-        now: datetime | None = None,
+        now: datetime | Callable[[], datetime] | None = None,
     ) -> dict[str, Any]:
         checkpoint_name = _required(name, "name")
-        moment = _aware(now)
         with self._claim_lock():
             state, index, record = self._locate(run_id)
+            moment = _aware(now() if callable(now) else now)
             self._assert_owned(
                 state,
                 index,
@@ -1486,16 +2157,19 @@ class OntologyRunStore:
         owner: str,
         fencing_token: int,
         lease_seconds: int,
-        now: datetime | None = None,
+        now: datetime | Callable[[], datetime] | None = None,
+        cancellation: threading.Event | None = None,
     ) -> dict[str, Any]:
         """Renew a live lease without changing its monotonic fencing token."""
         if isinstance(lease_seconds, bool) or not isinstance(lease_seconds, int):
             raise TypeError("lease_seconds must be an integer")
         if lease_seconds < 1:
             raise ValueError("lease_seconds must be positive")
-        moment = _aware(now)
         with self._claim_lock():
             state, index, record = self._locate(run_id)
+            moment = _aware(now() if callable(now) else now)
+            if cancellation is not None and cancellation.is_set():
+                raise RunClaimConflict("worker_cancelled", record)
             self._assert_owned(
                 state,
                 index,
@@ -1530,11 +2204,11 @@ class OntologyRunStore:
         fencing_token: int,
         checkpoint: str,
         payload: Mapping[str, Any] | None = None,
-        now: datetime | None = None,
+        now: datetime | Callable[[], datetime] | None = None,
     ) -> dict[str, Any]:
-        moment = _aware(now)
         with self._claim_lock():
             state, index, record = self._locate(run_id)
+            moment = _aware(now() if callable(now) else now)
             self._assert_owned(
                 state,
                 index,
@@ -1571,11 +2245,17 @@ class OntologyRunStore:
         fencing_token: int,
         failure_class: str,
         message: str,
-        now: datetime | None = None,
+        now: datetime | Callable[[], datetime] | None = None,
+        retry_not_before: datetime | None = None,
+        retryable: bool = True,
     ) -> dict[str, Any]:
-        moment = _aware(now)
+        """Record a failure and respect any absolute provider retry boundary."""
+        if not isinstance(retryable, bool):
+            raise TypeError("retryable must be a boolean")
+        retry_boundary = _aware(retry_not_before) if retry_not_before is not None else None
         with self._claim_lock():
             state, index, record = self._locate(run_id)
+            moment = _aware(now() if callable(now) else now)
             self._assert_owned(
                 state,
                 index,
@@ -1587,7 +2267,8 @@ class OntologyRunStore:
             if record["revision"] != expected_revision:
                 raise RunClaimConflict("run_revision_conflict", record)
             can_retry = (
-                record["attempt_count"] < record["max_attempts"]
+                retryable
+                and record["attempt_count"] < record["max_attempts"]
                 and moment < _parse_timestamp(record["deadline_at"])
             )
             status = RUN_RETRYING if can_retry else RUN_FAILED
@@ -1596,11 +2277,16 @@ class OntologyRunStore:
                     self.retry_base_seconds * (2 ** (record["attempt_count"] - 1)),
                     self.retry_max_seconds,
                 )
-                record["next_attempt_at"] = (moment + timedelta(seconds=delay)).isoformat()
+                next_attempt = moment + timedelta(seconds=delay)
+                if retry_boundary is not None:
+                    next_attempt = max(next_attempt, retry_boundary)
+                record["next_attempt_at"] = next_attempt.isoformat()
             else:
                 record["next_attempt_at"] = ""
             record["failure_class"] = (
-                _bounded(failure_class, 128) if can_retry else "attempts_exhausted"
+                _bounded(failure_class, 128)
+                if can_retry or not retryable
+                else "attempts_exhausted"
             )
             record["message"] = _bounded(message, 1024)
             _clear_lease(record)
@@ -1609,6 +2295,54 @@ class OntologyRunStore:
                 index,
                 record,
                 status=status,
+                actor=owner,
+                moment=moment,
+                checkpoint=record["checkpoint"]["name"],
+                failure_class=record["failure_class"],
+                message=record["message"],
+            )
+            return copy.deepcopy(record)
+
+    def defer_for_publication(
+        self,
+        run_id: str,
+        *,
+        expected_revision: int,
+        owner: str,
+        fencing_token: int,
+        retry_delay_seconds: int,
+        now: datetime | Callable[[], datetime] | None = None,
+    ) -> dict[str, Any]:
+        """Release a fenced run while its committed predecessor is publishing."""
+        if (
+            isinstance(retry_delay_seconds, bool)
+            or not isinstance(retry_delay_seconds, int)
+            or retry_delay_seconds < 1
+        ):
+            raise ValueError("retry_delay_seconds must be a positive integer")
+        with self._claim_lock():
+            state, index, record = self._locate(run_id)
+            moment = _aware(now() if callable(now) else now)
+            self._assert_owned(
+                state, index, record, owner=owner,
+                fencing_token=fencing_token, moment=moment,
+            )
+            if record["revision"] != expected_revision:
+                raise RunClaimConflict("run_revision_conflict", record)
+            if record["attempt_count"] < 1:
+                raise ValueError("deferred run has no active attempt")
+            record["attempt_count"] -= 1
+            record["next_attempt_at"] = (
+                moment + timedelta(seconds=retry_delay_seconds)
+            ).isoformat()
+            record["failure_class"] = "previous_publication_pending"
+            record["message"] = "Waiting for predecessor publication"
+            _clear_lease(record)
+            self._replace_record(
+                state,
+                index,
+                record,
+                status=RUN_RETRYING,
                 actor=owner,
                 moment=moment,
                 checkpoint=record["checkpoint"]["name"],
@@ -1632,21 +2366,7 @@ class OntologyRunStore:
                 raise RunClaimConflict("run_revision_conflict", record)
             if moment < _parse_timestamp(record["deadline_at"]):
                 raise RunClaimConflict("run_deadline_not_reached", record)
-            record["failure_class"] = "deadline_exceeded"
-            record["message"] = "Run deadline exceeded before completion"
-            record["next_attempt_at"] = ""
-            _clear_lease(record)
-            self._replace_record(
-                state,
-                index,
-                record,
-                status=RUN_FAILED,
-                actor=actor,
-                moment=moment,
-                checkpoint=record["checkpoint"]["name"],
-                failure_class="deadline_exceeded",
-                message=record["message"],
-            )
+            self._record_deadline_failure(state, index, record, actor=actor, moment=moment)
             return copy.deepcopy(record)
 
     def exhaust(
@@ -1733,6 +2453,7 @@ class OntologyRunStore:
         moment = _aware(now)
         with self._claim_lock():
             state, index, record = self._locate(run_id)
+            _require_unretired_fixture_connections(state, [record["connection_id"]])
             if (
                 record["revision"] != expected_revision
                 or record["status"] not in {RUN_FAILED, RUN_CANCELLED}
@@ -1766,6 +2487,7 @@ class OntologyRunStore:
         fencing_token: int,
         moment: datetime,
     ) -> None:
+        _require_unretired_fixture_connections(state, [record["connection_id"]])
         owned = (
             record["status"] == RUN_RUNNING
             and record["lease_owner"] == owner
@@ -1786,21 +2508,33 @@ class OntologyRunStore:
             )
             raise RunLeaseLost(record)
         if moment >= _parse_timestamp(record["deadline_at"]):
-            record["failure_class"] = "deadline_exceeded"
-            record["message"] = "Run deadline exceeded before completion"
-            _clear_lease(record)
-            self._replace_record(
-                state,
-                index,
-                record,
-                status=RUN_FAILED,
-                actor=owner,
-                moment=moment,
-                checkpoint=record["checkpoint"]["name"],
-                failure_class="deadline_exceeded",
-                message=record["message"],
-            )
+            self._record_deadline_failure(state, index, record, actor=owner, moment=moment)
             raise RunDeadlineExceeded(record)
+
+    def _record_deadline_failure(
+        self,
+        state: dict[str, Any],
+        index: int,
+        record: dict[str, Any],
+        *,
+        actor: str,
+        moment: datetime,
+    ) -> None:
+        record["failure_class"] = "deadline_exceeded"
+        record["message"] = "Run deadline exceeded before completion"
+        record["next_attempt_at"] = ""
+        _clear_lease(record)
+        self._replace_record(
+            state,
+            index,
+            record,
+            status=RUN_FAILED,
+            actor=actor,
+            moment=moment,
+            checkpoint=record["checkpoint"]["name"],
+            failure_class="deadline_exceeded",
+            message=record["message"],
+        )
 
     def _append_event(
         self,
@@ -1898,73 +2632,49 @@ class OntologyRunStore:
                     lock.__exit__(None, None, None)
                 return
 
-    def _read_state(self) -> dict[str, Any]:
+    def _validate_state_header(self, payload: Mapping[str, Any]) -> None:
+        validate_coordinator_state_header(payload)
+
+    def _read_state(self) -> _RunState:
         if self._documents is not None:
-            payload = self._documents.read_or_raise(self._document_name)
-            if not payload:
-                return _initial_state()
-        else:
-            if not self.path.exists():
-                return _initial_state()
             try:
-                payload = json.loads(self.path.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError) as exc:
+                snapshot = self._documents.read_snapshot(self._document_name)
+            except DocumentConflictError as exc:
+                raise RunClaimConflict("run_store_revision_conflict", {}) from exc
+            payload = snapshot.payload
+            etag = snapshot.etag
+        else:
+            try:
+                body = self.path.read_bytes()
+            except FileNotFoundError:
+                payload = {}
+                etag = None
+            except OSError as exc:
                 raise ValueError("Ontology discovery run state is not valid JSON") from exc
+            else:
+                try:
+                    payload = json.loads(body)
+                except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                    raise ValueError("Ontology discovery run state is not valid JSON") from exc
+                etag = hashlib.sha256(body).hexdigest()
         if not isinstance(payload, dict):
             raise TypeError("Ontology discovery run state must be an object")
-        rows = payload.get("runs", [])
-        if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
-            raise TypeError("Ontology discovery runs must be a list of objects")
-        pending = payload.get("pending_relationships", [])
-        if not isinstance(pending, list) or any(
-            not isinstance(row, dict) for row in pending
-        ):
-            raise TypeError("Pending relationships must be a list of objects")
-        batches = payload.get("evidence_batches", [])
-        if not isinstance(batches, list) or any(
-            not isinstance(row, dict) for row in batches
-        ):
-            raise TypeError("Evidence batches must be a list of objects")
-        proposals = payload.get("proposals", [])
-        if not isinstance(proposals, list) or any(
-            not isinstance(row, dict) for row in proposals
-        ):
-            raise TypeError("Ontology proposals must be a list of objects")
-        reviews = payload.get("proposal_reviews", [])
-        if not isinstance(reviews, list) or any(
-            not isinstance(row, dict) for row in reviews
-        ):
-            raise TypeError("Proposal reviews must be a list of objects")
-        releases = payload.get("admission_releases", [])
-        if not isinstance(releases, list) or any(
-            not isinstance(row, dict) for row in releases
-        ):
-            raise TypeError("Admission releases must be a list of objects")
-        epochs = payload.get("eligible_epochs", [])
-        if not isinstance(epochs, list) or any(
-            not isinstance(row, dict) for row in epochs
-        ):
-            raise TypeError("Eligible-set epochs must be a list of objects")
-        controls = payload.get("reconciliation_controls", [])
-        if not isinstance(controls, list) or any(
-            not isinstance(row, dict) for row in controls
-        ):
-            raise TypeError("Reconciliation controls must be a list of objects")
-        results = payload.get("reconciliation_results", [])
-        if not isinstance(results, list) or any(
-            not isinstance(row, dict) for row in results
-        ):
-            raise TypeError("Reconciliation results must be a list of objects")
-        audits = payload.get("reconciliation_audits", [])
-        if not isinstance(audits, list) or any(
-            not isinstance(row, dict) for row in audits
-        ):
-            raise TypeError("Reconciliation audits must be a list of objects")
-        return {
-            "revision": _nonnegative_int(payload.get("revision", 0)),
-            "next_fencing_token": _nonnegative_int(
-                payload.get("next_fencing_token", 0)
-            ),
+        self._validate_state_header(payload)
+        collections = coordinator_state_collections(payload)
+        rows = collections["runs"]
+        pending = collections["pending_relationships"]
+        batches = collections["evidence_batches"]
+        proposals = collections["proposals"]
+        reviews = collections["proposal_reviews"]
+        releases = collections["admission_releases"]
+        epochs = collections["eligible_epochs"]
+        controls = collections["reconciliation_controls"]
+        baselines = collections["reconciliation_baselines"]
+        results = collections["reconciliation_results"]
+        audits = collections["reconciliation_audits"]
+        normalized = {
+            "revision": _state_counter(payload, "revision"),
+            "next_fencing_token": _state_counter(payload, "next_fencing_token"),
             "runs": [_with_defaults(row, self.max_attempts) for row in rows],
             "pending_relationships": [
                 _pending_with_defaults(row) for row in pending
@@ -1979,22 +2689,69 @@ class OntologyRunStore:
             "admission_releases": [
                 _release_with_defaults(row) for row in releases
             ],
-            "eligible_epochs": [_epoch_with_defaults(row) for row in epochs],
+            "eligible_epochs": [normalize_eligible_epoch(row) for row in epochs],
             "reconciliation_controls": [
                 _control_with_defaults(row) for row in controls
+            ],
+            "reconciliation_baselines": [
+                _baseline_with_defaults(row) for row in baselines
             ],
             "reconciliation_results": copy.deepcopy(results),
             "reconciliation_audits": copy.deepcopy(audits),
             "updated_at": str(payload.get("updated_at") or ""),
         }
+        if payload.get("schema_version") == COORDINATOR_FIXTURE_FENCE_SCHEMA_VERSION:
+            normalized["schema_version"] = COORDINATOR_FIXTURE_FENCE_SCHEMA_VERSION
+            normalized["fixture_retirements"] = copy.deepcopy(
+                collections["fixture_retirements"]
+            )
+        return _RunState(normalized, etag=etag, schema_version=payload.get("schema_version"))
 
     def _persist_advanced(self, state: dict[str, Any], moment: datetime) -> None:
         expected_revision = state["revision"]
+        previous_updated_at = state["updated_at"]
         state["revision"] += 1
         state["updated_at"] = moment.isoformat()
-        self._write_state(state, expected_revision=expected_revision)
+        committed = False
+        try:
+            self._write_state(state, expected_revision=expected_revision)
+            committed = True
+        finally:
+            if not committed:
+                state["revision"] = expected_revision
+                state["updated_at"] = previous_updated_at
 
     def _write_state(self, state: dict[str, Any], *, expected_revision: int) -> None:
+        if not isinstance(state, _RunState):
+            raise TypeError("Ontology discovery run state must be read before writing")
+        if state.keys() - _initial_state().keys():
+            raise ValueError("Ontology discovery run state contains unsupported fields")
+        retirements = state.get("fixture_retirements", [])
+        if not isinstance(retirements, list):
+            raise TypeError("Ontology discovery fixture retirements must be a list")
+        validate_fixture_retirements(retirements)
+        previous_retirements = state.persisted_fixture_retirements
+        if retirements[:len(previous_retirements)] != previous_retirements:
+            raise ValueError("Ontology discovery fixture retirements cannot be changed")
+        if (
+            "schema_version" in state
+            and state["schema_version"] != state.persisted_schema_version
+        ) or (
+            state.persisted_schema_version == COORDINATOR_FIXTURE_FENCE_SCHEMA_VERSION
+            and state.get("schema_version") != COORDINATOR_FIXTURE_FENCE_SCHEMA_VERSION
+        ):
+            raise ValueError("Ontology discovery run state schema version cannot change")
+        revision = _state_counter(state, "revision")
+        next_fencing_token = _state_counter(state, "next_fencing_token")
+        if type(expected_revision) is not int or expected_revision < 0:
+            raise ValueError("expected_revision must be a non-negative integer")
+        if revision != expected_revision + 1:
+            raise ValueError("Ontology discovery run state revision must advance exactly once")
+        if expected_revision != state.persisted_revision:
+            raise RunClaimConflict("run_store_revision_conflict", {})
+        if next_fencing_token < state.persisted_fence:
+            raise ValueError("Ontology discovery run state next_fencing_token cannot decrease")
+
         payload = {
             "schema_version": self.SCHEMA_VERSION,
             "revision": state["revision"],
@@ -2007,32 +2764,47 @@ class OntologyRunStore:
             "admission_releases": state["admission_releases"],
             "eligible_epochs": state["eligible_epochs"],
             "reconciliation_controls": state["reconciliation_controls"],
+            "reconciliation_baselines": state["reconciliation_baselines"],
             "reconciliation_results": state["reconciliation_results"],
             "reconciliation_audits": state["reconciliation_audits"],
             "updated_at": state["updated_at"],
         }
+        if retirements or state.persisted_schema_version == COORDINATOR_FIXTURE_FENCE_SCHEMA_VERSION:
+            payload["schema_version"] = COORDINATOR_FIXTURE_FENCE_SCHEMA_VERSION
+            payload["fixture_retirements"] = copy.deepcopy(retirements)
         if self._documents is not None:
             try:
-                self._documents.write(
-                    self._document_name,
-                    payload,
-                    expected_revision=expected_revision,
-                )
+                if state.etag is not None:
+                    written = self._documents.replace_if_match(
+                        self._document_name, payload, expected_etag=state.etag
+                    )
+                else:
+                    written = self._documents.create_only(self._document_name, payload)
             except DocumentConflictError as exc:
                 raise RunClaimConflict(
                     "run_store_revision_conflict", {}
                 ) from exc
+            if not written.etag:
+                raise RuntimeError("Ontology discovery run state write returned no ETag")
+            state.etag = written.etag
+            state.persisted_revision = revision
+            state.persisted_fence = next_fencing_token
+            state.persisted_schema_version = payload["schema_version"]
+            state.persisted_fixture_retirements = copy.deepcopy(retirements)
+            if payload["schema_version"] == COORDINATOR_FIXTURE_FENCE_SCHEMA_VERSION:
+                state["schema_version"] = COORDINATOR_FIXTURE_FENCE_SCHEMA_VERSION
             return
-        if self.path.exists():
-            try:
-                current = json.loads(self.path.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError) as exc:
-                raise ValueError("Ontology discovery run state is not valid JSON") from exc
-            observed_revision = _nonnegative_int(current.get("revision", 0))
-            if observed_revision != expected_revision:
-                raise RunClaimConflict("run_store_revision_conflict", {})
-        elif expected_revision != 0:
+        try:
+            current_body = self.path.read_bytes()
+        except FileNotFoundError:
+            current_etag = None
+        except OSError as exc:
+            raise ValueError("Ontology discovery run state is not valid JSON") from exc
+        else:
+            current_etag = hashlib.sha256(current_body).hexdigest()
+        if current_etag != state.etag:
             raise RunClaimConflict("run_store_revision_conflict", {})
+        body = json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8")
         self.path.parent.mkdir(parents=True, exist_ok=True)
         descriptor, temporary = tempfile.mkstemp(
             dir=self.path.parent,
@@ -2040,8 +2812,8 @@ class OntologyRunStore:
             suffix=".tmp",
         )
         try:
-            with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-                json.dump(payload, handle, ensure_ascii=False, sort_keys=True)
+            with os.fdopen(descriptor, "wb") as handle:
+                handle.write(body)
                 handle.flush()
                 os.fsync(handle.fileno())
             os.chmod(temporary, 0o600)
@@ -2049,10 +2821,18 @@ class OntologyRunStore:
         finally:
             if os.path.exists(temporary):
                 os.unlink(temporary)
+        state.etag = hashlib.sha256(body).hexdigest()
+        state.persisted_revision = revision
+        state.persisted_fence = next_fencing_token
+        state.persisted_schema_version = payload["schema_version"]
+        state.persisted_fixture_retirements = copy.deepcopy(retirements)
+        if payload["schema_version"] == COORDINATOR_FIXTURE_FENCE_SCHEMA_VERSION:
+            state["schema_version"] = COORDINATOR_FIXTURE_FENCE_SCHEMA_VERSION
 
 
 def _initial_state() -> dict[str, Any]:
     return {
+        "schema_version": None,
         "revision": 0,
         "next_fencing_token": 0,
         "runs": [],
@@ -2063,40 +2843,37 @@ def _initial_state() -> dict[str, Any]:
         "admission_releases": [],
         "eligible_epochs": [],
         "reconciliation_controls": [],
+        "reconciliation_baselines": [],
         "reconciliation_results": [],
         "reconciliation_audits": [],
+        "fixture_retirements": [],
         "updated_at": "",
     }
 
 
-def _epoch_with_defaults(row: Mapping[str, Any]) -> dict[str, Any]:
-    record = copy.deepcopy(dict(row))
-    record.setdefault("epoch_id", "")
-    record.setdefault("registry_revision", 0)
-    record.setdefault("registry_hash", "")
-    record["member_order"] = [
-        str(value).casefold() for value in record.get("member_order", ())
-    ]
-    members = record.get("members", {})
-    if not isinstance(members, Mapping):
-        raise TypeError("Eligible-set epoch members must be an object")
-    normalized: dict[str, dict[str, Any]] = {}
-    for connection_id in record["member_order"]:
-        member = copy.deepcopy(dict(members.get(connection_id) or {}))
-        member.setdefault("connection_id", connection_id)
-        member.setdefault("outcome", "pending")
-        member.setdefault("reason_code", "")
-        member.setdefault("attempt_count", 0)
-        member.setdefault("next_attempt_at", record.get("created_at") or "")
-        member.setdefault("updated_at", record.get("updated_at") or "")
-        normalized[connection_id] = member
-    record["members"] = normalized
-    record.setdefault("cursor", 0)
-    record.setdefault("status", "active")
-    record.setdefault("revision", 0)
-    record.setdefault("created_at", "")
-    record.setdefault("updated_at", "")
-    return record
+def _require_unretired_fixture_connections(
+    state: Mapping[str, Any], connection_ids: list[str]
+) -> None:
+    requested = {connection_id.casefold() for connection_id in connection_ids}
+    if any(
+        requested.intersection(row["connection_ids"])
+        for row in state.get("fixture_retirements", [])
+    ):
+        raise RunClaimConflict("fixture_connection_retired", {})
+
+
+def _fixture_epoch_digest(epoch: Mapping[str, Any]) -> str:
+    canonical = json.dumps(epoch, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(canonical.encode()).hexdigest()
+
+
+def _state_counter(payload: Mapping[str, Any], field: str) -> int:
+    value = payload.get(field, 0)
+    if type(value) is not int or value < 0:
+        raise ValueError(
+            f"Ontology discovery run state {field} must be a non-negative integer"
+        )
+    return value
 
 
 def _new_reconciliation_control(
@@ -2116,10 +2893,28 @@ def _new_reconciliation_control(
         "drift_count": 0,
         "drift_hash": "",
         "force_full": False,
+        "force_full_reason": "",
         "revision": 0,
         "created_at": moment.isoformat(),
         "updated_at": moment.isoformat(),
     }
+
+
+def _baseline_with_defaults(row: Mapping[str, Any]) -> dict[str, Any]:
+    record = copy.deepcopy(dict(row))
+    record.setdefault("baseline_key", "")
+    record.setdefault("connection_id", "")
+    record.setdefault("scope", "")
+    record.setdefault("lineage_key", "")
+    record.setdefault("schema_version", "")
+    record.setdefault("coverage", "degraded")
+    record.setdefault("row_hashes", {})
+    record.setdefault("graph", {"entities": [], "relationships": [], "pending": []})
+    record.setdefault("source_fingerprint", "")
+    record["revision"] = _nonnegative_int(record.get("revision", 0))
+    record.setdefault("committed_watermark", "")
+    record.setdefault("updated_at", "")
+    return record
 
 
 def _control_with_defaults(row: Mapping[str, Any]) -> dict[str, Any]:
@@ -2137,10 +2932,49 @@ def _control_with_defaults(row: Mapping[str, Any]) -> dict[str, Any]:
     record.setdefault("drift_count", 0)
     record.setdefault("drift_hash", "")
     record.setdefault("force_full", False)
+    record.setdefault("force_full_reason", "")
     record.setdefault("revision", 0)
     record.setdefault("created_at", "")
     record.setdefault("updated_at", "")
     return record
+
+
+def _baseline_key(connection_id: str, scope: str, lineage_key: str) -> str:
+    identity = f"{connection_id.casefold()}|{scope.casefold()}|{lineage_key}"
+    return "ORB-" + hashlib.sha256(identity.encode()).hexdigest()[:32].upper()
+
+
+def _hash_graph_rows(graph: Mapping[str, Any]) -> dict[str, str]:
+    from .incremental import graph_row_hashes
+
+    return graph_row_hashes(graph)
+
+
+def _baseline_replayable(baseline: Mapping[str, Any]) -> bool:
+    if (
+        baseline.get("schema_version") != "ontology-graph-v1"
+        or baseline.get("coverage") != "complete"
+        or not isinstance(baseline.get("graph"), Mapping)
+        or not isinstance(baseline.get("row_hashes"), Mapping)
+        or int(baseline.get("revision") or 0) < 1
+        or not str(baseline.get("source_fingerprint") or "").strip()
+    ):
+        return False
+    try:
+        return dict(baseline["row_hashes"]) == _hash_graph_rows(baseline["graph"])
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
+def _graph_rows(graph: Any, section: str) -> list[Mapping[str, Any]]:
+    if not isinstance(graph, Mapping):
+        raise TypeError("baseline graph must be an object")
+    rows = graph.get(section, ())
+    if not isinstance(rows, (list, tuple)) or any(
+        not isinstance(row, Mapping) for row in rows
+    ):
+        raise TypeError(f"baseline graph {section} must be a list of records")
+    return list(rows)
 
 
 def _valid_watermark(value: object) -> bool:

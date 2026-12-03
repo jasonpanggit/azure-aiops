@@ -1,0 +1,16 @@
+{
+  "event": "promotion",
+  "fence": 1,
+  "owner_id": "one",
+  "post_check_required": false,
+  "predecessor": {
+    "active_generation": null,
+    "etag": null,
+    "fence": 0,
+    "owner_id": null,
+    "source_generation": null
+  },
+  "product_hash": "43b268b6ee643affe7e49a15f52c55e4f82fd732b6cdf5a279aeb07a9fcfd26d",
+  "source_generation": "source-1",
+  "target_generation": "one"
+}

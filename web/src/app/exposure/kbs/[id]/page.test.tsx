@@ -204,10 +204,26 @@ describe("KB detail", () => {
       expect(await screen.findByRole("heading", { name: heading })).toBeInTheDocument();
     }
     expect(screen.getAllByText(/1 of 2 connections represented/).length).toBeGreaterThanOrEqual(3);
-    expect(screen.getAllByText(/1 excluded/).length).toBeGreaterThanOrEqual(3);
-    expect(screen.getAllByText("AUM East connection unavailable").length).toBeGreaterThanOrEqual(3);
+    // Excluded counts/reasons come from each section's own contract now, not
+    // the shared overview — only "Affected findings" carries its own
+    // completeness with excluded connections in this fixture.
+    const findingsSection = screen.getByRole("region", { name: "Affected findings section" });
+    expect(within(findingsSection).getAllByText(/1 excluded/).length).toBeGreaterThanOrEqual(1);
+    expect(within(findingsSection).getByText("AUM East connection unavailable")).toBeInTheDocument();
+    for (const heading of ["KB metadata", "MSRC CVE associations"]) {
+      const region = screen.getByRole("region", { name: `${heading} section` });
+      const coverage = region.querySelector(".source-section-coverage");
+      expect(coverage?.textContent ?? "").not.toMatch(/excluded/);
+      expect(region.querySelector(".source-section-exclusions")).not.toBeInTheDocument();
+    }
     expect(screen.getByText("Published 2026-08-01")).toBeInTheDocument();
     expect(screen.getByText("Showing 1–1 of 3 findings · 1 loaded")).toBeInTheDocument();
+    const navigation = screen.getByRole("navigation", { name: "KB detail sections" });
+    for (const link of within(navigation).getAllByRole("link")) {
+      expect(document.querySelector(link.getAttribute("href")!)).toBeInTheDocument();
+    }
+    expect(screen.getByText(/Nothing executes from Exposure/)).toBeVisible();
+    expect(screen.getAllByText("Operations Copilot insights")).toHaveLength(1);
   });
 
   it("keeps metadata and findings usable when MSRC associations are unavailable", async () => {

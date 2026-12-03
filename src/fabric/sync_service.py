@@ -7,7 +7,7 @@ import logging
 import re
 import time
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, TypedDict
 
 import pyarrow as pa
+from deltalake import DeltaTable
 
 from fabric_pipelines import (
     change_pipeline,
@@ -131,6 +132,19 @@ _FABRIC_STAGE_FIELDS: dict[str, frozenset[str]] = {
     "pointer_activation": frozenset(),
 }
 _MAX_PROGRESS_COUNT = 2_147_483_647
+
+# Concurrency for the read-only "does this empty table already exist?" probe.
+# Independent of `write_workers`, which is a memory guard for Delta writes.
+_EMPTY_PROBE_WORKERS = 8
+# Manifest dataset-name prefix for the typed entity files every inventory
+# generation carries. A generation published without them (e.g. the combined
+# inventory activation path, which emits only `inventory/*`) projects to zero
+# rows for every entity-derived table.
+_ENTITY_DATASET_PREFIX = "entities/"
+# `bronze_resources` is a 1:1 typed passthrough of the Resource,
+# VirtualMachine and ArcServer entity files, so it is empty if and only if the
+# entity projection collapsed. It is the cheapest reliable witness for that.
+_ENTITY_PROJECTION_WITNESS = "bronze_resources"
 _EXPOSURE_GOLD_INPUT_TABLES = (
     "gold_exposure_current",
     "silver_exposure_observations",
@@ -200,13 +214,7 @@ def _notify_table_progress(
 
 
 class DedicatedOntologyPublisherAdapter:
-    """Keep generation and Fabric writes behind one publisher-only boundary.
-
-    The request factory supplies fencing and pointer preconditions but is
-    forbidden from supplying either the candidate or publisher identity.
-    Those values are bound by this adapter, so API/coordinator input cannot
-    substitute a broader credential.
-    """
+    """Legacy adapter kept closed until it has a candidate-bound publisher."""
 
     def __init__(
         self,
@@ -243,68 +251,7 @@ class DedicatedOntologyPublisherAdapter:
             raise PermissionError(
                 "publisher request cannot override candidate or publisher identity"
             )
-        try:
-            materialization: dict[str, Any] = {}
-
-            def materialize(published: OntologyGenerationCandidate) -> Mapping[str, Any]:
-                publication = self._fabric_sync_service.sync(
-                    replay_source_run_id=published.source_generation
-                )
-                materialization.update(
-                    run_id=publication.run_id,
-                    status=publication.status,
-                    tables=list(publication.tables),
-                )
-                return {
-                    "status": publication.status,
-                    "run_id": publication.run_id,
-                    "tables": list(publication.tables),
-                }
-
-            promoted = self._generation_publisher.publish(
-                candidate,
-                publisher_identity=self._publisher_identity,
-                materialize_generation=materialize,
-                **request,
-            )
-        except PublicationSafetyError as exc:
-            # If the publisher committed and the coordinator died before its
-            # own success checkpoint, immutable restaging is an expected
-            # retry.  Only that precise condition may be treated as complete.
-            if "immutable" not in str(exc).casefold():
-                raise
-            durable = await self.publication_status(str(run.get("run_id") or ""))
-            if (
-                durable.get("run_id") != run.get("run_id")
-                or durable.get("active_generation") != candidate.generation_id
-            ):
-                raise
-            promoted = type(
-                "_RecoveredPointer",
-                (),
-                {
-                    "pointer": type(
-                        "_RecoveredGeneration",
-                        (),
-                        {"active_generation": candidate.generation_id},
-                    )(),
-                    "etag": durable.get("pointer_etag"),
-                },
-            )()
-
-        # Compatibility with protocol doubles that predate the ordered
-        # materialization callback. Real OntologyGenerationPublisher instances
-        # always invoke the callback before pointer CAS.
-        if not materialization:
-            materialize(candidate)
-        return {
-            "generation_id": candidate.generation_id,
-            "active_generation": promoted.pointer.active_generation,
-            "pointer_etag": promoted.etag,
-            "fabric_run_id": materialization["run_id"],
-            "fabric_status": materialization["status"],
-            "fabric_tables": materialization["tables"],
-        }
+        raise PublicationSafetyError("dedicated_adapter_candidate_materializer_unqualified")
 
     async def publication_status(self, run_id: str) -> Mapping[str, Any]:
         status = self._status_reader(run_id)
@@ -349,6 +296,12 @@ class FabricSyncService:
             "observed_at",
             "ingested_at",
         }),
+        "silver_workload_observations": frozenset({
+            "timestamp",
+            "change_version",
+            "attempted_generation",
+            "effective_generation",
+        }),
     }
     _APPEND_REPLAY_JSON_FIELDS: Mapping[
         str,
@@ -374,6 +327,10 @@ class FabricSyncService:
         "silver_exposure_observations",
         *_EXPOSURE_SNAPSHOT_WRITE_TABLES,
     })
+
+    # Optional version-pinned reader bound by the explicit Phase 14 maintenance
+    # composition only; ``None`` keeps the Phase 13 completed-marker contract.
+    ontology_product_reader: Any = None
 
     def __init__(
         self,
@@ -459,6 +416,7 @@ class FabricSyncService:
         progress_callback: Callable[[FabricTableWriteProgress], None] | None = None,
         stage_progress_callback: Callable[[FabricStageProgress], None] | None = None,
         exposure_pointer_store: OneLakeDocumentStore | None = None,
+        assert_source_lock_held: Callable[[], None] | None = None,
     ) -> FabricSyncResult:
         """Publish one snapshot and optionally report best-effort progress.
 
@@ -466,9 +424,15 @@ class FabricSyncService:
         :class:`FabricTableWriteProgress` contract. Stage callbacks receive
         exact, low-cardinality lifecycle mappings with bounded aggregate
         counts; callback failures never affect publication or expose dynamic
-        exception data.
+        exception data. An optional source lease is checked alongside the
+        Fabric sync lease before guarded writes.
         """
         with self.onelake.sync_lock() as sync_lock:
+            def assert_publication_locks_held() -> None:
+                if assert_source_lock_held is not None:
+                    assert_source_lock_held()
+                sync_lock.assert_held()
+
             return self._sync_locked(
                 replay_source_run_id=replay_source_run_id,
                 raise_on_quality_failure=raise_on_quality_failure,
@@ -476,7 +440,7 @@ class FabricSyncService:
                 progress_callback=progress_callback,
                 stage_progress_callback=stage_progress_callback,
                 exposure_pointer_store=exposure_pointer_store,
-                assert_lock_held=sync_lock.assert_held,
+                assert_lock_held=assert_publication_locks_held,
             )
 
     def _sync_locked(
@@ -504,7 +468,7 @@ class FabricSyncService:
             or started_at
         )
         assert_lock_held()
-        self.onelake.ensure_standard_structure()
+        self.onelake.ensure_standard_structure(assert_lock_held=assert_lock_held)
         assert_lock_held()
         self._write_state(
             _state_row(
@@ -513,7 +477,8 @@ class FabricSyncService:
                 status="started",
                 timestamp=started_at,
                 replay=replay,
-            )
+            ),
+            assert_lock_held=assert_lock_held,
         )
         assert_lock_held()
 
@@ -534,6 +499,7 @@ class FabricSyncService:
                 "started",
             )
             datasets = self.mapper.load(snapshot, run_id, fs=self._source_fs)
+            self._assert_entity_projection_intact(snapshot, datasets)
             _notify_stage_progress(
                 stage_progress_callback,
                 "dataset_mapping",
@@ -810,11 +776,13 @@ class FabricSyncService:
                 relationship_count=ontology_relationship_count,
                 failure_count=_bounded_progress_count(failed_records),
             )
+            assert_lock_held()
             self._write_quality_report(
                 run_id,
                 source_run_id,
                 reports,
                 started_at,
+                assert_lock_held=assert_lock_held,
             )
             assert_lock_held()
             source_status_rows = [
@@ -835,12 +803,15 @@ class FabricSyncService:
                 assert_lock_held()
                 table_uri = self.onelake.table_uri("metadata", "source_status")
                 before_version = self.delta.version(table_uri)
+                assert_lock_held()
                 result = self.delta.write(
                     table_uri,
                     source_status_rows,
                     mode=DeltaWriteMode.MERGE,
                     key_columns=("resource_id",),
                     schema=schema_for("metadata_source_status"),
+                    before_commit=assert_lock_held,
+                    fenced_snapshot=True,
                 )
                 table_results["metadata_source_status"] = result
                 if result.version != before_version:
@@ -858,7 +829,7 @@ class FabricSyncService:
                     failed_records=failed_records,
                     error="Data quality validation failed",
                 )
-                self._write_state(failed)
+                self._write_state(failed, assert_lock_held=assert_lock_held)
                 duration = self.clock() - started_clock
                 self.metrics.record_run(duration, failed_records, "failed")
                 result = _result(
@@ -894,6 +865,7 @@ class FabricSyncService:
                 before_version = known_versions.get(table_name)
                 if before_version is None and rows:
                     before_version = self.delta.version(table_uri)
+                assert_lock_held()
                 result = self.delta.write(
                     table_uri,
                     rows,
@@ -910,6 +882,8 @@ class FabricSyncService:
                     append_replay_json_fields=(
                         self._APPEND_REPLAY_JSON_FIELDS.get(table_name)
                     ),
+                    before_commit=assert_lock_held,
+                    fenced_snapshot=True,
                 )
                 assert_lock_held()
                 return table_name, table_uri, before_version, result
@@ -918,6 +892,7 @@ class FabricSyncService:
             # table already exists and must be cleared for this snapshot.
             known_versions: dict[str, int | None] = {}
             publish_items: list[tuple[str, list[dict[str, Any]]]] = []
+            empty_candidates: list[tuple[str, list[dict[str, Any]]]] = []
             for table_name, rows in datasets.items():
                 if rows or table_name in {
                     "ontology_entities",
@@ -925,14 +900,43 @@ class FabricSyncService:
                 }:
                     publish_items.append((table_name, rows))
                     continue
+                empty_candidates.append((table_name, rows))
+
+            # The ontology projection declares hundreds of typed entity and
+            # relationship tables, most of which are empty on any given run.
+            # Probing each one serially costs two OneLake round trips per
+            # table before a single byte is written, which dominated publish
+            # latency. Probe them concurrently instead.
+            #
+            # Probe width is deliberately NOT `write_workers`. That setting is
+            # pinned low (1 in the deployed config) because concurrent Arrow/
+            # Delta write buffers exhausted the publication job's memory. This
+            # probe only reads a table version, holds no buffer, and is purely
+            # latency-bound, so inheriting the memory guard would leave the
+            # deployed path fully serial for no benefit.
+            probe_workers = min(
+                max(self.write_workers, _EMPTY_PROBE_WORKERS),
+                len(empty_candidates) or 1,
+            )
+
+            def probe_existing(
+                item: tuple[str, list[dict[str, Any]]],
+            ) -> tuple[str, list[dict[str, Any]], int | None]:
+                table_name, rows = item
                 table_uri = self.onelake.table_uri(
                     table_name.split("_", 1)[0],
                     table_name.split("_", 1)[1],
                 )
-                version = self.delta.version(table_uri)
-                if version is not None:
-                    known_versions[table_name] = version
-                    publish_items.append((table_name, rows))
+                return table_name, rows, self.delta.version(table_uri)
+
+            if empty_candidates:
+                with ThreadPoolExecutor(max_workers=probe_workers) as probe_pool:
+                    for table_name, rows, version in probe_pool.map(
+                        probe_existing, empty_candidates
+                    ):
+                        if version is not None:
+                            known_versions[table_name] = version
+                            publish_items.append((table_name, rows))
             _LOGGER.info(
                 "Preparing Fabric publish: %d datasets (%d non-empty, %d empty skipped)",
                 len(publish_items),
@@ -979,6 +983,8 @@ class FabricSyncService:
                 if write_error is not None:
                     raise write_error
 
+            self._assert_no_wholesale_inventory_wipe(datasets, table_results)
+
             catalog = _catalog_metadata(
                 datasets,
                 table_results,
@@ -998,12 +1004,19 @@ class FabricSyncService:
                 "fabric_asset_registration",
                 "completed",
             )
+            assert_lock_held()
             if self.topology_enabled:
                 self._write_topology_manifest(
                     run_id=run_id,
                     observed_at=started_at,
+                    assert_lock_held=assert_lock_held,
                 )
-            self.onelake.write_json("ontology/metadata/catalog.json", catalog)
+            assert_lock_held()
+            self.onelake.write_json(
+                "ontology/metadata/catalog.json",
+                catalog,
+                before_commit=assert_lock_held,
+            )
             assert_lock_held()
             data_committed = True
             _notify_stage_progress(
@@ -1011,6 +1024,7 @@ class FabricSyncService:
                 "ontology_publication",
                 "started",
             )
+            assert_lock_held()
             self._publish_ontology(datasets)
             assert_lock_held()
             _notify_stage_progress(
@@ -1058,11 +1072,13 @@ class FabricSyncService:
                     "gold_staging",
                     "started",
                 )
+                assert_lock_held()
                 exposure_gold_stage = exposure_gold_publisher.stage(
                     exposure_gold_datasets,
                     generation_id=gold_generation_id,
                     projected_at=source_projected_at,
                     published_at=started_at,
+                    assert_lock_held=assert_lock_held,
                 )
                 assert_lock_held()
                 _notify_stage_progress(
@@ -1100,6 +1116,7 @@ class FabricSyncService:
                     "fabric_asset_registration",
                     "completed",
                 )
+                assert_lock_held()
                 self.onelake.write_json(
                     "ontology/metadata/catalog.json",
                     _catalog_metadata(
@@ -1108,6 +1125,7 @@ class FabricSyncService:
                         run_id,
                         source_run_id,
                     ),
+                    before_commit=assert_lock_held,
                 )
                 assert_lock_held()
             assert_lock_held()
@@ -1138,7 +1156,8 @@ class FabricSyncService:
                 "shortcut_finalization",
                 "started",
             )
-            self._create_shortcuts()
+            assert_lock_held()
+            self._create_shortcuts(assert_lock_held=assert_lock_held)
             assert_lock_held()
             _notify_stage_progress(
                 stage_progress_callback,
@@ -1146,7 +1165,7 @@ class FabricSyncService:
                 "completed",
             )
             assert_lock_held()
-            self._write_state(completed)
+            self._write_state(completed, assert_lock_held=assert_lock_held)
             assert_lock_held()
             if (
                 exposure_gold_publisher is not None
@@ -1158,7 +1177,9 @@ class FabricSyncService:
                     "started",
                 )
                 assert_lock_held()
-                exposure_gold_publisher.activate(exposure_gold_stage)
+                exposure_gold_publisher.activate(
+                    exposure_gold_stage, assert_lock_held=assert_lock_held,
+                )
                 assert_lock_held()
                 _notify_stage_progress(
                     stage_progress_callback,
@@ -1188,11 +1209,14 @@ class FabricSyncService:
                 assert_lock_held()
             except LeaseLostError as lost:
                 lock_error = lost
-            rollback_errors = (
-                []
-                if data_committed or lock_error is not None
-                else self._rollback(written_versions)
-            )
+            rollback_errors: list[str] = []
+            if not data_committed and lock_error is None:
+                try:
+                    rollback_errors = self._rollback(
+                        written_versions, assert_lock_held=assert_lock_held,
+                    )
+                except LeaseLostError as lost:
+                    lock_error = lost
             if not isinstance(exc, ValueError) or "data quality validation failed" not in str(exc).lower():
                 error_message = str(exc)
                 if data_committed:
@@ -1200,19 +1224,26 @@ class FabricSyncService:
                 if rollback_errors:
                     error_message += "; rollback incomplete: " + " | ".join(rollback_errors)
                 if lock_error is None:
-                    self._write_state(
-                        _state_row(
-                            run_id,
-                            source_run_id,
-                            status="failed",
-                            timestamp=_utc_now(),
-                            replay=replay,
-                            failed_records=max(failed_records, 1),
-                            error=error_message[:2048],
+                    try:
+                        assert_lock_held()
+                        self._write_state(
+                            _state_row(
+                                run_id,
+                                source_run_id,
+                                status="failed",
+                                timestamp=_utc_now(),
+                                replay=replay,
+                                failed_records=max(failed_records, 1),
+                                error=error_message[:2048],
+                            ),
+                            assert_lock_held=assert_lock_held,
                         )
-                    )
+                    except LeaseLostError as lost:
+                        lock_error = lost
                 self.metrics.record_run(self.clock() - started_clock, max(failed_records, 1), "failed")
             if lock_error is not None:
+                if lock_error is exc:
+                    raise
                 raise lock_error from exc
             if rollback_errors:
                 raise RuntimeError(
@@ -1220,17 +1251,26 @@ class FabricSyncService:
                 ) from exc
             raise
 
-    def _rollback(self, written_versions: dict[str, tuple[str, int | None]]) -> list[str]:
+    def _rollback(
+        self,
+        written_versions: dict[str, tuple[str, int | None]],
+        *,
+        assert_lock_held: Callable[[], None],
+    ) -> list[str]:
         errors: list[str] = []
         for table_name, (table_uri, before_version) in reversed(written_versions.items()):
             for attempt in range(1, 4):
+                assert_lock_held()
                 try:
                     if before_version is not None:
-                        self.delta.restore(table_uri, before_version)
+                        self.delta.restore(
+                            table_uri, before_version, before_commit=assert_lock_held,
+                        )
                     else:
-                        layer, logical_name = table_name.split("_", 1)
-                        self.onelake.delete_table(layer, logical_name)
+                        self.delta.clear(table_uri, before_commit=assert_lock_held)
                     break
+                except LeaseLostError:
+                    raise
                 except Exception as rollback_error:  # noqa: BLE001 - continue all rollback actions.
                     if attempt == 3:
                         errors.append(f"{table_name}: {rollback_error}")
@@ -1430,10 +1470,24 @@ class FabricSyncService:
         freshness = self._global_freshness_watermark(
             str(latest.get("watermark") or latest.get("timestamp") or entity_watermark)
         )
+        inventory_rows = read("bronze", "resources")
+        semantic_inventory = []
+        skipped_inventory_rows = 0
+        for row in inventory_rows:
+            target = str(row.get("resource_id") or "").casefold()
+            if target not in entity_keys:
+                skipped_inventory_rows += 1
+                continue
+            semantic_inventory.append(row)
+        if skipped_inventory_rows:
+            _LOGGER.warning(
+                "semantic_inventory_projection_skipped_unrepresented_rows count=%s",
+                skipped_inventory_rows,
+            )
         return {
             "entities": entities,
             "relationships": relationships,
-            "inventory": read("bronze", "resources"),
+            "inventory": semantic_inventory,
             "compliance": read("silver", "compliance"),
             "security": security,
             "cost": cost,
@@ -2251,6 +2305,11 @@ class FabricSyncService:
         *,
         marker: Mapping[str, Any] | None = None,
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        if self.ontology_product_reader is not None:
+            # Maintenance composition: resolve the active generation's
+            # immutable product receipt; never the latest Delta heads or an
+            # unrelated sync completed marker.
+            return self.ontology_product_reader.read_ontology()
         selected = (
             dict(marker)
             if marker is not None
@@ -2276,6 +2335,62 @@ class FabricSyncService:
                 version=relationship_version,
             ),
         )
+
+    def materialize_ontology_generation(
+        self,
+        *,
+        entities: Sequence[Mapping[str, Any]],
+        relationships: Sequence[Mapping[str, Any]],
+        generation_id: str,
+        source_generation: str,
+        content_hash: str,
+        authorization_digest: str,
+        attestation_digest: str,
+        validation: Mapping[str, Any],
+        guard: Callable[[], None] | None = None,
+    ) -> dict[str, dict[str, Any]]:
+        """Write the exact immutable generation's closed product manifest.
+
+        Publisher-owned maintenance operation: no inventory reload, no
+        deterministic RelationshipBuilder, no lifecycle reconstruction and no
+        ``sync``.  Every table is a full-snapshot OVERWRITE (a new Delta
+        version; no table is ever deleted) so obsolete active rows disappear
+        while prior versions stay readable for pinned consumers.
+        """
+        products = ontology_generation_products(
+            entities,
+            relationships,
+            generation_id=generation_id,
+            source_generation=source_generation,
+            content_hash=content_hash,
+            authorization_digest=authorization_digest,
+            attestation_digest=attestation_digest,
+            validation=validation,
+        )
+        written: dict[str, dict[str, Any]] = {}
+        for table_name, rows in products.items():
+            if guard is not None:
+                guard()
+            layer, logical = table_name.split("_", 1)
+            uri = self.onelake.table_uri(layer, logical)
+            result = self.delta.write(
+                uri,
+                rows,
+                mode=DeltaWriteMode.OVERWRITE,
+                schema=schema_for(table_name),
+                skip_unchanged=False,
+            )
+            if result.version is None:
+                raise RuntimeError(f"{table_name} write returned no Delta version")
+            written[table_name] = {
+                "version": int(result.version),
+                "rows": len(rows),
+            }
+        if guard is not None:
+            guard()
+        catalog = _generation_catalog(products, written, generation_id, content_hash)
+        self.onelake.write_json("ontology/metadata/catalog.json", catalog)
+        return written
 
     def _publish_ontology(self, datasets: dict[str, list[dict[str, Any]]]) -> None:
         if self.ontology_publisher is None:
@@ -2324,13 +2439,20 @@ class FabricSyncService:
                 reports.append(self.validator.validate_table(table_name, rows))
         return reports
 
-    def _write_state(self, row: dict[str, Any]) -> None:
+    def _write_state(
+        self,
+        row: dict[str, Any],
+        *,
+        assert_lock_held: Callable[[], None] | None = None,
+    ) -> None:
         self.delta.write(
             self.onelake.table_uri("metadata", "ingestion_state"),
             [row],
             mode=DeltaWriteMode.MERGE,
             key_columns=("resource_id",),
             schema=schema_for("metadata_ingestion_state"),
+            before_commit=assert_lock_held,
+            fenced_snapshot=assert_lock_held is not None,
         )
 
     def _write_quality_report(
@@ -2339,6 +2461,8 @@ class FabricSyncService:
         source_run_id: str,
         reports: list[QualityReport],
         timestamp: str,
+        *,
+        assert_lock_held: Callable[[], None] | None = None,
     ) -> None:
         failed = sum(report.failed_records for report in reports)
         row = {
@@ -2359,6 +2483,8 @@ class FabricSyncService:
             mode=DeltaWriteMode.MERGE,
             key_columns=("resource_id",),
             schema=schema_for("metadata_quality_reports"),
+            before_commit=assert_lock_held,
+            fenced_snapshot=assert_lock_held is not None,
         )
 
     def _resolve_snapshot(self, replay_source_run_id: str) -> Path | str:
@@ -2427,10 +2553,14 @@ class FabricSyncService:
             attempts=self.registration_attempts,
         )
 
-    def _create_shortcuts(self) -> None:
+    def _create_shortcuts(
+        self, *, assert_lock_held: Callable[[], None] | None = None,
+    ) -> None:
         if self.lakehouse_manager is None:
             return
         for shortcut in self.shortcuts:
+            if assert_lock_held is not None:
+                assert_lock_held()
             self.lakehouse_manager.create_shortcut(
                 self.lakehouse_id,
                 path=shortcut.path,
@@ -2535,6 +2665,149 @@ class FabricSyncService:
             rows.append(parsed)
         return True, rows
 
+    def _assert_no_wholesale_inventory_wipe(
+        self,
+        datasets: Mapping[str, list[dict[str, Any]]],
+        table_results: Mapping[str, DeltaWriteResult],
+    ) -> None:
+        """Fail the run if this publication deleted inventory and added none.
+
+        Defence in depth behind ``_assert_entity_projection_intact``. That
+        preflight inspects the source generation as a whole; this catches a
+        projection that collapsed *after* the manifest looked healthy.
+
+        The condition is deliberately narrow - every entity-derived table that
+        changed must have removed rows and added none - because a single table
+        legitimately emptying (a tenant really did lose its last Defender
+        assessment) must not fail a publication. Raising here, before
+        ``data_committed``, lets ``_rollback`` restore the prior versions.
+        """
+
+        removed = 0
+        added = 0
+        wiped: list[str] = []
+        for table_name, result in table_results.items():
+            if not table_name.startswith(("bronze_", "silver_")):
+                continue
+            removed += result.rows_removed
+            added += result.rows_added
+            if result.rows_removed > 0 and result.rows_added == 0:
+                wiped.append(table_name)
+
+        if not wiped or added > 0 or removed <= 0:
+            return
+        if any(datasets.get(name) for name in wiped):
+            # Rows were projected for at least one of these tables, so the
+            # deletions are a real snapshot change rather than a collapse.
+            return
+        raise ValueError(
+            "Publication removed "
+            f"{removed} inventory rows across {len(wiped)} tables and added "
+            "none, which indicates a collapsed source projection rather than "
+            "a snapshot change: " + ", ".join(sorted(wiped)[:10])
+        )
+
+    def _live_witness_row_count(self) -> int:
+        """Read the live witness count from Delta metadata or fail explicitly."""
+        self.delta._refresh_storage_options()
+        layer, _, table = _ENTITY_PROJECTION_WITNESS.partition("_")
+        uri = self.onelake.table_uri(layer, table)
+        if not self.delta.exists(uri):
+            if self.onelake.delta_log_exists(layer, table):
+                raise RuntimeError("Inventory witness Delta log is unreadable")
+            return 0
+        actions = pa.table(
+            DeltaTable(
+                str(uri),
+                storage_options=self.delta.storage_options,
+            ).get_add_actions(flatten=True)
+        )
+        if actions.num_rows == 0:
+            return 0
+        if "num_records" not in actions.column_names:
+            raise RuntimeError("Cannot establish inventory witness row count")
+        counts = actions.column("num_records").to_pylist()
+        if any(
+            isinstance(value, bool) or not isinstance(value, int) or value < 0
+            for value in counts
+        ):
+            raise RuntimeError("Cannot establish inventory witness row count")
+        return sum(counts)
+
+    def _assert_entity_projection_intact(
+        self,
+        snapshot: Path | str,
+        datasets: Mapping[str, list[dict[str, Any]]],
+    ) -> None:
+        """Refuse to publish a collapsed entity projection over live inventory.
+
+        Publishing an empty projection is destructive *and* silent. OVERWRITE
+        tables are rewritten with nothing; SNAPSHOT_MERGE tables have every
+        unmatched row deleted by ``when_not_matched_by_source_delete()``. The
+        run still reports ``completed`` because the only publication gate,
+        ``_required_table_version``, checks that a Delta version exists - not
+        that it advanced, nor that any row survived.
+
+        The test is *loss*, not shape. Partial generations are legitimate -
+        an exposure-only or inventory-only publication into a root that holds
+        no entity data destroys nothing. This only fails when an empty
+        projection would overwrite inventory that is currently live in Fabric.
+
+        Runs before entity-derived table writes: a post-write version or
+        ``rows_removed`` comparison can only describe damage already done.
+        """
+
+        if datasets.get(_ENTITY_PROJECTION_WITNESS):
+            return  # Projection carries entity rows - the healthy path.
+
+        live_rows = self._live_witness_row_count()
+        if (
+            live_rows is None
+            or isinstance(live_rows, bool)
+            or not isinstance(live_rows, int)
+            or live_rows < 0
+        ):
+            raise RuntimeError("Cannot establish inventory witness row count")
+        if live_rows == 0:
+            return
+
+        manifest = self._read_manifest(snapshot)
+        declared = manifest.get("datasets")
+        if not isinstance(declared, Mapping):
+            raise TypeError("Source generation dataset declarations are unavailable")
+
+        entity_datasets = {
+            name: detail
+            for name, detail in declared.items()
+            if str(name).startswith(_ENTITY_DATASET_PREFIX)
+        }
+        if not entity_datasets:
+            raise ValueError(
+                "Source generation declares no entity datasets, so publishing "
+                f"it would overwrite or delete the {live_rows} inventory rows "
+                f"currently live in Fabric (snapshot={snapshot}, "
+                f"table={_ENTITY_PROJECTION_WITNESS})"
+            )
+
+        source_entity_rows = 0
+        for detail in entity_datasets.values():
+            count = detail.get("rowCount") if isinstance(detail, Mapping) else None
+            if isinstance(count, bool) or not isinstance(count, int) or count < 0:
+                raise ValueError("Invalid entity source row count")
+            source_entity_rows += count
+        if source_entity_rows == 0:
+            raise ValueError(
+                "An empty entity source cannot replace existing live inventory "
+                "without authoritative absence evidence"
+            )
+
+        raise ValueError(
+            "Entity projection is empty while the source generation holds "
+            f"{source_entity_rows} entity rows: publishing would overwrite or "
+            f"delete {live_rows} live inventory rows in Fabric "
+            f"(snapshot={snapshot}, table={_ENTITY_PROJECTION_WITNESS})"
+        )
+
     def _validate_workload_products(
         self,
         datasets: dict[str, list[dict[str, Any]]],
@@ -2573,7 +2846,7 @@ class FabricSyncService:
             effective = str(row.get("effective_generation") or "")
             if status == "unavailable" and effective:
                 raise ValueError("Unavailable workload checkpoint has an effective generation")
-            if status in {"complete", "healthy-empty", "stale"} and not effective:
+            if status in {"complete", "healthy-empty", "stale", "partial"} and not effective:
                 raise ValueError("Usable workload checkpoint lacks an effective generation")
         required_families = set(WORKLOAD_QUERY_FAMILIES)
         if any(families != required_families for families in workspace_families.values()):
@@ -2777,7 +3050,13 @@ class FabricSyncService:
 
         return {key: read_rows(filename) for key, filename in file_by_key.items()}
 
-    def _write_topology_manifest(self, *, run_id: str, observed_at: str) -> None:
+    def _write_topology_manifest(
+        self,
+        *,
+        run_id: str,
+        observed_at: str,
+        assert_lock_held: Callable[[], None] | None = None,
+    ) -> None:
         table_uri = self.onelake.table_uri("metadata", "publication_manifest")
         current_rows = self.delta.read(table_uri) if self.delta.version(table_uri) is not None else []
         store = PublicationManifestStore.from_list([
@@ -2840,6 +3119,8 @@ class FabricSyncService:
             mode=DeltaWriteMode.OVERWRITE,
             key_columns=("resource_id",),
             schema=schema_for("metadata_publication_manifest"),
+            before_commit=assert_lock_held,
+            fenced_snapshot=assert_lock_held is not None,
         )
 
 
@@ -2906,6 +3187,117 @@ def _validated_delta_version(value: Any, *, field_name: str) -> int:
     return value
 
 
+def ontology_generation_products(
+    entities: Sequence[Mapping[str, Any]],
+    relationships: Sequence[Mapping[str, Any]],
+    *,
+    generation_id: str,
+    source_generation: str,
+    content_hash: str,
+    authorization_digest: str,
+    attestation_digest: str,
+    validation: Mapping[str, Any],
+) -> dict[str, list[dict[str, Any]]]:
+    """Closed, candidate-derived product manifest (table name -> exact rows).
+
+    Canonical tables keep every row (including retired lifecycle history and
+    ``source=model``); typed tables hold only active rows, and every allowed
+    typed relationship table is present (possibly empty).  Health and quality
+    are generation-bound; unrelated exposure/security/workload products are not
+    part of this manifest.
+    """
+    entity_rows = [dict(row) for row in entities]
+    relationship_rows = [dict(row) for row in relationships]
+    products: dict[str, list[dict[str, Any]]] = {
+        "ontology_entities": entity_rows,
+        "ontology_relationships": relationship_rows,
+    }
+    for entity_type in ONTOLOGY_ENTITY_TYPES:
+        products[ontology_entity_table(entity_type)] = [
+            row
+            for row in entity_rows
+            if row.get("entity_type") == entity_type
+            and row.get("lifecycle_status") == "active"
+        ]
+    for relationship_type in ONTOLOGY_RELATIONSHIP_TYPES:
+        products.setdefault(ontology_relationship_table(*relationship_type), [])
+    for row in relationship_rows:
+        if row.get("lifecycle_status") != "active":
+            continue
+        table = ontology_relationship_table(
+            row["subject_type"], row["predicate"], row["object_type"]
+        )
+        products.setdefault(table, []).append(row)
+    stamp = max(
+        (str(row.get("timestamp") or "") for row in (*entity_rows, *relationship_rows)),
+        default="",
+    )
+    identity = {
+        "generation_id": generation_id,
+        "source_generation": source_generation,
+        "content_hash": content_hash,
+        "authorization_digest": authorization_digest,
+        "attestation_digest": attestation_digest,
+    }
+    entity_ids = {str(row.get("resource_id")) for row in entity_rows}
+    linked = {
+        str(row.get(key))
+        for row in relationship_rows
+        for key in ("subject_id", "object_id")
+    }
+    products["ontology_health"] = [
+        {
+            "tenant_id": "system",
+            "subscription_id": "system",
+            "resource_id": f"ontology-health://{generation_id}",
+            "timestamp": stamp,
+            "change_version": _hash_json({**identity, "kind": "health"}),
+            "ingestion_run_id": generation_id,
+            "entity_count": len(entity_rows),
+            "relationship_count": len(relationship_rows),
+            "orphan_resources": len(entity_ids - linked),
+            "missing_ownership": 0,
+            "missing_tags": 0,
+            "synchronization_errors": 0,
+        }
+    ]
+    products["ontology_quality_report"] = [
+        {
+            "tenant_id": "system",
+            "subscription_id": "system",
+            "resource_id": f"ontology-quality://{generation_id}",
+            "timestamp": stamp,
+            "change_version": _hash_json({**identity, "kind": "quality"}),
+            "ingestion_run_id": generation_id,
+            "passed": bool(validation.get("passed")),
+            "report_json": json.dumps(dict(validation), sort_keys=True),
+        }
+    ]
+    return products
+
+
+def _generation_catalog(
+    products: Mapping[str, Sequence[Mapping[str, Any]]],
+    written: Mapping[str, Mapping[str, Any]],
+    generation_id: str,
+    content_hash: str,
+) -> dict[str, Any]:
+    return {
+        "schemaVersion": "1.0.0",
+        "generationId": generation_id,
+        "contentHash": content_hash,
+        "tables": [
+            {
+                "name": table,
+                "rowCount": len(rows),
+                "deltaVersion": written[table]["version"],
+                "columns": sorted(schema_for(table).names),
+            }
+            for table, rows in sorted(products.items())
+        ],
+    }
+
+
 def _catalog_metadata(
     datasets: dict[str, list[dict]],
     results: dict[str, DeltaWriteResult],
@@ -2947,6 +3339,8 @@ def _exposure_gold_generation_id(
     datasets: Mapping[str, list[dict[str, Any]]],
 ) -> str:
     """Bind Gold identity to every deterministic projection input."""
+    import hashlib
+
     source_coordinates = {
         (
             str(row.get("connection_id") or "").casefold(),
@@ -2968,13 +3362,17 @@ def _exposure_gold_generation_id(
         "silver_exposure_enrichment",
         "silver_defender_secure_scores",
     )
-    snapshot = {
-        table_name: sorted(
+    # Stream the same canonical JSON used by the original whole-snapshot hash.
+    digest = hashlib.sha256()
+    digest.update(b'{"projection_inputs":{')
+    for table_index, table_name in enumerate(sorted(input_tables)):
+        if table_index:
+            digest.update(b",")
+        digest.update(json.dumps(table_name).encode())
+        digest.update(b":[")
+        ordered_rows = sorted(
             (
-                _stable_exposure_input_row(
-                    row,
-                    table_name=table_name,
-                )
+                row
                 for row in datasets.get(table_name, ())
                 if table_name != "metadata_source_status"
                 or (
@@ -2985,16 +3383,25 @@ def _exposure_gold_generation_id(
                     in source_coordinates
                 )
             ),
-            key=_hash_json,
+            key=lambda row: _hash_json(
+                _stable_exposure_input_row(row, table_name=table_name)
+            ),
         )
-        for table_name in input_tables
-    }
-    return "exposure-gold-" + _hash_json(
-        {
-            "source_run_id": source_run_id,
-            "projection_inputs": snapshot,
-        }
-    )[:24]
+        for row_index, row in enumerate(ordered_rows):
+            if row_index:
+                digest.update(b",")
+            digest.update(
+                json.dumps(
+                    _stable_exposure_input_row(row, table_name=table_name),
+                    sort_keys=True,
+                    separators=(",", ":"),
+                ).encode()
+            )
+        digest.update(b"]")
+    digest.update(b'},"source_run_id":')
+    digest.update(json.dumps(source_run_id).encode())
+    digest.update(b"}")
+    return "exposure-gold-" + digest.hexdigest()[:24]
 
 
 def _stable_exposure_input_row(

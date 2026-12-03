@@ -93,7 +93,10 @@ def test_default_transport_success_preserves_versioned_payload():
 
     async def handler(request: httpx.Request) -> httpx.Response:
         seen.append(request)
-        return httpx.Response(200, json={"id": "response-1", "output": []})
+        return httpx.Response(200, json={
+            "id": "response-1", "output": [],
+            "agent_reference": {"name": "ontology-curator", "version": "7"},
+        })
 
     tokens = _TokenProvider(token)
     client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
@@ -116,9 +119,71 @@ def test_default_transport_success_preserves_versioned_payload():
     asyncio.run(client.aclose())
 
     assert result["id"] == "response-1"
-    assert json.loads(seen[0].content)["agent_reference"]["version"] == "7"
+    assert "agent_reference" not in json.loads(seen[0].content)
+    assert str(seen[0].url) == (
+        "https://example.services.ai.azure.com/api/projects/p/agents/"
+        "ontology-curator/endpoint/protocols/openai/responses?api-version=v1"
+    )
     assert seen[0].headers["Authorization"] == f"Bearer {token}"
     assert tokens.closed is True
+
+
+@pytest.mark.parametrize("status", [200, 400, 401, 403, 429, 500])
+def test_transport_diagnostic_logs_only_failed_http_status(status, caplog):
+    async def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            status, json={
+                "error": {"message": "PRIVATE_PROVIDER_RESPONSE"},
+                "agent_reference": {"name": "curator", "version": "7"},
+            },
+        )
+
+    async def execute():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            transport = AsyncFoundryResponsesTransport(
+                project_endpoint="https://example.invalid/project",
+                token_provider=_TokenProvider("PRIVATE_TOKEN"),
+                client=client,
+            )
+            payload = {
+                "input": "PRIVATE_PROMPT",
+                "agent_reference": {"name": "curator", "version": "7"},
+            }
+            if status < 400:
+                await transport(payload, timeout_seconds=1)
+            else:
+                with pytest.raises(CuratorTransportError):
+                    await transport(payload, timeout_seconds=1)
+            await transport.aclose()
+
+    asyncio.run(execute())
+    assert caplog.messages == (
+        [f"ontology_curator_http_failure http_status={status}"] if status >= 400 else []
+    )
+    assert "PRIVATE_" not in caplog.text
+
+
+@pytest.mark.parametrize("reference", [
+    None, {"name": "curator", "version": "8"},
+    {"name": "different", "version": "7"},
+])
+def test_consumer_endpoint_rejects_unreviewed_provider_response(reference):
+    async def execute():
+        async def handler(request):
+            return httpx.Response(200, json={"agent_reference": reference})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            transport = AsyncFoundryResponsesTransport(
+                project_endpoint="https://foundry.invalid/project",
+                token_provider=_TokenProvider("PRIVATE_TOKEN"), client=client,
+            )
+            with pytest.raises(CuratorTransportError, match="unreviewed curator version"):
+                await transport(
+                    {"agent_reference": {"name": "curator", "version": "7"}},
+                    timeout_seconds=1,
+                )
+            await transport.aclose()
+    asyncio.run(execute())
 
 
 def _batch(
@@ -189,6 +254,21 @@ def _valid_output(**overrides: Any) -> str:
     }
     value.update(overrides)
     return json.dumps(value)
+
+def test_incomplete_envelope_is_rejected_even_when_text_is_valid_json():
+    async def transport(_payload, **_kwargs):
+        return {"status": "incomplete", "output_text": _valid_output()}
+
+    curator = OntologyCurator(
+        project_endpoint="https://invalid.invalid/project",
+        agent_name="curator", agent_version="2", transport=transport,
+    )
+    with pytest.raises(CuratorInvalidOutput) as failure:
+        asyncio.run(curator.propose({}, _batch().to_dict()))
+    assert failure.value.errors == (
+        {"location": "$", "type": "incomplete_response"},
+    )
+    assert curator.transport_attempts == MAX_REPAIR_ATTEMPTS + 1
 
 
 class ScriptedTransport:

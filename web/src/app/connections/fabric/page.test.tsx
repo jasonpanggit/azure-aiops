@@ -118,8 +118,8 @@ describe("Per-subscription Fabric medallion page", () => {
       data_access_roles: { status: "available" },
       maintenance: { status: "available" },
       lineage: { native_lineage_url: "https://fabric.microsoft.com/workspace/abc", datasets: [{ table_name: "bronze_resources" }] },
-      semantic_readiness: { status: "available" },
-      data_agent_readiness: { status: "available", configured: true },
+      semantic_readiness: { status: "unknown", reason: "no_recorded_semantic_model_deployment_result" },
+      data_agent_readiness: { status: "unknown", configured: true },
     }));
     fabricManifest.mockResolvedValue(envelope({ entries: [] }));
     fabricGovernance.mockResolvedValue(envelope({ ownership_gap_count: 0, tag_gap_count: 0, referential_integrity_blockers: 0, gaps: [] }));
@@ -180,5 +180,79 @@ describe("Per-subscription Fabric medallion page", () => {
     expect(await screen.findByRole("region", { name: "Fabric medallion health" })).toBeInTheDocument();
     expect(screen.queryByRole("tabpanel")).not.toBeInTheDocument();
     expect(screen.getByText("Bronze tables")).toBeInTheDocument();
+  });
+
+  it("does not claim a configured Data Agent is available without query evidence", async () => {
+    renderPage();
+
+    expect(await screen.findByText("Configured; queryability has not been verified.")).toBeInTheDocument();
+    const value = screen.getByLabelText("Data Agent grounding value");
+    expect(value).toHaveTextContent("Unknown");
+    expect(value.closest("article")).toHaveClass("metric-warning");
+  });
+
+  it("does not mark an unverified semantic model as healthy", async () => {
+    renderPage();
+
+    expect(await screen.findByText("Semantic model queryability has not been verified.")).toBeInTheDocument();
+    const value = screen.getByLabelText("Semantic model value");
+    expect(value).toHaveTextContent("Unknown");
+    expect(value.closest("article")).toHaveClass("metric-warning");
+  });
+
+  it.each([
+    ["fabric_runtime_binding_mismatch", "Fabric configuration does not match the selected deployment."],
+    ["platform_subscription_outside_effective_scope", "Fabric platform status is outside the selected scope."],
+    ["platform_scope_not_established", "Fabric platform status cannot be scoped safely."],
+    ["platform_subscription_not_configured", "Fabric platform subscription is not configured."],
+    ["capacity_target_not_configured", "Fabric capacity target is not configured."],
+  ])("explains why capacity status is unknown: %s", async (reason, message) => {
+    fabricCapabilities.mockResolvedValue(envelope({
+      capacity: { status: "unknown", reason },
+      data_access_roles: { status: "unknown" },
+      maintenance: { status: "unknown" },
+      lineage: { native_lineage_url: "", datasets: [] },
+      semantic_readiness: { status: "unknown" },
+      data_agent_readiness: { status: "unknown", configured: false },
+    }));
+    renderPage();
+
+    expect(await screen.findByText(message)).toBeInTheDocument();
+    expect(screen.queryByText(/capacity .* is paused/i)).not.toBeInTheDocument();
+  });
+
+  it("shows failed layer reads as unavailable rather than empty datasets", async () => {
+    const error = new Error("Fabric configuration does not match the selected deployment");
+    fabricLayers.mockRejectedValue(error);
+    fabricCapabilities.mockRejectedValue(error);
+    renderPage();
+
+    expect(await screen.findByText("Fabric layer health is unavailable")).toBeInTheDocument();
+    expect(await screen.findByText("Fabric medallion health is unavailable")).toBeInTheDocument();
+    expect(screen.queryByText("No Bronze datasets registered")).not.toBeInTheDocument();
+    expect(screen.queryByText(/Check Fabric capacity and workspace connectivity/)).not.toBeInTheDocument();
+  });
+
+  it("reports a dataset error without attributing it to capacity", async () => {
+    fabricDataset.mockRejectedValue(new Error("Fabric configuration does not match the selected deployment"));
+    renderPage();
+
+    expect(await screen.findByText("Bronze layer health is unavailable")).toBeInTheDocument();
+    expect(screen.queryByText(/Check Fabric capacity and workspace connectivity/)).not.toBeInTheDocument();
+  });
+
+  it("distinguishes missing caller configuration from verified readiness", async () => {
+    fabricCapabilities.mockResolvedValue(envelope({
+      capacity: { status: "unknown" },
+      data_access_roles: { status: "unknown" },
+      maintenance: { status: "unknown" },
+      lineage: { native_lineage_url: "", datasets: [] },
+      semantic_readiness: { status: "unknown" },
+      data_agent_readiness: { status: "unknown", configured: false },
+    }));
+    renderPage();
+
+    expect(await screen.findByText("Gold grounding is not configured for this caller.")).toBeInTheDocument();
+    expect(screen.getByLabelText("Data Agent grounding value")).toHaveTextContent("Unknown");
   });
 });

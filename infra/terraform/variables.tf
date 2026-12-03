@@ -119,6 +119,70 @@ variable "api_image_digest" {
   }
 }
 
+variable "api_revision_suffix" {
+  description = "Optional existing API revision suffix to keep receiving traffic; leave empty to route to the latest revision."
+  type        = string
+  default     = ""
+}
+
+variable "mcp_server_image_digest" {
+  description = "Optional immutable sha256 digest for the Operations MCP relay image."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.mcp_server_image_digest == "" || can(regex("^sha256:[0-9a-f]{64}$", var.mcp_server_image_digest))
+    error_message = "mcp_server_image_digest must be empty or an exact lowercase sha256 digest."
+  }
+}
+
+variable "azure_mcp_image_digest" {
+  description = "Optional immutable sha256 digest for the Azure MCP bridge image."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.azure_mcp_image_digest == "" || can(regex("^sha256:[0-9a-f]{64}$", var.azure_mcp_image_digest))
+    error_message = "azure_mcp_image_digest must be empty or an exact lowercase sha256 digest."
+  }
+}
+
+variable "azure_mcp_operation_catalog_enabled" {
+  description = "Opt in to the manifest-derived Azure MCP operation catalog instead of namespace tools."
+  type        = bool
+  default     = false
+}
+
+variable "api_live_environment" {
+  description = "Sensitive, ordered snapshot of the existing API container environment. Refresh with infra/scripts/import_api_live_environment.py before planning changes to the existing API."
+  type = list(object({
+    name        = string
+    value       = optional(string)
+    secret_name = optional(string)
+  }))
+  sensitive = true
+  nullable  = false
+
+  validation {
+    condition = (
+      length(toset([for item in var.api_live_environment : item.name])) == length(var.api_live_environment)
+      && alltrue([
+        for item in var.api_live_environment :
+        item.name != ""
+        && ((item.value != null) != (item.secret_name != null))
+        && (item.secret_name == null || item.secret_name != "")
+      ])
+    )
+    error_message = "api_live_environment must have unique names and each entry must contain exactly one value or secret_name."
+  }
+}
+
+variable "allow_empty_api_environment" {
+  description = "Explicitly authorize generated bootstrap settings for a new API. Existing APIs must use an imported live environment."
+  type        = bool
+  default     = false
+}
+
 variable "web_image_digest" {
   description = "Optional immutable sha256 digest for the web image. When set, it takes precedence over image_tag."
   type        = string
@@ -158,6 +222,37 @@ variable "ontology_discovery_image_digest" {
   }
 }
 
+variable "ontology_source_credential_secret_names" {
+  type        = set(string)
+  default     = []
+  nullable    = false
+  description = "Explicit existing source credential secrets in the managed vault that the ontology coordinator may read. Grants are secret-scoped; empty by default."
+
+  validation {
+    condition = alltrue([
+      for name in var.ontology_source_credential_secret_names :
+      can(regex("^[0-9A-Za-z-]{1,127}$", name))
+    ])
+    error_message = "Source credential secret names must be 1-127 alphanumeric or hyphen characters, without paths or versions."
+  }
+}
+
+variable "ontology_ingestion_source_home" {
+  description = "Optional shared OneLake Files root for coordinator ingestion and publisher source reads. Empty leaves existing Job environment unchanged."
+  type        = string
+  default     = ""
+  nullable    = false
+
+  validation {
+    condition = var.ontology_ingestion_source_home == "" || (
+      can(regex("^abfss://[^/@:?#%]+@onelake\\.dfs\\.fabric\\.microsoft\\.com/[^/?#%]+/Files/[^?#%]+$", var.ontology_ingestion_source_home))
+      && !can(regex("(^|/)\\.{1,2}(/|$)", var.ontology_ingestion_source_home))
+      && !can(regex("//", trimprefix(var.ontology_ingestion_source_home, "abfss://")))
+    )
+    error_message = "ontology_ingestion_source_home must be empty or an explicit OneLake Files URI without encoded, relative, or empty path segments."
+  }
+}
+
 variable "ontology_discovery_environment" {
   description = "Exact ontology coordinator data classification. Validation selects only the isolated validation connection registry and fixture Jobs; it does not rename the shared deployment."
   type        = string
@@ -166,6 +261,83 @@ variable "ontology_discovery_environment" {
   validation {
     condition     = contains(["production", "validation"], var.ontology_discovery_environment)
     error_message = "ontology_discovery_environment must be exactly production or validation."
+  }
+}
+
+variable "ontology_job_image_digests" {
+  description = "Per-Job immutable image pins for independently qualified ontology releases; omitted Jobs inherit ontology_discovery_image_digest."
+  type        = map(string)
+  default     = {}
+
+  validation {
+    condition = alltrue([
+      for name, digest in var.ontology_job_image_digests :
+      contains(["coordinator", "publisher", "rbac_validator", "evidence", "prepare", "cleanup"], name)
+      && can(regex("^sha256:[0-9a-f]{64}$", digest))
+    ])
+    error_message = "Ontology image pins must name a supported Job and contain an exact lowercase sha256 digest."
+  }
+}
+
+variable "ontology_job_resources" {
+  description = "Optional ontology Job sizing independent of API replica sizing. Null preserves the existing API-sizing fallback."
+  type = object({
+    cpu    = number
+    memory = string
+  })
+  default = null
+
+  validation {
+    condition = var.ontology_job_resources == null ? true : (
+      var.ontology_job_resources.cpu > 0
+      && can(regex("^[0-9]+(\\.[0-9]+)?Gi$", var.ontology_job_resources.memory))
+    )
+    error_message = "Ontology Job CPU must be positive and memory must be expressed in Gi."
+  }
+}
+
+variable "ontology_evidence_api_url" {
+  description = "Optional fixed HTTPS API endpoint for the evidence reader, including an independently qualified revision endpoint."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.ontology_evidence_api_url == "" || can(regex("^https://[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?(:[0-9]{1,5})?/?$", var.ontology_evidence_api_url))
+    error_message = "The evidence API endpoint must be empty or an HTTPS origin."
+  }
+}
+
+variable "ontology_evidence_api_scope" {
+  description = "Optional independently qualified application scope for the evidence reader; empty inherits the shared API audience."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.ontology_evidence_api_scope == "" || can(regex("^api://[^/[:space:]]+/\\.default$", var.ontology_evidence_api_scope))
+    error_message = "The evidence API scope must be empty or an api:// application .default scope."
+  }
+}
+
+variable "container_app_additional_workload_profiles" {
+  description = "Additional managed environment profiles retained alongside Consumption; does not change any application's selected profile."
+  type = map(object({
+    workload_profile_type = string
+    minimum_count         = number
+    maximum_count         = number
+  }))
+  default = {}
+
+  validation {
+    condition = alltrue([
+      for name, profile in var.container_app_additional_workload_profiles :
+      name != "Consumption"
+      && profile.workload_profile_type != "Consumption"
+      && profile.minimum_count >= 0
+      && profile.maximum_count >= profile.minimum_count
+      && profile.minimum_count == floor(profile.minimum_count)
+      && profile.maximum_count == floor(profile.maximum_count)
+    ])
+    error_message = "Additional profiles must be dedicated profiles with nonnegative integral minimum and maximum counts."
   }
 }
 
@@ -203,13 +375,34 @@ variable "api_cpu" {
   default     = 4.0
 }
 
+variable "api_container_memory" {
+  description = "Memory allocated to the API container. Kept separate from api_memory because background Jobs have their own sizing and the existing API uses 16Gi."
+  type        = string
+  default     = "16Gi"
+}
+
+variable "api_revision_mode" {
+  description = "Revision mode for the existing API Container App."
+  type        = string
+  default     = "Multiple"
+
+  validation {
+    condition     = contains(["Single", "Multiple"], var.api_revision_mode)
+    error_message = "api_revision_mode must be Single or Multiple."
+  }
+}
+
+variable "api_workload_profile_name" {
+  description = "Container Apps workload profile assigned to the existing API."
+  type        = string
+  default     = "api-d4"
+}
+
 variable "api_memory" {
   description = <<-EOT
-    Memory allocated to the API container. Must pair with api_cpu per the
-    Container Apps ratio (2Gi per vCPU). 4Gi (2 vCPU) was observed
-    OOM-killing (exit 137) the API in a crash loop once real (non-empty)
-    inventory data was loaded into the in-memory provider cache; 8Gi (4
-    vCPU) is the minimum verified stable size.
+    Memory allocated to API-based worker Jobs. The always-running API app has
+    separate sizing because its live allocation and runtime profile differ
+    from the Jobs.
   EOT
   type        = string
   default     = "8Gi"
@@ -275,6 +468,56 @@ variable "entra_api_audience" {
   type        = string
 }
 
+variable "entra_api_user_scope" {
+  description = "Setup-selected delegated Operations API scope URI. Required for the opt-in Data Agent OBO credential identity."
+  type        = string
+  default     = ""
+}
+
+variable "entra_data_agent_obo_audience" {
+  description = "Optional separate Data Agent OBO API audience, supplied with entra_data_agent_obo_user_scope. Does not create or grant access to the application."
+  type        = string
+  default     = ""
+}
+
+variable "entra_data_agent_obo_user_scope" {
+  description = "Delegated scope URI exposed by the optional separate Data Agent OBO API audience."
+  type        = string
+  default     = ""
+}
+
+variable "ontology_curator_mcp_identity" {
+  description = "Reviewed curator default-instance principal and immutable source definition for its isolated MCP candidate. Null preserves legacy deployment behavior."
+  type = object({
+    principal_id      = string
+    source_version    = string
+    definition_sha256 = string
+  })
+  default = null
+
+  validation {
+    condition = var.ontology_curator_mcp_identity == null ? true : (
+      can(regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$", var.ontology_curator_mcp_identity.principal_id)) &&
+      lower(var.ontology_curator_mcp_identity.principal_id) != "00000000-0000-0000-0000-000000000000" &&
+      can(regex("^[A-Za-z0-9][A-Za-z0-9._:-]*$", var.ontology_curator_mcp_identity.source_version)) &&
+      lower(var.ontology_curator_mcp_identity.source_version) != "latest" &&
+      can(regex("^[0-9a-f]{64}$", var.ontology_curator_mcp_identity.definition_sha256))
+    )
+    error_message = "Curator MCP identity requires an exact principal UUID, immutable provider version and reviewed SHA256 definition digest."
+  }
+}
+
+variable "ontology_maintenance_principal_id" {
+  description = "Explicit maintenance service-principal object ID. Empty disables maintenance grants; Entra reader and ontology_maintainer assignments are independently required."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.ontology_maintenance_principal_id == "" || can(regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$", var.ontology_maintenance_principal_id))
+    error_message = "Maintenance principal must be an exact service-principal object UUID or empty."
+  }
+}
+
 variable "entra_grants_json" {
   description = "JSON subject-to-AIOps-grants map; Entra app roles must assert each configured role."
   type        = string
@@ -335,13 +578,26 @@ variable "exposure_enrichment_max_items" {
   }
 }
 
+variable "inventory_publication_job_name" {
+  description = "Name of the separately managed inventory publication Job in the deployment resource group. Leave empty to disable API Job dispatch."
+  type        = string
+  default     = ""
+
+  validation {
+    condition = var.inventory_publication_job_name == "" || (
+      can(regex("^[a-z][a-z0-9-]{0,30}[a-z0-9]$", var.inventory_publication_job_name)) &&
+      !strcontains(var.inventory_publication_job_name, "--")
+    )
+    error_message = "inventory_publication_job_name must be a valid Container Apps Job name."
+  }
+}
+
 variable "refresh_trigger_secret" {
   description = <<-EOT
     Shared secret checked against the x-aiops-trigger-secret header on
     POST /api/v1/inventory/refresh. This endpoint is called by the Fabric
-    Data Pipeline's Web activity on a schedule to run inventory
-    acquisition + normalization + OneLake publication. Leave empty to
-    disable the endpoint (it returns 503 until configured).
+    Data Pipeline's Web activity on a schedule to start the configured
+    inventory publication Job. Leave empty to disable the endpoint.
   EOT
   type        = string
   default     = ""
@@ -366,6 +622,40 @@ variable "enable_apim" {
   description = "Whether to provision the approved Operations MCP APIM facade."
   type        = bool
   default     = false
+}
+
+variable "enable_azure_mcp_request_mediation" {
+  description = "Restrict the Azure MCP APIM route to a dedicated identity attached only to the API, which performs request-bound mediation."
+  type        = bool
+  default     = false
+}
+
+variable "gateway_workload_auth_mode" {
+  description = "Gateway workload authentication mode. Only managed_identity is supported."
+  type        = string
+  default     = "managed_identity"
+
+  validation {
+    condition     = var.gateway_workload_auth_mode == "managed_identity"
+    error_message = "gateway_workload_auth_mode must be managed_identity."
+  }
+}
+
+variable "enable_apim_workload_identity" {
+  description = "Deprecated compatibility input; APIM always uses a workload identity when enabled."
+  type        = bool
+  default     = false
+}
+
+variable "apim_workload_identity_import_id" {
+  description = "Optional resource ID of the existing APIM workload identity to import into Terraform state."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.apim_workload_identity_import_id == "" || var.enable_apim
+    error_message = "Importing an APIM workload identity requires APIM and its workload identity to be enabled."
+  }
 }
 
 variable "apim_name" {
@@ -412,6 +702,12 @@ variable "apim_audience" {
   default     = ""
 }
 
+variable "foundry_azure_mcp_connection_audience" {
+  description = "Optional token audience requested by the Foundry Azure MCP connection; empty inherits the APIM policy audience."
+  type        = string
+  default     = ""
+}
+
 variable "apim_revision" {
   description = "MCP API revision kept for reversible gateway rollout."
   type        = string
@@ -422,17 +718,6 @@ variable "apim_subscription_limit" {
   description = "Maximum approved product subscriptions; subscription keys are consumer controls, not grants."
   type        = number
   default     = 10
-}
-
-variable "apim_gateway_assertion" {
-  description = "Shared secret asserted by APIM (and the ACA MCP relay) to prove a request was validated by the gateway. Leave empty to auto-generate a strong secret."
-  type        = string
-  default     = ""
-  sensitive   = true
-  validation {
-    condition     = var.apim_gateway_assertion == "" || can(regex("^[A-Za-z0-9]{32,128}$", var.apim_gateway_assertion))
-    error_message = "apim_gateway_assertion must be empty (to auto-generate) or a 32-128 character alphanumeric secret."
-  }
 }
 
 # ---------------------------------------------------------------------------
@@ -488,6 +773,28 @@ variable "foundry_agent_name_suffix" {
   description = "Suffix applied to every manifest-derived Foundry specialist agent name."
   type        = string
   default     = "-agent"
+}
+
+variable "foundry_executive_agent_name_override" {
+  description = "Optional selected name for the tool-free executive. It must not be an existing specialist, coordinator, or curator name."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.foundry_executive_agent_name_override == "" || can(regex("^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$", var.foundry_executive_agent_name_override))
+    error_message = "foundry_executive_agent_name_override must be empty or a 1-63 character agent name containing only letters, digits, hyphens, and underscores."
+  }
+}
+
+variable "foundry_selective_executive_agent_name" {
+  description = "Optional isolated executive name to validate without changing the currently selected executive."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.foundry_selective_executive_agent_name == "" || can(regex("^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$", var.foundry_selective_executive_agent_name))
+    error_message = "foundry_selective_executive_agent_name must be empty or a 1-63 character agent name containing only letters, digits, hyphens, and underscores."
+  }
 }
 
 variable "foundry_specialist_release" {
@@ -574,13 +881,13 @@ variable "foundry_specialist_promotion_artifact" {
 }
 
 variable "foundry_specialist_activation_target" {
-  description = "Specialist provider-ID mapping to activate: legacy, active, or rollback."
+  description = "Specialist activation selection: preserve the imported API settings, or explicitly select legacy, active, or rollback."
   type        = string
-  default     = "legacy"
+  default     = "preserve"
 
   validation {
-    condition     = contains(["legacy", "active", "rollback"], lower(var.foundry_specialist_activation_target))
-    error_message = "foundry_specialist_activation_target must be legacy, active, or rollback."
+    condition     = contains(["preserve", "legacy", "active", "rollback"], lower(var.foundry_specialist_activation_target))
+    error_message = "foundry_specialist_activation_target must be preserve, legacy, active, or rollback."
   }
 }
 
@@ -594,6 +901,20 @@ variable "foundry_version_pinning_runtime_verified" {
   description = "Reviewed assertion that the deployed API runtime pins outbound Foundry requests to configured provider version IDs."
   type        = bool
   default     = false
+}
+
+variable "foundry_selective_executive_provider_version" {
+  description = "Optional immutable provider version of an already-created isolated executive. Revalidate it with the existing promotion record without publishing other agents."
+  type        = string
+  default     = ""
+
+  validation {
+    condition = var.foundry_selective_executive_provider_version == "" || (
+      can(regex("^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$", var.foundry_selective_executive_provider_version)) &&
+      lower(var.foundry_selective_executive_provider_version) != "latest"
+    )
+    error_message = "The selective executive version must be an immutable provider version, not latest."
+  }
 }
 
 variable "foundry_specialist_rollback_rotation" {
@@ -631,6 +952,24 @@ variable "enable_fabric_iq" {
   default     = false
 }
 
+variable "enable_fabric_data_agent_obo_identity" {
+  description = "Provision a confidential-client identity for future delegated Data Agent OBO. The OBO application must be distinct from the deployment service principal. Provisioning does not attach the identity, grant access, configure federation or consent, or enable enrichment."
+  type        = bool
+  default     = false
+}
+
+variable "enable_fabric_data_agent_obo_identity_attachment" {
+  description = "Attach the provisioned Data Agent OBO identity to the API after reviewing every active revision and rollback path. Does not grant Fabric access or enable the diagnostic or enrichment."
+  type        = bool
+  default     = false
+}
+
+variable "enable_fabric_data_agent_delegation_check" {
+  description = "Enable the dedicated-user OBO token-exchange diagnostic. Requires the dedicated OBO identity to be attached and its audience configured; does not enable Data Agent queries or enrichment."
+  type        = bool
+  default     = false
+}
+
 variable "create_foundry_agent" {
   description = <<-EOT
     Whether to create the prompt agent after apply.
@@ -655,10 +994,25 @@ variable "enable_ontology_curator_agent" {
   default     = false
 }
 
+variable "ontology_curator_provider_version" {
+  description = "Reviewed immutable Foundry provider version ID for coordinator invocation, not the logical release stamp. Read the exact version and verify its prompt/model/tools before setting."
+  type        = string
+  default     = ""
+
+  validation {
+    condition = var.ontology_curator_provider_version == "" || (
+      can(regex("^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$", var.ontology_curator_provider_version)) &&
+      lower(var.ontology_curator_provider_version) != "latest"
+    )
+    error_message = "ontology_curator_provider_version must be an exact provider version ID, never latest."
+  }
+}
+
 variable "enable_foundry_knowledge_search" {
   description = <<-EOT
-    Whether to provision an Azure AI Search service and wire it into every
-    Foundry specialist's Knowledge tools (azure_ai_search tool type).
+    Whether to provision an Azure AI Search service and wire it into the
+    tool-using Foundry specialists (azure_ai_search tool type). The executive
+    summary remains an aggregation-only agent without tools.
 
     This is a new billed resource (default SKU below supports semantic
     ranking), distinct from the MCP tool-callers: it is a general-purpose,
@@ -710,6 +1064,12 @@ variable "enable_fabric" {
   default     = false
 }
 
+variable "enable_fabric_semantic_model" {
+  description = "Manage the adopted Direct Lake model. Set false for a fresh install until real tables and the manually rebound model have been bootstrapped, then import before enabling."
+  type        = bool
+  default     = true
+}
+
 variable "fabric_capacity_sku" {
   description = "Fabric capacity SKU. F2 is the smallest that supports a real workspace."
   type        = string
@@ -734,6 +1094,38 @@ variable "fabric_workspace_name" {
   description = "Fabric workspace display name. Defaults to <name_prefix>-<environment>-ops when empty."
   type        = string
   default     = ""
+}
+
+variable "fabric_workspace_owner_object_id" {
+  description = "Entra object ID of the Fabric workspace owner user whose existing Admin assignments are managed."
+  type        = string
+  default     = ""
+
+  validation {
+    condition = !var.enable_fabric || (
+      can(regex(
+        "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+        var.fabric_workspace_owner_object_id,
+      )) && var.fabric_workspace_owner_object_id != "00000000-0000-0000-0000-000000000000"
+    )
+    error_message = "fabric_workspace_owner_object_id must be a nonzero GUID when enable_fabric is true."
+  }
+}
+
+variable "fabric_workspace_provisioning_group_object_id" {
+  description = "Entra object ID of the security group allowed to provision the isolated Fabric RBAC validation workspace."
+  type        = string
+  default     = ""
+
+  validation {
+    condition = !var.enable_fabric || (
+      can(regex(
+        "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+        var.fabric_workspace_provisioning_group_object_id,
+      )) && var.fabric_workspace_provisioning_group_object_id != "00000000-0000-0000-0000-000000000000"
+    )
+    error_message = "fabric_workspace_provisioning_group_object_id must be a nonzero GUID when enable_fabric is true."
+  }
 }
 
 variable "fabric_lakehouse_name" {

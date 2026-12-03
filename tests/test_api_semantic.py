@@ -155,6 +155,42 @@ def test_incident_route_reports_unavailable_when_no_engine_is_registered(client)
     assert response.json()["error"]["details"]["capability"] == "incidents"
 
 
+def test_unrestricted_incident_route_uses_all_onboarded_subscriptions(tmp_path):
+    """Global scope must use live incidents when the Fabric provider is deferred."""
+    onboarding = SubscriptionOnboardingService(tmp_path / "aiops")
+    connection = make_connection()
+    onboarding.registry.add(connection)
+    requested_subscriptions: list[list[str]] = []
+
+    class IncidentEngine:
+        @staticmethod
+        def report():
+            return {
+                "generated_at": "2026-01-01T00:00:00Z",
+                "incidents": [],
+            }
+
+    context = ApiContext(
+        onboarding=onboarding,
+        authenticator=StaticTokenAuthenticator(
+            {TOKEN: Principal(subject="admin@example.com", grants=(Grant("admin"),))}
+        ),
+        authorizer=Authorizer(),
+        telemetry=ApiTelemetry(),
+        incident_provider=lambda: None,
+        hybrid_incident_provider=lambda subscriptions: (
+            requested_subscriptions.append(subscriptions) or IncidentEngine()
+        ),
+    )
+    test_client = TestClient(create_app(context), raise_server_exceptions=False)
+
+    response = test_client.get("/api/v1/incidents", headers=HEADERS)
+
+    assert response.status_code == 200
+    assert response.json()["data"]["incidents"] == []
+    assert requested_subscriptions == [[connection.subscription_id]]
+
+
 @pytest.mark.parametrize(
     "path",
     [

@@ -157,6 +157,11 @@ describe("durable Situation detail", () => {
     expect(screen.getByText("Recorded event · evidence.ingested")).toBeInTheDocument();
     expect(get).toHaveBeenCalledWith("situation://one", {});
     expect(audit).toHaveBeenCalledWith("situation://one", {});
+    const navigation = screen.getByRole("navigation", { name: "Situation detail sections" });
+    for (const link of navigation.querySelectorAll("a")) {
+      expect(document.querySelector(link.getAttribute("href")!)).toBeInTheDocument();
+    }
+    expect(document.querySelectorAll(".copilot-insights")).toHaveLength(1);
   });
 
   it("opens and closes the evidence drawer with Escape and keeps local save separate", async () => {

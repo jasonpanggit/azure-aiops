@@ -1,0 +1,156 @@
+table topology_edges
+	lineageTag: cd5382a1-1b96-4c71-89e3-575abd545650
+	sourceLineageTag: [dbo].[topology_edges]
+
+	column tenant_id
+		dataType: string
+		lineageTag: d3a34e27-c2db-4763-b166-400964b4f189
+		sourceLineageTag: tenant_id
+		summarizeBy: none
+		sourceColumn: tenant_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column subscription_id
+		dataType: string
+		lineageTag: 95390415-0089-4536-ae29-1f71527688f6
+		sourceLineageTag: subscription_id
+		summarizeBy: none
+		sourceColumn: subscription_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column resource_id
+		dataType: string
+		lineageTag: e631a39d-a9e1-4557-9670-cd92c447f2f5
+		sourceLineageTag: resource_id
+		summarizeBy: none
+		sourceColumn: resource_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column timestamp
+		dataType: string
+		lineageTag: cbad24d1-bd92-48e6-a527-2362a2dac5c3
+		sourceLineageTag: timestamp
+		summarizeBy: none
+		sourceColumn: timestamp
+
+		annotation SummarizationSetBy = Automatic
+
+	column change_version
+		dataType: string
+		lineageTag: 25d13b9b-3744-4920-81de-04c650281deb
+		sourceLineageTag: change_version
+		summarizeBy: none
+		sourceColumn: change_version
+
+		annotation SummarizationSetBy = Automatic
+
+	column ingestion_run_id
+		dataType: string
+		lineageTag: cd3bdb38-f918-4509-8bf3-1cf1138f5a4f
+		sourceLineageTag: ingestion_run_id
+		summarizeBy: none
+		sourceColumn: ingestion_run_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column relationship_id
+		dataType: string
+		lineageTag: cfecca39-d9e3-4f4d-95e5-e2d95de0cf33
+		sourceLineageTag: relationship_id
+		summarizeBy: none
+		sourceColumn: relationship_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column subject_id
+		dataType: string
+		lineageTag: 81ee33f6-18e4-4573-a7e7-ea5d43ccce82
+		sourceLineageTag: subject_id
+		summarizeBy: none
+		sourceColumn: subject_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column predicate
+		dataType: string
+		lineageTag: f0acbc7c-0af6-45a3-a46a-44cb90d529d4
+		sourceLineageTag: predicate
+		summarizeBy: none
+		sourceColumn: predicate
+
+		annotation SummarizationSetBy = Automatic
+
+	column object_id
+		dataType: string
+		lineageTag: d2fd31ea-14ae-4058-a3d1-8ba3f8707dd1
+		sourceLineageTag: object_id
+		summarizeBy: none
+		sourceColumn: object_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column confidence
+		dataType: double
+		lineageTag: 8a611442-4f51-41bd-bb5b-ea48e53a777a
+		sourceLineageTag: confidence
+		summarizeBy: sum
+		sourceColumn: confidence
+
+		annotation SummarizationSetBy = Automatic
+
+		annotation PBI_FormatHint = {"isGeneralNumber":true}
+
+	column source
+		dataType: string
+		lineageTag: bd346f6b-9666-4521-98fd-3cd6032cabe5
+		sourceLineageTag: source
+		summarizeBy: none
+		sourceColumn: source
+
+		annotation SummarizationSetBy = Automatic
+
+	column created_timestamp
+		dataType: string
+		lineageTag: 71f55b97-0132-40c7-8f0e-2bc7a52d9dac
+		sourceLineageTag: created_timestamp
+		summarizeBy: none
+		sourceColumn: created_timestamp
+
+		annotation SummarizationSetBy = Automatic
+
+	column last_observed_timestamp
+		dataType: string
+		lineageTag: a8a27641-1ddc-4ade-a534-d828f337eeb8
+		sourceLineageTag: last_observed_timestamp
+		summarizeBy: none
+		sourceColumn: last_observed_timestamp
+
+		annotation SummarizationSetBy = Automatic
+
+	column assertion_state
+		dataType: string
+		lineageTag: f5202831-1e39-4769-808f-1dd2f6060197
+		sourceLineageTag: assertion_state
+		summarizeBy: none
+		sourceColumn: assertion_state
+
+		annotation SummarizationSetBy = Automatic
+
+	column schema_version
+		dataType: string
+		lineageTag: 4469ec83-4f1c-4e7d-ae02-4cae73ff64ec
+		sourceLineageTag: schema_version
+		summarizeBy: none
+		sourceColumn: schema_version
+
+		annotation SummarizationSetBy = Automatic
+
+	partition topology_edges = entity
+		mode: directLake
+		source
+			entityName: topology_edges
+			expressionSource: 'DirectLake - operational_context_graph_v2'
+

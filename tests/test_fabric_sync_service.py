@@ -5,12 +5,16 @@ import io
 import json
 import logging
 from collections.abc import Mapping
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from threading import Lock
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
+from azure.core.exceptions import HttpResponseError, ResourceNotFoundError
+from deltalake import DeltaTable
 from test_container_image_exposure import REGISTRY, _granular_image_row
 from test_incremental_sync import FIXTURE, _source_snapshot
 
@@ -36,15 +40,17 @@ from fabric_pipelines.vulnerability_pipeline import (
     EXPOSURE_OBSERVATIONS_TABLE,
     TemporalExposureMaterialization,
 )
-from onboarding.graph_normalize import Normalizer
+from onboarding.graph_normalize import NormalizedGraph, Normalizer
 from onboarding.ingestion_storage import DatasetStore
 from ontology.entity_builder import entity_change_version
 from ontology.ontology_sync import OntologyGraphResult
 from ontology.relationship_builder import relationship_change_version
 from ontology_discovery.publisher import OntologyGenerationCandidate
-from storage.delta_writer import DeltaWriteMode, DeltaWriter
+from storage.delta_writer import DeltaWriteMode, DeltaWriter, DeltaWriteResult
+from storage.locking import LEASE_DURATION_SECONDS, LeaseLostError
 from storage.onelake_documents import OneLakeDocumentStore
 from storage.onelake_writer import OneLakeWriter
+from storage.renewing_run import RenewableLeaseGuard
 
 
 def _service(tmp_path: Path) -> FabricSyncService:
@@ -56,6 +62,320 @@ def _service(tmp_path: Path) -> FabricSyncService:
         delta_writer=DeltaWriter(),
         validator=DataQualityValidator(),
     )
+
+
+def test_semantic_snapshot_skips_inventory_without_active_entity(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    service = _service(tmp_path)
+    service.sync()
+    table = service.onelake.table_uri("bronze", "resources")
+    rows = service.delta.read(table)
+    orphan_id = "resource-not-in-ontology"
+    rows.append({**rows[0], "resource_id": orphan_id})
+    service.delta.write(
+        table,
+        rows,
+        mode=DeltaWriteMode.OVERWRITE,
+        schema=schema_for("bronze_resources"),
+    )
+
+    with caplog.at_level(logging.WARNING, logger="fabric.sync_service"):
+        snapshot = service.semantic_snapshot()
+
+    assert orphan_id not in {row["resource_id"] for row in snapshot["inventory"]}
+    assert orphan_id in {row["resource_id"] for row in service.delta.read(table)}
+    assert "semantic_inventory_projection_skipped_unrepresented_rows" in caplog.text
+
+
+def test_sync_does_not_start_table_writes_after_lease_expiry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from storage import renewing_run
+
+    clock = {"now": 0.0}
+    monkeypatch.setattr(renewing_run, "monotonic", lambda: clock["now"])
+    guard = RenewableLeaseGuard(
+        lambda: None, 0.0, lease_name="Fabric synchronization lease",
+    )
+    service = _service(tmp_path)
+    writes_after_expiry: list[str] = []
+    original_write = service.delta.write
+
+    @contextmanager
+    def sync_lock():
+        yield guard
+
+    def write(uri, rows, **kwargs):
+        if clock["now"] >= LEASE_DURATION_SECONDS:
+            writes_after_expiry.append(str(uri))
+        return original_write(uri, rows, **kwargs)
+
+    def progress(event):
+        if event["stage"] == "table_publication" and event["status"] == "started":
+            clock["now"] = LEASE_DURATION_SECONDS + 1
+
+    monkeypatch.setattr(service.onelake, "sync_lock", sync_lock)
+    monkeypatch.setattr(service.delta, "write", write)
+    with pytest.raises(LeaseLostError, match="validity expired") as caught:
+        service.sync(stage_progress_callback=progress)
+    assert clock["now"] > LEASE_DURATION_SECONDS
+    assert writes_after_expiry == []
+    assert caught.value.__cause__ is not caught.value
+
+
+def test_sync_stops_table_writes_after_source_lease_loss(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service = _service(tmp_path)
+    source_lost = False
+    writes_after_loss: list[str] = []
+    original_write = service.delta.write
+
+    def assert_source_held() -> None:
+        if source_lost:
+            raise LeaseLostError("source lease lost")
+
+    def write(uri, rows, **kwargs):
+        if source_lost:
+            writes_after_loss.append(str(uri))
+        return original_write(uri, rows, **kwargs)
+
+    def progress(event):
+        nonlocal source_lost
+        if event["stage"] == "table_publication" and event["status"] == "started":
+            source_lost = True
+
+    monkeypatch.setattr(service.delta, "write", write)
+    with pytest.raises(LeaseLostError, match="source lease lost"):
+        service.sync(
+            stage_progress_callback=progress,
+            assert_source_lock_held=assert_source_held,
+        )
+
+    assert source_lost
+    assert writes_after_loss == []
+
+
+def test_sync_fences_guarded_snapshot_and_metadata_writes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service = _service(tmp_path)
+    original_write = service.delta.write
+    observed: list[tuple[str, DeltaWriteMode, bool]] = []
+
+    def write(uri, rows, **kwargs):
+        observed.append(
+            (
+                Path(uri).name,
+                DeltaWriteMode(kwargs["mode"]),
+                kwargs.get("fenced_snapshot", False),
+            )
+        )
+        return original_write(uri, rows, **kwargs)
+
+    monkeypatch.setattr(service.delta, "write", write)
+    assert service.sync().status == "completed"
+
+    for table in (
+        "metadata_ingestion_state",
+        "metadata_quality_reports",
+        "metadata_source_status",
+    ):
+        assert any(name == table and fenced for name, _, fenced in observed)
+    assert any(
+        name.startswith("bronze_") and mode is not DeltaWriteMode.APPEND and fenced
+        for name, mode, fenced in observed
+    )
+    assert all(fenced for _, mode, fenced in observed if mode is DeltaWriteMode.APPEND)
+
+
+@pytest.mark.parametrize(
+    ("stage", "status", "target"),
+    [
+        ("ontology_validation", "completed", "quality"),
+        ("fabric_asset_registration", "completed", "catalog"),
+        ("ontology_publication", "started", "ontology"),
+        ("gold_staging", "started", "gold"),
+        ("shortcut_finalization", "started", "shortcuts"),
+    ],
+)
+def test_sync_checks_lease_after_progress_callbacks_before_side_effects(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    stage: str,
+    status: str,
+    target: str,
+) -> None:
+    from storage import renewing_run
+
+    clock = {"now": 0.0}
+    monkeypatch.setattr(renewing_run, "monotonic", lambda: clock["now"])
+    guard = RenewableLeaseGuard(
+        lambda: None, 0.0, lease_name="Fabric synchronization lease",
+    )
+    service = _service(tmp_path)
+    calls_after_expiry: list[str] = []
+
+    @contextmanager
+    def sync_lock():
+        yield guard
+
+    if target == "catalog":
+        owner, name = service.onelake, "write_json"
+    elif target == "gold":
+        owner, name = sync_module.ExposureGoldFabricPublisher, "stage"
+    else:
+        owner = service
+        name = {
+            "quality": "_write_quality_report",
+            "ontology": "_publish_ontology",
+            "shortcuts": "_create_shortcuts",
+        }[target]
+    original = getattr(owner, name)
+
+    def observe(*args, **kwargs):
+        if clock["now"] >= LEASE_DURATION_SECONDS:
+            calls_after_expiry.append(target)
+        return original(*args, **kwargs)
+
+    def progress(event):
+        if event["stage"] == stage and event["status"] == status:
+            clock["now"] = LEASE_DURATION_SECONDS + 1
+
+    monkeypatch.setattr(service.onelake, "sync_lock", sync_lock)
+    monkeypatch.setattr(owner, name, observe)
+    pointer = OneLakeDocumentStore(tmp_path / "registry") if target == "gold" else None
+    with pytest.raises(LeaseLostError, match="validity expired"):
+        service.sync(stage_progress_callback=progress, exposure_pointer_store=pointer)
+
+    assert clock["now"] > LEASE_DURATION_SECONDS
+    assert calls_after_expiry == []
+
+
+def test_sync_stops_rollback_and_failure_state_when_lease_expires(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from storage import renewing_run
+
+    clock = {"now": 0.0}
+    monkeypatch.setattr(renewing_run, "monotonic", lambda: clock["now"])
+    guard = RenewableLeaseGuard(
+        lambda: None, 0.0, lease_name="Fabric synchronization lease",
+    )
+    service = _service(tmp_path)
+    removed: list[str] = []
+    states: list[str] = []
+    original_clear = service.delta.clear
+    original_state = service._write_state
+
+    @contextmanager
+    def sync_lock():
+        yield guard
+
+    def fail_registration(_tables):
+        raise RuntimeError("registration failed")
+
+    def clear_table(table_uri, *, before_commit):
+        removed.append(str(table_uri))
+        original_clear(table_uri, before_commit=before_commit)
+        clock["now"] = LEASE_DURATION_SECONDS + 1
+
+    def write_state(row, **kwargs):
+        states.append(row["status"])
+        return original_state(row, **kwargs)
+
+    monkeypatch.setattr(service.onelake, "sync_lock", sync_lock)
+    monkeypatch.setattr(service.delta, "clear", clear_table)
+    monkeypatch.setattr(service, "_register_fabric_assets", fail_registration)
+    monkeypatch.setattr(service, "_write_state", write_state)
+
+    with pytest.raises(LeaseLostError, match="validity expired") as caught:
+        service.sync()
+
+    assert len(removed) == 1
+    assert states == ["started"]
+    assert isinstance(caught.value.__cause__, RuntimeError)
+    assert str(caught.value.__cause__) == "registration failed"
+
+
+def test_new_table_rollback_does_not_clear_newer_publication(tmp_path: Path) -> None:
+    service = _service(tmp_path)
+    service.delta.max_attempts = 1
+    service.rollback_sleep = lambda _seconds: None
+    table = service.onelake.table_uri("bronze", "resources")
+    row = {
+        "tenant_id": "tenant",
+        "subscription_id": "subscription",
+        "resource_id": "resource",
+        "timestamp": "2026-01-01",
+        "change_version": "v1",
+        "ingestion_run_id": "run",
+    }
+    service.delta.write(table, [row], mode=DeltaWriteMode.OVERWRITE)
+    checks = 0
+
+    def assert_held() -> None:
+        nonlocal checks
+        checks += 1
+        if checks == 2:
+            service.delta.write(
+                table, [row], mode=DeltaWriteMode.OVERWRITE,
+                before_commit=lambda: None, fenced_snapshot=True,
+            )
+        elif checks > 2:
+            raise LeaseLostError("publication lease expired")
+
+    with pytest.raises(LeaseLostError, match="publication lease expired"):
+        service._rollback(
+            {"bronze_resources": (str(table), None)},
+            assert_lock_held=assert_held,
+        )
+
+    assert service.delta.read(table) == [row]
+
+
+def test_sync_does_not_write_failure_state_when_final_rollback_expires_lease(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from storage import renewing_run
+
+    clock = {"now": 0.0}
+    monkeypatch.setattr(renewing_run, "monotonic", lambda: clock["now"])
+    guard = RenewableLeaseGuard(
+        lambda: None, 0.0, lease_name="Fabric synchronization lease",
+    )
+    service = _service(tmp_path)
+    states: list[str] = []
+    original_state = service._write_state
+
+    @contextmanager
+    def sync_lock():
+        yield guard
+
+    def fail_registration(_tables):
+        raise RuntimeError("registration failed")
+
+    def rollback(_versions, *, assert_lock_held):
+        assert_lock_held()
+        clock["now"] = LEASE_DURATION_SECONDS + 1
+        return []
+
+    def write_state(row, **kwargs):
+        states.append(row["status"])
+        return original_state(row, **kwargs)
+
+    monkeypatch.setattr(service.onelake, "sync_lock", sync_lock)
+    monkeypatch.setattr(service, "_register_fabric_assets", fail_registration)
+    monkeypatch.setattr(service, "_rollback", rollback)
+    monkeypatch.setattr(service, "_write_state", write_state)
+
+    with pytest.raises(LeaseLostError, match="validity expired") as caught:
+        service.sync()
+
+    assert states == ["started"]
+    assert isinstance(caught.value.__cause__, RuntimeError)
+    assert str(caught.value.__cause__) == "registration failed"
 
 
 def _container_source_snapshot(
@@ -259,6 +579,7 @@ def test_exposure_gold_input_view_retains_only_projection_tables(
 
 def test_deployed_publication_orders_observations_after_workload_checkpoint(
     tmp_path: Path,
+    deployed_fabric_config: FabricRuntimeConfig,
 ) -> None:
     service = _service(tmp_path)
     snapshot = Path(service._resolve_snapshot(""))
@@ -281,7 +602,7 @@ def test_deployed_publication_orders_observations_after_workload_checkpoint(
         "metadata_workload_source_checkpoints"
     )
 
-    assert FabricRuntimeConfig.load("fabric.config.deploy.yaml").write_workers == 1
+    assert deployed_fabric_config.write_workers == 1
     assert table_names[checkpoint_index + 1] == EXPOSURE_OBSERVATIONS_TABLE
 
 
@@ -512,9 +833,9 @@ def test_exact_historical_replay_runs_full_finalization_transaction(
     shortcuts: list[str] = []
     original_shortcuts = service._create_shortcuts
 
-    def record_shortcuts() -> None:
+    def record_shortcuts(**kwargs) -> None:
         shortcuts.append("finalized")
-        original_shortcuts()
+        original_shortcuts(**kwargs)
 
     monkeypatch.setattr(service, "_create_shortcuts", record_shortcuts)
 
@@ -639,12 +960,12 @@ def test_successful_publication_hooks_follow_exact_side_effect_order(
         )
         return original_register(tables)
 
-    def write_json(path, payload):
+    def write_json(path, payload, **kwargs):
         nonlocal catalogs
         if path == "ontology/metadata/catalog.json":
             catalogs += 1
             record("normal_catalog" if catalogs == 1 else "gold_catalog")
-        return original_catalog_write(path, payload)
+        return original_catalog_write(path, payload, **kwargs)
 
     def publish(datasets):
         record("ontology_publication")
@@ -654,18 +975,18 @@ def test_successful_publication_hooks_follow_exact_side_effect_order(
         record("gold_stage")
         return original_stage(publisher, *args, **kwargs)
 
-    def write_state(row):
+    def write_state(row, **kwargs):
         if row.get("status") == "completed":
             record("completed_state")
-        return original_state(row)
+        return original_state(row, **kwargs)
 
-    def shortcuts():
+    def shortcuts(**kwargs):
         record("shortcut_finalization")
-        return original_shortcuts()
+        return original_shortcuts(**kwargs)
 
-    def activate(publisher, stage_result):
+    def activate(publisher, stage_result, **kwargs):
         record("pointer_activation")
-        return original_activate(publisher, stage_result)
+        return original_activate(publisher, stage_result, **kwargs)
 
     monkeypatch.setattr(service.delta, "write", delta_write)
     monkeypatch.setattr(service, "_register_fabric_assets", register)
@@ -761,14 +1082,14 @@ def test_every_pre_activation_failpoint_leaves_gold_pointer_empty(
             raise RuntimeError("injected safe failpoint")
         return original_register(tables)
 
-    def write_json(path, payload):
+    def write_json(path, payload, **kwargs):
         nonlocal catalogs
         if path == "ontology/metadata/catalog.json":
             catalogs += 1
             category = "normal_catalog" if catalogs == 1 else "gold_catalog"
             if should_fail(category):
                 raise RuntimeError("injected safe failpoint")
-        return original_catalog_write(path, payload)
+        return original_catalog_write(path, payload, **kwargs)
 
     def publish(datasets):
         if should_fail("ontology_publication"):
@@ -780,15 +1101,15 @@ def test_every_pre_activation_failpoint_leaves_gold_pointer_empty(
             raise RuntimeError("injected safe failpoint")
         return original_stage(publisher, *args, **kwargs)
 
-    def write_state(row):
+    def write_state(row, **kwargs):
         if row.get("status") == "completed" and should_fail("completed_state"):
             raise RuntimeError("injected safe failpoint")
-        return original_state(row)
+        return original_state(row, **kwargs)
 
-    def shortcuts():
+    def shortcuts(**kwargs):
         if should_fail("shortcut_finalization"):
             raise RuntimeError("injected safe failpoint")
-        return original_shortcuts()
+        return original_shortcuts(**kwargs)
 
     monkeypatch.setattr(service.delta, "write", delta_write)
     monkeypatch.setattr(service, "_register_fabric_assets", register)
@@ -814,12 +1135,12 @@ def test_completed_version_marker_is_written_before_pointer_activation(
     original_state = service._write_state
     pointer_at_completed_state: list[dict] = []
 
-    def write_state(row):
+    def write_state(row, **kwargs):
         if row.get("status") == "completed":
             pointer_at_completed_state.append(
                 pointer_store.read(EXPOSURE_GOLD_POINTER_DOCUMENT)
             )
-        return original_state(row)
+        return original_state(row, **kwargs)
 
     monkeypatch.setattr(service, "_write_state", write_state)
 
@@ -852,7 +1173,7 @@ def test_pointer_activation_failure_publishes_no_completed_version_marker(
     service = _service(tmp_path)
     pointer_store = OneLakeDocumentStore(tmp_path / "registry")
 
-    def fail_activation(_publisher, _stage):
+    def fail_activation(_publisher, _stage, **_kwargs):
         raise RuntimeError("injected pointer activation failure")
 
     monkeypatch.setattr(
@@ -1187,7 +1508,7 @@ def test_sync_does_not_activate_gold_pointer_before_finalization(
     service = _service(tmp_path)
     pointer_store = OneLakeDocumentStore(tmp_path / "registry")
 
-    def fail_shortcuts() -> None:
+    def fail_shortcuts(**_kwargs) -> None:
         raise RuntimeError("shortcut finalization failed")
 
     service._create_shortcuts = fail_shortcuts  # type: ignore[method-assign]
@@ -1444,7 +1765,73 @@ def test_gold_generation_identity_changes_with_late_observation() -> None:
     assert _exposure_gold_generation_id("source-a", datasets) != first
 
 
-def test_dedicated_publisher_promotes_before_fabric_materialization() -> None:
+def test_gold_generation_preserves_existing_canonical_identity() -> None:
+    datasets = {
+        "silver_exposure_observations": [
+            {
+                "observation_id": "obs-b",
+                "connection_id": "Connection-A",
+                "source_family": "Defender",
+                "payload_json": "snowman: \u2603",
+                "ingestion_run_id": "ignored",
+            },
+            {
+                "observation_id": "obs-a",
+                "connection_id": "connection-a",
+                "source_family": "defender",
+                "nested": {"z": 1, "a": [True, None, 2.5]},
+            },
+        ],
+        "gold_exposure_current": [{"current_key": "current-a", "value": "x\ny"}],
+        "metadata_source_status": [
+            {
+                "connection_id": "CONNECTION-A",
+                "source_family": "DEFENDER",
+                "status": "succeeded",
+                "timestamp": "ignored",
+            },
+            {
+                "connection_id": "other",
+                "source_family": "unrelated",
+                "status": "excluded",
+            },
+        ],
+    }
+
+    expected = "exposure-gold-1cfe07bb934bb01ad8fb6fd5"
+    assert _exposure_gold_generation_id("source-\u00e9", datasets) == expected
+
+    datasets["silver_exposure_observations"].reverse()
+    datasets["metadata_source_status"][0]["timestamp"] = "changed"
+    datasets["metadata_source_status"].pop()
+    assert _exposure_gold_generation_id("source-\u00e9", datasets) == expected
+
+
+def test_gold_generation_hash_has_bounded_serialization_memory() -> None:
+    import tracemalloc
+
+    rows = [
+        {"observation_id": str(index), "payload_json": "x" * 8192}
+        for index in range(2000)
+    ]
+    was_tracing = tracemalloc.is_tracing()
+    if not was_tracing:
+        tracemalloc.start()
+    baseline, _ = tracemalloc.get_traced_memory()
+    tracemalloc.reset_peak()
+    try:
+        _exposure_gold_generation_id(
+            "source", {"silver_exposure_observations": rows}
+        )
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        if not was_tracing:
+            tracemalloc.stop()
+
+    assert peak - baseline < 8 * 1024 * 1024
+
+
+def test_dedicated_publisher_refuses_inventory_replay_before_promotion() -> None:
     calls: list[tuple[str, object]] = []
 
     class GenerationPublisher:
@@ -1503,29 +1890,20 @@ def test_dedicated_publisher_promotes_before_fabric_materialization() -> None:
         },
     )
 
-    result = asyncio.run(
-        adapter.publish(
-            run={
-                "run_id": "ODR-7",
-                # Caller-controlled identity data must be ignored.
-                "publisher_identity": "api-identity",
-            },
-            candidate=candidate,
-        )
-    )
+    from ontology_discovery.publisher import PublicationSafetyError
 
-    assert calls == [
-        ("generation", "ontology-publisher"),
-        ("fabric", "inventory-generation-7"),
-    ]
-    assert result == {
-        "generation_id": "ontology-generation-7",
-        "active_generation": "ontology-generation-7",
-        "pointer_etag": "etag-new",
-        "fabric_run_id": "fabric-run",
-        "fabric_status": "completed",
-        "fabric_tables": ["ontology_entities"],
-    }
+    with pytest.raises(PublicationSafetyError, match="candidate_materializer_unqualified"):
+        asyncio.run(
+            adapter.publish(
+                run={
+                    "run_id": "ODR-7",
+                    "publisher_identity": "api-identity",
+                },
+                candidate=candidate,
+            )
+        )
+
+    assert calls == []
 
 
 def test_dedicated_publisher_rejects_identity_override_from_request_factory() -> None:
@@ -1555,3 +1933,359 @@ def test_dedicated_publisher_rejects_identity_override_from_request_factory() ->
         assert "identity" in str(exc).lower()
     else:
         raise AssertionError("coordinator identity substitution must be denied")
+
+
+def _truncate_entity_files(source: Path) -> None:
+    """Empty every entity file while leaving the manifest row counts intact.
+
+    Reproduces a collapsed projection: the generation still advertises entity
+    rows, but the publisher reads nothing from them.
+    """
+    generation = Path(str(DatasetStore(source).current_generation()))
+    for path in (generation / "entities").glob("*.jsonl"):
+        path.write_text("")
+
+
+def test_sync_refuses_to_publish_a_collapsed_entity_projection(tmp_path: Path) -> None:
+    source = tmp_path / "source"
+    lakehouse = tmp_path / "lakehouse"
+    _source_snapshot(source)
+    service = FabricSyncService(
+        source_root=source,
+        onelake=OneLakeWriter("workspace", "lakehouse", local_root=lakehouse),
+        delta_writer=DeltaWriter(),
+        validator=DataQualityValidator(),
+    )
+    service.sync(requested_scope={"subscription": ["sub-1"]})
+    before = DeltaTable(str(lakehouse / "Tables/bronze_resources")).to_pyarrow_table().num_rows
+    assert before > 0
+
+    _truncate_entity_files(source)
+
+    with pytest.raises(ValueError) as excinfo:
+        service.sync(requested_scope={"subscription": ["sub-1"]})
+
+    assert "entity projection is empty" in str(excinfo.value).lower()
+    after = DeltaTable(str(lakehouse / "Tables/bronze_resources")).to_pyarrow_table().num_rows
+    assert after == before, "a starved publication must not wipe live inventory"
+
+
+def test_sync_refuses_empty_source_before_overwriting_live_inventory(tmp_path: Path) -> None:
+    source = tmp_path / "source"
+    lakehouse = tmp_path / "lakehouse"
+    _source_snapshot(source)
+    service = FabricSyncService(
+        source_root=source,
+        onelake=OneLakeWriter("workspace", "lakehouse", local_root=lakehouse),
+        delta_writer=DeltaWriter(),
+        validator=DataQualityValidator(),
+    )
+    service.sync(requested_scope={"subscription": ["sub-1"]})
+    uri = lakehouse / "Tables/bronze_resources"
+    before = DeltaTable(str(uri))
+    before_version = before.version()
+    before_rows = before.to_pyarrow_table().num_rows
+    assert before_rows > 0
+
+    store = DatasetStore(source)
+    store.publish(NormalizedGraph(), {}, {"runId": "empty-source", "status": "completed"})
+
+    with pytest.raises(ValueError, match="empty entity source"):
+        service.sync(requested_scope={"subscription": ["sub-1"]})
+
+    after = DeltaTable(str(uri))
+    assert after.version() == before_version
+    assert after.to_pyarrow_table().num_rows == before_rows
+
+
+def _generation_with_manifest(root: Path, datasets: dict[str, int]) -> Path:
+    """Build a minimal generation whose manifest declares the given row counts."""
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "manifest.json").write_text(
+        json.dumps({"datasets": {name: {"rowCount": rows} for name, rows in datasets.items()}})
+    )
+    return root
+
+
+def test_entity_projection_guard_rejects_a_generation_without_entity_datasets(
+    tmp_path: Path,
+) -> None:
+    service = _service(tmp_path)
+    snapshot = _generation_with_manifest(
+        tmp_path / "inventory-only",
+        {"inventory/patch_assessment": 12},
+    )
+    service._live_witness_row_count = lambda: 5000  # type: ignore[method-assign]
+
+    with pytest.raises(ValueError) as excinfo:
+        service._assert_entity_projection_intact(snapshot, {"bronze_resources": []})
+
+    assert "no entity datasets" in str(excinfo.value).lower()
+
+
+def test_entity_projection_guard_allows_a_partial_generation_over_empty_tables(
+    tmp_path: Path,
+) -> None:
+    """An exposure-only publication into a lakehouse with no live inventory."""
+    service = _service(tmp_path)
+    snapshot = _generation_with_manifest(
+        tmp_path / "exposure-only",
+        {"exposure/workload_observations": 3},
+    )
+    service._live_witness_row_count = lambda: 0  # type: ignore[method-assign]
+
+    service._assert_entity_projection_intact(snapshot, {"bronze_resources": []})
+
+
+def test_entity_projection_guard_rejects_empty_source_over_live_inventory(tmp_path: Path) -> None:
+    service = _service(tmp_path)
+    snapshot = _generation_with_manifest(
+        tmp_path / "empty-tenant",
+        {"entities/Resource": 0, "entities/VirtualMachine": 0},
+    )
+    service._live_witness_row_count = lambda: 42  # type: ignore[method-assign]
+
+    with pytest.raises(ValueError, match="empty entity source"):
+        service._assert_entity_projection_intact(snapshot, {"bronze_resources": []})
+
+
+def test_entity_projection_guard_rejects_unknown_witness_count(tmp_path: Path) -> None:
+    service = _service(tmp_path)
+    snapshot = _generation_with_manifest(
+        tmp_path / "unknown-witness",
+        {"entities/Resource": 0},
+    )
+    service._live_witness_row_count = lambda: None  # type: ignore[method-assign]
+
+    with pytest.raises(RuntimeError, match="inventory witness"):
+        service._assert_entity_projection_intact(snapshot, {"bronze_resources": []})
+
+
+def test_entity_projection_guard_propagates_witness_access_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = _service(tmp_path)
+    snapshot = _generation_with_manifest(tmp_path / "source", {"entities/Resource": 0})
+
+    def deny_access(_uri):
+        raise PermissionError("witness access denied")
+
+    monkeypatch.setattr(service.delta, "exists", deny_access)
+    with pytest.raises(PermissionError, match="witness access denied"):
+        service._assert_entity_projection_intact(snapshot, {"bronze_resources": []})
+
+
+@pytest.mark.parametrize("records", [None, -1, True])
+def test_entity_projection_guard_rejects_invalid_witness_statistics(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, records
+) -> None:
+    service = _service(tmp_path)
+    snapshot = _generation_with_manifest(tmp_path / "source", {"entities/Resource": 0})
+    monkeypatch.setattr(service.delta, "exists", lambda _uri: True)
+
+    class _DeltaTable:
+        def get_add_actions(self, *, flatten):
+            assert flatten
+            return sync_module.pa.table({"num_records": [records]})
+
+    monkeypatch.setattr(sync_module, "DeltaTable", lambda *_args, **_kwargs: _DeltaTable())
+    with pytest.raises(RuntimeError, match="inventory witness"):
+        service._assert_entity_projection_intact(snapshot, {"bronze_resources": []})
+
+
+def test_entity_projection_guard_rejects_missing_witness_statistics(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = _service(tmp_path)
+    snapshot = _generation_with_manifest(tmp_path / "source", {"entities/Resource": 0})
+    monkeypatch.setattr(service.delta, "exists", lambda _uri: True)
+
+    class _DeltaTable:
+        def get_add_actions(self, *, flatten):
+            assert flatten
+            return sync_module.pa.table({"path": ["part.parquet"]})
+
+    monkeypatch.setattr(sync_module, "DeltaTable", lambda *_args, **_kwargs: _DeltaTable())
+    with pytest.raises(RuntimeError, match="inventory witness"):
+        service._assert_entity_projection_intact(snapshot, {"bronze_resources": []})
+
+
+def test_entity_projection_guard_refreshes_witness_credentials(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = _service(tmp_path)
+    service.delta.storage_options_provider = lambda: {"token": "renewed"}
+
+    def exists(_uri):
+        assert service.delta.storage_options == {"token": "renewed"}
+        return False
+
+    monkeypatch.setattr(service.delta, "exists", exists)
+    assert service._live_witness_row_count() == 0
+
+
+def test_missing_remote_witness_is_a_valid_empty_bootstrap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service = _service(tmp_path)
+    client = Mock()
+    directory = client.get_file_system_client.return_value.get_directory_client.return_value
+    missing = ResourceNotFoundError("missing table")
+    missing.error_code = "PathNotFound"
+    directory.get_directory_properties.side_effect = missing
+    service.onelake = OneLakeWriter(
+        "workspace", "lakehouse", table_schema="ops", service_client=client,
+    )
+    monkeypatch.setattr(service.delta, "exists", lambda _uri: False)
+
+    assert service._live_witness_row_count() == 0
+    client.get_file_system_client.assert_called_once_with("workspace")
+    client.get_file_system_client.return_value.get_directory_client.assert_called_once_with(
+        "lakehouse/Tables/ops/bronze_resources/_delta_log"
+    )
+
+
+@pytest.mark.parametrize("error_code", [None, "FilesystemNotFound"])
+def test_missing_remote_filesystem_is_not_an_empty_witness(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error_code: str | None,
+) -> None:
+    service = _service(tmp_path)
+    client = Mock()
+    directory = client.get_file_system_client.return_value.get_directory_client.return_value
+    missing = ResourceNotFoundError("storage unavailable")
+    missing.error_code = error_code
+    directory.get_directory_properties.side_effect = missing
+    service.onelake = OneLakeWriter("workspace", "lakehouse", service_client=client)
+    monkeypatch.setattr(service.delta, "exists", lambda _uri: False)
+
+    with pytest.raises(ResourceNotFoundError, match="storage unavailable"):
+        service._live_witness_row_count()
+
+
+def test_remote_witness_access_failure_is_not_an_empty_witness(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service = _service(tmp_path)
+    client = Mock()
+    directory = client.get_file_system_client.return_value.get_directory_client.return_value
+    directory.get_directory_properties.side_effect = HttpResponseError("access denied")
+    service.onelake = OneLakeWriter("workspace", "lakehouse", service_client=client)
+    monkeypatch.setattr(service.delta, "exists", lambda _uri: False)
+
+    with pytest.raises(HttpResponseError, match="access denied"):
+        service._live_witness_row_count()
+
+
+@pytest.mark.parametrize("remote", [False, True])
+def test_unreadable_existing_witness_is_not_an_empty_witness(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, remote: bool,
+) -> None:
+    service = _service(tmp_path)
+    if remote:
+        service.onelake = OneLakeWriter(
+            "workspace", "lakehouse", service_client=Mock(),
+        )
+    else:
+        log_dir = Path(service.onelake.table_uri("bronze", "resources")) / "_delta_log"
+        log_dir.mkdir(parents=True)
+    monkeypatch.setattr(service.delta, "exists", lambda _uri: False)
+
+    with pytest.raises(RuntimeError, match="Delta log is unreadable"):
+        service._live_witness_row_count()
+
+
+def test_witness_delta_log_must_be_a_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service = _service(tmp_path)
+    log_path = Path(service.onelake.table_uri("bronze", "resources")) / "_delta_log"
+    log_path.parent.mkdir(parents=True)
+    log_path.write_text("invalid", encoding="utf-8")
+    monkeypatch.setattr(service.delta, "exists", lambda _uri: False)
+
+    with pytest.raises(RuntimeError, match="Delta log is not a directory"):
+        service._live_witness_row_count()
+
+
+@pytest.mark.parametrize("row_count", [None, "invalid", -1, True])
+def test_entity_projection_guard_rejects_invalid_source_counts(
+    tmp_path: Path, row_count
+) -> None:
+    service = _service(tmp_path)
+    snapshot = _generation_with_manifest(
+        tmp_path / "invalid-count",
+        {"entities/Resource": row_count},
+    )
+    service._live_witness_row_count = lambda: 42  # type: ignore[method-assign]
+
+    with pytest.raises(ValueError, match="entity source row count"):
+        service._assert_entity_projection_intact(snapshot, {"bronze_resources": []})
+
+
+def test_entity_projection_guard_propagates_missing_source_manifest(tmp_path: Path) -> None:
+    service = _service(tmp_path)
+    service._live_witness_row_count = lambda: 42  # type: ignore[method-assign]
+
+    with pytest.raises(FileNotFoundError):
+        service._assert_entity_projection_intact(
+            tmp_path / "missing-manifest", {"bronze_resources": []}
+        )
+
+
+def test_entity_projection_guard_rejects_missing_dataset_declarations(tmp_path: Path) -> None:
+    service = _service(tmp_path)
+    snapshot = tmp_path / "missing-declarations"
+    snapshot.mkdir()
+    (snapshot / "manifest.json").write_text(json.dumps({"datasets": None}))
+    service._live_witness_row_count = lambda: 42  # type: ignore[method-assign]
+
+    with pytest.raises(TypeError, match="dataset declarations"):
+        service._assert_entity_projection_intact(snapshot, {"bronze_resources": []})
+
+
+def test_entity_projection_guard_allows_a_healthy_projection(tmp_path: Path) -> None:
+    service = _service(tmp_path)
+    snapshot = _generation_with_manifest(
+        tmp_path / "healthy",
+        {"entities/Resource": 7},
+    )
+
+    service._assert_entity_projection_intact(
+        snapshot,
+        {"bronze_resources": [{"resource_id": "r1"}]},
+    )
+
+
+def test_wholesale_wipe_guard_allows_a_real_snapshot_deletion(tmp_path: Path) -> None:
+    service = _service(tmp_path)
+
+    service._assert_no_wholesale_inventory_wipe(
+        {"bronze_resources": [{"resource_id": "r1"}], "silver_vm_inventory": []},
+        {
+            "bronze_resources": DeltaWriteResult(
+                rows_processed=1, rows_added=1, rows_removed=4
+            ),
+            "silver_vm_inventory": DeltaWriteResult(
+                rows_processed=0, rows_added=0, rows_removed=2
+            ),
+        },
+    )
+
+
+def test_wholesale_wipe_guard_fails_a_collapsed_publication(tmp_path: Path) -> None:
+    service = _service(tmp_path)
+
+    with pytest.raises(ValueError) as excinfo:
+        service._assert_no_wholesale_inventory_wipe(
+            {"bronze_resources": [], "silver_vm_inventory": []},
+            {
+                "bronze_resources": DeltaWriteResult(
+                    rows_processed=0, rows_added=0, rows_removed=9
+                ),
+                "silver_vm_inventory": DeltaWriteResult(
+                    rows_processed=0, rows_added=0, rows_removed=3
+                ),
+            },
+        )
+
+    assert "collapsed source projection" in str(excinfo.value).lower()

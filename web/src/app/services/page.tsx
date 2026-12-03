@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useMemo, useState } from "react";
 import { CopilotDrawer } from "@/components/ui/CopilotDrawer";
+import { CopilotInsights } from "@/components/ui/CopilotInsights";
 import { CopilotDrawerButton } from "@/components/ui/CopilotDrawerButton";
 import { EvidenceBar } from "@/components/ui/EvidenceBar";
 import { PageHeader } from "@/components/ui/PageHeader";
@@ -31,7 +32,7 @@ interface ServiceRow {
 /** Business service catalog synthesized from onboarding context and active Situations. */
 export default function ServicesPage() {
   const { scope } = useScope();
-  const connections = useApi(() => connectionsApi.list(scope), [scope]);
+  const connections = useApi(() => connectionsApi.listAll(scope), [scope]);
   const incidents = useApi(() => operationsApi.incidents(scope), [scope]);
 
   const services = useMemo(() => {
@@ -87,7 +88,7 @@ export default function ServicesPage() {
 
   const [copilotOpen, setCopilotOpen] = useState(false);
 
-  const error = connections.error ?? incidents.error;
+  const error = connections.error;
 
   const connectionsAvailable = !connections.error && Boolean(connections.data);
   const incidentsAvailable = !incidents.error && Boolean(incidents.data);
@@ -122,7 +123,7 @@ export default function ServicesPage() {
   });
 
   return (
-    <div className="page-container">
+    <div className="page-container operational-page">
       <PageHeader
         eyebrow="Service operations"
         title="Which services need attention?"
@@ -132,35 +133,39 @@ export default function ServicesPage() {
       <EvidenceBar
         evidence={[...(connections.data?.evidence ?? []), ...(incidents.data?.evidence ?? [])]}
         knowledgeVersion={incidents.data?.knowledge_version}
-        warnings={[...(connections.data?.warnings ?? []), ...(incidents.data?.warnings ?? [])]}
+        warnings={[
+          ...(connections.data?.warnings ?? []),
+          ...(incidents.data?.warnings ?? []),
+          ...(incidents.error ? [incidents.error.message] : []),
+        ]}
       />
+
       {error ? (
         <StatePanel title="Service catalog is incomplete" message={error.message} tone="error" />
-      ) : connections.loading || incidents.loading ? (
+      ) : connections.loading || (!connections.data && incidents.loading) ? (
         <StatePanel title="Building service catalog" message="Joining business metadata with active operational risk." tone="loading" />
       ) : services.length === 0 ? (
         <StatePanel title="No business services mapped" message="Map subscription connections to business services to activate this operating view." />
       ) : (
         <>
-          <section className="card dashboard-visual-card service-overview-card">
+          {incidents.error && (
+            <StatePanel
+              title="Incident data deferred"
+              message={`Service catalog rows are available, but active situation data is unavailable: ${incidents.error.message}`}
+              tone="partial"
+            />
+          )}
+          <nav className="section-nav" aria-label="Services sections">
+            <a href="#service-catalog">Service catalog</a>
+            <a href="#service-risk-map">Service risk map</a>
+          </nav>
+          <section id="service-catalog" className="card service-catalog" aria-labelledby="service-catalog-heading">
             <div className="card-header">
               <div>
-                <h2>Service risk map</h2>
-                <p>Active situations grouped by business service.</p>
+                <h2 id="service-catalog-heading">Service catalog</h2>
+                <p>Filter services by state and environment, then open a service brief.</p>
               </div>
-              <span className="visual-card-kicker">{services.length} services</span>
             </div>
-            <div className="card-body">
-              <OperationsSignalChart
-                signals={services.slice(0, 6).map((service) => ({
-                  label: service.name,
-                  value: service.situationCount,
-                  tone: service.criticalCount ? "critical" : service.situationCount ? "warning" : "success",
-                }))}
-              />
-            </div>
-          </section>
-          <div className="card service-catalog">
             <TableColumnFilters
               filters={serviceFilters}
               onReset={resetServiceFilters}
@@ -196,26 +201,52 @@ export default function ServicesPage() {
                     <td><strong>{service.situationCount}</strong><div className="table-secondary">{service.criticalCount} critical</div></td>
                     <td>{Array.from(service.environments).join(", ") || "Not mapped"}</td>
                     <td>{service.subscriptions.size}</td>
-                    <td><Link className="table-open-link" href={`/services/${encodeURIComponent(service.name)}`}>→</Link></td>
+                    <td><Link className="table-open-link" href={`/services/${encodeURIComponent(service.name)}`} aria-label={`Open ${service.name} brief`}>Open brief</Link></td>
                   </tr>
                 ))}
               </tbody>
             </table>
-          </div>
-          <TablePagination
-            total={servicesPaging.total}
-            pageRows={servicesPaging.pageRows.length}
-            page={servicesPaging.page}
-            onPageChange={servicesPaging.setPage}
-            pageSize={servicesPaging.pageSize}
-            onPageSizeChange={servicesPaging.setPageSize}
-            label="services"
-          />
-          </div>
+            </div>
+            <TablePagination
+              total={servicesPaging.total}
+              pageRows={servicesPaging.pageRows.length}
+              page={servicesPaging.page}
+              onPageChange={servicesPaging.setPage}
+              pageSize={servicesPaging.pageSize}
+              onPageSizeChange={servicesPaging.setPageSize}
+              label="services"
+            />
+          </section>
+          <section id="service-risk-map" className="card dashboard-visual-card service-overview-card" aria-labelledby="service-risk-map-heading">
+            <div className="card-header">
+              <div>
+                <h2 id="service-risk-map-heading">Service risk map</h2>
+                <p>Compare active situations across up to six highest-ranked services.</p>
+              </div>
+              <span className="visual-card-kicker">{services.length} services</span>
+            </div>
+            <div className="card-body">
+              <OperationsSignalChart
+                signals={services.slice(0, 6).map((service) => ({
+                  label: service.name,
+                  value: service.situationCount,
+                  tone: service.criticalCount ? "critical" : service.situationCount ? "warning" : "success",
+                }))}
+              />
+            </div>
+          </section>
         </>
       )}
 
+      <CopilotInsights
+        snapshot={servicesCopilot.snapshot}
+        requestedScope={servicesCopilot.requestedScope}
+        contextLabel="Services"
+        onOpenCopilot={() => setCopilotOpen(true)}
+      />
+
       <CopilotDrawer
+        showPageInsight={false}
         open={copilotOpen}
         onClose={() => setCopilotOpen(false)}
         contextLabel="Services"

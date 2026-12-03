@@ -4,6 +4,7 @@ import { useMemo, useState } from "react";
 
 import BlastRadiusGraph from "@/components/predeploy/BlastRadiusGraph";
 import { CopilotDrawer } from "@/components/ui/CopilotDrawer";
+import { CopilotInsights } from "@/components/ui/CopilotInsights";
 import { CopilotDrawerButton } from "@/components/ui/CopilotDrawerButton";
 import { EvidenceBar } from "@/components/ui/EvidenceBar";
 import { MetricCard } from "@/components/ui/MetricCard";
@@ -186,7 +187,7 @@ export default function PreDeploymentPage() {
   });
 
   return (
-    <div className="page-container">
+    <div className="page-container operational-page predeploy-workspace">
       <PageHeader
         eyebrow="Change intelligence"
         title="What will this change affect?"
@@ -205,15 +206,28 @@ export default function PreDeploymentPage() {
         }
       />
 
-      <form className="card" onSubmit={submit}>
+      <nav className="section-nav" aria-label="Assessment sections">
+        <a href="#proposed-change">Submit a change</a>
+        {assessment && risk && cab && blast && (
+          <>
+            <a href="#change-recommendation">Recommendation</a>
+            <a href="#change-unknowns">Confidence and unknowns</a>
+            <a href="#change-evidence">Risk evidence</a>
+            <a href="#change-effects">Simulated effects</a>
+            <a href="#change-blast-radius">Blast radius</a>
+          </>
+        )}
+        <a href="#change-history">Recent assessments</a>
+      </nav>
+
+      <form id="proposed-change" className="card" onSubmit={submit} aria-labelledby="proposed-change-heading">
         <div className="card-header">
-          <h2>Submit a proposed change</h2>
-          <p>Paste a plan, what-if result, or pull request payload. Nothing is deployed.</p>
+          <div><h2 id="proposed-change-heading">Submit a proposed change</h2><p>Paste a plan, what-if result, or pull request payload. Nothing is deployed or approved.</p></div>
         </div>
         <div className="card-body form-grid">
-          <label>
+          <label className="form-field predeploy-source-field">
             <span>Change source</span>
-            <select value={source} onChange={(event) => setSource(event.target.value)}>
+            <select className="form-control" value={source} onChange={(event) => setSource(event.target.value)}>
               {(sources.data?.data.sources ?? Object.keys(SOURCE_LABELS)).map((option) => (
                 <option key={option} value={option}>
                   {SOURCE_LABELS[option] ?? titleize(option)}
@@ -221,9 +235,10 @@ export default function PreDeploymentPage() {
               ))}
             </select>
           </label>
-          <label className="form-span">
+          <label className="form-field form-span">
             <span>Change artifact (JSON)</span>
             <textarea
+              className="form-control"
               value={artifact}
               onChange={(event) => setArtifact(event.target.value)}
               placeholder={PLACEHOLDER}
@@ -232,12 +247,21 @@ export default function PreDeploymentPage() {
             />
           </label>
           <div className="form-actions">
-            <button type="submit" disabled={submitting || artifact.trim() === ""}>
+            <button className="button button-primary" type="submit" disabled={submitting || artifact.trim() === ""}>
               {submitting ? "Assessing…" : "Assess impact"}
             </button>
           </div>
         </div>
       </form>
+
+      {sources.error && (
+        <StatePanel
+          title="Change source catalog is unavailable"
+          message={`${sources.error.message}. The form lists known source types; the assessment service must validate the submitted source.`}
+          tone="error"
+          action={<button className="button button-secondary" type="button" onClick={sources.refetch} disabled={sources.loading}>Retry change sources</button>}
+        />
+      )}
 
       {error && <StatePanel title="Assessment failed" message={error} tone="error" />}
 
@@ -268,6 +292,7 @@ export default function PreDeploymentPage() {
                 value={titleize(cab.verdict)}
                 detail={cab.summary}
                 tone={cab.verdict === "approve" ? "success" : "warning"}
+                size="text"
               />
               <MetricCard
                 label="Impacted resources"
@@ -282,9 +307,9 @@ export default function PreDeploymentPage() {
             </section>
           </div>
 
-          <section className="card">
+          <section id="change-recommendation" className="card" aria-labelledby="change-recommendation-heading">
             <div className="card-header">
-              <h2>Recommendation</h2>
+              <div><h2 id="change-recommendation-heading">Recommendation</h2><p>Review advisory conditions and required approvals. This verdict is not authorization to deploy.</p></div>
               <StatusBadge label={titleize(cab.verdict)} tone={verdictTone(cab.verdict)} />
             </div>
             <div className="card-body">
@@ -325,10 +350,34 @@ export default function PreDeploymentPage() {
             </div>
           </section>
 
-          <section className="card">
+          <section id="change-unknowns" className="card" aria-labelledby="change-unknowns-heading">
             <div className="card-header">
-              <h2>Risk evidence</h2>
-              <p>{risk.justification}</p>
+              <div><h2 id="change-unknowns-heading">Confidence and unknowns</h2><p>Review missing evidence and excluded scope before interpreting the score.</p></div>
+              <StatusBadge label={titleize(risk.confidence)} tone={statusTone(risk.confidence)} />
+            </div>
+            <div className="card-body">
+              <p>{risk.confidence_rationale}</p>
+              {risk.unknowns.length === 0 ? (
+                <p className="muted">No gaps were declared for this assessment.</p>
+              ) : (
+                <ul>
+                  {risk.unknowns.map((unknown) => (
+                    <li key={unknown}>{unknown}</li>
+                  ))}
+                </ul>
+              )}
+              {assessment.scope_excluded_resource_count > 0 && (
+                <p className="muted">
+                  {assessment.scope_excluded_resource_count} discovered resource(s) were outside
+                  your scope and were excluded from this assessment.
+                </p>
+              )}
+            </div>
+          </section>
+
+          <section id="change-evidence" className="card" aria-labelledby="change-evidence-heading">
+            <div className="card-header">
+              <div><h2 id="change-evidence-heading">Risk evidence</h2><p>{risk.justification}</p></div>
             </div>
             <div className="card-body">
               {risk.evidence.length === 0 ? (
@@ -376,37 +425,9 @@ export default function PreDeploymentPage() {
             </div>
           </section>
 
-          {/* Unknowns are shown as prominently as findings: a low score derived
-              from missing data must not read as evidence of safety. */}
-          <section className="card">
+          <section id="change-effects" className="card" aria-labelledby="change-effects-heading">
             <div className="card-header">
-              <h2>Confidence and unknowns</h2>
-              <StatusBadge label={titleize(risk.confidence)} tone={statusTone(risk.confidence)} />
-            </div>
-            <div className="card-body">
-              <p>{risk.confidence_rationale}</p>
-              {risk.unknowns.length === 0 ? (
-                <p className="muted">No gaps were declared for this assessment.</p>
-              ) : (
-                <ul>
-                  {risk.unknowns.map((unknown) => (
-                    <li key={unknown}>{unknown}</li>
-                  ))}
-                </ul>
-              )}
-              {assessment.scope_excluded_resource_count > 0 && (
-                <p className="muted">
-                  {assessment.scope_excluded_resource_count} discovered resource(s) were outside
-                  your scope and were excluded from this assessment.
-                </p>
-              )}
-            </div>
-          </section>
-
-          <section className="card">
-            <div className="card-header">
-              <h2>Simulated effects</h2>
-              <p>{assessment.simulation.interpretation}</p>
+              <div><h2 id="change-effects-heading">Simulated effects</h2><p>{assessment.simulation.interpretation}</p></div>
             </div>
             <div className="card-body">
               {assessment.simulation.effects.length === 0 ? (
@@ -465,10 +486,9 @@ export default function PreDeploymentPage() {
             </div>
           </section>
 
-          <section className="card">
+          <section id="change-blast-radius" className="card" aria-labelledby="change-blast-radius-heading">
             <div className="card-header">
-              <h2>Blast radius</h2>
-              <p>{blast.interpretation}</p>
+              <div><h2 id="change-blast-radius-heading">Blast radius</h2><p>{blast.interpretation}</p></div>
             </div>
             <div className="card-body">
               {blast.impacted_resources.length === 0 ? (
@@ -534,10 +554,10 @@ export default function PreDeploymentPage() {
         </>
       )}
 
-      <section className="card">
+      <section id="change-history" className="card" aria-labelledby="change-history-heading">
         <div className="card-header">
-          <h2>Recent assessments</h2>
-          <p>Assessments visible within your current scope.</p>
+          <div><h2 id="change-history-heading">Recent assessments</h2><p>Browse previously recorded assessments visible within your current scope.</p></div>
+          <span>{rows.length} loaded assessments</span>
         </div>
         <div className="card-body">
           {history.error ? (
@@ -558,7 +578,8 @@ export default function PreDeploymentPage() {
               message="Submit a change artifact above to assess its impact before deployment."
             />
           ) : (
-            <>
+            <details className="source-section-details">
+            <summary>Browse recent assessments</summary>
             <TableColumnFilters
               filters={historyFilters}
               onReset={resetHistoryFilters}
@@ -612,12 +633,20 @@ export default function PreDeploymentPage() {
               onPageSizeChange={historyPaging.setPageSize}
               label="assessments"
             />
-            </>
+            </details>
           )}
         </div>
       </section>
 
+      <CopilotInsights
+        snapshot={predeployCopilot.snapshot}
+        requestedScope={predeployCopilot.requestedScope}
+        contextLabel="Pre-deployment assessment"
+        onOpenCopilot={() => setCopilotOpen(true)}
+      />
+
       <CopilotDrawer
+        showPageInsight={false}
         open={copilotOpen}
         onClose={() => setCopilotOpen(false)}
         contextLabel="Pre-deployment assessment"

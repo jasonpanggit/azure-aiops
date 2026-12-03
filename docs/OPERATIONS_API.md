@@ -141,19 +141,24 @@ a clock skew is a fault, not evidence of freshness.
 
 ## Authentication
 
-Two authenticators ship:
+The API supports:
 
 - `StaticTokenAuthenticator` — bearer tokens compared with `hmac.compare_digest`
   (constant time); tokens shorter than 16 characters are rejected. For local
   development and tests.
-- `HeaderPrincipalAuthenticator` — consumes an identity asserted by an upstream
-  gateway (App Service Easy Auth, APIM). Gateway identity **does not grant
-  authorization by itself**: `AIOPS_API_GATEWAY_GRANTS` maps a subject to
-  explicit grants and must be configured before the process starts.
+- `EntraJwtAuthenticator` — validates signed direct Entra access tokens and
+  resolves their grants on the server.
+- `ManagedIdentityGatewayAuthenticator` — validates the relay's Entra
+  managed-identity token before trusting the gateway's caller headers. APIM
+  authenticates independently to the relay and the Azure MCP bridge; the relay
+  authenticates to the API with its own identity.
 
-Direct JWKS/Entra token validation is **not implemented**. `Authenticator` is a
-Protocol, so it is a drop-in addition when required. Do not expose the API
-without a gateway in front of it until then.
+`gateway_workload_auth_mode` supports only `managed_identity`.
+`AIOPS_API_GATEWAY_GRANTS` maps the verified caller to explicit server-owned
+grants. Workload identities do not replace the signed-in user's Fabric
+delegation. Deployments must not copy or resubmit protected API environment
+values. Relay and Azure MCP images can be pinned independently with
+`mcp_server_image_digest` and `azure_mcp_image_digest`.
 
 ## Authorization
 
@@ -296,6 +301,84 @@ result set, which the UI would render as "nothing found".
 If no engine provider is registered these return `502 upstream_unavailable` with
 the capability name. They do **not** return an empty list, which would be
 indistinguishable from a healthy, incident-free estate.
+
+### Operations overview Copilot
+
+`POST /api/v1/copilot/investigations` also accepts a v2 snapshot identified
+by `page_kind: "resource"` and `page_id: "operations-overview"`. It requires
+a fresh `request_key` of the form `req-<13-digit Unix milliseconds>-<32
+lowercase hex digits>`. A continuation additionally requires the server's
+`thread_id` and its exact `expected_thread_revision`. The body
+`requested_scope` and the query scope must resolve to the same authorized
+scope. Existing inventory requests retain their separate contract.
+
+The overview snapshot is only a page identifier: browser-supplied rows,
+counts, freshness, entities, claims, and hints are not authority. The server
+re-reads authorized situations, network, vulnerability, and connection
+projections, derives aggregate facts and citations, and reports unavailable,
+stale, unknown, and truncated sources. Unsupported source scope dimensions
+are unavailable rather than silently ignored. Counts do not establish
+individual service rankings, remediation priorities, or complete estate
+coverage. Optional executive narration is citation-validated and accompanied
+by source uncertainty. Foundry attribution is included only when the
+tool-free, pinned executive provider and its response metadata are verified;
+synthesized claims without complete provider metadata remain unattributed.
+The canonical adapter for `POST /api/v1/copilot/investigate-context` likewise
+reports `synthesis_mode: "unattributed"` when cited synthesis lacks verified
+executive metadata; this is distinct from deterministic fallback.
+Planner fallback and executive synthesis are independent: a deterministic
+plan can still produce cited synthesis with verified or unknown attribution.
+
+Overview dispatch requires durable create-only admission; a reused key never
+dispatches again. For authenticated body-scope or retained-thread prechecks, the
+server can atomically fence a fresh principal- and delegated-user-bound key
+against admission before returning an error whose details contain that exact
+`request_key` and `admission_status: "rejected_before_admission"`. No such
+signal is returned if the key already exists or the fence cannot be confirmed.
+A fenced key cannot be reused, and is not an accepted receipt. Rejection
+fencing is disabled until the single-fence cutover prerequisites are met.
+
+`GET /api/v1/copilot/requests/{request_key}` reads a durable receipt bound to
+the exact principal, delegated user, request key, and effective scope without
+writing or running work. Clients request the rejection-aware response with
+`receipt_format=2`. For an older client without that query, a rejected receipt
+returns an explicit 409 rather than an unfamiliar success payload. A
+`rejected_before_admission` receipt proves that
+the fence won before admission and no provider work was dispatched, including
+when the original rejection response or fence-write acknowledgement was lost.
+A completed receipt names an exact thread and revision. The history endpoint
+(`GET /api/v1/copilot/threads/{thread_id}/history?expected_revision=N`) reads
+it as historical evidence without rechecking sources. The web client stores
+only the pending opaque key, original scope, surface, and optional predecessor
+in same-tab session storage. It clears the exact pending key on the fenced
+rejection signal, an explicitly inspected and verified durable rejection
+receipt, or a verified retained turn; none automatically redispatches or
+rebases a stale thread. An accepted but unconfirmed initial
+request is searched among at most 16 revision-one candidates on the first
+thread catalog page (`GET /api/v1/copilot/threads`). A missing receipt is not
+a rejection signal: missing or expired receipts, expired threads, and bounded
+search misses remain unresolved. An accepted receipt alone does not prove a
+rejection. Unauthenticated responses do not prove a key's owner-bound
+admission status; sign-in recovery does not replay overview requests or clear
+their keys. Closing the tab or clearing its session storage loses the
+browser's recovery metadata; durable records remain server-side.
+
+### Fabric Data Agent
+
+`POST /api/v1/fabric-data-agent/query` accepts
+`{"question": "..."}` and returns a standard envelope whose `data` contains
+`answer` and `source: "Fabric Data Agent"`. The text is direct Fabric output,
+not verified Copilot evidence. Non-text output is omitted with a warning.
+
+The request requires both the ordinary user authorization and a dedicated
+user assertion in `X-AIops-Data-Agent-Authorization`. The assertions must
+identify the same tenant, user, and allowed client. The server requires an
+object-ID-bound local grant and an unrestricted effective application scope;
+selected scope filters are never discarded. Fabric independently applies the
+user's access. An Entra claims challenge can be returned through
+`WWW-Authenticate`; responses are marked `Cache-Control: no-store`.
+The separate `/api/v1/fabric-data-agent/delegation-check` diagnostic exchanges
+a token without querying Fabric and is controlled by its own optional flag.
 
 ## Network intelligence
 

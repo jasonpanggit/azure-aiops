@@ -17,6 +17,7 @@ import json
 import logging
 import math
 import os
+import re
 import threading
 import time
 from collections.abc import Callable, Mapping
@@ -35,6 +36,8 @@ from fabric.config import (
 )
 from fabric.dataset_mapper import ExposureOntologyMapper, InventoryDatasetMapper
 from fabric.runtime import FabricRuntime, build_runtime
+from fabric.sql_endpoint import _quote_identifier
+from fabric.telemetry import FabricMetrics
 from intelligence.governance import EnterpriseSettingsStore
 from intelligence.health.service import ResourceHealthService
 from intelligence.incident.incident_intelligence import IncidentIntelligence
@@ -85,6 +88,7 @@ from onboarding.monitor_prometheus import (
     resource_scoped_endpoint,
     workspace_scoped_endpoint,
 )
+from onboarding.paths import connection_dataset_root
 from onboarding.registry import ConnectionRegistry
 from onboarding.runtime import (
     build_connection_arg_client,
@@ -94,18 +98,19 @@ from onboarding.runtime import (
     build_onboarding_service,
 )
 from onboarding.service import SubscriptionOnboardingService
-from onboarding.sync import _slug
 from ontology_discovery.evaluation_store import EvaluationSnapshotStore
 from ontology_discovery.generation_resolver import (
     GenerationResolver,
     GenerationSelection,
 )
 from operations.autonomous_investigation import configure_ledger_store
+from operations.azure_mcp import AzureMcpClient
 from operations.defender_configuration import (
     AzureArmDefenderConfigurationAdapter,
     UnconfiguredDefenderConfigurationAdapter,
 )
 from operations.foundry_agent import (
+    EXECUTIVE_SPECIALIST_ID,
     SPECIALIST_IDS,
     FoundryPromptAgent,
     MicrosoftAgentFrameworkFoundryAgent,
@@ -132,15 +137,17 @@ from storage.onelake_documents import OneLakeDocumentStore
 from .auth import (
     EntraJwtAuthenticator,
     GatewayOrDirectAuthenticator,
-    HeaderPrincipalAuthenticator,
+    ManagedIdentityGatewayAuthenticator,
     StaticTokenAuthenticator,
 )
 from .dependencies import ApiContext
 from .governance_snapshot import GovernanceSnapshot
+from .grants import grants_resolver
 from .providers import ProviderRuntime, ProviderSpec, ProviderValue
-from .rbac import Authorizer, Grant, Principal
+from .rbac import Authorizer, Principal
 from .scope import Scope
 from .telemetry import ApiTelemetry
+from .workload_identity import ManagedIdentityVerifier
 
 ENV_HOME = "AIOPS_HOME"
 ENV_AUTH_MODE = "AIOPS_API_AUTH"
@@ -148,6 +155,7 @@ ENV_TOKENS = "AIOPS_API_TOKENS"
 ENV_GATEWAY_GRANTS = "AIOPS_API_GATEWAY_GRANTS"
 ENV_ENTRA_TENANT_ID = "AIOPS_ENTRA_TENANT_ID"
 ENV_ENTRA_AUDIENCE = "AIOPS_ENTRA_AUDIENCE"
+ENV_ENTRA_REQUIRED_USER_SCOPE = "AIOPS_ENTRA_REQUIRED_USER_SCOPE"
 # Optional path to the onboarding YAML config (see config.example.yaml)
 # used only to source ingestion defaults (page size, timeouts, MCP command,
 # ...). Per-connection subscription/tenant scoping always comes from the
@@ -156,6 +164,8 @@ ENV_ARG_CONFIG = "AIOPS_ARG_CONFIG"
 ENV_CONNECTION_KEY_VAULT = "AIOPS_CONNECTION_KEY_VAULT"
 ENV_FABRIC_CONFIG = "AIOPS_FABRIC_CONFIG"
 ENV_RUNTIME_MODE = "AIOPS_RUNTIME_MODE"
+ENV_INVENTORY_READER_STAGE = "AIOPS_INVENTORY_READER_STAGE"
+ENV_INVENTORY_CANARY_SCOPES = "AIOPS_INVENTORY_CANARY_SCOPES"
 ENV_PROVIDER_REFRESH_SECONDS = "AIOPS_PROVIDER_REFRESH_SECONDS"
 ENV_PROVIDER_STALE_HOURS = "AIOPS_PROVIDER_STALE_HOURS"
 ENV_FOUNDRY_PROJECT_ENDPOINT = "FOUNDRY_PROJECT_ENDPOINT"
@@ -164,7 +174,6 @@ ENV_APPROVED_SEARCH_API_KEY = "APPROVED_SEARCH_API_KEY"
 # Opt-in switch for real Azure patch execution. Absent it, patch runs refuse.
 ENV_PATCH_EXECUTION = "AIOPS_PATCH_EXECUTION"
 ENV_DEFENDER_CONFIGURATION_EXECUTION = "AIOPS_DEFENDER_CONFIGURATION_EXECUTION"
-ENV_GATEWAY_ASSERTION = "AIOPS_GATEWAY_ASSERTION"
 # Override for how long a submitted remediation execution may stay
 # unverified before the autonomous coordinator (Phase 03.4) reports it
 # terminal-unknown. Absent, RemediationExecutionService's own default
@@ -173,6 +182,10 @@ ENV_REMEDIATION_VERIFICATION_DEADLINE_SECONDS = (
     "AIOPS_REMEDIATION_VERIFICATION_DEADLINE_SECONDS"
 )
 ENV_CONNECTION_HOME = "AIOPS_CONNECTION_HOME"
+ENV_ONTOLOGY_VALIDATION_CONNECTION_HOME = (
+    "AIOPS_ONTOLOGY_VALIDATION_CONNECTION_HOME"
+)
+ENV_ONTOLOGY_VALIDATION_FIXTURE_HOME = "AIOPS_ONTOLOGY_VALIDATION_FIXTURE_HOME"
 ENV_ONTOLOGY_STATE_HOME = "AIOPS_ONTOLOGY_STATE_HOME"
 ENV_ONTOLOGY_PUBLICATION_HOME = "AIOPS_ONTOLOGY_PUBLICATION_HOME"
 ENV_ONTOLOGY_COMMAND_HOME = "AIOPS_ONTOLOGY_COMMAND_HOME"
@@ -188,62 +201,22 @@ ENV_EXPOSURE_ROLLBACK_GENERATION_ID = "AIOPS_EXPOSURE_ROLLBACK_GENERATION_ID"
 
 def _load_governance_generation_snapshot(
     scope: Scope,
+    *,
+    aggregate_provider: Callable[[], GovernanceSnapshot | None] | None = None,
 ) -> GovernanceSnapshot | None:
-    """Resolve one selected connection generation for a governance request.
-
-Existing unscoped and multi-connection behavior remains on the established
-aggregate provider. A request selecting exactly one connection instead
-captures its pointer once and reads every governance row from that same
-immutable generation, so a concurrent promotion or rollback cannot mix
-before/after rows in one export.
-    """
-
-    connections = [
-        row
-        for row in _governance_connections()
-        if scope.matches(
-            {
-                "subscription": row.get("subscription_id", ""),
-                "subscription_connection": row.get("connection_id", ""),
-                "business_service": row.get("business_service", ""),
-                "environment": row.get("environment", ""),
-            }
+    """Read pinned governance families, using the managed aggregate when unscoped."""
+    if scope.is_unrestricted():
+        return (
+            aggregate_provider()
+            if aggregate_provider is not None
+            else _load_governance_snapshot()
         )
-    ]
-    selected_ids = scope.values("subscription_connection")
-    if len(connections) != 1 or not selected_ids:
-        return _load_governance_snapshot()
-    connection = connections[0]
-    from storage.datasets import DatasetStore
-
-    store = DatasetStore(
-        _connection_dataset_dir(
-            str(aiops_home()),
-            str(connection.get("connection_id") or ""),
-        )
-    )
-    resolver = GenerationResolver(store)
-    try:
-        selection = resolver.resolve()
-        entities = resolver.read_dataset(
-            "ontology_entities",
-            selection=selection,
-        )
-        manifest = resolver.read_metadata(
-            "manifest.json",
-            selection=selection,
-        )
-    except (LookupError, OSError, TypeError, ValueError):
-        return None
-    return GovernanceSnapshot(
-        entities,
-        observed_at=str(
-            manifest.get("startedAt")
-            or manifest.get("observed_at")
-            or manifest.get("created_at")
-            or ""
-        ),
-        connections=[connection],
+    return _read_governance_connections(
+        [
+            row
+            for row in _governance_connections()
+            if scope.matches(_governance_connection_scope(row))
+        ]
     )
 
 
@@ -257,6 +230,11 @@ def _load_ontology_discovery_api(
     from ontology_discovery.command_intake import CommandIntakeService
     from ontology_discovery.store import OntologyRunStore
     from storage.datasets import DatasetStore
+
+    validation_registry = ConnectionRegistry(roots["validation_connection"])
+    validation_fixture_documents = OneLakeDocumentStore(
+        roots["validation_fixture"]
+    )
 
     def generation_resolver(connection_id: str) -> GenerationResolver:
         del connection_id
@@ -274,6 +252,13 @@ def _load_ontology_discovery_api(
         generation_resolver_factory=generation_resolver,
         command_intake=CommandIntakeService(roots["command"]),
         connection_reader=ConnectionRegistry(roots["connection"]).get,
+        validation_connection_reader=validation_registry.get,
+        validation_connection_lister=validation_registry.list,
+        validation_fixture_control_reader=lambda: (
+            validation_fixture_documents.read_or_raise(
+                "ontology/validation-fixtures.json"
+            )
+        ),
         rollback_action=None,
     )
 
@@ -284,12 +269,18 @@ def _ontology_api_roots(
     """Resolve the API's exact read/read/read/create capability roots."""
 
     from storage.fs import join_root
+    from storage.root_identity import (
+        capability_roots_are_disjoint,
+        capability_roots_are_distinct,
+    )
 
     values = dict(os.environ if environ is None else environ)
     mode = str(values.get(ENV_RUNTIME_MODE) or "validation").strip().casefold()
     base = str(values.get(ENV_HOME) or str(Path.home() / ".aiops")).strip()
     env_names = {
         "connection": ENV_CONNECTION_HOME,
+        "validation_connection": ENV_ONTOLOGY_VALIDATION_CONNECTION_HOME,
+        "validation_fixture": ENV_ONTOLOGY_VALIDATION_FIXTURE_HOME,
         "state": ENV_ONTOLOGY_STATE_HOME,
         "publication": ENV_ONTOLOGY_PUBLICATION_HOME,
         "command": ENV_ONTOLOGY_COMMAND_HOME,
@@ -311,6 +302,14 @@ def _ontology_api_roots(
             "connection": str(
                 values.get(ENV_CONNECTION_HOME) or base
             ).strip(),
+            "validation_connection": str(
+                values.get(ENV_ONTOLOGY_VALIDATION_CONNECTION_HOME)
+                or join_root(base, "ontology-validation-connections")
+            ).strip(),
+            "validation_fixture": str(
+                values.get(ENV_ONTOLOGY_VALIDATION_FIXTURE_HOME)
+                or join_root(base, "ontology-validation-fixtures")
+            ).strip(),
             "state": str(
                 values.get(ENV_ONTOLOGY_STATE_HOME)
                 or join_root(base, "ontology-api-state")
@@ -324,9 +323,13 @@ def _ontology_api_roots(
                 or join_root(base, "ontology-command-intake")
             ).strip(),
         }
-    normalized = {value.rstrip("/").casefold() for value in roots.values()}
-    if len(normalized) != len(roots):
-        raise ValueError("Ontology API capability roots must be pairwise distinct")
+    if not capability_roots_are_distinct(roots.values()) or (
+        mode == "production" and not capability_roots_are_disjoint(roots.values())
+    ):
+        raise ValueError(
+            "Ontology API capability roots must be pairwise distinct"
+            + (" and non-overlapping" if mode == "production" else "")
+        )
     return roots
 
 AUTH_GATEWAY = "gateway"
@@ -420,39 +423,22 @@ def _gateway_grants():
         raise RuntimeError(f"{ENV_GATEWAY_GRANTS} is not valid JSON") from exc
     if not isinstance(payload, dict) or not payload:
         raise RuntimeError(f"{ENV_GATEWAY_GRANTS} must be a non-empty JSON object")
-    principals = {
-        str(subject).casefold(): Principal.from_mapping(
-            {"subject": subject, "grants": grants}
-        )
-        for subject, grants in payload.items()
-    }
-
-    def resolve(subject: str, roles: list[str]) -> tuple[Grant, ...]:
-        principal = principals.get(subject.casefold())
-        if principal is None:
-            return ()
-        # APIM validates the token and forwards only its trusted subject. The
-        # subject-to-grant map is the authorization source; no client header is
-        # allowed to manufacture roles. Direct gateway deployments may still
-        # provide explicit roles as an additional configured constraint.
-        if not roles:
-            return principal.grants
-        asserted = set(roles)
-        return tuple(grant for grant in principal.grants if grant.role in asserted)
-
-    return resolve
+    return grants_resolver(payload)
 
 
 def build_authenticator():
     mode = (os.environ.get(ENV_AUTH_MODE) or AUTH_TOKEN).strip().casefold()
     if mode == AUTH_GATEWAY:
         resolver = _gateway_grants()
-        gateway = HeaderPrincipalAuthenticator(
+        workload_mode = os.environ.get("AIOPS_WORKLOAD_AUTH_MODE", "managed_identity").strip().casefold()
+        if workload_mode != "managed_identity":
+            raise RuntimeError("AIOPS_WORKLOAD_AUTH_MODE must be managed_identity")
+        gateway = ManagedIdentityGatewayAuthenticator(
             grants_resolver=resolver,
-            assertion_value=os.environ.get(ENV_GATEWAY_ASSERTION, ""),
+            verifier=ManagedIdentityVerifier.from_environment(os.environ),
         )
         # APIM fronts only the governed MCP route; the browser calls every
-        # other route directly and can never produce a gateway assertion.
+        # other route directly and cannot produce a gateway workload token.
         # Pair the two so enabling APIM does not lock the web app out of the
         # entire API. Entra config is required for that direct path -- without
         # it, gateway mode would silently 401 all browser traffic.
@@ -469,6 +455,7 @@ def build_authenticator():
                 tenant_id=tenant_id,
                 audience=audience,
                 grants_resolver=resolver,
+                required_user_scope=os.environ.get(ENV_ENTRA_REQUIRED_USER_SCOPE, ""),
             ),
         )
     if mode == AUTH_ENTRA:
@@ -476,6 +463,7 @@ def build_authenticator():
             tenant_id=os.environ.get(ENV_ENTRA_TENANT_ID, ""),
             audience=os.environ.get(ENV_ENTRA_AUDIENCE, ""),
             grants_resolver=_gateway_grants(),
+            required_user_scope=os.environ.get(ENV_ENTRA_REQUIRED_USER_SCOPE, ""),
         )
     if mode == AUTH_TOKEN:
         return StaticTokenAuthenticator(_token_principals())
@@ -505,6 +493,7 @@ def _onboarding_service(
         if config_path
         else ConnectorConfig(output_dir=output_dir or aiops_home())
     )
+    source_lock_root = config.output_dir
     if output_dir is not None and str(config.output_dir) != str(output_dir):
         import dataclasses
 
@@ -515,6 +504,7 @@ def _onboarding_service(
         secret_writer=KeyVaultSecretWriter(vault) if vault else None,
         config_path=config_path,
         fabric_config_path=os.environ.get(ENV_FABRIC_CONFIG, "").strip(),
+        source_lock_root=source_lock_root,
     )
     if command_home is not None:
         from ontology_discovery.command_intake import CommandIntakeService
@@ -526,9 +516,7 @@ def _onboarding_service(
 def _connection_dataset_dir(root: str, connection_id: str) -> str:
     """Mirror `ConnectionSyncCoordinator.connection_output_dir()` without
     constructing a full sync coordinator just to resolve a path."""
-    from storage.fs import join_root
-
-    return join_root(root, "connections", _slug(connection_id))
+    return connection_dataset_root(root, connection_id)
 
 
 def _load_ontology_rows() -> tuple[list[dict], list[dict], str]:
@@ -558,13 +546,9 @@ def _load_ontology_rows() -> tuple[list[dict], list[dict], str]:
     return entities, relationships, freshness
 
 
-# `_load_snapshot_tables()` is invoked by `/health` on every liveness/readiness
-# probe (every ~10s) as well as by every semantic/network/vulnerability route.
-# It performs a real OneLake read (list connections, open each manifest, map each
-# dataset) which can easily exceed the Container Apps probe's 1s timeout under
-# real network latency, causing repeated probe failures and a
-# CrashLoopBackOff that silently reverts traffic to an older revision. Cache
-# the result with a short TTL so the probe never triggers a fresh remote read.
+# `_load_snapshot_tables()` performs real OneLake reads for semantic, network,
+# and vulnerability providers. Cache results with a short TTL to avoid
+# repeatedly loading and mapping the same connection snapshots.
 # The cache is keyed by the resolved `AIOPS_HOME` root, because that root is
 # resolved from the environment on every call and a value loaded for one root
 # must never be served for another.
@@ -674,9 +658,8 @@ def _ttl_cached_value(
 def _load_snapshot_tables() -> tuple[list[dict[str, list[dict]]], str]:
     """Load the mapped datasets for every registered synced connection.
 
-    Cached per `AIOPS_HOME` root with a short TTL (see module docstring above)
-    so repeated calls (notably the health probe, hit every ~10s) don't each
-    perform a fresh remote OneLake read.
+    Cached per `AIOPS_HOME` root with a short TTL so repeated provider loads
+    do not each perform a fresh remote OneLake read.
     """
     from storage.datasets import DatasetStore
 
@@ -818,12 +801,26 @@ def _load_generation_tables(
 ) -> tuple[dict[str, list[dict]], GenerationSelection]:
     """Map one pointer selection without re-reading it between table reads."""
     selected = selection or GenerationResolver(store).resolve()
-    tables = mapper.load(
-        selected.active_generation,
-        run_id,
-        fs=store.fs if store.is_remote else None,
+    try:
+        tables = mapper.load(
+            selected.active_generation,
+            run_id,
+            fs=store.fs if store.is_remote else None,
+        )
+    except Exception:
+        _compatibility_reader_metrics().record_compatibility_reader_use(
+            mode="legacy", provider="snapshot", outcome="failure"
+        )
+        raise
+    _compatibility_reader_metrics().record_compatibility_reader_use(
+        mode="legacy", provider="snapshot", outcome="success"
     )
     return tables, selected
+
+
+@cache
+def _compatibility_reader_metrics() -> FabricMetrics:
+    return FabricMetrics()
 
 
 _DEFENDER_SOURCE_FAMILIES = (
@@ -1240,6 +1237,9 @@ def _build_vulnerability_service(
     if not freshness:
         return None
     pending: list[dict[str, Any]] = []
+    # Observation timestamp for each `pending` row, appended in lockstep so
+    # suppression can compare against the matching install observation.
+    pending_observed: list[str] = []
     projected_current: list[dict[str, Any]] = []
     temporal_observations: list[dict[str, Any]] = []
     source_status: list[dict[str, Any]] = []
@@ -1258,7 +1258,12 @@ def _build_vulnerability_service(
             "source_status",
         )
     }
-    installed_kbs: set[tuple[str, str]] = set()
+    # Maps (target, kb) to the NEWEST observed install timestamp. A bare set
+    # would be time-blind: a stale success from weeks ago would suppress a
+    # newer failed/missing observation for the same KB, hiding a live
+    # exposure. Azure Update Manager reissues definition updates (KB890830,
+    # KB2267602) constantly, so install-then-regress is the normal case.
+    installed_kbs: dict[tuple[str, str], str] = {}
     # WR-06: every target_resource_id seen in a raw silver_patch_findings
     # row, regardless of kb_id or installed/missing status -- proves the
     # target was actually observed by this snapshot's source data, so
@@ -1287,9 +1292,13 @@ def _build_vulnerability_service(
             if not kb_id or not target:
                 continue
             status = str(row.get("status") or "missing")
+            observed_at = str(row.get("timestamp") or row.get("published_at") or "")
             if status == "installed":
-                installed_kbs.add((target, kb_id))
+                key = (target, kb_id)
+                if observed_at >= installed_kbs.get(key, ""):
+                    installed_kbs[key] = observed_at
                 continue
+            pending_observed.append(observed_at)
             pending.append(
                 {
                     "finding_id": str(row.get("resource_id") or f"{target}|{kb_id}"),
@@ -1399,16 +1408,31 @@ def _build_vulnerability_service(
                     )
                 ]
             signal_rows.extend(rows)
-    # The rollback reader retains its legacy membership suppression exactly.
     # On the temporal path these rows provide detail only; projected current
     # state below is the sole authority for whether an exposure is active.
+    # The legacy reader keys suppression on (server, KB) but must also respect
+    # time: Update Manager reissues definition updates (e.g. KB890830), so an
+    # install followed by a later regression is routine, and a time-blind
+    # membership test silently hides a live exposure.
+    # A pending finding is only suppressed when the install for that same
+    # (server, KB) was observed no earlier than the pending observation.
+    # When either timestamp is absent we keep the previous behaviour and
+    # suppress, so missing telemetry cannot invent new exposures.
+    def _superseded_by_install(item: dict[str, Any], observed_at: str) -> bool:
+        installed_at = installed_kbs.get((item["server_id"], item["missing_kb"]))
+        if installed_at is None:
+            return False
+        if not installed_at or not observed_at:
+            return True
+        return installed_at >= observed_at
+
     findings = (
         pending
         if use_temporal_projection
         else [
             item
-            for item in pending
-            if (item["server_id"], item["missing_kb"]) not in installed_kbs
+            for item, observed_at in zip(pending, pending_observed)
+            if not _superseded_by_install(item, observed_at)
         ]
     )
 
@@ -2372,16 +2396,13 @@ def _load_foundry_agent() -> FoundryPromptAgent | None:
     """
     global _foundry_agent
     if _foundry_agent is _UNSET:
-        # Operations Copilot is the shared narrator/orchestrator. Specialist
-        # agents are resolved separately through `_load_foundry_specialist_agent`;
-        # using the Network specialist here would make MAF mode page-biased
-        # before it ever delegates.
         agent_class = select_foundry_agent_class(
+            "operations_copilot",
             prefer_maf=maf_mode_enabled(),
             rest_agent_class=FoundryPromptAgent,
             maf_agent_class=MicrosoftAgentFrameworkFoundryAgent,
         )
-        candidate = agent_class.from_env()
+        candidate = agent_class.from_env("operations_copilot")
         if candidate is not None:
             candidate.validate_access()
         _foundry_agent = candidate
@@ -2405,7 +2426,8 @@ def _load_foundry_specialist_agent(specialist_id: str) -> FoundryPromptAgent | N
     ``FOUNDRY_NETWORK_AGENT_NAME`` over the legacy ``FOUNDRY_AGENT_NAME`` --
     but it read as though the network page deliberately answered as the
     shared narrator. Routing every page identically, with the narrator kept
-    only as an explicit last resort, removes that ambiguity.
+    only as an explicit last resort, removes that ambiguity. Executive
+    synthesis never falls back to the shared narrator.
     """
     if specialist_id not in _foundry_specialist_agents:
         agent_class = select_foundry_agent_class(
@@ -2416,9 +2438,9 @@ def _load_foundry_specialist_agent(specialist_id: str) -> FoundryPromptAgent | N
         )
         candidate = agent_class.from_env(specialist_id)
         if candidate is None:
-            # Only fall back to the shared narrator when this specialist has no
-            # agent of its own; never in preference to one.
-            candidate = _load_foundry_agent()
+            # Executive synthesis must never use a tool-capable narrator.
+            if specialist_id != EXECUTIVE_SPECIALIST_ID:
+                candidate = _load_foundry_agent()
         else:
             candidate.validate_access()
         _foundry_specialist_agents[specialist_id] = candidate
@@ -2609,6 +2631,10 @@ def _fabric_runtime_from_environment() -> FabricRuntime | None:
     config = FabricRuntimeConfig(
         auth=FabricAuthConfig(
             mode="managed_identity",
+            tenant_id=(
+                os.environ.get("AIOPS_DEPLOYMENT_TENANT_ID", "").strip()
+                or os.environ.get("AZURE_TENANT_ID", "").strip()
+            ),
             managed_identity_client_id=os.environ.get("AZURE_CLIENT_ID", "").strip(),
         ),
         # The API reads published OneLake tables. This source path is used only
@@ -2976,38 +3002,88 @@ def _latest_discovery(onboarding: SubscriptionOnboardingService) -> str:
     return max(timestamps, default="")
 
 
+def _load_publication_status(runtime: FabricRuntime) -> str:
+    """Read the ontology health timestamp through a scalar SQL aggregate."""
+    service = runtime.service
+    uri = service.onelake.table_uri("ontology", "health")
+    if service.delta.version(uri) is None:
+        return ""
+    reader = service.sql_reader
+    if reader is None:
+        raise RuntimeError("ontology health SQL reader is unavailable")
+    table = "ontology_health"
+    if not reader.table_exists(table):
+        raise RuntimeError("ontology health SQL table is unavailable")
+    columns = reader.column_names(table)
+    if "timestamp" not in columns:
+        raise RuntimeError("ontology health SQL timestamp column is unavailable")
+
+    collation = "Latin1_General_100_BIN2_UTF8"
+    projection = [
+        "COUNT_BIG(*) AS [row_count]",
+        f"MAX([timestamp] COLLATE {collation}) AS [latest_timestamp]",
+    ]
+    fallback_columns = [
+        name for name in ("synchronized_at", "published_at") if name in columns
+    ]
+    if fallback_columns:
+        candidates = [
+            f"WHEN DATALENGTH([{name}]) > 0 THEN [{name}]"
+            for name in fallback_columns
+        ]
+        fallback = f"CASE {' '.join(candidates)} ELSE '' END"
+        projection.extend([
+            f"MIN({fallback} COLLATE {collation}) AS [fallback_min]",
+            f"MAX({fallback} COLLATE {collation}) AS [fallback_max]",
+            f"MIN(DATALENGTH({fallback})) AS [fallback_min_length]",
+            f"MAX(DATALENGTH({fallback})) AS [fallback_max_length]",
+        ])
+    rows = reader.query(
+        f"SELECT {', '.join(projection)} FROM "
+        f"{_quote_identifier(reader.endpoint.schema)}.[ontology_health]",
+        max_rows=1,
+    )
+    if len(rows) != 1:
+        raise RuntimeError("ontology health SQL aggregate returned no result")
+    if not rows[0]["row_count"]:
+        raise RuntimeError("ontology health SQL table has no visible rows")
+    latest = str(rows[0]["latest_timestamp"] or "")
+    if latest or not fallback_columns:
+        return latest
+    if (
+        rows[0]["fallback_min"] != rows[0]["fallback_max"]
+        or rows[0]["fallback_min_length"] != rows[0]["fallback_max_length"]
+    ):
+        raise RuntimeError("ontology health publication status is ambiguous")
+    return str(rows[0]["fallback_min"] or "")
+
+
 def _runtime_metadata(
     onboarding: SubscriptionOnboardingService,
-    fabric_supplier: Callable[[], FabricRuntime | None],
+    semantic_supplier: Callable[[], Any],
+    fabric_supplier: Callable[[], FabricRuntime | None] | None,
 ) -> dict[str, Any]:
-    runtime = fabric_supplier()
+    semantic = semantic_supplier()
     last_discovery = _latest_discovery(onboarding)
-    if runtime is None:
-        semantic = _load_semantic_snapshot()
-        return {
-            "ontology_version": getattr(semantic, "knowledge_version", ""),
-            "freshness": getattr(semantic, "freshness", ""),
-            "last_discovery_run": last_discovery,
-            "last_ontology_publication": getattr(semantic, "freshness", ""),
-        }
-    health = runtime.service.ontology_health()
-    semantic = runtime.semantic_engine()
+    if fabric_supplier is None:
+        publication = getattr(semantic, "freshness", "")
+    else:
+        runtime = fabric_supplier()
+        if runtime is None:
+            raise RuntimeError("Fabric runtime is unavailable for publication status")
+        publication = _load_publication_status(runtime)
     return {
-        "ontology_version": semantic.knowledge_version,
-        "freshness": semantic.freshness,
+        "ontology_version": getattr(semantic, "knowledge_version", ""),
+        "freshness": getattr(semantic, "freshness", ""),
         "last_discovery_run": last_discovery,
-        "last_ontology_publication": str(
-            health.get("timestamp")
-            or health.get("synchronized_at")
-            or health.get("published_at")
-            or ""
-        ),
+        "last_ontology_publication": publication,
     }
 
 
 def _build_provider_runtime(
     onboarding: SubscriptionOnboardingService,
 ) -> ProviderRuntime:
+    _inventory_reader_selector()
     mode = (os.environ.get(ENV_RUNTIME_MODE) or "production").strip().casefold()
     if mode not in {"production", "demo"}:
         raise RuntimeError(f"{ENV_RUNTIME_MODE} must be 'production' or 'demo'")
@@ -3188,7 +3264,7 @@ def _build_provider_runtime(
         required=False,
     )
     specs["inventory_read_port"] = ProviderSpec(
-        loader=lambda: _load_inventory_read_port(),
+        loader=lambda: _load_inventory_read_port(fabric()),
         configured=True,
         required=False,
     )
@@ -3219,14 +3295,19 @@ def _build_provider_runtime(
             configured=True,
             required=False,
         )
-    return ProviderRuntime(
+    providers = ProviderRuntime(
         specs,
-        metadata_loader=lambda: _runtime_metadata(onboarding, fabric),
+        metadata_loader=lambda: _runtime_metadata(
+            onboarding,
+            lambda: providers.get("semantic", optional=True),
+            (lambda: holder.get("runtime")) if use_fabric else None,
+        ),
         refresh_interval_seconds=int(
             os.environ.get(ENV_PROVIDER_REFRESH_SECONDS, "30")
         ),
         stale_after_hours=int(os.environ.get(ENV_PROVIDER_STALE_HOURS, "24")),
     )
+    return providers
 
 
 # Patch runs are operator-submitted mutations, not snapshot projections, so
@@ -3374,19 +3455,215 @@ def _load_patching_service(vulnerability_loader: Callable[[], Any]) -> Any | Non
 
 
 def _load_governance_snapshot() -> GovernanceSnapshot | None:
-    """Build the scoped governance view from synced ontology rows.
+    """Refresh the aggregate from the same finite reader used by scoped requests.
 
-    Returns None when nothing has been synced, so the governance routes report
-    the capability as unavailable rather than returning empty results a UI
-    would render as "no cost waste and no privileged access".
+    A failed refresh returns None so ProviderRuntime retains its last good view.
+    Verified empty generations remain available, unlike missing source data.
     """
-    entities, _relationships, freshness = _load_ontology_rows()
-    if not entities:
+    snapshot = _read_governance_connections(_governance_connections())
+    return snapshot if snapshot is not None and snapshot.generation_available else None
+
+
+_GOVERNANCE_ENTITY_DATASETS = (
+    "AdvisorRecommendation",
+    "CostActual",
+    "Resource",
+    "VirtualMachine",
+    "ArcServer",
+    "RoleAssignment",
+    "RoleDefinition",
+    "ManagedIdentity",
+)
+_GOVERNANCE_SOURCE_STATUS_DATASET = "situations/source_status"
+_MAX_GOVERNANCE_BYTES = 128 * 1024 * 1024
+_MAX_GOVERNANCE_ROWS = 100_000
+
+
+def _governance_connection_scope(connection: Mapping[str, Any]) -> dict[str, str]:
+    metadata = connection.get("metadata")
+    business = metadata.get("business") if isinstance(metadata, Mapping) else None
+    business = business if isinstance(business, Mapping) else {}
+    environments = connection.get("environment_mappings")
+    environment = (
+        environments[0]
+        if isinstance(environments, list)
+        and environments
+        and isinstance(environments[0], Mapping)
+        else {}
+    )
+    linkages = connection.get("business_service_linkages")
+    linkage = (
+        linkages[0]
+        if isinstance(linkages, list) and linkages and isinstance(linkages[0], Mapping)
+        else {}
+    )
+    application_ids = linkage.get("application_ids")
+    return {
+        "subscription": str(connection.get("subscription_id") or ""),
+        "subscription_id": str(connection.get("subscription_id") or ""),
+        "subscription_connection": str(connection.get("connection_id") or ""),
+        "connection_id": str(connection.get("connection_id") or ""),
+        "business_service": str(
+            business.get("business_service") or linkage.get("business_service_id") or ""
+        ),
+        "application": str(
+            business.get("application")
+            or (application_ids[0] if isinstance(application_ids, list) and application_ids else "")
+        ),
+        "environment": str(
+            business.get("environment")
+            or environment.get("environment_name")
+            or linkage.get("environment_name")
+            or ""
+        ),
+        "owner": str(business.get("project_owner") or business.get("owner") or ""),
+        "support_team": str(business.get("support_team") or ""),
+        "criticality": str(business.get("criticality") or ""),
+        "region": str(business.get("region") or ""),
+    }
+
+
+def _governance_entity(
+    entity_type: str,
+    row: Mapping[str, Any],
+    *,
+    connection_scope: Mapping[str, str],
+) -> dict[str, Any]:
+    payload = row.get("payload_json") or {}
+    if isinstance(payload, str):
+        payload = json.loads(payload)
+    if not isinstance(payload, Mapping):
+        raise TypeError("Governance entity payload is invalid")
+    # Validate both representations before canonical columns can hide a conflict.
+    for source in (row, payload):
+        for trusted_key, aliases in (
+            ("subscription_id", ("subscription", "subscription_id", "subscriptionId")),
+            ("connection_id", ("subscription_connection", "connection_id", "connectionId")),
+        ):
+            trusted = connection_scope[trusted_key]
+            for alias in aliases:
+                value = str(source.get(alias) or "")
+                if value and trusted and value.casefold() != trusted.casefold():
+                    raise PermissionError("Governance row scope conflicts with its connection")
+        for field in ("id", "resource_id", "targetResourceId", "assignmentScope", "scope"):
+            match = re.search(
+                r"/subscriptions/([^/]+)", str(source.get(field) or ""), re.IGNORECASE
+            )
+            trusted = connection_scope["subscription_id"]
+            if match and trusted and match.group(1).casefold() != trusted.casefold():
+                raise PermissionError("Governance row ARM scope conflicts with its connection")
+    merged = {**payload, **{key: value for key, value in row.items() if key != "payload_json"}}
+    merged.update({key: value for key, value in connection_scope.items() if value})
+    merged["subscriptionId"] = connection_scope["subscription_id"]
+    merged["connectionId"] = connection_scope["connection_id"]
+    return {
+        "resource_id": str(merged.get("id") or merged.get("resource_id") or ""),
+        "entity_type": entity_type,
+        **{key: value for key, value in connection_scope.items() if value},
+        "payload_json": merged,
+    }
+
+
+def _governance_source_degradation(row: Mapping[str, Any]) -> str:
+    degraded = {"degraded", "failed", "partial", "stale", "unavailable", "unknown"}
+    for field in ("completeness", "freshness", "status", "availability"):
+        value = str(row.get(field) or "").strip().casefold()
+        if value in degraded:
+            return value
+    return ""
+
+
+def _read_governance_connections(
+    connections: list[dict[str, Any]],
+) -> GovernanceSnapshot | None:
+    """Read only governance families from each connection's pinned generation."""
+    from storage.datasets import DatasetStore
+
+    if not connections:
         return None
+    registry = [{**row, **_governance_connection_scope(row)} for row in connections]
+    active = [row for row in connections if row.get("is_active") is not False]
+    entities: list[dict[str, Any]] = []
+    observed_times: list[str] = []
+    warnings: list[str] = []
+    loaded = False
+    total_rows = 0
+    # Divide the raw-byte allowance so aggregate reads remain bounded too.
+    byte_budget = _MAX_GOVERNANCE_BYTES // max(len(active), 1)
+    required = tuple(f"entities/{name}" for name in _GOVERNANCE_ENTITY_DATASETS)
+    for connection in active:
+        connection_id = str(connection.get("connection_id") or "")
+        try:
+            store = DatasetStore(_connection_dataset_dir(str(aiops_home()), connection_id))
+            resolver = GenerationResolver(store)
+            selection = resolver.resolve()
+            entity_path = f"{selection.active_generation}/ontology_entities.jsonl"
+            materialized = (
+                store.fs.exists(entity_path) if store.is_remote else Path(entity_path).is_file()
+            )
+            connection_scope = _governance_connection_scope(connection)
+            if materialized:
+                manifest = resolver.read_metadata("manifest.json", selection=selection)
+                rows = resolver.read_dataset("ontology_entities", selection=selection)
+                connection_entities = [
+                    _governance_entity(
+                        str(row["entity_type"]), row, connection_scope=connection_scope
+                    )
+                    for row in rows
+                    if row.get("entity_type") in _GOVERNANCE_ENTITY_DATASETS
+                ]
+                statuses = []
+            else:
+                manifest, datasets = store.read_verified_generation(
+                    selection.generation_id,
+                    required_datasets=required,
+                    optional_datasets=(_GOVERNANCE_SOURCE_STATUS_DATASET,),
+                    max_total_bytes=byte_budget,
+                )
+                connection_entities = [
+                    _governance_entity(name, row, connection_scope=connection_scope)
+                    for name in _GOVERNANCE_ENTITY_DATASETS
+                    for row in datasets[f"entities/{name}"]
+                ]
+                statuses = datasets.get(_GOVERNANCE_SOURCE_STATUS_DATASET, [])
+            row_count = len(connection_entities) + len(statuses)
+            if total_rows + row_count > _MAX_GOVERNANCE_ROWS:
+                raise ValueError("Governance snapshot exceeds its row limit")
+        except (LookupError, OSError, TypeError, ValueError):
+            _LOGGER.warning("governance_generation_load_failed connection_id=%s", connection_id)
+            warnings.append(f"Governance data is unavailable for connection {connection_id}")
+            continue
+        loaded = True
+        total_rows += row_count
+        entities.extend(connection_entities)
+        if materialized or _GOVERNANCE_SOURCE_STATUS_DATASET not in datasets:
+            warnings.append(
+                f"Governance source status is unavailable for connection {connection_id}; "
+                "empty results are not proven clean"
+            )
+        observed_at = str(
+            manifest.get("startedAt")
+            or manifest.get("observed_at")
+            or manifest.get("created_at")
+            or ""
+        )
+        for status in statuses:
+            degraded = _governance_source_degradation(status)
+            if degraded:
+                observed_at = min(observed_at, str(status.get("last_success_at") or ""))
+                warnings.append(
+                    f"Governance source {status.get('source_family') or 'unknown'} "
+                    f"is {degraded} for connection {connection_id}"
+                )
+        observed_times.append(observed_at)
+    if not loaded:
+        warnings.append("No active governance generation is available")
     return GovernanceSnapshot(
         entities,
-        observed_at=freshness,
-        connections=_governance_connections(),
+        observed_at=min(observed_times, default=""),
+        connections=registry,
+        warnings=warnings,
+        generation_available=loaded,
     )
 
 
@@ -3602,12 +3879,266 @@ def _load_inventory_service() -> Any:
     )
 
 
-def _load_inventory_read_port() -> Any:
+def _inventory_reader_stage() -> str:
+    from intelligence.inventory.rollout import InventoryReaderStage
+
+    stage = os.environ.get(ENV_INVENTORY_READER_STAGE, "default-off").strip().casefold()
+    if stage not in {item.value for item in InventoryReaderStage}:
+        raise ValueError(
+            f"{ENV_INVENTORY_READER_STAGE} must be default-off, shadow, canary, or default-on"
+        )
+    return stage
+
+
+def _inventory_reader_selector():
+    from intelligence.inventory.rollout import (
+        InventoryReaderSelector,
+        InventoryReaderStage,
+    )
+
+    stage = InventoryReaderStage(_inventory_reader_stage())
+    raw = os.environ.get(ENV_INVENTORY_CANARY_SCOPES, "").strip()
+    subscriptions: frozenset[str] = frozenset()
+    if raw:
+        try:
+            values = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"{ENV_INVENTORY_CANARY_SCOPES} must be a JSON string array") from exc
+        if (
+            not isinstance(values, list)
+            or any(
+                not isinstance(value, str)
+                or not value.strip()
+                or value.strip() == "*"
+                for value in values
+            )
+        ):
+            raise ValueError(f"{ENV_INVENTORY_CANARY_SCOPES} must contain subscription IDs")
+        subscriptions = frozenset(value.strip().casefold() for value in values)
+    if stage is InventoryReaderStage.CANARY and not subscriptions:
+        raise ValueError(f"{ENV_INVENTORY_CANARY_SCOPES} is required for canary")
+    return InventoryReaderSelector(stage=stage, canary_subscriptions=subscriptions)
+
+
+def _compare_inventory_product(
+    runtime: FabricRuntime | None,
+    scope: Scope,
+    local_service: Any,
+    *,
+    product_provider: Callable[[], Any] | None = None,
+):
+    """Compare a pinned SQL product to its bounded, verified source generation."""
+    from azure.core.exceptions import AzureError
+
+    from fabric.product_publisher import ProductPublicationSafetyError
+    from intelligence.inventory.local_query_adapter import (
+        BoundedLocalInventoryQueryAdapter,
+        InventoryFallbackIncompleteError,
+    )
+    from intelligence.inventory.query_adapter import (
+        InventoryQueryUnavailableError,
+        InventoryShadowReport,
+        compare_inventory_readers,
+    )
+    from intelligence.inventory.read_port import InventoryReadPort
+    from intelligence.inventory.service import InventoryService
+    from storage.bounded_reads import (
+        BoundedReadConflictError,
+        BoundedReadUnsupportedError,
+    )
+    from storage.datasets import DatasetStore
+
+    expected_errors = (
+        AzureError,
+        ProductPublicationSafetyError,
+        InventoryFallbackIncompleteError,
+        InventoryQueryUnavailableError,
+        BoundedReadConflictError,
+        BoundedReadUnsupportedError,
+        OSError,
+        ValueError,
+        TypeError,
+    )
+    metrics = _compatibility_reader_metrics()
+    try:
+        local_snapshot = local_service.snapshot
+        product = (
+            product_provider()
+            if product_provider is not None
+            else _load_inventory_product_read_port(runtime)
+        )
+        if product is None:
+            raise InventoryQueryUnavailableError("Inventory product is unavailable")
+        pinned = product.service.pin_generation()
+        source = InventoryService.from_verified_store(
+            DatasetStore(aiops_home()),
+            pinned.source_generation(),
+            max_total_bytes=128 * 1024 * 1024,
+        )
+        if local_snapshot.generation_id != source.snapshot.generation_id:
+            report = InventoryShadowReport(("generation",))
+            metrics.record_inventory_shadow(reasons=report.reasons)
+            return None, report
+        if local_snapshot != source.snapshot:
+            report = InventoryShadowReport(("projection",))
+            metrics.record_inventory_shadow(reasons=report.reasons)
+            return None, report
+        report = compare_inventory_readers(
+            BoundedLocalInventoryQueryAdapter(source, max_rows=50_000),
+            pinned,
+            scope,
+        )
+        if local_service.snapshot is not local_snapshot:
+            # Do not qualify a reader against a snapshot replaced mid-comparison.
+            _record_inventory_shadow_unavailable()
+            return None, InventoryShadowReport(("unavailable",))
+        metrics.record_inventory_shadow(reasons=report.reasons)
+        return InventoryReadPort(
+            pinned, product_metadata_provider=product.product_metadata_provider
+        ), report
+    except expected_errors:
+        _record_inventory_shadow_unavailable()
+        return None, InventoryShadowReport(("unavailable",))
+
+
+def _record_inventory_shadow_unavailable() -> None:
+    _LOGGER.warning("Inventory shadow comparison is unavailable")
+    _compatibility_reader_metrics().record_inventory_shadow(reasons=("unavailable",))
+
+
+def _cached_inventory_product_provider(runtime: FabricRuntime | None) -> Callable[[], Any]:
+    """Reuse a successfully initialized reader without caching unavailability."""
+    from intelligence.inventory.query_adapter import InventoryQueryUnavailableError
+
+    lock = threading.Lock()
+
+    @cache
+    def load():
+        product = _load_inventory_product_read_port(runtime)
+        if product is None:
+            raise InventoryQueryUnavailableError("Inventory product is unavailable")
+        return product
+
+    def get():
+        with lock:
+            return load()
+
+    return get
+
+
+def _load_inventory_read_port(runtime: FabricRuntime | None | object = _UNSET) -> Any:
     """Build the internal identity contract over the active inventory."""
     from intelligence.inventory.read_port import InventoryReadPort
+    from intelligence.inventory.rollout import (
+        InventoryReaderStage,
+        StagedInventoryReadPort,
+    )
 
+    selector = _inventory_reader_selector()
+    if selector.stage is InventoryReaderStage.DEFAULT_ON:
+        from intelligence.inventory.query_adapter import InventoryQueryUnavailableError
+
+        if runtime is _UNSET:
+            runtime = _fabric_runtime_from_environment()
+        product_port = _load_inventory_product_read_port(runtime)
+        if product_port is None:
+            raise InventoryQueryUnavailableError(
+                "Inventory product reader selected but no active product is available"
+            )
+        return product_port
     service = _load_inventory_service()
-    return InventoryReadPort(service) if service is not None else None
+    if service is None:
+        return None
+    local = InventoryReadPort(service)
+    if selector.stage is InventoryReaderStage.DEFAULT_OFF:
+        return local
+    if runtime is _UNSET:
+        runtime = _fabric_runtime_from_environment()
+    product_provider = _cached_inventory_product_provider(runtime)
+    return StagedInventoryReadPort(
+        selector=selector,
+        local=local,
+        compare=lambda scope: _compare_inventory_product(
+            runtime, scope, service, product_provider=product_provider
+        ),
+        report_unavailable=_record_inventory_shadow_unavailable,
+    )
+
+
+def _inventory_product_source_metadata(root: str | Path, source_generation: str) -> tuple[str, str]:
+    """Read bounded metadata for the exact source generation of a SQL product."""
+    from azure.core.exceptions import AzureError
+
+    from intelligence.inventory.query_adapter import InventoryQueryUnavailableError
+    from storage.bounded_reads import (
+        BoundedReadConflictError,
+        BoundedReadUnsupportedError,
+    )
+    from storage.datasets import DatasetStore
+
+    try:
+        manifest, _ = DatasetStore(root).read_verified_generation(
+            source_generation, required_datasets=(), max_total_bytes=4 * 1024 * 1024
+        )
+        observed_at = str(manifest.get("startedAt") or "")
+        if not observed_at:
+            raise ValueError("Source generation timestamp is missing")
+        return str(manifest.get("queryVersion") or "inventory-os-v1"), observed_at
+    except (
+        AzureError,
+        BoundedReadConflictError,
+        BoundedReadUnsupportedError,
+        OSError,
+        TypeError,
+        ValueError,
+    ) as exc:
+        raise InventoryQueryUnavailableError(
+            "Inventory source metadata is unavailable"
+        ) from exc
+
+
+def _load_inventory_product_read_port(runtime: FabricRuntime | None) -> Any:
+    """Select the SQL read port only when an integrity-qualified product exists."""
+    from storage.fs import ONELAKE_HOST, is_onelake_uri
+
+    root = aiops_home()
+    if runtime is None or not is_onelake_uri(root):
+        return None
+    from fabric.auth import build_credential, build_delta_storage_options
+    from fabric.product_publisher import FabricProductPublisher
+    from intelligence.inventory.fabric_publication import (
+        inventory_product_table_contracts,
+    )
+    from intelligence.inventory.product_reader import build_inventory_sql_adapter
+    from intelligence.inventory.read_port import InventoryReadPort
+    from storage.datasets import DatasetStore
+
+    schema = runtime.config.table_schema.strip()
+    table_root = (
+        f"abfss://{runtime.workspace['id']}@{ONELAKE_HOST}/"
+        f"{runtime.lakehouse['id']}/Tables"
+    )
+    if schema:
+        table_root = f"{table_root}/{schema}"
+    credential = build_credential(runtime.config.auth)
+    publisher = FabricProductPublisher(
+        DatasetStore(root),
+        product_name="inventory",
+        table_contracts=inventory_product_table_contracts(),
+        table_root=table_root,
+        storage_options_provider=lambda: build_delta_storage_options(credential),
+    )
+    adapter = build_inventory_sql_adapter(
+        publisher,
+        runtime.service.sql_reader,
+        metrics=_compatibility_reader_metrics(),
+    )
+    if adapter is None:
+        return None
+    return InventoryReadPort(
+        adapter,
+        product_metadata_provider=lambda source: _inventory_product_source_metadata(root, source),
+    )
 
 
 def _load_exposure_read_port() -> ExposureReadPort | None:
@@ -4360,8 +4891,11 @@ def build_context() -> ApiContext:
         vulnerability_provider=lambda: providers.get("vulnerability", optional=True),
         patching_provider=lambda: providers.get("patching", optional=True),
         change_provider=lambda: providers.get("change", optional=True),
-        governance_provider=_load_governance_snapshot,
-        governance_generation_provider=_load_governance_generation_snapshot,
+        governance_provider=lambda: providers.get("governance", optional=True),
+        governance_generation_provider=lambda scope: _load_governance_generation_snapshot(
+            scope,
+            aggregate_provider=lambda: providers.get("governance", optional=True),
+        ),
         settings_store=_settings_store(),
         network_policy_store=_network_policy_store(),
         vulnerability_live_lookup=_lookup_live_cve,
@@ -4382,6 +4916,7 @@ def build_context() -> ApiContext:
         exposure_ontology_provider=exposure_ontology,
         exposure_remediation_provider=exposure_remediation,
         fabric_iq_provider=lambda: providers.get("fabric_iq", optional=True),
+        azure_mcp_provider=cache(AzureMcpClient.from_env),
         verification_coordinator_provider=_verification_coordinator,
         ontology_discovery_provider=lambda: _load_ontology_discovery_api(
             onboarding, ontology_roots

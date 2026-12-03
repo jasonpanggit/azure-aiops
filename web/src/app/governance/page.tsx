@@ -2,6 +2,7 @@
 
 import { useMemo, useState } from "react";
 import { CopilotDrawer } from "@/components/ui/CopilotDrawer";
+import { CopilotInsights } from "@/components/ui/CopilotInsights";
 import { CopilotDrawerButton } from "@/components/ui/CopilotDrawerButton";
 import { EvidenceBar } from "@/components/ui/EvidenceBar";
 import { MetricCard } from "@/components/ui/MetricCard";
@@ -50,6 +51,7 @@ const EDITABLE_POLICY_SECTIONS = [
 
 type PolicySection = (typeof EDITABLE_POLICY_SECTIONS)[number];
 
+/** Reviews evidence packs and edits policies through explicit operator actions. */
 export default function GovernancePage() {
   const { scope } = useScope();
   const [tab, setTab] = useState<Tab>("reviews");
@@ -166,7 +168,7 @@ export default function GovernancePage() {
   });
 
   return (
-    <div className="page-container">
+    <div className="page-container operational-page governance-workspace">
       <PageHeader
         eyebrow="Enterprise governance"
         title="Can governance decisions be reviewed?"
@@ -191,12 +193,15 @@ export default function GovernancePage() {
         warnings={settings.data?.warnings ?? []}
       />
 
-      <div className="segmented-control" aria-label="Governance section">
+      <div className="segmented-control" role="group" aria-label="Governance section">
         {TABS.map((item) => (
           <button
             key={item.id}
+            id={`governance-view-${item.id}`}
             type="button"
             className={item.id === tab ? "segmented-active" : ""}
+            aria-pressed={item.id === tab}
+            aria-controls="governance-task"
             onClick={() => setTab(item.id)}
           >
             {item.label}
@@ -204,6 +209,7 @@ export default function GovernancePage() {
         ))}
       </div>
 
+      <div id="governance-task" role="region" aria-labelledby={`governance-view-${tab}`}>
       {actionError && (
         <StatePanel
           title="The pack could not be generated"
@@ -243,11 +249,12 @@ export default function GovernancePage() {
                     key={audience}
                     label={titleize(audience)}
                     value="Review pack"
+                    size="text"
                     detail="Generate a point-in-time access record for this audience"
                     action={
                       <button
                         type="button"
-                        className="button"
+                        className="button button-primary"
                         disabled={busy === audience}
                         onClick={() =>
                           generate(audience, () =>
@@ -297,11 +304,12 @@ export default function GovernancePage() {
                     key={kind}
                     label={titleize(kind)}
                     value="Evidence pack"
+                    size="text"
                     detail="Assembled from observed data, with gaps stated"
                     action={
                       <button
                         type="button"
-                        className="button"
+                        className="button button-primary"
                         disabled={busy === kind}
                         onClick={() =>
                           generate(kind, () => governanceApi.auditExport(kind, scope))
@@ -355,7 +363,7 @@ export default function GovernancePage() {
                   resultCount={filteredRoles.length}
                   totalCount={roles.length}
                 />
-                <div className="table-scroll">
+                <div className="table-scroll" tabIndex={0} role="region" aria-label="Enterprise role records">
                   <table className="operations-table">
                     <thead>
                       <tr>
@@ -421,6 +429,7 @@ export default function GovernancePage() {
                             ) : typeof value === "number" ? (
                               <input
                                 type="number"
+                                className="form-control"
                                 value={value}
                                 onChange={(e) =>
                                   setField(section, key, Number(e.target.value))
@@ -440,7 +449,7 @@ export default function GovernancePage() {
                 <div className="policy-editor-actions">
                   <button
                     type="button"
-                    className="button"
+                    className="button button-primary"
                     onClick={saveSettings}
                     disabled={saving || !draft}
                   >
@@ -459,11 +468,13 @@ export default function GovernancePage() {
         </section>
       )}
 
+      </div>
+
       {pack && (
-        <section className="card">
+        <section className="card" aria-labelledby="generated-pack-heading">
           <div className="card-header">
             <div>
-              <h2>{titleize(packLabel)} pack</h2>
+              <h2 id="generated-pack-heading">{titleize(packLabel)} pack</h2>
               <p>
                 Generated {String(pack.generated_at ?? "just now")}. Provenance is
                 recorded inside the pack so a reviewer can trace every figure.
@@ -471,7 +482,7 @@ export default function GovernancePage() {
             </div>
             <button
               type="button"
-              className="button"
+              className="button button-secondary"
               onClick={() => download(packLabel, pack)}
             >
               Download JSON
@@ -485,12 +496,23 @@ export default function GovernancePage() {
                 tone="error"
               />
             )}
-            <pre className="report-preview">{JSON.stringify(pack, null, 2)}</pre>
+            <details className="technical-disclosure">
+              <summary>Inspect generated JSON</summary>
+              <pre className="report-preview" tabIndex={0} aria-label="Generated pack JSON">{JSON.stringify(pack, null, 2)}</pre>
+            </details>
           </div>
         </section>
       )}
 
+      <CopilotInsights
+        snapshot={governanceCopilot.snapshot}
+        requestedScope={governanceCopilot.requestedScope}
+        contextLabel="Enterprise governance"
+        onOpenCopilot={() => setCopilotOpen(true)}
+      />
+
       <CopilotDrawer
+        showPageInsight={false}
         open={copilotOpen}
         onClose={() => setCopilotOpen(false)}
         contextLabel="Enterprise governance"

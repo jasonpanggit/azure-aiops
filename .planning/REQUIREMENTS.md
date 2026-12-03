@@ -77,6 +77,9 @@ Requirements for the controlled Azure pilot.
 - [x] **MED-08**: The Fabric Data Agent is grounded only in curated Gold products and is evaluated reproducibly for groundedness, precision, freshness, citations, and safe degradation.
 - [x] **MED-09**: Generated ontology projections are governed by a publication manifest, lifecycle status, and consumer-facing abstraction that prevents direct dependency on unstable physical tables.
 - [x] **MED-10**: Fabric data access, lineage, capacity health, and Delta maintenance controls are implemented with least privilege and are visible through scope-enforced API and web surfaces.
+- [ ] **MED-11**: Fabric publication accepts versioned domain products and limits the atomic promotion boundary to products that must change consistently, without executing unrelated domain intelligence pipelines or generating page-specific artifacts.
+- [ ] **MED-12**: Production API and health paths read published Fabric products or domain read ports without remapping every connection's raw generation into the full medallion model at request time.
+- [ ] **MED-13**: The inventory read port pushes scope, family/type filters, counts, ordering, and pagination into a Fabric-backed query adapter, with no fixed pre-pagination materialization ceiling and an explicitly bounded local/test fallback.
 
 ### Operations Copilot Orchestration
 
@@ -85,6 +88,13 @@ Requirements for the controlled Azure pilot.
 - [ ] **COP-03**: Specialist definitions, prompts, tool grants, page mappings, deployment metadata, and UI catalog are generated or validated from one versioned contract; existing agent gaps are closed and inventory/data-health, identity, FinOps, and resource-health domains have bounded specialists.
 - [ ] **COP-04**: Context snapshot v2 deduplicates and prioritizes evidence, preserves canonical Azure and non-Azure entity identities, represents visible-versus-total result coverage, propagates freshness and uncertainty, and fails closed when evidence is insufficient.
 - [ ] **COP-05**: Operations Copilot preserves an authorized investigation thread across page transitions, invokes executive synthesis over cited specialist outputs, exposes delegation/evidence/latency telemetry, and passes representative per-page and cross-domain evaluation cases.
+
+### Native Fabric IQ Adoption
+
+- [ ] **FIQ-01**: Governed topology, blast-radius, relationship, and policy-context tools invoke the native Fabric IQ traversal surface with server-derived scope, bounded results, exact native provenance, freshness, ontology generation, and citations, while the OneLake ontology projection remains a separately labeled fallback.
+- [ ] **FIQ-02**: Native Fabric IQ and Data Agent results remain enrichment evidence only; `InventoryReadPort` stays the identity authority, deterministic checks remain authoritative, and disagreement or optional-provider failure degrades explicitly without blocking the operator workflow.
+- [ ] **FIQ-03**: Interactive curated Gold/Data Agent grounding uses supported, request-scoped user delegation, with no direct managed-identity or shared service-principal substitution for caller isolation and no credential material in prompts, ledgers, caches, telemetry, or durable state.
+- [ ] **FIQ-04**: Default-off, shadow, canary, approval, kill-switch, and rollback controls use paired deterministic/OneLake/native/native-plus-Data-Agent evaluation to enforce zero scope leakage, citation/provenance validity, traversal and policy correctness, bounded latency/cost, fallback correctness, and measurable answer-quality lift.
 
 ### Network Topology Integrity and Scale
 
@@ -103,6 +113,17 @@ Requirements for the controlled Azure pilot.
 - [x] **AUTO-ONT-05**: The ontology publisher uses a dedicated least-privilege identity, fenced single-writer/version preconditions, fail-closed validation, immutable generation lineage, and atomic promotion with rollback to a prior valid generation.
 - [x] **AUTO-ONT-06**: Pending edges, run checkpoints, leases, proposal decisions, publication attempts, failures, and ontology quality metrics persist across restarts and remain visible through scope-enforced operational APIs and UI.
 - [x] **AUTO-ONT-07**: Offline and deployed evaluations enforce tenant isolation, prompt-injection resistance, relationship precision and recall, citation and freshness requirements, idempotency, bounded cost and latency, failure recovery, and audit completeness.
+
+### Agent-led Ontology Maintenance (Phase 14)
+
+These requirements extend maintenance beyond Phase 13 shadow discovery and Phase 03.8 native consumption; they do not change those phases' deferred decisions or release gates.
+
+- [ ] **AMNT-01**: A provider-neutral, proposal-only Curator retains the existing Foundry default and treats native as the desired capability-gated provider; unsupported native operation/identity/structured output denies before transport with a reason, and explicit Foundry fallback retains truthful provenance.
+- [ ] **AMNT-02**: Maintenance discovers exact scoped candidate relationships from source facts beyond deterministic-edge wrappers, requires genuinely independent fresh corroboration, and uses stored incremental baselines with failure-safe checkpointing and independently measured full/replay parity.
+- [ ] **AMNT-03**: Relationship evidence, provider/version provenance, proposals, deterministic policy decisions and authorized review survive restart and idempotent replay; the offline tracer changes neither authoritative candidate membership nor active pointer, and provider output cannot acquire write authority.
+- [ ] **AMNT-04**: Schema proposals use a separate typed review lane bound to exact target/format/base fingerprint, stable IDs, evidence and binding diffs; legacy JSON/TMDL compatibility preserves unknown content and predecessors, and controlled target migration requires separate approval, exclusive-writer conflict handling, readback/restore and consumer reconnection evidence.
+- [ ] **AMNT-05**: A separately selected maintenance path admits only explicitly released scope/predicate/type/version pairs after complete inherited measured acceptance; the dedicated fenced publisher independently revalidates evidence/review/release, stages and audits immutable generations, performs conditional promotion, and requires independent five-consumer convergence and rollback evidence while Phase 13 defaults remain hard-shadowed.
+- [ ] **AMNT-06**: Live integration and promotion require passing upstream phase gates and Unified Deployment's accepted release for tenant `262a3a77-7d74-4684-8937-897d98d2a17a` / subscription `890c9bfc-d09c-4143-9ce5-465e75e3eecc`; native activation additionally requires a supported public interface/identity/structured-output contract and qualified adapter, and every enabled branch enforces replay, cumulative deadline/token/cost, kill/revoke, canary, rollback and explicit human approval gates without duplicating environment repair.
 
 ## v2 Requirements
 
@@ -216,12 +237,27 @@ Traceability is populated during roadmap creation.
 | AUTO-ONT-05 | Phase 13 | Complete |
 | AUTO-ONT-06 | Phase 13 | Complete |
 | AUTO-ONT-07 | Phase 13 | Complete |
+| MED-11 | Phase 03.7 | Pending |
+| MED-12 | Phase 03.7 | Pending |
+| MED-13 | Phase 03.7 | Pending |
+| FIQ-01 | Phase 03.8 | Pending |
+| FIQ-02 | Phase 03.8 | Pending |
+| FIQ-03 | Phase 03.8 | Pending |
+| FIQ-04 | Phase 03.8 | Pending |
+| AMNT-01 | Phase 14 | Pending — Plans 14-01, 14-05 |
+| AMNT-02 | Phase 14 | Pending — Plan 14-02 |
+| AMNT-03 | Phase 14 | Pending — Plans 14-01, 14-02, 14-04, 14-06 |
+| AMNT-04 | Phase 14 | Pending — Plans 14-03, 14-05 |
+| AMNT-05 | Phase 14 | Pending — Plans 14-04, 14-06, 14-05 |
+| AMNT-06 | Phase 14 | Pending — Plans 14-04, 14-06, 14-05 |
 
 **Coverage:**
 
 - v1 requirements: 67 total
 - Mapped to phases: 67
 - Unmapped: 0
+
+Phase 14 addition (2026-10-19): 6 AMNT requirements, all 6 mapped to Phase 14; none marked complete. Historical coverage counts above are retained rather than recalculating unrelated milestone accounting.
 
 ---
 *Requirements defined: 2026-08-23*

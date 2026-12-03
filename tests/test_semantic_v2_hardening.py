@@ -236,8 +236,10 @@ fabric:
         FabricRuntimeConfig.load(path)
 
 
-def test_deployed_semantic_source_bound_supports_full_ontology_graph():
-    config = FabricRuntimeConfig.load("fabric.config.deploy.yaml")
+def test_deployed_semantic_source_bound_supports_full_ontology_graph(
+    deployed_fabric_config,
+):
+    config = deployed_fabric_config
 
     assert config.semantic.max_source_rows == 50_000
     assert config.semantic.max_entity_rows == 100_000

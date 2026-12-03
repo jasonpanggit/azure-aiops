@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 
@@ -12,6 +13,7 @@ from ontology_discovery.store import (
     RunClaimConflict,
     RunLeaseLost,
 )
+from storage.onelake_documents import OneLakeDocumentStore
 
 NOW = datetime(2026, 9, 6, 12, 0, tzinfo=UTC)
 
@@ -68,6 +70,38 @@ def test_independent_stores_converge_duplicate_triggers_and_cas_claim_once(tmp_p
     assert len(winners) == 1
     assert winners[0]["attempt_count"] == 1
     assert winners[0]["fencing_token"] == 1
+
+
+@pytest.mark.parametrize(
+    "submitted_id",
+    [
+        "ONTOLOGY-FIXTURE-0123456789AB-HEAD-CHANGE",
+        " OnToLoGy-FiXtUrE-0123456789Ab-HeAd-ChAnGe ",
+    ],
+)
+def test_fixture_run_identity_is_canonicalized_before_persistence(tmp_path, submitted_id):
+    store = OntologyRunStore(tmp_path / "ontology-runs.json")
+    canonical_id = "ontology-fixture-0123456789ab-head-change"
+    first, created = store.get_or_create_run(
+        connection_id=submitted_id,
+        source_generation_id="generation-7",
+        trigger="scheduled",
+        requested_by="scheduler",
+        now=NOW,
+    )
+    duplicate, duplicate_created = store.get_or_create_run(
+        connection_id=canonical_id,
+        source_generation_id="generation-7",
+        trigger="scheduled",
+        requested_by="scheduler",
+        now=NOW,
+    )
+
+    assert created is True
+    assert first["connection_id"] == canonical_id
+    assert duplicate_created is False
+    assert duplicate["run_id"] == first["run_id"]
+    assert duplicate["connection_id"] == canonical_id
 
 
 def test_reads_are_deep_copies_and_legacy_records_gain_fail_closed_defaults(tmp_path):
@@ -260,3 +294,395 @@ def test_lease_renewal_is_durable_and_delays_restart_claim(tmp_path):
         created["run_id"]
     ]
     assert renewed["history"][-1]["message"] == "Lease renewed"
+
+
+@pytest.fixture(params=["file", "document"])
+def run_state_backend(tmp_path, request):
+    if request.param == "document":
+        root = tmp_path / "documents"
+        path = root / "ontology" / "coordinator-state.json"
+        store = OntologyRunStore(
+            root / "unused.json",
+            document_store=OneLakeDocumentStore(root),
+        )
+    else:
+        path = tmp_path / "ontology-runs.json"
+        store = OntologyRunStore(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return store, path
+
+
+@pytest.mark.parametrize("operation", ["read", "write"])
+@pytest.mark.parametrize(
+    "damage",
+    [
+        "extra_member",
+        "missing_member",
+        "duplicate_order",
+        "case_collision",
+        "mismatched_identity",
+        "invalid_member",
+        "unknown_epoch_field",
+        "unknown_member_field",
+        "unknown_status",
+        "unknown_outcome",
+        "drained_pending",
+        "invalid_cursor",
+        "invalid_attempt",
+    ],
+)
+def test_incompatible_epoch_state_is_never_hidden_or_overwritten(
+    run_state_backend, operation, damage
+):
+    store, path = run_state_backend
+    store.ensure_eligible_epoch(
+        member_ids=["connection-a", "connection-b"],
+        registry_revision=1,
+        registry_hash="registry-snapshot",
+        now=NOW,
+    )
+    document = json.loads(path.read_text(encoding="utf-8"))
+    epoch = document["eligible_epochs"][0]
+    if damage == "extra_member":
+        epoch["members"]["connection-c"] = {"outcome": "pending"}
+    elif damage == "missing_member":
+        del epoch["members"]["connection-b"]
+    elif damage == "duplicate_order":
+        epoch["member_order"].append("CONNECTION-A")
+    elif damage == "case_collision":
+        epoch["members"]["CONNECTION-A"] = dict(epoch["members"]["connection-a"])
+    elif damage == "mismatched_identity":
+        epoch["members"]["connection-a"]["connection_id"] = "connection-c"
+    elif damage == "invalid_member":
+        epoch["members"]["connection-a"] = []
+    elif damage == "unknown_epoch_field":
+        epoch["retirement_fence"] = 1
+    elif damage == "unknown_member_field":
+        epoch["members"]["connection-a"]["retirement_fence"] = 1
+    elif damage == "unknown_status":
+        epoch["status"] = "retiring"
+    elif damage == "unknown_outcome":
+        epoch["members"]["connection-a"]["outcome"] = "retiring"
+    elif damage == "drained_pending":
+        epoch["status"] = "drained"
+    elif damage == "invalid_cursor":
+        epoch["cursor"] = len(epoch["member_order"])
+    else:
+        epoch["members"]["connection-a"]["attempt_count"] = True
+    path.write_text(json.dumps(document), encoding="utf-8")
+    original = path.read_bytes()
+
+    with pytest.raises((TypeError, ValueError), match="(?i)eligible"):
+        store.active_or_latest_epoch() if operation == "read" else _create(store)
+
+    assert path.read_bytes() == original
+
+
+def test_legacy_epoch_normalizes_case_without_losing_member_data(run_state_backend):
+    store, path = run_state_backend
+    store.ensure_eligible_epoch(
+        member_ids=["connection-a"], registry_revision=1,
+        registry_hash="registry-snapshot", now=NOW,
+    )
+    document = json.loads(path.read_text(encoding="utf-8"))
+    epoch = document["eligible_epochs"][0]
+    member = epoch["members"].pop("connection-a")
+    member["connection_id"] = "Connection-A"
+    member["reason_code"] = "retained-legacy-reason"
+    epoch["member_order"] = ["Connection-A"]
+    epoch["members"]["Connection-A"] = member
+    path.write_text(json.dumps(document), encoding="utf-8")
+
+    _create(store)
+
+    persisted = json.loads(path.read_text(encoding="utf-8"))["eligible_epochs"][0]
+    assert persisted["member_order"] == ["connection-a"]
+    assert persisted["members"]["connection-a"]["reason_code"] == "retained-legacy-reason"
+    assert persisted["members"]["connection-a"]["connection_id"] == "connection-a"
+
+
+@pytest.mark.parametrize("version", [None, "1.3.0", "1.4.0"])
+@pytest.mark.parametrize("operation", ["read", "write"])
+def test_unknown_state_fields_are_not_discarded(run_state_backend, version, operation):
+    store, path = run_state_backend
+    payload = {
+        "revision": 1,
+        "runs": [],
+        "fixture_retirements": {"fixture-id": {"fence": 3}},
+    }
+    if version is not None:
+        payload["schema_version"] = version
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    original = path.read_bytes()
+
+    with pytest.raises(ValueError, match="unsupported fields"):
+        store.list_runs() if operation == "read" else _create(store)
+
+    assert path.read_bytes() == original
+
+
+@pytest.mark.parametrize(
+    "version", ["1.4.1", "1.5.0", "2.0.0", "invalid", "", None, 1, [], {}]
+)
+@pytest.mark.parametrize("operation", ["read", "write"])
+def test_unsupported_state_schema_cannot_be_read_or_rewritten(
+    run_state_backend, version, operation
+):
+    store, path = run_state_backend
+    path.write_text(
+        json.dumps({"schema_version": version, "revision": 1, "runs": []}),
+        encoding="utf-8",
+    )
+    original = path.read_bytes()
+
+    with pytest.raises(ValueError, match="unsupported.*schema version"):
+        store.list_runs() if operation == "read" else _create(store)
+
+    assert path.read_bytes() == original
+
+
+@pytest.mark.parametrize("version", [None, "1.0.0", "1.1.0", "1.2.0", "1.3.0", "1.4.0"])
+def test_supported_legacy_state_schemas_remain_writable(run_state_backend, version):
+    store, path = run_state_backend
+    payload = {"revision": 0, "runs": []}
+    if version is not None:
+        payload["schema_version"] = version
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+    created, inserted = _create(store)
+
+    persisted = json.loads(path.read_text(encoding="utf-8"))
+    assert inserted is True
+    assert persisted["schema_version"] == store.SCHEMA_VERSION
+    assert persisted["revision"] == 1
+    assert store.get(created["run_id"])["run_id"] == created["run_id"]
+
+
+def test_unrecognized_in_memory_state_is_not_silently_discarded(run_state_backend):
+    store, path = run_state_backend
+    _create(store)
+    original = path.read_bytes()
+    state = store._read_state()
+    state["fixture_retirements"] = {"fixture-id": {"fence": 3}}
+
+    with pytest.raises(TypeError, match="fixture retirements must be a list"):
+        store._write_state(state, expected_revision=state["revision"])
+
+    assert path.read_bytes() == original
+
+
+def test_concurrent_newer_state_wins_over_stale_writer(run_state_backend):
+    store, path = run_state_backend
+    _create(store)
+    stale = store._read_state()
+    future = json.loads(path.read_text(encoding="utf-8"))
+    future["schema_version"] = "1.5.0"
+    future["revision"] += 1
+    future["fixture_retirements"] = {"fixture-id": {"fence": 3}}
+    path.write_text(json.dumps(future), encoding="utf-8")
+    original = path.read_bytes()
+
+    stale["revision"] += 1
+    with pytest.raises(RunClaimConflict, match="run_store_revision_conflict"):
+        store._write_state(stale, expected_revision=stale["revision"] - 1)
+
+    assert path.read_bytes() == original
+
+
+@pytest.mark.parametrize("change", ["run_message", "updated_at"])
+def test_same_revision_known_field_change_cannot_be_overwritten(run_state_backend, change):
+    store, path = run_state_backend
+    _create(store)
+    stale = store._read_state()
+    current = json.loads(path.read_text(encoding="utf-8"))
+    if change == "run_message":
+        current["runs"][0]["message"] = "changed by another writer"
+    else:
+        current["updated_at"] = "2026-11-08T20:00:00+00:00"
+    path.write_text(json.dumps(current), encoding="utf-8")
+    competing = path.read_bytes()
+    expected_revision = stale["revision"]
+    stale["revision"] += 1
+
+    with pytest.raises(RunClaimConflict, match="run_store_revision_conflict"):
+        store._write_state(stale, expected_revision=expected_revision)
+
+    assert path.read_bytes() == competing
+
+
+@pytest.mark.parametrize("field", ["revision", "next_fencing_token"])
+@pytest.mark.parametrize("value", [True, False, -1, "1", "invalid", None, 1.5, [], {}])
+@pytest.mark.parametrize("operation", ["read", "write"])
+def test_invalid_state_counters_fail_closed(run_state_backend, field, value, operation):
+    store, path = run_state_backend
+    payload = {
+        "schema_version": store.SCHEMA_VERSION,
+        "revision": 0,
+        "next_fencing_token": 0,
+        "runs": [],
+    }
+    payload[field] = value
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    original = path.read_bytes()
+
+    with pytest.raises(ValueError, match=f"{field}.*non-negative integer"):
+        store.list_runs() if operation == "read" else _create(store)
+
+    assert path.read_bytes() == original
+
+
+@pytest.mark.parametrize("field", ["revision", "next_fencing_token"])
+def test_invalid_in_memory_counters_cannot_be_written(run_state_backend, field):
+    store, path = run_state_backend
+    _create(store)
+    original = path.read_bytes()
+    state = store._read_state()
+    expected_revision = state["revision"]
+    state[field] = False
+
+    with pytest.raises(ValueError, match=f"{field}.*non-negative integer"):
+        store._write_state(state, expected_revision=expected_revision)
+
+    assert path.read_bytes() == original
+
+
+@pytest.mark.parametrize(
+    "change", ["unknown_field", "newer_version", "invalid_revision", "invalid_fence"]
+)
+def test_incompatible_same_revision_state_cannot_be_overwritten(run_state_backend, change):
+    store, path = run_state_backend
+    _create(store)
+    stale = store._read_state()
+    current = json.loads(path.read_text(encoding="utf-8"))
+    if change == "unknown_field":
+        current["fixture_retirements"] = {"fixture-id": {"fence": 3}}
+    elif change == "newer_version":
+        current["schema_version"] = "1.5.0"
+    elif change == "invalid_revision":
+        current["revision"] = str(current["revision"])
+    else:
+        current["next_fencing_token"] = None
+    path.write_text(json.dumps(current), encoding="utf-8")
+    original = path.read_bytes()
+    expected_revision = stale["revision"]
+    stale["revision"] += 1
+
+    with pytest.raises(RunClaimConflict, match="run_store_revision_conflict"):
+        store._write_state(stale, expected_revision=expected_revision)
+
+    assert path.read_bytes() == original
+
+
+def test_document_state_change_after_write_snapshot_is_not_overwritten(tmp_path, monkeypatch):
+    root = tmp_path / "documents"
+    path = root / "ontology" / "coordinator-state.json"
+    documents = OneLakeDocumentStore(root)
+    store = OntologyRunStore(root / "unused.json", document_store=documents)
+    _create(store)
+    stale = store._read_state()
+    expected_revision = stale["revision"]
+    stale["revision"] += 1
+    replace = documents.replace_if_match
+    changed = {}
+
+    def concurrent_replace(name, payload, *, expected_etag):
+        current = json.loads(path.read_text(encoding="utf-8"))
+        current["fixture_retirements"] = {"fixture-id": {"fence": 3}}
+        path.write_text(json.dumps(current), encoding="utf-8")
+        changed["bytes"] = path.read_bytes()
+        return replace(name, payload, expected_etag=expected_etag)
+
+    monkeypatch.setattr(documents, "replace_if_match", concurrent_replace)
+    with pytest.raises(RunClaimConflict, match="run_store_revision_conflict"):
+        store._write_state(stale, expected_revision=expected_revision)
+
+    assert path.read_bytes() == changed["bytes"]
+
+
+def test_document_creation_race_preserves_competing_state(tmp_path, monkeypatch):
+    root = tmp_path / "documents"
+    path = root / "ontology" / "coordinator-state.json"
+    documents = OneLakeDocumentStore(root)
+    store = OntologyRunStore(root / "unused.json", document_store=documents)
+    state = store._read_state()
+    state["revision"] += 1
+    create = documents.create_only
+    competing = b'{"revision": 0, "fixture_retirements": {"fixture-id": {}}}'
+
+    def concurrent_create(name, payload):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(competing)
+        return create(name, payload)
+
+    monkeypatch.setattr(documents, "create_only", concurrent_create)
+    with pytest.raises(RunClaimConflict, match="run_store_revision_conflict"):
+        store._write_state(state, expected_revision=0)
+
+    assert path.read_bytes() == competing
+
+
+def test_document_write_lost_acknowledgment_reloads_before_retry(tmp_path, monkeypatch):
+    root = tmp_path / "documents"
+    path = root / "ontology" / "coordinator-state.json"
+    documents = OneLakeDocumentStore(root)
+    store = OntologyRunStore(root / "unused.json", document_store=documents)
+    _create(store)
+    state = store._read_state()
+    revision = state["revision"]
+    updated_at = state["updated_at"]
+    replace = documents.replace_if_match
+
+    def lost_ack(name, payload, *, expected_etag):
+        replace(name, payload, expected_etag=expected_etag)
+        raise OSError("write acknowledgment lost")
+
+    monkeypatch.setattr(documents, "replace_if_match", lost_ack)
+    with pytest.raises(OSError, match="acknowledgment lost"):
+        store._persist_advanced(state, NOW)
+    assert state["revision"] == revision
+    assert state["updated_at"] == updated_at
+    assert json.loads(path.read_text(encoding="utf-8"))["revision"] == revision + 1
+
+    monkeypatch.setattr(documents, "replace_if_match", replace)
+    with pytest.raises(RunClaimConflict, match="run_store_revision_conflict"):
+        store._persist_advanced(state, NOW)
+    assert state["revision"] == revision
+    assert json.loads(path.read_text(encoding="utf-8"))["revision"] == revision + 1
+
+
+@pytest.mark.parametrize("delta", [0, 2])
+def test_state_write_must_advance_revision_once(run_state_backend, delta):
+    store, path = run_state_backend
+    _create(store)
+    original = path.read_bytes()
+    state = store._read_state()
+    expected_revision = state["revision"]
+    state["revision"] += delta
+
+    with pytest.raises(ValueError, match="revision must advance exactly once"):
+        store._write_state(state, expected_revision=expected_revision)
+
+    assert path.read_bytes() == original
+
+
+def test_state_write_cannot_decrease_the_fencing_counter(run_state_backend):
+    store, path = run_state_backend
+    created, _ = _create(store)
+    store.claim(
+        created["run_id"],
+        expected_revision=created["revision"],
+        owner="worker-a",
+        lease_seconds=30,
+        now=NOW,
+    )
+    original = path.read_bytes()
+    state = store._read_state()
+    expected_revision = state["revision"]
+    assert state["next_fencing_token"] > 0
+    state["next_fencing_token"] = 0
+    state["revision"] += 1
+
+    with pytest.raises(ValueError, match="next_fencing_token cannot decrease"):
+        store._write_state(state, expected_revision=expected_revision)
+
+    assert path.read_bytes() == original

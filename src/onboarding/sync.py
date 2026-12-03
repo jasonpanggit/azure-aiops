@@ -16,7 +16,10 @@ from typing import Any
 
 from ontology.publication_state import DEFAULT_ONTOLOGY_NAME, PublicationStateStore
 from ontology.subscription_connection import SubscriptionConnection, SyncState
-from storage.fs import join_root, resolve_root
+from storage.fs import resolve_root
+from storage.locking import LeaseLostError
+
+from .paths import connection_dataset_root
 
 DEFAULT_STALE_AFTER_HOURS = 24
 
@@ -146,7 +149,7 @@ class ConnectionSyncCoordinator:
 
     def connection_output_dir(self, connection: SubscriptionConnection) -> str:
         """Each connection writes to an isolated dataset root."""
-        return join_root(self.output_dir, "connections", _slug(connection.connection_id))
+        return connection_dataset_root(self.output_dir, connection.connection_id)
 
     def run(
         self,
@@ -155,6 +158,7 @@ class ConnectionSyncCoordinator:
         mode: str = "initial",
         run_id: str | None = None,
         progress_callback: Callable[[str, str, int], None] | None = None,
+        assert_source_lock_held: Callable[[], None] | None = None,
     ) -> tuple[SyncResult, SyncState]:
         """Run one connection's sync.
 
@@ -193,8 +197,23 @@ class ConnectionSyncCoordinator:
         _report("discovering", f"Running {mode} discovery for {connection.connection_id}", 10)
 
         try:
-            manifest = self.ingestion_factory(connection).run()
-        except Exception as exc:  # noqa: BLE001 - failures are recorded, not swallowed
+            if assert_source_lock_held is not None:
+                assert_source_lock_held()
+            ingestion = self.ingestion_factory(connection)
+            manifest = ingestion.run(
+                **(
+                    {"assert_source_lock_held": assert_source_lock_held}
+                    if assert_source_lock_held is not None
+                    else {}
+                )
+            )
+            if assert_source_lock_held is not None:
+                assert_source_lock_held()
+        except Exception as exc:
+            if assert_source_lock_held is not None:
+                assert_source_lock_held()
+                if isinstance(exc, LeaseLostError):
+                    raise
             finished = self.clock()
             message = str(exc).strip() or exc.__class__.__name__
             _report("failed", message, 100)
@@ -228,6 +247,8 @@ class ConnectionSyncCoordinator:
 
         publish_message: str | None = None
         if self.publish_factory is not None:
+            if assert_source_lock_held is not None:
+                assert_source_lock_held()
             _report("merging", "Merging inventory across active connections", 45)
             try:
                 _report(
@@ -259,6 +280,10 @@ class ConnectionSyncCoordinator:
 
                 self._run_publish_with_timeout(connection, _on_fabric_progress)
             except Exception as exc:
+                if assert_source_lock_held is not None:
+                    assert_source_lock_held()
+                    if isinstance(exc, LeaseLostError):
+                        raise
                 logger.exception(
                     "Fabric publish failed for connection '%s' during %s sync",
                     connection.connection_id,
@@ -272,6 +297,8 @@ class ConnectionSyncCoordinator:
             else:
                 self._record_publication_attempt(None)
 
+        if assert_source_lock_held is not None:
+            assert_source_lock_held()
         finished = self.clock()
         message = publish_message or f"{mode} sync completed"
         status = "failed" if publish_message else "succeeded"
@@ -500,10 +527,6 @@ def _record_count(manifest: dict[str, Any]) -> int:
             except (TypeError, ValueError):
                 return 0
     return 0
-
-
-def _slug(value: str) -> str:
-    return "".join(char if char.isalnum() or char in "-_" else "-" for char in str(value)).strip("-")
 
 
 def _parse(value: str | None) -> datetime | None:

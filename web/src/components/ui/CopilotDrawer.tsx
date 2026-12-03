@@ -1,6 +1,8 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { CopilotInsights } from "@/components/ui/CopilotInsights";
 import { EvidenceBar } from "@/components/ui/EvidenceBar";
 import { MarkdownLite } from "@/components/ui/MarkdownLite";
 import { StatusBadge } from "@/components/ui/StatusBadge";
@@ -9,8 +11,19 @@ import {
   type ThreadContinuityContextValue,
   useOptionalThreadContinuity,
 } from "@/lib/copilot/thread-context";
+import {
+  beginOverviewRequest,
+  clearRejectedOverviewRequest,
+  finishRejectedOverviewRequest,
+  finishOverviewRequest,
+  recoverOverviewRequest,
+  sameOverviewScope,
+  usePendingOverviewRequest,
+  verifyOverviewResult,
+  type PendingOverviewRequest,
+} from "@/lib/copilot/overview-recovery";
 import { useScope } from "@/lib/scope-context";
-import { copilotApi } from "@/lib/services";
+import { canonicalSynthesisCoordinator, copilotApi } from "@/lib/services";
 import type { CopilotAnswer, CopilotToolCall } from "@/lib/services";
 import { buildCopilotSnapshot } from "@/lib/services";
 import {
@@ -32,13 +45,15 @@ interface ChatTurn {
   warnings?: string[];
   error?: string;
   findings?: CopilotContextFinding[];
-  synthesisMode?: "foundry" | "deterministic";
+  synthesisMode?: "foundry" | "deterministic" | "unattributed";
   snapshot?: ReturnType<typeof buildCopilotSnapshot> | CopilotEvidenceSnapshotV2;
   policyStatus?: CanonicalCopilotResult["policy_status"];
   fallbackReason?: string;
   uncertainty?: string[];
   coverage?: CanonicalCopilotResult["coverage"];
   citations?: ServerSuppliedCitation[];
+  summaryClaims?: string[];
+  rejectedBeforeAdmission?: boolean;
 }
 
 type ServerSuppliedCitation = CanonicalCopilotCitation & {
@@ -74,6 +89,8 @@ export interface CopilotDrawerProps {
   snapshot?: ReturnType<typeof buildCopilotSnapshot> | CopilotEvidenceSnapshotV2;
   /** Scope observed by the page; the server independently reauthorizes it. */
   requestedScope?: ScopeSelection;
+  /** Disable when the page owns an explicit insight panel and its placement. */
+  showPageInsight?: boolean;
 }
 
 /**
@@ -94,6 +111,7 @@ const INERT_THREAD_CONTINUITY: ThreadContinuityContextValue = {
   requiresServerRevalidation: false,
   resetReason: null,
   generation: 0,
+  isGenerationCurrent: () => true,
   acceptServerState: () => true,
   resetContinuity: () => undefined,
 };
@@ -156,6 +174,45 @@ function ServerEvidenceStateBadge({
     : null;
 }
 
+function overviewTurn(
+  result: CanonicalCopilotResult,
+  evidence: EvidenceItem[],
+  warnings: string[],
+  snapshot: CopilotEvidenceSnapshotV2,
+  historical = false,
+): ChatTurn {
+  const claims = result.synthesis?.claims ?? [];
+  const text = claims.map((claim) => claim.summary.trim()).filter(Boolean).join(" ");
+  const synthesized = result.synthesis?.status === "synthesized" && Boolean(text);
+  const coordinator = canonicalSynthesisCoordinator(result.synthesis);
+  return {
+    question: result.question ?? "",
+    toolCalls: result.tool_results.map((call) => ({
+      tool: call.tool,
+      arguments: {},
+      status: call.status === "partial" ? "unavailable" : call.status,
+      data: call.data,
+      evidence: [],
+      warning: call.warning,
+    })),
+    narration: synthesized ? {
+      text,
+      agent_name: coordinator?.name ?? "Executive synthesis",
+      model: coordinator?.model ?? "Canonical",
+      grounded: true,
+    } : null,
+    summaryClaims: synthesized ? [] : claims.map((claim) => claim.summary.trim()).filter(Boolean),
+    synthesisMode: synthesized ? (coordinator ? "foundry" : undefined) : "deterministic",
+    evidence,
+    warnings: uniqueWarnings(warnings, historical ? ["Recovered historical evidence; it has not been rechecked."] : []),
+    policyStatus: result.policy_status,
+    fallbackReason: result.fallback_reason,
+    uncertainty: result.uncertainty,
+    citations: result.citations,
+    snapshot,
+  };
+}
+
 export function CopilotDrawer({
   open,
   onClose,
@@ -163,12 +220,20 @@ export function CopilotDrawer({
   starterQuestions,
   snapshot,
   requestedScope,
+  showPageInsight = true,
 }: CopilotDrawerProps) {
   const { scope } = useScope();
   const providedThreadContinuity = useOptionalThreadContinuity();
   const threadContinuity = providedThreadContinuity ?? INERT_THREAD_CONTINUITY;
   const effectiveRequestedScope = requestedScope ?? scope;
   const canonicalSnapshot = isCanonicalSnapshot(snapshot) ? snapshot : null;
+  const overview = canonicalSnapshot?.page_kind === "resource"
+    && canonicalSnapshot.page_id === "operations-overview";
+  const recovery = usePendingOverviewRequest(overview);
+  const [localOverviewThread, setLocalOverviewThread] = useState<{
+    threadId: string;
+    threadRevision: number;
+  } | null>(null);
   const contextFingerprint = stableJson({
     scope: effectiveRequestedScope,
     snapshot: snapshot ?? null,
@@ -181,6 +246,7 @@ export function CopilotDrawer({
   const [lastSnapshot, setLastSnapshot] = useState<CopilotDrawerProps["snapshot"] | null>(null);
   const [lastQuestion, setLastQuestion] = useState("");
   const [width, setWidth] = useState(MIN_WIDTH);
+  const [insightHost, setInsightHost] = useState<Element | null>(null);
   const sessionId = useRef(`drawer-${Math.random().toString(36).slice(2)}-${Date.now()}`);
   const contextFingerprintRef = useRef(contextFingerprint);
   const requestGeneration = useRef(0);
@@ -193,6 +259,10 @@ export function CopilotDrawer({
   if (liveContinuityGeneration.current !== threadContinuity.generation) {
     liveContinuityGeneration.current = threadContinuity.generation;
   }
+
+  useEffect(() => {
+    setInsightHost(document.querySelector("[data-copilot-insights-slot]"));
+  }, []);
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
@@ -284,21 +354,35 @@ export function CopilotDrawer({
       requestGeneration.current === submittedGeneration
       && contextFingerprintRef.current === submittedContextFingerprint
       && liveContinuityGeneration.current === submittedContinuityGeneration
+      && threadContinuity.isGenerationCurrent(submittedContinuityGeneration)
     );
     setLastQuestion(nextQuestion);
+    let pending: PendingOverviewRequest | null = null;
     try {
       if (canonicalSnapshot) {
         setLastSnapshot(canonicalSnapshot);
+        const currentThread = overview && !providedThreadContinuity
+          ? localOverviewThread
+          : threadContinuity.thread;
+        pending = overview
+          ? beginOverviewRequest(effectiveRequestedScope, "drawer", currentThread)
+          : null;
         const envelope = await investigateCanonical(
             {
               contract_version: "1",
               question: nextQuestion,
               requested_scope: effectiveRequestedScope,
               snapshot: canonicalSnapshot,
-              ...(threadContinuity.thread
-                ? { thread_id: threadContinuity.thread.threadId }
+              ...(currentThread
+                ? {
+                    thread_id: currentThread.threadId,
+                    ...(overview
+                      ? { expected_thread_revision: currentThread.threadRevision }
+                      : {}),
+                  }
                 : {}),
-              ...(specialistId && tool
+              ...(pending ? { request_key: pending.requestKey } : {}),
+              ...(!overview && specialistId && tool
                 ? {
                     hint: {
                       specialist_id: specialistId,
@@ -312,13 +396,31 @@ export function CopilotDrawer({
           );
         if (!requestIsCurrent()) return;
         const result = envelope.data;
+        if (pending) verifyOverviewResult(result, pending);
         if (!threadContinuity.acceptServerState(
           {
             threadId: result.thread_id,
             threadRevision: result.thread_revision,
           },
           submittedContinuityGeneration,
+          pending ? currentThread : undefined,
         )) {
+          if (pending) throw new Error("The active conversation changed. Its continuity was not replaced.");
+          return;
+        }
+        if (pending) {
+          if (!providedThreadContinuity) {
+            setLocalOverviewThread({
+              threadId: result.thread_id,
+              threadRevision: result.thread_revision,
+            });
+          }
+          finishOverviewRequest(pending, result);
+          setTurns((current) => [
+            ...current,
+            overviewTurn(result, envelope.evidence ?? [], envelope.warnings ?? [], canonicalSnapshot),
+          ]);
+          setStage(result.status === "partial" ? "partial" : "idle");
           return;
         }
         setTurns((current) => [
@@ -359,11 +461,11 @@ export function CopilotDrawer({
       const result = envelope.data as typeof envelope.data & {
         answer?: CopilotAnswer | null;
         synthesis?: {
-          mode?: "foundry" | "deterministic";
+          mode?: "foundry" | "deterministic" | "unattributed";
           narration?: string;
           warning?: string;
         } | null;
-        synthesis_mode?: "foundry" | "deterministic";
+        synthesis_mode?: "foundry" | "deterministic" | "unattributed";
         synthesis_agent?: string;
         findings?: CopilotContextFinding[];
         stages?: string[];
@@ -371,8 +473,12 @@ export function CopilotDrawer({
       const contextualNarration = result.synthesis?.narration?.trim()
         ? {
             text: result.synthesis.narration,
-            agent_name: result.synthesis_agent || (result.synthesis.mode === "foundry" ? "Foundry specialist" : "deterministic"),
-            model: result.synthesis.mode === "foundry" ? "Foundry" : "Deterministic",
+            agent_name: result.synthesis_agent || (
+              result.synthesis.mode === "foundry" ? "Foundry specialist"
+                : result.synthesis.mode === "unattributed" ? "Unattributed" : "deterministic"
+            ),
+            model: result.synthesis.mode === "foundry" ? "Foundry"
+              : result.synthesis.mode === "unattributed" ? "Unattributed" : "Deterministic",
             grounded: true,
           }
         : null;
@@ -394,9 +500,12 @@ export function CopilotDrawer({
       ]);
       setStage(synthesisMode === "deterministic" ? "fallback" : result.findings?.some((finding) => finding.status !== "verified") ? "partial" : "idle");
     } catch (reason) {
+      const rejectedBeforeAdmission = pending !== null
+        && clearRejectedOverviewRequest(pending, reason);
       if (!requestIsCurrent()) return;
       const isThreadReset = (
         canonicalSnapshot
+        && !overview
         && reason instanceof ApiError
         && reason.status === 404
         && reason.code === "not_found"
@@ -415,6 +524,7 @@ export function CopilotDrawer({
             : reason instanceof Error
               ? reason.message
               : "Copilot could not answer this request.",
+          rejectedBeforeAdmission,
         },
       ]);
       setStage("error");
@@ -427,24 +537,135 @@ export function CopilotDrawer({
     }
   }
 
-  if (!open) return null;
-  const visibleTurns = transcriptFingerprint === contextFingerprint ? turns : [];
+  async function inspectPending() {
+    const pending = recovery.pending;
+    if (
+      !overview
+      || !canonicalSnapshot
+      || !pending
+      || pending.surface !== "drawer"
+      || !sameOverviewScope(pending.scope, effectiveRequestedScope)
+      || requestInFlight.current
+    ) return;
+    requestInFlight.current = true;
+    const generation = requestGeneration.current;
+    const continuityGeneration = liveContinuityGeneration.current;
+    const fingerprint = contextFingerprint;
+    const currentThread = providedThreadContinuity
+      ? threadContinuity.thread
+      : localOverviewThread;
+    const requestIsCurrent = () => (
+      requestGeneration.current === generation
+      && contextFingerprintRef.current === fingerprint
+      && liveContinuityGeneration.current === continuityGeneration
+      && threadContinuity.isGenerationCurrent(continuityGeneration)
+    );
+    activeRequestFingerprint.current = fingerprint;
+    setTranscriptFingerprint(fingerprint);
+    setLoading(true);
+    setStage("loading");
+    try {
+      const turn = await recoverOverviewRequest(pending);
+      if (!requestIsCurrent()) return;
+      if (!turn) {
+        setTurns((current) => [...current, {
+          question: "Inspect previous request",
+          error: "The outcome remains unconfirmed. History inspection is bounded; no replacement request was sent.",
+        }]);
+        setStage("error");
+        return;
+      }
+      if (turn.status === "rejected_before_admission") {
+        finishRejectedOverviewRequest(pending, turn);
+        setTurns((current) => [...current, {
+          question: "Inspect previous request",
+          error: "The server confirmed that this request was rejected before admission.",
+          rejectedBeforeAdmission: true,
+        }]);
+        setStage("error");
+        return;
+      }
+      if (currentThread && (
+        currentThread.threadId !== turn.thread_id
+        || (
+          currentThread.threadRevision !== pending.expectedRevision
+          && currentThread.threadRevision !== turn.thread_revision
+        )
+      )) {
+        throw new Error("The active conversation changed. Its continuity was not replaced.");
+      }
+      if (!threadContinuity.acceptServerState(
+        { threadId: turn.thread_id, threadRevision: turn.thread_revision },
+        continuityGeneration,
+        currentThread,
+      )) {
+        throw new Error("The active conversation changed. Its continuity was not replaced.");
+      }
+      if (!providedThreadContinuity) {
+        setLocalOverviewThread({ threadId: turn.thread_id, threadRevision: turn.thread_revision });
+      }
+      finishOverviewRequest(pending, turn);
+      const evidence = turn.tool_results
+        .flatMap((call) => call.evidence)
+        .filter((item): item is EvidenceItem => (
+          item !== null && typeof item === "object" && "source_engine" in item
+        ));
+      setTurns((current) => [
+        ...current,
+        overviewTurn(turn, evidence, [], canonicalSnapshot, true),
+      ]);
+      setStage("partial");
+    } catch (reason) {
+      if (requestIsCurrent()) {
+        setTurns((current) => [...current, {
+          question: "Inspect previous request",
+          error: reason instanceof Error ? reason.message : "Request recovery is unavailable.",
+        }]);
+        setStage("error");
+      }
+    } finally {
+      if (requestIsCurrent()) {
+        requestInFlight.current = false;
+        activeRequestFingerprint.current = null;
+        setLoading(false);
+      }
+    }
+  }
+
+  const continuityIsCurrent = appliedContinuityGeneration.current === threadContinuity.generation;
+  const visibleTurns = transcriptFingerprint === contextFingerprint && continuityIsCurrent ? turns : [];
   const visibleLoading = loading
+    && continuityIsCurrent
     && activeRequestFingerprint.current === contextFingerprint;
-  const visibleStage = transcriptFingerprint === contextFingerprint ? stage : "idle";
+  const visibleStage = transcriptFingerprint === contextFingerprint && continuityIsCurrent ? stage : "idle";
+  const overviewBlocked = Boolean(overview && (recovery.pending || recovery.error));
 
   return (
     <>
-      <button className="copilot-drawer-backdrop" aria-label="Close Operations Copilot" onClick={onClose} />
-      <aside
-        className="copilot-drawer"
-        role="dialog"
-        aria-label="Operations Copilot"
-        aria-modal="false"
-        ref={panelRef}
-        tabIndex={-1}
-        style={{ width }}
-      >
+      {showPageInsight
+        && insightHost
+        && snapshot
+        && snapshot.page_kind !== "network"
+        && createPortal(
+          <CopilotInsights
+            snapshot={snapshot}
+            requestedScope={effectiveRequestedScope}
+            contextLabel={contextLabel}
+          />,
+          insightHost,
+        )}
+      {open && (
+        <>
+          <button className="copilot-drawer-backdrop" aria-label="Close Operations Copilot" onClick={onClose} />
+          <aside
+            className="copilot-drawer"
+            role="dialog"
+            aria-label="Operations Copilot"
+            aria-modal="false"
+            ref={panelRef}
+            tabIndex={-1}
+            style={{ width }}
+          >
         <div
           className="copilot-drawer-resize-handle"
           onPointerDown={(event) => {
@@ -487,7 +708,7 @@ export function CopilotDrawer({
                     type="button"
                     key={prompt.label}
                     onClick={() => ask(prompt.label, prompt.tool, prompt.toolArguments, prompt.specialistId)}
-                    disabled={visibleLoading}
+                    disabled={visibleLoading || overviewBlocked}
                   >
                     {prompt.label}
                     <span>→</span>
@@ -501,8 +722,24 @@ export function CopilotDrawer({
             {visibleLoading && "Gathering the visible page evidence and checking governed sources…"}
             {!visibleLoading && visibleStage === "fallback" && "Deterministic evidence is available; Foundry narration was not produced."}
             {!visibleLoading && visibleStage === "partial" && "Partial evidence: review freshness and source warnings before relying on this result."}
-            {!visibleLoading && visibleStage === "error" && "The request failed. Retry the same bounded page snapshot."}
+            {!visibleLoading && visibleStage === "error" && (overview
+              ? visibleTurns[visibleTurns.length - 1]?.rejectedBeforeAdmission
+                ? "The request was rejected before admission. No provider work was dispatched."
+                : "The request outcome may be unconfirmed. Inspect it before starting another."
+              : "The request failed. Retry the same bounded page snapshot.")}
           </div>
+          {overview && (recovery.pending || recovery.error) && (
+            <div className="copilot-fallback-note" role="alert">
+              <p>{recovery.error || (recovery.pending?.surface === "drawer"
+                ? "A previous request is unresolved. Inspect its outcome before sending another."
+                : "An overview insight request is unresolved. Inspect it on the insight card.")}</p>
+              {recovery.pending?.surface === "drawer" && (
+                sameOverviewScope(recovery.pending.scope, effectiveRequestedScope)
+                  ? <button type="button" onClick={inspectPending} disabled={visibleLoading}>Inspect request outcome</button>
+                  : <p>Return to the original scope to inspect the request.</p>
+              )}
+            </div>
+          )}
           {providedThreadContinuity?.resetReason === "not_found" && (
             <p className="copilot-fallback-note" role="alert">
               {THREAD_RESET_MESSAGE}
@@ -546,6 +783,11 @@ export function CopilotDrawer({
                         <ul>
                           {turn.uncertainty.map((item) => <li key={item}>{item}</li>)}
                         </ul>
+                      </div>
+                    ) : null}
+                    {turn.summaryClaims?.length ? (
+                      <div className="copilot-findings" aria-label="Scoped overview findings">
+                        {turn.summaryClaims.map((claim) => <p key={claim}>{claim}</p>)}
                       </div>
                     ) : null}
                     {turn.findings?.length ? (
@@ -609,9 +851,9 @@ export function CopilotDrawer({
           <textarea
             value={question}
             onChange={(event) => setQuestion(event.target.value)}
-            disabled={visibleLoading}
+            disabled={visibleLoading || overviewBlocked}
             onKeyDown={(event) => {
-              if (event.key === "Enter" && !event.shiftKey && !visibleLoading) {
+              if (event.key === "Enter" && !event.shiftKey && !visibleLoading && !overviewBlocked) {
                 event.preventDefault();
                 ask(question);
               }
@@ -619,16 +861,18 @@ export function CopilotDrawer({
             placeholder="Ask about this record's impact, ownership, or recommended action"
             rows={2}
           />
-          <button type="button" className="button button-primary" onClick={() => ask(question)} disabled={visibleLoading || !question.trim()}>
+          <button type="button" className="button button-ai" onClick={() => ask(question)} disabled={visibleLoading || overviewBlocked || !question.trim()}>
             Send
           </button>
-          {visibleStage === "error" && lastSnapshot && (
-            <button type="button" className="button" onClick={() => ask(lastQuestion)} disabled={visibleLoading}>
+          {!overview && visibleStage === "error" && lastSnapshot && (
+            <button type="button" className="button button-ai" onClick={() => ask(lastQuestion)} disabled={visibleLoading}>
               Retry
             </button>
           )}
         </div>
-      </aside>
+          </aside>
+        </>
+      )}
     </>
   );
 }

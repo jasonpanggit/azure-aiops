@@ -13,7 +13,7 @@ from __future__ import annotations
 import pytest
 
 from intelligence.vulnerability.enrichment_cache import EnrichmentCache
-from storage.onelake_documents import OneLakeDocumentStore
+from storage.onelake_documents import DocumentConflictError, OneLakeDocumentStore
 
 
 class _Clock:
@@ -90,6 +90,93 @@ def test_expired_entries_are_dropped_on_flush(tmp_path):
     cache.set("new", {"score": 2})
 
     assert set(store.read("cache/feed.json")["entries"]) == {"new"}
+
+
+def test_legacy_flush_preserves_concurrent_worker_and_prefetch_updates(
+    tmp_path, monkeypatch
+):
+    clock = _Clock()
+    store = OneLakeDocumentStore(tmp_path)
+    document = "cache/feed.json"
+    store.write(
+        document,
+        {
+            "schema_version": "2.0.0",
+            "entries": {},
+            "records": {"old": {"payload": "old"}},
+            "prefetch": {"generation_id": "g1", "cve_cursor": "old"},
+            "revision": 1,
+        },
+        expected_revision=0,
+    )
+    original_read = store.read
+    injected = False
+
+    def read_with_concurrent_update(name):
+        nonlocal injected
+        snapshot = original_read(name)
+        if not injected:
+            injected = True
+            store.write(
+                name,
+                {
+                    **snapshot,
+                    "entries": {"other": {"at": clock.now, "value": "other"}},
+                    "records": {
+                        **snapshot["records"],
+                        "new": {"payload": "new"},
+                    },
+                    "prefetch": {"generation_id": "g1", "cve_cursor": "new"},
+                    "revision": snapshot["revision"] + 1,
+                },
+                expected_revision=snapshot["revision"],
+            )
+        return snapshot
+
+    monkeypatch.setattr(store, "read", read_with_concurrent_update)
+    cache = EnrichmentCache(document, store=store, clock=clock)
+
+    cache.set("local", "local")
+
+    stored = original_read(document)
+    assert stored["records"] == {
+        "old": {"payload": "old"},
+        "new": {"payload": "new"},
+    }
+    assert stored["prefetch"]["cve_cursor"] == "new"
+    assert set(stored["entries"]) == {"local", "other"}
+    assert stored["revision"] == 3
+
+
+def test_legacy_flush_keeps_a_newer_value_from_another_replica(tmp_path):
+    clock = _Clock()
+    store = OneLakeDocumentStore(tmp_path)
+    older = EnrichmentCache("cache/feed.json", store=store, clock=clock)
+    older.set("shared", "old")
+    clock.now += 1
+    EnrichmentCache("cache/feed.json", store=store, clock=clock).set("shared", "new")
+    clock.now += 1
+
+    older.set("local", "local")
+
+    assert store.read("cache/feed.json")["entries"]["shared"]["value"] == "new"
+
+
+def test_legacy_flush_logs_exhausted_conflicts_and_retains_memory(
+    tmp_path, monkeypatch, caplog
+):
+    store = OneLakeDocumentStore(tmp_path)
+
+    def conflict(*_args, **_kwargs):
+        raise DocumentConflictError("concurrent write")
+
+    monkeypatch.setattr(store, "write", conflict)
+    cache = EnrichmentCache("cache/feed.json", store=store)
+    cache.set("CVE-1", {"score": 1})
+
+    assert cache.get("CVE-1") == (True, {"score": 1})
+    assert "enrichment_cache_flush_conflict" in caplog.text
+    assert store.read("cache/feed.json") == {}
 
 
 def test_without_a_store_the_cache_is_memory_only():

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 from deltalake import DeltaTable
@@ -161,6 +162,283 @@ def test_inventory_contract_quality_rejects_invalid_required_and_status_rows() -
 
     assert any(failure["rule"] == "required_fields" for failure in missing.failures)
     assert any(failure["rule"] == "source_state" for failure in invalid_state.failures)
+
+
+def test_inventory_publisher_validates_every_dataset_before_writing(
+    tmp_path: Path,
+) -> None:
+    from intelligence.inventory.fabric_publication import InventoryFabricPublisher
+    from intelligence.inventory.onelake_publication import InventoryOneLakePublisher
+    from storage.datasets import DatasetStore
+
+    onelake = Mock(spec=InventoryOneLakePublisher)
+    publisher = InventoryFabricPublisher(DatasetStore(tmp_path), onelake=onelake)
+    valid_status = {
+        "source_type": "azure_vm",
+        "state": "ready",
+        "observed_at": "2026-08-25T12:00:00+00:00",
+        "query_version": "inventory-native-vm-os-v1",
+        "row_count": 1,
+        "error": "",
+        "run_id": "run-1",
+        "requested_scope": {"subscription": ["sub-a"]},
+    }
+
+    with pytest.raises(ValueError, match="quality validation failed"):
+        publisher.publish(
+            {
+                "inventory/source_status": [valid_status],
+                "inventory/software_source_status": [{**valid_status, "state": "invented"}],
+            },
+            persist_compatibility=False,
+        )
+
+    onelake.publish_table.assert_not_called()
+    assert publisher.fabric_tables == {}
+
+
+def test_software_source_status_round_trips_through_delta(tmp_path: Path) -> None:
+    from api.scope import Scope
+    from intelligence.inventory.fabric_contracts import contract_for_logical_name
+    from intelligence.inventory.onelake_publication import InventoryOneLakePublisher
+    from intelligence.inventory.service import InventoryService
+    from storage.delta_writer import DeltaWriter
+    from storage.onelake_writer import OneLakeWriter
+
+    onelake = OneLakeWriter("workspace", "lakehouse", local_root=tmp_path)
+    delta = DeltaWriter()
+    publisher = InventoryOneLakePublisher(onelake, delta_writer=delta)
+    publisher.publish_table(
+        contract_for_logical_name("inventory/software_source_status"),
+        [
+            {
+                "source_type": "logs",
+                "state": "partial",
+                "observed_at": "2026-11-02T14:32:23Z",
+                "query_version": "inventory-software-v1",
+                "row_count": 1,
+                "error": "workspace query incomplete",
+                "workspace_count": 2,
+                "requested_scope": {"subscription": ["sub-a"]},
+            }
+        ],
+    )
+    rows = delta.read(onelake.table_uri("inventory", "software_source_status"))
+    result = InventoryService({"software_source_status": rows}).software_collection(
+        Scope.unrestricted()
+    )
+
+    status = result["data"]["source_status"]["logs"]
+    assert status["state"] == "partial"
+    assert status["error"] == "workspace query incomplete"
+    assert status["workspace_count"] == 2
+    assert any("partial" in warning for warning in result["warnings"])
+
+
+def test_inventory_onelake_detects_existing_primary_rows(tmp_path: Path) -> None:
+    from intelligence.inventory.fabric_publication import InventoryFabricPublisher
+    from intelligence.inventory.onelake_publication import InventoryOneLakePublisher
+    from storage.datasets import DatasetStore
+    from storage.delta_writer import DeltaWriteMode, DeltaWriter
+    from storage.onelake_writer import OneLakeWriter
+
+    onelake = OneLakeWriter("workspace", "lakehouse", local_root=tmp_path)
+    delta = DeltaWriter()
+    publisher = InventoryOneLakePublisher(onelake, delta_writer=delta)
+
+    assert publisher.has_primary_rows() is False
+    delta.write(
+        onelake.table_uri("inventory", "software_observations"),
+        [{"resource_id": "vm-1", "canonical_identity": "package-1"}],
+        mode=DeltaWriteMode.OVERWRITE,
+        required_columns=(),
+    )
+    assert publisher.has_primary_rows() is True
+    target_uri = onelake.table_uri("inventory", "software_observations")
+    before_version = delta.version(target_uri)
+    fabric_publisher = InventoryFabricPublisher(
+        DatasetStore(tmp_path / "source"), onelake=publisher
+    )
+    with pytest.raises(RuntimeError, match="all-empty"):
+        fabric_publisher.publish(
+            {
+                "inventory/os_observations": [],
+                "inventory/resource_observations": [],
+            },
+            persist_compatibility=False,
+        )
+    assert delta.version(target_uri) == before_version
+    assert delta.read(target_uri) == [
+        {"resource_id": "vm-1", "canonical_identity": "package-1"}
+    ]
+
+
+def test_unreadable_primary_inventory_is_not_treated_as_empty(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from intelligence.inventory.onelake_publication import InventoryOneLakePublisher
+    from storage.delta_writer import DeltaWriter
+    from storage.onelake_writer import OneLakeWriter
+
+    onelake = OneLakeWriter("workspace", "lakehouse", local_root=tmp_path)
+    log_dir = Path(onelake.table_uri("inventory", "os_observations")) / "_delta_log"
+    log_dir.mkdir(parents=True)
+    delta = DeltaWriter()
+    monkeypatch.setattr(delta, "exists", lambda _uri: False)
+
+    with pytest.raises(RuntimeError, match="Delta log is unreadable"):
+        InventoryOneLakePublisher(onelake, delta_writer=delta).has_primary_rows()
+
+
+def test_inaccessible_primary_inventory_is_not_treated_as_empty(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from azure.core.exceptions import HttpResponseError
+
+    from intelligence.inventory.onelake_publication import InventoryOneLakePublisher
+    from storage.delta_writer import DeltaWriter
+    from storage.onelake_writer import OneLakeWriter
+
+    client = Mock()
+    directory = client.get_file_system_client.return_value.get_directory_client.return_value
+    directory.get_directory_properties.side_effect = HttpResponseError("access denied")
+    onelake = OneLakeWriter("workspace", "lakehouse", service_client=client)
+    delta = DeltaWriter()
+    monkeypatch.setattr(delta, "exists", lambda _uri: False)
+
+    with pytest.raises(HttpResponseError, match="access denied"):
+        InventoryOneLakePublisher(onelake, delta_writer=delta).has_primary_rows()
+
+
+def test_empty_inventory_can_bootstrap_real_delta_tables(tmp_path: Path) -> None:
+    from intelligence.inventory.fabric_publication import InventoryFabricPublisher
+    from intelligence.inventory.onelake_publication import InventoryOneLakePublisher
+    from storage.datasets import DatasetStore
+    from storage.delta_writer import DeltaWriter
+    from storage.onelake_writer import OneLakeWriter
+
+    onelake = OneLakeWriter("workspace", "lakehouse", local_root=tmp_path)
+    delta = DeltaWriter()
+    publisher = InventoryFabricPublisher(
+        DatasetStore(tmp_path / "source"),
+        onelake=InventoryOneLakePublisher(onelake, delta_writer=delta),
+    )
+    datasets = {
+        "inventory/os_observations": [],
+        "inventory/source_status": [],
+        "inventory/software_observations": [],
+        "inventory/software_source_status": [],
+        "inventory/resource_observations": [],
+    }
+
+    result = publisher.publish(datasets, persist_compatibility=False)
+
+    assert result["status"] == "completed"
+    for name in datasets:
+        uri = onelake.table_uri("inventory", name.removeprefix("inventory/"))
+        assert delta.exists(uri)
+        rows = delta.read(uri)
+        if name == "inventory/software_source_status":
+            assert rows[0]["state"] == "unavailable"
+            assert "missing" in rows[0]["error"].lower()
+        else:
+            assert rows == []
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_inventory_delta_commit_rechecks_lease_after_preflight(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, existing: bool
+) -> None:
+    from intelligence.inventory.fabric_publication import InventoryFabricPublisher
+    from intelligence.inventory.onelake_publication import InventoryOneLakePublisher
+    from storage.datasets import DatasetStore
+    from storage.delta_writer import DeltaWriter
+    from storage.locking import LeaseLostError
+    from storage.onelake_writer import OneLakeWriter
+
+    onelake = OneLakeWriter("workspace", "lakehouse", local_root=tmp_path)
+    delta = DeltaWriter()
+    publisher = InventoryFabricPublisher(
+        DatasetStore(tmp_path / "source"),
+        onelake=InventoryOneLakePublisher(onelake, delta_writer=delta),
+    )
+    datasets = {"inventory/source_status": []}
+    uri = onelake.table_uri("inventory", "source_status")
+    if existing:
+        publisher.publish(datasets, persist_compatibility=False)
+        version = delta.version(uri)
+
+    original_exists = delta.exists
+    expired = False
+
+    def exists_after_expiry(table_uri):
+        nonlocal expired
+        result = original_exists(table_uri)
+        expired = True
+        return result
+
+    def assert_held():
+        if expired:
+            raise LeaseLostError("test lease expired during Delta preflight")
+
+    monkeypatch.setattr(delta, "exists", exists_after_expiry)
+    with pytest.raises(LeaseLostError, match="expired during Delta preflight"):
+        publisher.publish(
+            datasets,
+            persist_compatibility=False,
+            assert_lock_held=assert_held,
+        )
+
+    assert original_exists(uri) is existing
+    if existing:
+        assert delta.version(uri) == version
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_inventory_publication_rejects_delayed_older_snapshot(
+    tmp_path: Path, existing: bool,
+) -> None:
+    from deltalake.exceptions import DeltaError
+
+    from intelligence.inventory.fabric_contracts import INVENTORY_FABRIC_CONTRACTS
+    from intelligence.inventory.onelake_publication import InventoryOneLakePublisher
+    from storage.delta_writer import DeltaWriter
+    from storage.onelake_writer import OneLakeWriter
+
+    onelake = OneLakeWriter("workspace", "lakehouse", local_root=tmp_path)
+    delta = DeltaWriter(max_attempts=1)
+    publisher = InventoryOneLakePublisher(onelake, delta_writer=delta)
+    contract = INVENTORY_FABRIC_CONTRACTS["inventory/source_status"]
+    newer = {
+        "source_type": "arg",
+        "state": "ready",
+        "observed_at": "2026-01-01",
+        "query_version": "1",
+        "row_count": 1,
+        "error": "",
+        "run_id": "newer",
+        "requested_scope": "",
+    }
+    if existing:
+        publisher.publish_table(contract, [newer])
+
+    def publish_newer() -> None:
+        publisher.publish_table(
+            contract,
+            [newer],
+            before_commit=lambda: None,
+            preserve_existing=existing,
+        )
+
+    with pytest.raises(DeltaError):
+        publisher.publish_table(
+            contract,
+            [{**newer, "run_id": "older"}],
+            before_commit=publish_newer,
+        )
+
+    uri = onelake.table_uri("inventory", "source_status")
+    assert delta.read(uri)[0]["run_id"] == "newer"
 
 
 def test_inventory_contract_rejects_duplicate_identity_and_assessment_fields() -> None:

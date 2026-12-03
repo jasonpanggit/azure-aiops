@@ -6,13 +6,36 @@
  * governed Operations executor and exposes its curated tool set. This
  * container runs Microsoft's official Azure MCP Server (Dockerfile.azure-mcp)
  * so specialist agents can also query/list Azure resources directly across
- * the full generic tool catalog (compute, storage, network, monitor, cost,
- * etc.), read-only, authorized purely via this container's own managed
- * identity. Public ingress additionally requires APIM's high-entropy gateway
- * assertion so callers cannot bypass the authenticated gateway.
+ * Azure tool catalog, read-only, authorized purely via this container's own managed
+ * identity. Public ingress additionally authenticates APIM so callers cannot
+ * bypass the gateway.
  */
 
+locals {
+  # Keep the bridge's API-mediated catalog independent from the direct Foundry
+  # grants, which are intentionally empty when request mediation is enabled.
+  azure_mcp_operation_tools = sort(distinct(flatten([
+    for specialist in values(local.specialists_by_id) : specialist.azure_mcp_tools
+  ])))
+  azure_mcp_operation_tools_valid = length(local.azure_mcp_operation_tools) > 0 && alltrue([
+    for tool in local.azure_mcp_operation_tools : can(regex("^[a-z][a-z0-9_-]*$", tool))
+  ])
+  azure_mcp_catalog_args = var.azure_mcp_operation_catalog_enabled ? join(" ", [
+    for tool in local.azure_mcp_operation_tools : "--tool ${tool}"
+  ]) : "--mode namespace"
+}
+
 resource "azurerm_container_app" "azure_mcp" {
+  lifecycle {
+    # Preserve live registry secrets because ARM does not return their values.
+    ignore_changes = [secret]
+
+    precondition {
+      condition     = !var.azure_mcp_operation_catalog_enabled || local.azure_mcp_operation_tools_valid
+      error_message = "The Azure MCP operation catalog requires nonempty, valid manifest tool names."
+    }
+  }
+
   name                         = "${local.base}-azure-mcp"
   container_app_environment_id = azurerm_container_app_environment.main.id
   resource_group_name          = azurerm_resource_group.main.name
@@ -32,7 +55,7 @@ resource "azurerm_container_app" "azure_mcp" {
   template {
     container {
       name   = "azure-mcp"
-      image  = "${azurerm_container_registry.main.login_server}/azure-mcp:${var.image_tag}"
+      image  = var.deploy_images ? (var.azure_mcp_image_digest != "" ? "${local.registry_server}/azure-mcp@${var.azure_mcp_image_digest}" : "${local.registry_server}/azure-mcp:${var.image_tag}") : local.placeholder_image
       cpu    = "0.5"
       memory = "1Gi"
 
@@ -62,25 +85,11 @@ resource "azurerm_container_app" "azure_mcp" {
         value = "ManagedIdentityCredential"
       }
 
-      # Overrides the Dockerfile's baked-in default at runtime. --mode all
-      # (the prior default) starts azmcp with 200+ individually-registered
-      # tools; Microsoft's own docs call this slower and "not recommended"
-      # for regular use, and empirically here azmcp never even completed the
-      # initial MCP `initialize` handshake under --mode all (hung >4
-      # minutes against a direct container request) -- exactly matching
-      # Foundry's "Initialization timed out while enumerating tools" error
-      # for this agent. --mode namespace (the documented default) groups
-      # each Azure service behind one routing tool instead, initializes
-      # promptly, and still dispatches to the same underlying operations the
-      # network-agent's allowed_tools list already names.
+      # The opt-in catalog exposes only manifest operations, without loading
+      # the full all-tools catalog that previously timed out on initialization.
       env {
         name  = "AZMCP_ARGS"
-        value = "--read-only --mode namespace --dangerously-disable-elicitation --outgoing-auth-strategy UseHostingEnvironmentIdentity"
-      }
-
-      env {
-        name  = "AIOPS_GATEWAY_ASSERTION"
-        value = local.gateway_assertion
+        value = "--read-only ${local.azure_mcp_catalog_args} --dangerously-disable-elicitation --outgoing-auth-strategy UseHostingEnvironmentIdentity"
       }
 
       # The stdio bridge is intentionally single-flight because every HTTP
@@ -111,6 +120,20 @@ resource "azurerm_container_app" "azure_mcp" {
         name  = "AZMCP_MAX_RESPONSE_BYTES"
         value = "1048576"
       }
+
+      dynamic "env" {
+        for_each = var.enable_apim ? [
+          { name = "AIOPS_WORKLOAD_AUTH_MODE", value = "managed_identity" },
+          { name = "AIOPS_WORKLOAD_TENANT_ID", value = var.tenant_id },
+          { name = "AIOPS_WORKLOAD_AUDIENCE", value = var.entra_api_audience },
+          { name = "AIOPS_WORKLOAD_ALLOWED_CLIENT_ID", value = azurerm_user_assigned_identity.apim[0].client_id },
+          { name = "AIOPS_WORKLOAD_ALLOWED_OBJECT_ID", value = azurerm_user_assigned_identity.apim[0].principal_id },
+        ] : []
+        content {
+          name  = env.value.name
+          value = env.value.value
+        }
+      }
     }
 
     min_replicas = 1
@@ -124,8 +147,7 @@ resource "azurerm_container_app" "azure_mcp" {
     # Public ingress so APIM (deployed without VNet injection) can reach this
     # service, matching the pattern already used for the Operations relay.
     # APIM has no VNet injection, so ingress remains public. The bridge rejects
-    # direct callers without APIM's high-entropy gateway assertion before any
-    # request reaches the managed-identity-backed Azure MCP child.
+    # direct callers before any request reaches the Azure MCP child.
     external_enabled = true
     target_port      = 8000
     transport        = "http"
@@ -147,6 +169,15 @@ resource "azurerm_container_app" "azure_mcp" {
 
 resource "azurerm_user_assigned_identity" "azure_mcp" {
   name                = "${local.base}-azure-mcp-identity"
+  resource_group_name = azurerm_resource_group.main.name
+  location            = azurerm_resource_group.main.location
+
+  tags = local.tags
+}
+
+resource "azurerm_user_assigned_identity" "azure_mcp_api" {
+  count               = var.enable_azure_mcp_request_mediation && var.enable_apim ? 1 : 0
+  name                = "${local.base}-azure-mcp-api-id"
   resource_group_name = azurerm_resource_group.main.name
   location            = azurerm_resource_group.main.location
 
@@ -176,7 +207,7 @@ resource "azurerm_role_assignment" "azure_mcp_monitoring_reader" {
 }
 
 resource "azurerm_role_assignment" "azure_mcp_acr_pull" {
-  scope                = azurerm_container_registry.main.id
+  scope                = replace(azurerm_container_registry.main.id, "resourceGroups", "resourcegroups")
   role_definition_name = "AcrPull"
   principal_id         = azurerm_user_assigned_identity.azure_mcp.principal_id
 }

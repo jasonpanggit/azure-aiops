@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Sketch A — Refined Enterprise</title>
+<style>
+  :root{
+    --color-canvas:#eef2f7; --color-surface:#fff; --color-surface-subtle:#fafbfc;
+    --color-text:#17202a; --color-text-secondary:#56616f; --color-text-muted:#8993a1;
+    --color-border:#e3e7ed; --color-border-strong:#ccd3db;
+    --color-brand:#0f6cbd; --color-brand-hover:#115ea3; --color-brand-subtle:#eaf3fc;
+    --color-critical:#b42318; --color-critical-subtle:#fdecea;
+    --color-high:#c2540a; --color-high-subtle:#fdf0e6;
+    --color-warning:#8a6100; --color-warning-subtle:#fff8e1;
+    --color-success:#107c10; --color-success-subtle:#eaf6ea;
+    --shadow-card:0 1px 2px rgb(16 37 63/6%),0 8px 24px rgb(16 37 63/6%);
+    --radius-md:10px; --radius-lg:16px;
+    font-family:"Segoe UI",system-ui,-apple-system,sans-serif;
+  }
+  *{box-sizing:border-box;}
+  body{margin:0;background:var(--color-canvas);color:var(--color-text);}
+  .shell{display:flex;min-height:100vh;}
+  .sidebar{width:220px;background:#0b2540;color:#c9d6e5;flex-shrink:0;padding:20px 0;}
+  .sidebar .brand{padding:0 20px 20px;font-weight:700;color:#fff;font-size:15px;border-bottom:1px solid rgba(255,255,255,.08);margin-bottom:12px;}
+  .sidebar nav a{display:flex;align-items:center;gap:10px;padding:9px 20px;color:#a9bad0;text-decoration:none;font-size:13px;}
+  .sidebar nav a.active{background:rgba(255,255,255,.08);color:#fff;border-right:3px solid #4da3ff;font-weight:600;}
+  .main{flex:1;min-width:0;padding:28px 36px 60px;}
+  .topbar{display:flex;align-items:center;justify-content:space-between;margin-bottom:20px;}
+  .breadcrumb{font-size:12px;color:var(--color-text-muted);text-transform:uppercase;letter-spacing:.04em;font-weight:600;}
+  h1{font-size:28px;margin:6px 0 4px;letter-spacing:-.01em;}
+  .subtitle{color:var(--color-text-secondary);font-size:14px;margin:0 0 22px;max-width:620px;}
+  .tabs{display:flex;gap:2px;background:#fff;border-radius:10px;padding:4px;border:1px solid var(--color-border);width:fit-content;margin-bottom:22px;box-shadow:var(--shadow-card);}
+  .tabs a{padding:8px 18px;border-radius:8px;font-size:13px;font-weight:600;color:var(--color-text-secondary);text-decoration:none;}
+  .tabs a.active{background:var(--color-brand);color:#fff;}
+
+  .kpi-row{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin-bottom:24px;}
+  .kpi{background:var(--color-surface);border:1px solid var(--color-border);border-radius:var(--radius-md);padding:16px 18px;box-shadow:var(--shadow-card);}
+  .kpi .label{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:var(--color-text-muted);}
+  .kpi .value{font-size:26px;font-weight:700;margin-top:4px;}
+  .kpi .delta{font-size:12px;margin-top:4px;color:var(--color-success);font-weight:600;}
+  .kpi .delta.bad{color:var(--color-critical);}
+  .kpi.critical .value{color:var(--color-critical);}
+  .kpi.warn .value{color:var(--color-high);}
+
+  .card{background:var(--color-surface);border:1px solid var(--color-border);border-radius:var(--radius-lg);box-shadow:var(--shadow-card);margin-bottom:20px;overflow:hidden;}
+  .card-head{padding:18px 22px 14px;border-bottom:1px solid var(--color-border);display:flex;justify-content:space-between;align-items:flex-start;}
+  .card-head h2{font-size:17px;margin:0 0 4px;}
+  .card-head p{margin:0;font-size:13px;color:var(--color-text-secondary);}
+  .stale-chip{display:inline-flex;align-items:center;gap:6px;background:var(--color-warning-subtle);color:var(--color-warning);font-size:12px;font-weight:600;padding:4px 10px;border-radius:999px;}
+  .stale-chip::before{content:"";width:6px;height:6px;border-radius:50%;background:var(--color-warning);}
+
+  .toolbar{display:flex;align-items:center;gap:16px;padding:16px 22px;border-bottom:1px solid var(--color-border);background:var(--color-surface-subtle);flex-wrap:wrap;}
+  .seg{display:inline-flex;background:#fff;border:1px solid var(--color-border-strong);border-radius:8px;padding:3px;}
+  .seg button{border:0;background:transparent;padding:7px 14px;font-size:13px;font-weight:600;color:var(--color-text-secondary);border-radius:6px;cursor:pointer;}
+  .seg button.active{background:var(--color-brand);color:#fff;}
+  .search{position:relative;flex:1;min-width:220px;max-width:340px;}
+  .search input{width:100%;padding:8px 12px 8px 32px;border:1px solid var(--color-border-strong);border-radius:8px;font-size:13px;}
+  .search::before{content:"⌕";position:absolute;left:11px;top:7px;color:var(--color-text-muted);}
+  .toggle-row{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--color-text-secondary);}
+  .switch{position:relative;width:34px;height:19px;background:var(--color-border-strong);border-radius:999px;cursor:pointer;flex-shrink:0;}
+  .switch::after{content:"";position:absolute;width:15px;height:15px;background:#fff;border-radius:50%;top:2px;left:2px;box-shadow:0 1px 2px rgba(0,0,0,.3);}
+  .filter-chip{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--color-border-strong);border-radius:999px;padding:6px 12px;font-size:12px;font-weight:600;color:var(--color-text-secondary);background:#fff;}
+
+  table{width:100%;border-collapse:collapse;}
+  thead th{text-align:left;font-size:11px;text-transform:uppercase;letter-spacing:.04em;color:var(--color-text-muted);padding:10px 22px;border-bottom:1px solid var(--color-border);background:var(--color-surface-subtle);}
+  tbody td{padding:14px 22px;border-bottom:1px solid var(--color-border);vertical-align:top;font-size:13px;}
+  tbody tr:hover{background:#f7fafd;}
+  .rank{display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;border-radius:8px;background:var(--color-brand-subtle);color:var(--color-brand);font-weight:700;font-size:13px;}
+  .finding-title{font-weight:600;margin-bottom:2px;}
+  .finding-sub{color:var(--color-text-secondary);font-size:12.5px;line-height:1.4;max-width:360px;}
+  .sev-chip{display:inline-flex;align-items:center;gap:5px;font-size:11px;font-weight:700;padding:3px 9px;border-radius:999px;text-transform:uppercase;letter-spacing:.03em;}
+  .sev-critical{background:var(--color-critical-subtle);color:var(--color-critical);}
+  .sev-high{background:var(--color-high-subtle);color:var(--color-high);}
+  .target-name{font-weight:600;}
+  .target-kind{font-size:11px;color:var(--color-text-muted);display:block;margin-top:2px;}
+  .rid{font-family:ui-monospace,monospace;font-size:11px;color:var(--color-text-muted);display:block;max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:3px;cursor:help;}
+  .badge-neutral{display:inline-block;font-size:11px;font-weight:600;color:var(--color-text-muted);background:var(--color-surface-muted,#f0f2f5);padding:3px 9px;border-radius:6px;}
+  .action-btn{display:inline-block;padding:6px 12px;border-radius:7px;background:var(--color-brand);color:#fff;font-size:12.5px;font-weight:600;text-decoration:none;}
+  .action-muted{color:var(--color-text-muted);font-size:12.5px;}
+</style>
+</head>
+<body>
+<div class="shell">
+  <aside class="sidebar">
+    <div class="brand">AI Operations Workbench</div>
+    <nav>
+      <a href="#">Home</a><a href="#">Investigate</a><a href="#">Agents</a><a href="#">Situations</a>
+      <a href="#">Services</a><a href="#">Topology</a><a href="#">Compliance</a>
+      <a class="active" href="#">Exposure</a><a href="#">Inventory</a><a href="#">Remediation</a>
+    </nav>
+  </aside>
+  <main class="main">
+    <div class="topbar">
+      <div>
+        <div class="breadcrumb">Exposure Management</div>
+        <h1>Patch priorities</h1>
+        <p class="subtitle">Review patch and vulnerability evidence by priority, VM, or container image with governed next actions.</p>
+      </div>
+      <span class="stale-chip">Stale evidence · refreshing</span>
+    </div>
+
+    <div class="tabs">
+      <a href="#">Overview</a><a href="#">Defender exposure</a><a class="active" href="#">Patch priorities</a>
+    </div>
+
+    <div class="kpi-row">
+      <div class="kpi critical"><div class="label">Critical findings</div><div class="value">3</div><div class="delta bad">▲ 1 vs last week</div></div>
+      <div class="kpi warn"><div class="label">Overdue SLA</div><div class="value">2</div><div class="delta">On track</div></div>
+      <div class="kpi"><div class="label">Represented findings</div><div class="value">9</div><div class="delta">of 9 total</div></div>
+      <div class="kpi"><div class="label">Assets in scope</div><div class="value">2</div><div class="delta">vm1, vm2</div></div>
+    </div>
+
+    <section class="card">
+      <div class="card-head">
+        <div>
+          <h2>Scoped patch &amp; vulnerability priorities</h2>
+          <p>Priority-ranked findings across represented servers and container images.</p>
+        </div>
+      </div>
+      <div class="toolbar">
+        <div class="seg">
+          <button class="active">By patch</button><button>By VM</button><button>By container image</button>
+        </div>
+        <div class="search"><input placeholder="Search patches and vulnerabilities" /></div>
+        <label class="toggle-row"><span class="switch"></span> Include installed / resolved</label>
+        <span class="filter-chip">Target: Servers ▾</span>
+      </div>
+      <table>
+        <thead><tr><th>Rank</th><th>Finding</th><th>Target</th><th>Evidence</th><th>SLA</th><th>Priority</th><th>Action</th></tr></thead>
+        <tbody>
+          <tr>
+            <td><span class="rank">1</span></td>
+            <td>
+              <div class="finding-title">KB5122874</div>
+              <div class="finding-sub"><span class="sev-chip sev-critical">Critical</span> 2026-09 Servicing Stack Update for Windows Server 2016 (KB5122874)</div>
+              <div class="finding-sub" style="margin-top:6px;">Retry KB5122874 installation</div>
+            </td>
+            <td><span class="target-name">vm1</span><span class="target-kind">Server</span><span class="rid" title="/subscriptions/a87a8e64-a52a-4aa8-a760-5e8919d23cd1/...">/subscriptions/a87a8e64…5e89…</span></td>
+            <td><span class="badge-neutral">aum · KB evidence</span></td>
+            <td><span class="badge-neutral">Not yet scored</span></td>
+            <td><span class="badge-neutral">Not yet scored</span></td>
+            <td><span class="action-muted">No safe action available</span></td>
+          </tr>
+          <tr>
+            <td><span class="rank">2</span></td>
+            <td>
+              <div class="finding-title">KB5123099</div>
+              <div class="finding-sub"><span class="sev-chip sev-high">High</span> 2026-09 Cumulative Update for Windows Server 2016 (KB5123099)</div>
+              <div class="finding-sub" style="margin-top:6px;">Retry KB5123099 installation</div>
+            </td>
+            <td><span class="target-name">vm1</span><span class="target-kind">Server</span><span class="rid">/subscriptions/a87a8e64…5e89…</span></td>
+            <td><span class="badge-neutral">aum · KB evidence</span></td>
+            <td><span class="badge-neutral">Not yet scored</span></td>
+            <td><span class="badge-neutral">Not yet scored</span></td>
+            <td><span class="action-muted">No safe action available</span></td>
+          </tr>
+          <tr>
+            <td><span class="rank">3</span></td>
+            <td>
+              <div class="finding-title">KB890830</div>
+              <div class="finding-sub"><span class="sev-chip sev-high">High</span> Windows Malicious Software Removal Tool x64 - v5.145 (KB890830)</div>
+              <div class="finding-sub" style="margin-top:6px;">Install KB890830</div>
+            </td>
+            <td><span class="target-name">vm2</span><span class="target-kind">Server</span><span class="rid">/subscriptions/a87a8e64…5e89…</span></td>
+            <td><span class="badge-neutral">aum · KB evidence</span></td>
+            <td><span class="badge-neutral">Not yet scored</span></td>
+            <td><span class="badge-neutral">Not yet scored</span></td>
+            <td><a class="action-btn" href="#">Install</a></td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+  </main>
+</div>
+</body>
+</html>

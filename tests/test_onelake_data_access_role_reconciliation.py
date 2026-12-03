@@ -12,6 +12,7 @@ Covers:
 from __future__ import annotations
 
 import copy
+import json
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -19,14 +20,18 @@ import pytest
 
 # The module under test — will be created in the next commit.
 from scripts.reconcile_onelake_data_access_roles import (
+    DISPATCH_ROLE_NAME,
     EVIDENCE_ROLE_NAME,
     MAX_RETRIES,
     DataAccessRoleReconciliationError,
     VerificationDriftError,
     build_desired_role,
+    build_dispatch_role,
     merge_roles,
     parse_contract,
+    parse_dispatch_contract,
     reconcile_all_evidence_items,
+    reconcile_dispatch_role,
     reconcile_item_roles,
     reconcile_workspace_viewer,
     verify_roles_match,
@@ -321,6 +326,141 @@ def _mock_put_response(
     resp.headers = {"ETag": etag}
     resp.raise_for_status = MagicMock()
     return resp
+
+
+def test_dispatch_contract_is_separate_and_path_write_is_not_wildcard() -> None:
+    contract = {
+        "principal_object_id": OBJECT_ID,
+        "principal_resource_id": _contract()["principal_resource_id"],
+        "tenant_id": TENANT_ID,
+        "workspace_id": WORKSPACE_ID,
+        "item_id": ITEM_ID,
+    }
+    assert parse_dispatch_contract(contract) == (
+        WORKSPACE_ID, ITEM_ID, OBJECT_ID, TENANT_ID, contract["principal_resource_id"],
+    )
+    with pytest.raises(DataAccessRoleReconciliationError):
+        parse_dispatch_contract(_contract())
+    with pytest.raises(DataAccessRoleReconciliationError):
+        parse_contract(contract)
+    desired = build_dispatch_role(OBJECT_ID, TENANT_ID)
+    assert desired["name"] == DISPATCH_ROLE_NAME
+    assert desired["decisionRules"] == [{
+        "effect": "Permit", "permission": [
+            {"attributeName": "Path", "attributeValueIncludedIn": ["/Files/aiops/ontology/dispatch"]},
+            {"attributeName": "Action", "attributeValueIncludedIn": ["ReadWrite"]},
+        ],
+    }]
+    assert desired["members"] == build_desired_role(OBJECT_ID, TENANT_ID)["members"]
+
+
+@pytest.mark.parametrize("converged", [True, False])
+def test_dispatch_role_preserves_evidence_and_unrelated_roles(converged: bool) -> None:
+    desired = build_dispatch_role(OBJECT_ID, TENANT_ID)
+    other = [copy.deepcopy(UNRELATED_ROLE), _expected_evidence_role()]
+    client = MagicMock()
+    before = [*other, desired] if converged else other
+    client.get.side_effect = [
+        _mock_get_response(before, etag='"v1"'),
+        _mock_get_response([*other, desired], etag='"v2"'),
+    ]
+    client.put.return_value = _mock_put_response()
+    result = reconcile_dispatch_role(
+        client=client, workspace_id=WORKSPACE_ID, item_id=ITEM_ID,
+        object_id=OBJECT_ID, tenant_id=TENANT_ID, dry_run=False,
+    )
+    assert result["verified"] is True
+    client.post.assert_not_called()
+    client.patch.assert_not_called()
+    if converged:
+        client.put.assert_not_called()
+    else:
+        assert client.put.call_count == 2
+        assert client.put.call_args_list[0].kwargs["params"] == {"dryRun": "true"}
+        for call in client.put.call_args_list:
+            assert call.kwargs["headers"] == {"If-Match": '"v1"'}
+            assert call.kwargs["json"] == {"value": [*other, desired]}
+
+
+def test_dispatch_role_dry_run_and_duplicate_failure_are_closed() -> None:
+    client = MagicMock()
+    client.get.return_value = _mock_get_response([_expected_evidence_role()])
+    result = reconcile_dispatch_role(
+        client=client, workspace_id=WORKSPACE_ID, item_id=ITEM_ID,
+        object_id=OBJECT_ID, tenant_id=TENANT_ID,
+    )
+    assert result["would_change"] is True
+    client.put.assert_not_called()
+    desired = build_dispatch_role(OBJECT_ID, TENANT_ID)
+    client.get.return_value = _mock_get_response([desired, desired])
+    with pytest.raises(DataAccessRoleReconciliationError, match="duplicate"):
+        reconcile_dispatch_role(
+            client=client, workspace_id=WORKSPACE_ID, item_id=ITEM_ID,
+            object_id=OBJECT_ID, tenant_id=TENANT_ID, dry_run=False,
+        )
+    client.put.assert_not_called()
+
+
+def test_dispatch_retry_uses_fresh_etag_and_detects_unrelated_drift() -> None:
+    desired = build_dispatch_role(OBJECT_ID, TENANT_ID)
+    client = MagicMock()
+    before = [copy.deepcopy(UNRELATED_ROLE), _expected_evidence_role()]
+    drift = copy.deepcopy(before)
+    drift[0]["name"] = "external-concurrent-role"
+    client.get.side_effect = [
+        _mock_get_response(before, etag='"v1"'),
+        _mock_get_response(before, etag='"v2"'),
+        _mock_get_response([*drift, desired], etag='"v3"'),
+    ]
+    client.put.side_effect = [
+        _mock_put_response(status_code=412),
+        _mock_put_response(),
+        _mock_put_response(),
+    ]
+    with (
+        patch("scripts.reconcile_onelake_data_access_roles.time.sleep"),
+        pytest.raises(VerificationDriftError, match="unrelated"),
+    ):
+        reconcile_dispatch_role(
+            client=client, workspace_id=WORKSPACE_ID, item_id=ITEM_ID,
+            object_id=OBJECT_ID, tenant_id=TENANT_ID, dry_run=False,
+        )
+    assert [call.kwargs["headers"]["If-Match"] for call in client.put.call_args_list] == [
+        '"v1"', '"v2"', '"v2"',
+    ]
+
+
+def test_dispatch_cli_never_runs_evidence_workspace_reconciliation(tmp_path, monkeypatch) -> None:
+    import scripts.reconcile_onelake_data_access_roles as module
+
+    contract_path = tmp_path / "contract.json"
+    contract_path.write_text(json.dumps({
+        "principal_object_id": OBJECT_ID,
+        "principal_resource_id": _contract()["principal_resource_id"],
+        "tenant_id": TENANT_ID, "workspace_id": WORKSPACE_ID, "item_id": ITEM_ID,
+    }))
+    client = MagicMock()
+    client.get.return_value = _mock_get_response([build_dispatch_role(OBJECT_ID, TENANT_ID)])
+    principal = MagicMock(return_value="ManagedIdentity")
+    monkeypatch.setattr(module, "_get_principal_type_from_azure_cli", principal)
+    monkeypatch.setattr(module, "_get_token_from_azure_cli", lambda _: "private-token")
+    monkeypatch.setattr(
+        module, "reconcile_workspace_viewer",
+        lambda **_: pytest.fail("Dispatch mode must not alter workspace access"),
+    )
+    with patch("httpx.Client") as factory:
+        factory.return_value.__enter__.return_value = client
+        assert module.main([
+            "--coordinator-dispatch", "--contract-file", str(contract_path),
+            "--azure-config-dir", str(tmp_path), "--output", str(tmp_path / "proof.json"),
+        ]) == 0
+    principal.assert_called_once_with(
+        tmp_path, OBJECT_ID, _contract()["principal_resource_id"],
+    )
+    proof = (tmp_path / "proof.json").read_text()
+    assert "ontology-coordinator-dispatch-role-reconciliation.v1" in proof
+    assert "private-token" not in proof
+    client.put.assert_not_called()
 
 
 class TestReconcileItemRolesETag:
@@ -687,7 +827,8 @@ def test_batch_uses_in_memory_bearer_token() -> None:
 
     assert len(results) == 5
     assert client_factory.call_args.kwargs["headers"] == {
-        "Authorization": "Bearer in-memory-token"
+        "Authorization": "Bearer in-memory-token",
+        "x-ms-fabric-skill": "fabriciq-ontology-cli",
     }
 
     with pytest.raises(

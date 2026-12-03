@@ -79,35 +79,42 @@ export function PageHeader({ eyebrow, title, description, actions, metadata, com
   const coverage = completeness ? coverageCopy(completeness) : [];
 
   return (
-    <header className="page-header">
-      <div className="page-header-copy">
-        {completeness && (
-          <div
-            className={`page-header-signal page-header-signal-${isLive ? "live" : completeness.state}`}
-            role="status"
-            aria-label={`${title} evidence status`}
-          >
-            {isLive && (
-              <span
-                className="page-header-signal-dot page-header-signal-dot-live"
-                data-testid="page-header-signal-dot"
-                aria-hidden="true"
-              />
-            )}
-            <span>{completenessCopy(completeness)}</span>
-            {coverage.map((detail) => (
-              <span className="page-header-signal-detail" key={detail}>
-                {detail}
-              </span>
-            ))}
-          </div>
-        )}
-        {eyebrow && <div className="eyebrow">{eyebrow}</div>}
-        <h1>{title}</h1>
-        <p>{description}</p>
-        {metadata && <div className="page-header-metadata">{metadata}</div>}
-      </div>
-      {actions && <div className="page-header-actions">{actions}</div>}
-    </header>
+    <>
+      <header className="page-header">
+        <div className="page-header-copy">
+          {completeness && (
+            <div
+              className={`page-header-signal page-header-signal-${isLive ? "live" : completeness.state}`}
+              role="status"
+              aria-label={`${title} evidence status`}
+            >
+              {isLive && (
+                <span
+                  className="page-header-signal-dot page-header-signal-dot-live"
+                  data-testid="page-header-signal-dot"
+                  aria-hidden="true"
+                />
+              )}
+              <span>{completenessCopy(completeness)}</span>
+              {coverage.map((detail) => (
+                <span className="page-header-signal-detail" key={detail}>
+                  {detail}
+                </span>
+              ))}
+            </div>
+          )}
+          {eyebrow && <div className="eyebrow">{eyebrow}</div>}
+          <h1>{title}</h1>
+          <p>{description}</p>
+          {metadata && <div className="page-header-metadata">{metadata}</div>}
+        </div>
+        {actions && <div className="page-header-actions">{actions}</div>}
+      </header>
+      <div
+        className="copilot-insights-slot"
+        data-copilot-insights-slot
+        aria-label="Operations Copilot page insights"
+      />
+    </>
   );
 }

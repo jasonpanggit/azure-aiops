@@ -111,3 +111,16 @@ def test_parse_gold_grounded_findings_returns_degraded_after_retry_budget_exhaus
     assert degraded.citations
     assert degraded.resource_ids[0].startswith("/subscriptions/")
     assert sleeps == [0.5, 1.0]
+
+
+@pytest.mark.parametrize("invalid_line", ["{bad json", "[]", "[bad json", "null", '"string"'])
+def test_parse_gold_grounded_findings_rejects_partially_invalid_batches(
+    monkeypatch: pytest.MonkeyPatch,
+    invalid_line: str,
+) -> None:
+    monkeypatch.setattr("fabric_pipelines.gold_grounding_contract.time.sleep", lambda _seconds: None)
+    payload_line = GoldGroundedFinding.model_validate(_valid_finding_payload()).model_dump_json()
+    findings = parse_gold_grounded_findings(f"{payload_line}\n{invalid_line}")
+    assert len(findings) == 1
+    assert findings[0].degraded is True
+    assert findings[0].degraded_reason == "unparseable Gold evidence"

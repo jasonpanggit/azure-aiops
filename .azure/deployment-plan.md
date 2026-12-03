@@ -1,968 +1,292 @@
-# Azure Deployment Plan
-
-Status: Validated
-
-## Objective
-
-Build and push the API and web container images to Azure Container Registry,
-then update the existing Azure Container Apps deployment.
-
-Current repair: restore Foundry specialist narration on every contextual page by
-accepting JSON media-type parameters at the existing APIM MCP policy, registering
-all eight specialist clients in the API provider runtime, selecting the page's
-specialist for narration, and deduplicating safe fallback warnings in the web UI.
-APIM must be updated in place and must not be destroyed or replaced.
-
-Current repair: deploy the Network topology live-runtime remediation. Preserve the
-populated summary canvas during detail changes; bound/cancel slow full-detail
-requests; fix slash-safe hub-dependent lookup and honest zero-dependent responses;
-cache network provider results from completion time; hide unattached private-link
-candidates by default behind an explicit disclosed toggle; improve connected-node
-layout and canvas fit on resize; contain mobile tabs; reduce card-list page size to
-20; and remove unsupported Cytoscape wheel sensitivity. This is an API/web
-image-only rollout using the existing Container Apps, ACR, identities, APIM, and
-Terraform state. No infrastructure, RBAC, secret, region, capacity, or resource
-replacement is in scope.
-
-Current repair: deploy the Network message-semantics correction. Remove duplicate
-pagination warnings from the global provenance banner while retaining the
-contextual incomplete-results callout; distinguish relationship endpoints excluded
-by scope from endpoints missing or not projected; qualify topology evidence
-confidence and graph observation labels; and rename the inspection-bypass metric
-to the finding population it actually counts. This is an API/web image-only
-rollout. No infrastructure, sizing, RBAC, APIM, secret, or region change is in
-scope.
-
-Current repair: deploy the final Network summary semantics correction. Remove the
-page-level ordinary-pagination warning while preserving per-tab range/pagination;
-contract an intentionally omitted summary Route node into a direct
-RouteTable-to-AzureFirewall next-hop edge; and make exhaustive badge-loader
-coverage authoritative for drawer clean state so 83/83 does not remain
-unconfirmed solely because the visible list is paged. API/web image update only;
-no infrastructure, sizing, RBAC, APIM, or secret changes.
-
-Current follow-up: make the Network specialist answer the operator's actual
-question instead of emitting a findings-only JSON inventory, deduplicate
-equivalent deterministic evidence, and suppress repeated finding cards when a
-Foundry narration is present. APIM remains in place and is not destroyed or
-replaced.
-
-Current follow-up: speed up Fabric publish by raising write concurrency
-(write_workers 4 -> 12) and publish timeout (120s -> 420s), and add a new
-SNAPSHOT_MERGE delta write mode (upsert + when_not_matched_by_source_delete)
-for the three largest full-snapshot tables (bronze_resources,
-silver_vm_inventory, silver_server_inventory) so most rows are skipped instead
-of rewritten while decommissioned resources still disappear correctly. No
-Terraform/infra changes; config-value and Python code changes only, deployed
-via new container images.
-
-Current follow-up: eliminate intermittent Azure MCP documentation/tool request
-timeouts by replacing concurrent FIFO stdio forwarding with a bounded,
-single-flight JSON-RPC queue. The bridge must correlate response IDs, preserve
-notification ordering and UTF-8 framing, recover from hung/broken child
-processes, require reinitialization after restart, reject malformed requests,
-and require APIM's gateway assertion on the public ACA backend. Keep one warm
-replica and one maximum replica because MCP session state is process-local.
-
-Current follow-up: deploy Phase 13's autonomous ontology foundation using the
-existing Terraform workflow. Add one finite scheduled ACA Job with a
-non-publisher identity, one code-defined Foundry prompt curator with exactly four
-scoped read tools, and one separate least-privilege publisher identity/role.
-Validate the four-identity denied-write matrix against the non-production Fabric
-target before enabling authoritative publication. No model-derived relationship
-may enter the authoritative ontology in this deployment; shadow mode remains
-mandatory. Do not replace APIM, the Foundry account/project, Fabric workspace,
-or existing Container Apps.
-
-Current repair: deploy the compliance-to-remediation fix and make governed
-remediation catalog publication deployment-owned. Commit only the remediation
-catalog/bootstrap files, publish an immutable shared image tag, and update the
-existing API/web Container Apps in place. After Terraform apply, the repository
-deployment wrapper must publish the packaged versioned catalog through the
-authenticated application CLI before revision verification. The remediation
-provider is required for readiness when enabled, so an absent, one-sided, or
-mixed catalog generation must fail closed rather than serve an empty page as
-healthy. No new infrastructure, resource deletion/replacement, RBAC expansion,
-APIM change, Fabric workspace/lakehouse change, region change, or capacity
-change is in scope.
-
-## Workspace
-
-- Mode: MODIFY existing deployed application
-- Components: Python Operations API, Next.js web UI
-- Target: existing Azure Container Apps environment and registry
-- IaC: existing Terraform under `infra/terraform`
-- Execution: `infra/scripts/build-and-push.sh`, then Terraform/app revision update
-
-## Azure Context
-
-- Subscription: `ME-MngEnvMCAP686238-pangj-1`
-  (`a87a8e64-a52a-4aa8-a760-5e8919d23cd1`)
-- Tenant: `ffc83107-fcc0-4d2e-8798-d582da36505e`
-- Location: `australiaeast` (existing Terraform deployment default)
-- Environment: existing `aiops-dev` resources
-
-## Phase 13 Deployment Scope
-
-- Create the ontology-discovery ACA scheduled Job in the existing Container Apps
-  environment with finite execution, `parallelism = 1`, bounded timeout/retry,
-  and the existing application image.
-- Create distinct coordinator and publisher user-assigned identities plus two
-  non-production workspaces on the existing Fabric capacity. Grant coordinator
-  Contributor only in the ontology-state workspace and publisher Contributor
-  only in the separate RBAC-validation workspace. API and curator receive no
-  role in either new workspace.
-- Preserve the production `aiops-dev-ops` workspace, Lakehouse, and existing
-  API/web Contributor assignment unchanged until Plan 13-10 migrates legacy
-  writes.
-- Independently enable the code-first Foundry ontology curator without turning
-  on the complete specialist candidate-publish flow. The curator uses
-  `gpt-5.4-mini` and exactly four scoped read-only Operations MCP tools.
-- Create a manual-only, bounded ACA validation Job with only the API,
-  coordinator, and publisher UAIs attached. It has no schedule, ingress, or
-  AIOps runtime role and runs only `--write-matrix-only`; it never calls Fabric
-  role-assignment or Foundry agent-management APIs.
-- Run the separate `--control-plane-audit` locally under the existing
-  deployment principal. This read-only pass checks live validation-workspace
-  role assignments and the deployed curator model, prompt hash, and exact
-  four-tool allowlist without granting the publisher or API additional
-  management privilege.
-- Apply no API/web image rollout in this step unless Terraform proves the
-  existing image is insufficient for the scheduled Job command.
-- Run `scripts/validate_ontology_publisher_rbac.py --non-production
-  --fail-on-missing-evidence --write-matrix-only` through the manual validation
-  Job after provisioning. API and coordinator must each be denied actual stage
-  and pointer writes, and publisher must complete stage/CAS/rollback cleanup.
-  Then run `--control-plane-audit` locally under the deployment principal to
-  prove publisher exactly Contributor, all three non-publishers without a
-  validation-workspace writer role, and the curator's exact deployed read-only
-  definition.
-- Keep the live model relationship path in shadow mode. Plan 13-08 remains the
-  blocking approval gate before any authoritative publication work.
-
-## Phase 13 Constraints
-
-- Terraform plan must show no APIM, Foundry project/account, Fabric workspace,
-  lakehouse, or existing Container App replacement/destruction.
-- Managed identities and role assignments must be additive and scope-minimal.
-- Deployment and live RBAC validation are serialized with Phase 03.1; the
-  deployment lane must be explicitly released before apply.
-- The installed `azd` version cannot install the current
-  `microsoft.foundry` extension. This deployment therefore uses the repository's
-  existing Terraform and `create-foundry-agent.sh` prompt-agent path, not hosted
-  agent `azd` deployment.
-- Apply only the targets and actions recorded in
-  `.planning/phases/13-autonomous-ontology-discovery-and-fabric-synchronization/13-07-TARGETED-PLAN.md`.
-  The twelve-resource additive baseline is now present in canonical state. The
-  current source-only split-validator plan has 0 creates, 1 in-place validation
-  Job update, 0 destroys, and 0 output changes. A new immutable ontology image
-  will intentionally update both ontology Jobs through
-  `ontology_discovery_image_tag`; existing API/web resources and outputs remain
-  pinned to `azure-mcp-timeout-20260906-1454`.
-- The supplied main `terraform.tfvars` currently contains an older global image
-  tag than canonical state. Reconcile that external gitignored value, or
-  explicitly preserve `azure-mcp-timeout-20260906-1454`, before applying the
-  targeted plan. Never set the global `image_tag` to the Phase 13 Job image.
-
-## Configuration
-
-- Authentication: Entra ID for the API and web UI
-- Secrets: Azure Key Vault and managed identity
-- Images: existing ACR repositories for API and web
-- No destructive resource deletion
-- Fabric validation target: existing workspace with a separately named lakehouse
-  (`OperationalContext_Validation`) and ontology (`Operational_Context_Graph_Validation`);
-  production Fabric items remain untouched.
-
-## Validation Proof
-
-- 2026-09-12: Exposure Copilot CVE grounding release validated from clean commit
-  `18d4c63e6`. The focused backend release suite passed 106 tests; the contextual
-  Copilot suite passed 30 tests; Ruff, Pylance, and `git diff --check` passed.
-  ACR run `crs4` built `aiops-api:copilot-cve-grounding-20260912T023940Z` as
-  `linux/amd64` with digest
-  `sha256:5d084fe63358a09311e8c279a44e280715d663dabeb632e9febf32ca70d83c41`.
-  Terraform/Azure CLI authentication, init, formatting, validation, state, and
-  template checks passed. The generic bare plan lacked only this repository's
-  secret-backed required variables; the canonical wrapper supplied them and
-  produced a machine-checked saved plan with exactly 0 additions, one in-place
-  API image-only update, 0 destructions, and no RBAC, identity, secret, web,
-  MCP, traffic, or infrastructure change.
-
-- 2026-09-08: Final Network summary semantics passed 159 backend tests, 199 web
-  tests, 3 Chromium scenarios, TypeScript, ESLint, changed-path Ruff, Next.js
-  production build, Python source/wheel build, and revert/reapply causality
-  checks. The fixes are committed at `65c0f8bed` and `548b88080`; concurrent
-  uncommitted remediation/Fabric/Exposure work is excluded because ACR builds
-  from committed HEAD.
-
-- 2026-09-08: Governed remediation catalog deployment preparation passed the
-  full Python suite, changed-path Ruff, `git diff --check`, `bash -n
-  infra/scripts/deploy.sh`, Python compile, Next.js production build, and wheel
-  inspection proving `fabric/catalogs/governed_remediation_catalog.v1.json` is
-  packaged. The official Terraform preflight passed installation,
-  authentication/subscription selection, init, validate, state access, and
-  template checks; its bare plan omitted this repository's secret-backed
-  variables. The canonical `AIOPS_ENV_FILE=web/.env.local
-  ./infra/scripts/deploy.sh plan` path supplied those variables successfully.
-  The unrestricted plan was rejected because it contained six unrelated
-  Fabric role additions and unrelated ontology-job updates. A targeted
-  `azurerm_container_app.api`/`azurerm_container_app.web` plan completed with
-  zero mutating resources at the currently deployed tag, zero destruction, and
-  no Terraform/RBAC source changes. Deployment remains constrained to those
-  two existing Container Apps plus the post-apply authenticated catalog
-  publication command.
-- 2026-09-08: Network message-semantics remediation passed 8/8 focused backend
-  boundary tests, 43/43 focused frontend tests, 275/275 adjacent backend tests,
-  59/59 applicable frontend import-graph tests, TypeScript, changed-path Ruff,
-  ESLint, and `git diff --check`. Revert/reapply testing proved the regressions
-  fail without the implementation and pass with it. One unrelated full-web
-  failure belongs to concurrently modified Compliance/services code and is
-  excluded from this image build because ACR archives committed HEAD only.
-- 2026-09-08: Message-semantics deployment validation completed for tag
-  `network-messages-20260908-1425`. The targeted Terraform plan contains
-  exactly **0 additions, 2 in-place API/web image updates, and 0 destructions**,
-  with API sizing pinned to the current 2 vCPU / 4Gi. Python compile and the
-  Next.js production build passed. No Terraform or RBAC file changed.
-- 2026-09-08: Deployed `network-messages-20260908-1425` to API revision
-  `aiops-dev-api--0000261` and web revision `aiops-dev-web--0000209`, both
-  healthy and serving the new tag. Terraform applied **0 additions, 2 in-place
-  image updates, and 0 destructions**. API `/health` and `/ready` and web
-  `/network` returned HTTP 200. Authenticated Playwright confirmed the global
-  provenance banner no longer repeats pagination warnings; the contextual
-  incomplete-results callout remains; confidence is labeled
-  `Topology evidence · high confidence`; relationship loss says
-  `missing or not projected in this topology`; and the metric reads
-  `Inspection bypass findings` with subnet-route/public-IP detail.
-
-- 2026-09-08: Network topology live-runtime repair completed locally. Focused
-  backend tests passed (150), focused web tests passed (189), full backend and
-  web suites passed (web: 578), real-Chromium local Playwright acceptance passed
-  10 tests with one deployment-gated live test skipped, and TypeScript, ESLint,
-  changed-path Ruff, and the Next.js production build passed. The remaining
-  validation is Azure plan review plus deployed authenticated Playwright against
-  the existing `aiops-dev` API/web Container Apps. The deployment must remain
-  image-only with zero infrastructure creates, deletes, replacements, RBAC
-  changes, or APIM changes.
-- 2026-09-08: Azure deployment validation rerun for the Network repair.
-  The official Terraform preflight passed Terraform/Azure CLI installation,
-  subscription selection/authentication, init, fmt, validate, state access, and
-  template-variable checks; its bare plan failed only because this repository
-  requires secret-backed variables. The canonical repository wrapper was then
-  used with those variables. The unrestricted plan was rejected because it
-  exposed four unrelated Fabric role-assignment deletions and a provider preview
-  error. A targeted recovery plan for `azurerm_container_app.api` and
-  `azurerm_container_app.web`, with digest overrides cleared, passed with exactly
-  **0 additions, 2 in-place image changes, and 0 destructions**. No Terraform or
-  RBAC file changed. `python3 -m compileall -q src` and `cd web && npm run build`
-  passed. Target subscription:
-  `ME-MngEnvMCAP686238-pangj-1`
-  (`a87a8e64-a52a-4aa8-a760-5e8919d23cd1`), location `australiaeast`.
-- 2026-09-08: Final Network remediation deployment completed. API revision
-  `aiops-dev-api--0000258` serves
-  `aiops-api:network-topology-final-20260908-0440`; web revision
-  `aiops-dev-web--0000208` serves
-  `aiops-web:network-topology-fix2-20260908-0320`. Both are healthy at 100%
-  traffic; API `/health` and `/ready` and web `/network` return HTTP 200.
-  The definitive authenticated Chromium suite passed **10/10** in 47.4 seconds,
-  including retained canvas/cancel, server handler p95 <1,000 ms, end-to-end
-  HTTP p95 <3,000 ms, hub-dependent 200 behavior, responsive repaint,
-  candidate disclosure, >55% canvas utilization, mobile tab containment,
-  20-card gap pagination, and console cleanliness.
-
-- 2026-09-05: Built and pushed immutable release
-  `remediation-final-20260905-0035`; unchanged `azure-mcp` content was retagged
-  from the deployed digest after Azure CLI source packaging encountered
-  another worktree's fsmonitor socket. Terraform applied 0 additions, 4
-  in-place image updates, and 0 destructions. All four Container Apps serve the
-  release; API revision `aiops-dev-api--0000225` and web revision
-  `aiops-dev-web--0000183` are healthy. API `/health` and `/ready`, web `/`,
-  `/api/config`, and `/remediation` returned HTTP 200. Live Update Manager
-  operation `ec3f3b9c-f775-4749-92ad-ed16305837c6` reports `Succeeded`,
-  `installedPatchCount=1`, `failedPatchCount=0`, `pendingPatchCount=0`, and
-  `rebootStatus=NotNeeded`.
-- 2026-09-05: Remediation E2E completion fixes validated with
-  `uv run pytest tests/test_remediation_execution_verifier.py
-  tests/test_remediation_execution_retry.py` (36 passed), targeted remediation
-  web tests (47 passed), Ruff, Next.js ESLint, and the production web build.
-  `terraform -chdir=infra/terraform fmt -check`, `terraform validate`,
-  `python3 -m compileall -q src`, and the canonical
-  `AIOPS_ENV_FILE=web/.env.local ./infra/scripts/deploy.sh plan
-  -refresh=false -lock=false` all passed; Terraform reported no infrastructure
-  changes. Subscription policy assignments were reviewed and this image-only
-  update does not change RBAC, policy, region, or resource topology.
-- 2026-09-04: Deployed `fabric-unbounded-20260904-0210` to all four ACA apps.
-  With Fabric capacity `aiopsdevcapg6ludc` active (F4), an authenticated
-  connection-scoped sync completed successfully at `2026-09-04T02:56:01Z`:
-  407/407 Fabric tables written, 12,605 records, `sync.status=succeeded`, and
-  `health.status=healthy`. `publish_timeout_seconds=0` is now explicitly
-  supported to leave the background Fabric publish unbounded while the
-  hundreds-of-tables workload is investigated.
-- 2026-09-04: Pending Delta-log retry fix validated with
-  `python3 -m pytest tests/test_delta_tables.py tests/test_fabric_sync_service.py
-  tests/test_incremental_sync.py -q` (40 tests passed), `python3 -m compileall -q src`,
-  and `cd web && npm run build` (passed). The canonical Terraform wrapper
-  `AIOPS_ENV_FILE=web/.env.local ./infra/scripts/deploy.sh plan -refresh=false -lock=false`
-  reported no infrastructure changes. No Terraform files or RBAC assignments changed.
-- 2026-09-04: Fabric empty-table publish optimization validated with focused
-  Fabric sync tests and lint. Repository canonical
-  `AIOPS_ENV_FILE=web/.env.local ./infra/scripts/deploy.sh plan
-  -refresh=false -lock=false` completed with no infrastructure changes.
-  `python3 -m compileall -q src` and `cd web && npm run build` passed.
-  Static RBAC review confirmed no Terraform role-assignment changes.
-- 2026-09-03 (Fabric publish speed-up, commit 003fe81e): `terraform -chdir=infra/terraform
-  fmt -check` passed. `AIOPS_ENV_FILE=web/.env.local ./infra/scripts/deploy.sh plan
-  -refresh=false -lock=false` passed with no infrastructure changes (config-only +
-  Python code change, no Terraform diff). `python3 -m compileall -q src` passed.
-  `python3 -m pytest tests/test_delta_tables.py tests/test_fabric_sync_service.py
-  tests/test_incremental_sync.py -q` passed (39 tests, including 3 new tests covering
-  the new SNAPSHOT_MERGE write mode). `cd web && npm run build` completed successfully.
-  Static RBAC review: no Terraform/RBAC changes in this commit, so the shared
-  container-app identity's existing `AcrPull`, Key Vault, Foundry, Fabric, and VM
-  roles are unaffected.
-- 2026-09-03: `AIOPS_ENV_FILE=web/.env.local ./infra/scripts/deploy.sh plan
-  -refresh=false -lock=false` passed with no infrastructure changes. `cd web &&
-  npm run build` completed successfully, and `python3 -m compileall -q src` passed.
-  Static RBAC review confirmed the shared container-app identity has scoped
-  `AcrPull`, Key Vault Secrets Officer, Virtual Machine Contributor, Defender
-  configuration, Foundry Agent Consumer, and Foundry Project Runtime User roles;
-  the MCP identities have scoped Reader, Monitoring Reader, Key Vault Secrets
-  User, and AcrPull roles.
-- 2026-09-03: Built and pushed API, web, MCP server, and Azure MCP images with
-  tag `fabric-sync-speedup-20260903-2246` (commit 003fe81e). Terraform applied
-  0 additions, 6 changes, 0 destructions (image-tag updates only, same as prior
-  deploys). All four Container Apps reached the new tag. API `/health` and
-  `/ready`, web `/` and `/api/config` returned HTTP 200. No RBAC/role changes
-  in this deploy (terraform plan showed no role-assignment diffs), so no
-  additional live role verification was required beyond the prior confirmed
-  baseline.
-- 2026-09-03: Built and pushed API, web, MCP server, and Azure MCP images with
-  tag `sync-progress-20260903-1235`. Terraform applied 0 additions, 6 changes,
-  and 0 destructions. All four Container Apps are serving the new tag. API
-  `/health` and `/ready`, web `/`, and web `/api/config` returned HTTP 200.
-  Live RBAC verification confirmed the shared app identity's ACR, Key Vault,
-  Foundry, Fabric, and VM roles.
-- 2026-09-03: `AIOPS_ENV_FILE=web/.env.local ./infra/scripts/deploy.sh
-  plan -refresh=false -lock=false` passed with no infrastructure changes.
-  `./infra/scripts/build-and-push.sh remediation-card-overflow-20260903-0029`
-  built and pushed the API and web deployment images (plus the required
-  supporting images) successfully.
-- 2026-09-03: Terraform apply completed with 0 additions, 6 changes, and
-  0 destructions. API revision `aiops-dev-api--0000197` and web revision
-  `aiops-dev-web--0000163` are healthy, running, and serving 100% traffic
-  for the new image tag. API `/health` and `/ready`, web `/`, `/api/config`,
-  and `/remediation` returned HTTP 200. Live RBAC verification confirmed the
-  shared identity's ACR, Key Vault, Foundry, Fabric, and VM roles.
-- 2026-09-02: `terraform -chdir=infra/terraform fmt -check` and targeted
-  onboarding/API tests passed after constraining `api_max_replicas` to 1;
-  `AIOPS_ENV_FILE=web/.env.local ./infra/scripts/deploy.sh plan
-  -refresh=false -lock=false` showed 0 additions, 1 in-place update, and
-  0 destructions. The Next.js production build completed successfully.
-- 2026-09-02: Static Terraform RBAC review confirmed the existing `AcrPull`,
-  Key Vault, Fabric Reader, and Foundry roles remain unchanged.
-- 2026-09-02: `AIOPS_ENV_FILE=web/.env.local ./infra/scripts/deploy.sh plan
-  -refresh=false -lock=false` passed with no infrastructure changes. The generic
-  validator's bare `terraform plan` was not applicable because this repository
-  supplies required secret-backed variables through `deploy.sh`.
-- 2026-09-02: `cd web && npm run build` passed; the `/remediation` route compiled
-  successfully.
-- 2026-09-02: Static Terraform RBAC review confirmed `AcrPull`, Key Vault access,
-  and Foundry runtime roles remain assigned without destructive changes.
-- 2026-09-02: Built and pushed API, web, MCP server, and Azure MCP images with
-  tag `remediation-handoff-20260902-1435`; Terraform applied 0 additions, 6
-  changes, and 0 destructions. All four Container Apps serve the new tag.
-- 2026-09-02: Live verification returned HTTP 200 for the deployed
-  `/remediation` page and API `/health`; the web revision reached `Running`
-  with 100% traffic. Live RBAC verification confirmed the shared identity's
-  ACR, Key Vault, and Foundry roles.
-
-- 2026-08-30: Diagnosed contextual agent failures from Log Analytics:
-  Foundry tool enumeration received APIM HTTP 415 because the MCP policy
-  required an exact `application/json` header and rejected compatible media
-  types with parameters.
-- 2026-08-30: `.venv/bin/python -m ruff check src tests` passed.
-- 2026-08-30: Full backend `pytest` suite passed.
-- 2026-08-30: `npm run lint`, all 157 Vitest tests, and `npm run build`
-  passed under `web/`.
-- 2026-08-30: `terraform -chdir=infra/terraform fmt -check` and `validate`
-  passed after formatting `variables.tf`.
-- 2026-08-30: The generic Terraform preflight could not run its bare `plan`
-  because this repository intentionally supplies required secret-backed inputs
-  through `deploy.sh`. The canonical
-  `AIOPS_ENV_FILE=web/.env.local ./infra/scripts/deploy.sh plan` passed with
-  the current image tag: 0 additions, 2 in-place APIM policy updates, and
-  0 destructions. `azurerm_api_management.main` is unchanged.
-- 2026-08-30: Foundry access roles remain least-privileged and assigned to the
-  shared app identity: `Foundry Agent Consumer` plus
-  `Foundry Project Runtime User`; deployment management remains separately
-  assigned to the deployer.
-- 2026-08-30: Network-response follow-up passed `ruff check src tests`, the
-  complete backend suite (1,655 tests), frontend lint, all 158 Vitest tests,
-  the Next.js production build, Terraform format check, and Terraform
-  validation.
-- 2026-09-02: Authenticated Terraform preflight passed subscription selection,
-  Azure authentication, init, fmt check, validate, plan, state, template
-  variable scan, and required variable validation. The Next.js production
-  build completed successfully.
-- 2026-08-30: Canonical `./infra/scripts/deploy.sh plan` for the Network
-  response follow-up contains no APIM resource destruction or replacement.
-  The only replacement is the non-resource `terraform_data.foundry_agent`
-  provisioner trigger needed to publish updated Foundry agent instructions.
-- 2026-08-30: Built and pushed API/web tag
-  `network-direct-answer-20260830-1625`, then deployed it with 100% traffic on
-  API revision `aiops-dev-api--0000128` and web revision
-  `aiops-dev-web--0000095`. Terraform reported no Azure resource destruction;
-  the one destroyed/recreated object was the expected local
-  `terraform_data.foundry_agent` trigger.
-- 2026-08-30: Live API `/health` and `/ready`, web `/`, and web `/api/config`
-  returned HTTP 200. A direct live invocation of `aiops-network-agent` for
-  `Can UAT reach PROD?` led with a concrete answer, cited topology evidence,
-  and stated the unresolved UAT/PROD mapping instead of returning a generic
-  findings JSON payload. Current API logs contain no MCP 415,
-  `tool_user_error`, or Foundry contextual narration failure.
-- 2026-08-30: Live RBAC verification confirmed app identity
-  `2c367602-bb4f-4868-8dbb-7f4ca117a719` retains `AcrPull`,
-  `Foundry Agent Consumer`, and `Foundry Project Runtime User`.
-- 2026-08-22: `terraform -chdir=infra/terraform fmt -check` passed.
-- 2026-08-22: `terraform -chdir=infra/terraform validate` passed.
-- 2026-08-30: Fixed subscription-sync "Network request failed" bug — replaced
-  `@app.middleware("http")` (Starlette `BaseHTTPMiddleware`) with pure ASGI
-  `_ObserveMiddleware` in `src/api/app.py` to stop already-handled exceptions
-  from re-raising and dropping the connection after a valid response was sent
-  (commit `a35c1ca6`). `pytest tests/ -q -k "api or connection"` passed.
-  Built/pushed `main-syncfix-20260830-1509` (api+web), deployed via
-  `deploy.sh apply -auto-approve`; both apps serving the new tag. Post-deploy
-  curl smoke test: `/health` 200, `/api/v1/subscription-connections/<id>/health`
-  and `.../sync` for an unregistered id return clean `401` (auth-required),
-  not a dropped connection.
-- 2026-08-30: Fixed compliance page evidence panel still squashing labels
-  into 1-char-per-line columns. Root cause: `.structured-data-nested` kept
-  `container-type: inline-size` (re-entering the 420px column breakpoint
-  inside a narrow parent cell) and `.compliance-detail dl` was a bare
-  descendant selector matching every nested `<dl>`, both fighting the
-  earlier ac41fe5e stacking fix. Set nested evidence `container-type:
-  normal` (always stacks) and scoped the plain violation field list to a
-  new `.compliance-fact-list` class (commit `637fad29`). Verified with a
-  static HTML harness reproducing the real evidence markup/CSS (not just
-  computed-style checks, which looked correct while the rendered layout
-  was still broken from a cache-stale reload) — labels now render stacked
-  above values at narrow widths. `npx vitest run` (156/156) and
-  `npx eslint src/app/compliance/page.tsx` passed. Built/pushed
-  `main-compliance-css-20260830-1548` (api+web), deployed via
-  `deploy.sh apply -auto-approve`; both apps serving the new tag.
-- 2026-08-22: Azure CLI account context resolved to subscription
-  `a87a8e64-a52a-4aa8-a760-5e8919d23cd1`.
-- 2026-08-22: Terraform state resolved registry
-  `aiopsdevacrg6ludc.azurecr.io`.
-- 2026-08-27: `terraform fmt infra/terraform/terraform.tfvars` completed, correcting the
-  formatting-only preflight finding.
-- 2026-08-27: `AIOPS_ENV_FILE=web/.env.local ./infra/scripts/deploy.sh plan
-  -refresh=false -lock=false` passed with two image updates and no resource creation or
-  destruction.
-- 2026-08-27: `IMAGE_TAG=validation-20260827-1928 ./infra/scripts/build-and-push.sh`
-  passed; API and web images were pushed to ACR. Web digest:
-  `sha256:58d968dda5d4824d210ac93c77c5a177a4f110e4957317dcfc9956f6e52eea6c`.
-- 2026-08-27: `AIOPS_ENV_FILE=web/.env.local ./infra/scripts/deploy.sh apply
-  -auto-approve -var deploy_images=true -var image_tag=validation-20260827-1928`
-  passed with 0 additions, 2 updates, and 0 destructions.
-- 2026-08-27: ACA revisions reached `Succeeded`; API revision `aiops-dev-api--0000073`
-  and web revision `aiops-dev-web--0000060` serve the validation tag.
-- 2026-08-27: API `/health` and `/ready`, web `/api/config`, and web `/` returned
-  successfully over HTTPS.
-- 2026-08-28: New API/onboarding extraction changes require a fresh image build and
-  ACA revision rollout; validation will use the separate Fabric lakehouse target.
-- 2026-08-28: `AIOPS_BUILD_MODE=local ./infra/scripts/build-and-push.sh` built and
-  pushed the API image; the web image was built natively by ACR Task `cr4j` after
-  the local Apple Silicon npm build hit the known emulation failure. Web build
-  completed `next build` successfully and pushed tag
-  `api-onboarding-validation-20260828-0034`.
-- 2026-08-28: `AIOPS_ENV_FILE=web/.env.local ./infra/scripts/deploy.sh plan
-  -refresh=false -lock=false` produced an image-only plan: 0 additions, 2 updates,
-  and 0 destructions.
-- 2026-08-28: `./infra/scripts/deploy.sh apply -refresh=false -lock=false
-  -auto-approve -var deploy_images=true -var image_tag=api-onboarding-validation-20260828-0034`
-  completed with 0 additions, 2 updates, and 0 destructions. API revision
-  `aiops-dev-api--0000074` received 100% traffic; web revision
-  `aiops-dev-web--0000061` is healthy with 100% traffic.
-- 2026-08-28: Deployed API `/health` and `/ready` returned HTTP 200; deployed
-  web `/api/config` returned the API base URL successfully.
-- 2026-08-30: Merged PR #5 (CI hardening: ruff import/lint fixes, backend test
-  fixes, `/investigate` Suspense boundary fix) to `main`; validating the merged
-  `main` build (commit `e76c23e4`) end to end.
-- 2026-08-30: `set -a; source web/.env.local; set +a; IMAGE_TAG=main-validation-20260830-1430
-  ./infra/scripts/build-and-push.sh` built and pushed both images. API digest
-  `sha256:60115010f1bad754670bd3326511efbaa50c31bb3006304d31ac044647be57e7`; web
-  digest `sha256:2a0c7d91fb114cef4800ee861c50fcb8ec1f0fae5bd81c751d20695e40d711e4`.
-- 2026-08-30: `AIOPS_ENV_FILE=web/.env.local ./infra/scripts/deploy.sh plan
-  -refresh=false -lock=false` produced an image-only plan: 0 additions, 4
-  changes, 0 destructions.
-- 2026-08-30: `AIOPS_ENV_FILE=web/.env.local ./infra/scripts/deploy.sh apply
-  -auto-approve -var deploy_images=true -var image_tag=main-validation-20260830-1430`
-  completed with 0 additions, 5 changed, 0 destroyed. Both `aiops-dev-api` and
-  `aiops-dev-web` revisions reached `Succeeded` and served
-  `main-validation-20260830-1430` at 100% traffic.
-- 2026-08-30: Deployed API `/health` and `/ready` returned HTTP 200; deployed
-  web `/` and `/api/config` returned HTTP 200.
-
-## All validation checks pass
-
-- Terraform validation recipe:
-  - Terraform and Azure CLI are installed.
-  - Azure CLI is authenticated to the target subscription.
-  - Terraform is initialized.
-  - Terraform formatting check passes.
-  - Terraform configuration validates.
-  - Terraform plan completes without unapproved destructive changes.
-  - Terraform state is accessible.
-  - Go-style template variables are absent from Terraform JSON variables.
-  - `main.tfvars.json` JSON syntax is valid.
-
-- Terraform preflight sequence:
-  - Terraform installed
-  - Azure CLI installed and authenticated
-  - Terraform initialized
-  - Terraform formatting check passes
-  - Terraform configuration validates
-  - Terraform plan completes without unapproved destructive changes
-  - Terraform state and template-variable checks pass
-  - `main.tfvars.json` JSON syntax is valid
-
-- Terraform installed
-- Azure CLI installed and authenticated to the target subscription
-- Terraform initialized
-- Terraform formatting check passes
-- Terraform configuration validates
-- Terraform plan reviewed for image-only ACA updates and no destructive changes
-- Terraform state and template-variable checks pass
-- `main.tfvars.json` JSON syntax is valid
-
-- Terraform installed
-- Azure CLI installed and authenticated to the target subscription
-- Terraform initialized
-- Terraform formatting check passes
-- Terraform configuration validates
-- Terraform plan reviewed for image-only ACA updates and no destructive changes
-- Terraform state and template-variable checks pass
-- `main.tfvars.json` JSON syntax is valid
-- Terraform installed and Azure CLI installed.
-- Azure CLI authenticated to the confirmed subscription.
-- Terraform initialization, formatting, validation, and plan checks pass.
-- Terraform state and template-variable checks pass.
-- Existing Terraform-managed ACR and Container Apps resources are identified.
-- Deployment uses the repository's `infra/scripts/build-and-push.sh` and `infra/scripts/deploy.sh` scripts.
-  - Confirm Terraform and Azure CLI are installed.
-  - Confirm Azure CLI is authenticated to the target subscription.
-  - Run Terraform init, format check, validation, and plan.
-  - Confirm Terraform state and template-variable checks pass.
-  - Confirm `main.tfvars.json` JSON syntax.
-
-## Role Assignment Verification
-
-- Status: Verified
-- Identities checked: shared user-assigned identity for the API and web apps; deploying principal
-- Roles confirmed: `AcrPull` scoped to the ACR; `Key Vault Secrets Officer` scoped to the Key Vault; `Foundry Agent Consumer` scoped to the Foundry project; deploying principal has Key Vault Secrets Officer and Foundry Project Manager
-- Issues: none found in the static Terraform review
-
-## Validation Proof (Round 2 — remaining 7 specialists, 2026-08-30)
-
-- Change: applied the same "answer the operator's actual question directly; do not replace the answer with a generic inventory of findings; do not repeat the same finding in both prose and a list" instruction (already used for `network`) to the remaining 7 specialists (`vulnerability`, `patch`, `incident`, `change`, `governance`, `remediation`, `executive_summary`) in `infra/terraform/foundry.tf`.
-- Reviewed `src/operations/autonomous_investigation.py` contextual routing (`run_context_investigation`) and `web/src/components/ui/CopilotDrawer.tsx` finding-suppression logic — both already apply generically to all page kinds/specialists (fixed once for network, covers all). No additional code changes required.
-- `ruff check` — passed (no findings).
-- `PYTHONPATH=.:src pytest -q` — full suite passed, no failures/errors.
-- `terraform -chdir=infra/terraform fmt -check` and `validate` — passed.
-- `terraform plan` reviewed: 1 to add / 2 to change / 1 to destroy — only `terraform_data.foundry_agent[0]` replacement (expected trigger on specialist-instruction hash) and in-place APIM policy/connection updates. No APIM resource (`azurerm_api_management.main` or sub-resources) destroyed.
-- `terraform apply -auto-approve` — succeeded: 1 added, 2 changed, 1 destroyed (same non-resource `terraform_data.foundry_agent` trigger). No image rebuild required (Terraform-only change); existing image tag `network-direct-answer-20260830-1625` continued serving.
-- Live verification: `/health` → 200, `/ready` → 200, web `/` → 200.
-- Live Foundry agent invocation (Responses API) for all 8 specialists — each answered the operator's question directly, cited real tool results, distinguished fact vs. inference, and gave bounded recommendations without a generic findings dump or duplicated content:
-  - `aiops-network-agent` (previously verified)
-  - `aiops-vulnerability-agent` — direct CVE exposure answer
-  - `aiops-patch-agent` — direct missing-patch assessment
-  - `aiops-incident-agent` — direct incident-timeline answer (one transient 503 from MCP backend on first call, succeeded on retry — not a regression)
-  - `aiops-change-agent` — direct blast-radius answer
-  - `aiops-governance-agent` — direct policy-gap answer
-  - `aiops-remediation-agent` — direct remediation-priority answer
-  - `aiops-executive-summary-agent` (note: hyphenated name per `var.foundry_specialists.executive_summary.name` in `variables.tf`, not underscored) — direct executive risk summary
-- RBAC re-verified via `az role assignment list --assignee 2c367602-bb4f-4868-8dbb-7f4ca117a719 --all` — all prior roles intact (AcrPull, Foundry Agent Consumer, Foundry Project Runtime User, Key Vault Secrets Officer, Cognitive Services OpenAI User, Foundry Project Manager). No regressions.
-
-## Validation Proof (Bearer-token auth fix, 2026-08-30)
-
-- Root cause: `web/Dockerfile` requires `NEXT_PUBLIC_ENTRA_CLIENT_ID`,
-  `NEXT_PUBLIC_ENTRA_TENANT_ID`, and `NEXT_PUBLIC_ENTRA_API_SCOPE` as Docker
-  build-args (Next.js inlines `NEXT_PUBLIC_*` vars at build time, not runtime).
-  The two prior image builds this session (`main-syncfix-...`,
-  `main-compliance-css-...`) were run without first sourcing
-  `web/.env.local`, so `infra/scripts/build-and-push.sh` picked up empty/stale
-  values for those build-args. The browser bundle shipped with no Entra
-  client/tenant ID, so MSAL could never acquire an access token client-side —
-  every authenticated API call from the web UI failed with the backend's
-  genuine `401 unauthenticated` / "A bearer token is required" response.
-  Confirmed via live container logs: 100% of non-OPTIONS, non-`/health`
-  browser-origin API calls (`/api/v1/subscription-connections`,
-  `/api/v1/situations`, `/api/v1/network/*`, `/api/v1/vulnerabilities/summary`)
-  were returning 401, not an isolated sync-only issue.
-- Fix: rebuilt both images with `web/.env.local` sourced into the shell
-  (`set -a && source web/.env.local && set +a`) before running
-  `build-and-push.sh`, ensuring the three `NEXT_PUBLIC_ENTRA_*` build-args are
-  populated. Tag: `main-authfix-20260830-1359`.
-- `./infra/scripts/build-and-push.sh main-authfix-20260830-1359` — both
-  `aiops-api` and `aiops-web` built and pushed successfully.
-- `AIOPS_ENV_FILE=web/.env.local ./infra/scripts/deploy.sh apply -auto-approve`
-  — 0 added, 3 changed, 0 destroyed; both `aiops-dev-api` and `aiops-dev-web`
-  confirmed serving `main-authfix-20260830-1359`.
-- Live verification: fetched the deployed web app's `/_next/static/chunks/*.js`
-  and confirmed the Entra client ID (`306c1437-0e7d-43bd-940b-79b878166331`)
-  is now present in the served bundle (previously absent/empty), confirming
-  MSAL is correctly configured client-side.
-- No source code change was required — this was purely a deployment/build
-  pipeline gap (missing env sourcing before an ad hoc build invocation), not a
-  regression in `src/api/auth.py` or `web/src/lib` auth wiring.
-
-## Validation Proof (Admin page revamp + governance settings editor — 2026-08-30)
-
-- Commit: `53c9fac9` — trimmed `/admin` to Entra/Key Vault config only; wired previously-dead `governanceApi.updateSettings` into Governance page's Administration tab as an editable policy form.
-- Build/push: `main-admin-revamp-20260830-1420` (both `aiops-api` and `aiops-web`), ACR run `cr77`, succeeded in 3m24s.
-- Deploy: `deploy.sh apply -auto-approve` — 0 added / 3 changed / 0 destroyed. Confirmed both container apps serving `main-admin-revamp-20260830-1420`.
-- Pre-deploy checks: `npx eslint` clean on changed files; `npx tsc --noEmit` clean (pre-existing unrelated errors only in `CopilotDrawer.test.tsx`); `npm run build` succeeded (26/26 static pages); `npx vitest run` — 158/158 tests passed.
-- Post-deploy smoke check: `GET /admin` → 200, `GET /governance` → 200 on `https://aiops-dev-web.greenpond-732382e3.australiaeast.azurecontainerapps.io`.
-
-## Validation Proof (Admin page removed — 2026-08-30)
-
-- Commit: `ba023589` — removed `/admin` page, nav entry, `adminApi` client, backend `/admin/akv-config` router, and its dedicated test. The form wrote to Key Vault secrets that nothing in the running app ever read back (real auth config comes from Terraform vars -> container app env vars / `NEXT_PUBLIC_ENTRA_*` build-args, a separate path).
-- Build/push: `main-admin-removed-20260830-1435` (both images), ACR run `cr7a`, succeeded in 3m23s.
-- Deploy: `deploy.sh apply -auto-approve` — confirmed both container apps serving `main-admin-removed-20260830-1435`.
-- Pre-deploy checks: `npx eslint` clean; `npm run build` succeeded (`/admin` route no longer in build output); `npx vitest run` — 158/158 passed; backend `pytest tests/` — full suite green (test_api_admin.py removed cleanly, no other test depended on it).
-- Post-deploy smoke check: `GET /admin` → Next.js not-found content confirmed (route removed); `GET /governance` → 200 (Administration tab settings editor still functional).
-
-## Validation Proof (Governance gates: durable ledger + patch approval — 2026-08-30)
-
-- Commits: `f52a919d` (persist investigation ledgers to OneLake), `74ba4eea`
-  (enforce human approval before patch execution), `3f877fda` (lint cleanup
-  the ledger commit left behind).
-- Pre-deploy: `ruff check src tests` clean (fixed 3 findings `f52a919d` had
-  left — that commit linted only its changed files, not the repository);
-  backend `pytest tests/` full suite green; `npm run lint` clean; 158/158
-  Vitest tests passed; `npm run build` succeeded; `terraform fmt -check` and
-  `validate` passed.
-- Mutation testing: all 8 approval-gate tests verified against 4 mutations
-  (remove self-approval check, drop case/whitespace normalisation, remove
-  missing-approver check, default the policy open). Each mutation is caught,
-  at both the service and HTTP layer.
-- Fabric capacity `aiopsdevcapg6ludc` (F4) was **Paused**, which fails
-  `fabric_workspace.ops` preconditions and blocks apply. Resumed to Active for
-  this deployment, then paused again afterwards.
-- Build/push: `governance-gates` (both images), ACR runs `cr7h`/`cr7m`.
-- Deploy: `deploy.sh apply -auto-approve` — 0 added / 3 changed / 0 destroyed,
-  all in-place. `terraform_data.foundry_agent[0]` was NOT recreated, so the
-  specialist instructions from the previous round are intact.
-- Post-deploy, live, authenticated with a real Entra token:
-  - Approval gate A — no approver → HTTP 400 `invalid_request`, citing
-    `agent_policy.require_human_approval`.
-  - Approval gate B — approver == requester → HTTP 400, "The approver must be
-    someone other than the requester".
-  - Approval gate C — distinct approver → gate passes and reaches the adapter
-    (HTTP 503, no execution adapter configured in dev). This is the important
-    case: it proves the gate is not blanket-refusing and that the live
-    enterprise setting is genuinely being read.
-  - Dry run → HTTP 202, approver falls back to requester (exempt branch).
-- Durable ledger, verified end-to-end against real OneLake (not a filesystem
-  stand-in as in the original commit):
-  - Ran a contextual investigation → ledger `ctx-7680489d3831`.
-  - Restarted revision `aiops-dev-api--0000135`; the ledger was still readable
-    afterwards. Before this change it lived in an in-memory OrderedDict and
-    would have been lost.
-  - Confirmed the blob exists in the lakehouse:
-    `Files/aiops/ledgers/ctx-7680489d3831.json` (353,409 bytes).
-- CORRECTION: an earlier draft of this entry claimed `GET
-  /agents/investigations` was a broken list projection returning 0. That was a
-  misreading. There is no list endpoint -- the routes are `POST
-  /investigations` (create), `GET /investigations/{ledger_id}`, and `POST
-  /investigations/{ledger_id}/actions`. The probe issued GET against a
-  POST-only path and got `405 Method Not Allowed`, whose body has no `data`
-  key; the check reported that absence as a count of 0. No such gap exists.
-- Genuine limitation: ledgers are reachable only by id. Enumerating an
-  operator's investigation history would need both a new route and a listing
-  capability on the document store (`LedgerDocumentStore` exposes `read`/`put`
-  only). Not required by any current caller.
-
-## Web image rebuild — Phase 3 remediation execution fixes (2026-09-01)
-
-- Trigger: Phase 3 (Safe Remediation Execution) code-verified 19/19; web fixes
-  from commit `33bbc4a7` (scope-aware execution service resolution,
-  `attempt_number` field rename) had not yet been rolled out to `aiops-dev`.
-- Build: `az acr build` for `aiops-web` only (api/mcp images unchanged), ACR
-  run `crat`, tag `fix-ontology-sync-publish-20260901-171839`. Build args:
-  `NEXT_PUBLIC_ENTRA_CLIENT_ID`, `NEXT_PUBLIC_ENTRA_TENANT_ID`,
-  `NEXT_PUBLIC_ENTRA_API_SCOPE` read from `web/.env.local`.
-- Deploy: `az containerapp update --name aiops-dev-web --image
-  aiopsdevacrg6ludc.azurecr.io/aiops-web:fix-ontology-sync-publish-20260901-171839`
-  (direct image update, not a full `terraform apply`, to avoid touching
-  unrelated in-flight config from other concurrent sessions working on this
-  repo). `terraform.tfvars` `image_tag` was intentionally NOT updated by this
-  path — a future `deploy.sh apply` will still read the prior tag
-  (`active-entity-fix`) until reconciled.
-- Result: new revision `aiops-dev-web--0000130` created at 2026-09-01T17:22:31Z,
-  Active=True, Traffic=100%. Prior revisions `--0000128`/`--0000129` remain
-  Active=True/Traffic=0 (not deprovisioned).
-- Smoke checks (unauthenticated, page-load only):
-  - `GET /remediation` → 200
-  - `GET /` → 200
-  - `GET /api/config` → 200
-- Not verified in this pass: authenticated remediation UI behavior (preview/
-  approve/execute flows) — the live remediation plan dataset is still empty
-  per `03-UAT.md`, so full remediation UAT remains blocked pending real data.
-- Follow-up: reconcile `infra/terraform/terraform.tfvars` `image_tag` on the
-  next full Terraform apply so state doesn't drift from the live revision.
-
-## Validation Proof (Reactive orphaned-sync reconciliation — 2026-09-03)
-
-- Trigger: commit `5f2cfe93` "fix(onboarding): reactively reconcile orphaned
-  syncs on every poll" — a follow-up to the Fabric publish speedup
-  (`003fe81e`) deployed earlier the same day. That deploy's rolling container
-  restart landed mid-sync on connection `demo`, stranding its `sync_state`
-  at `status="running"` indefinitely (the existing reconciler only runs at
-  process startup). This commit adds a reactive check on every
-  `detail()`/`health_report()` poll so a stranded sync clears itself within
-  seconds instead of requiring a manual container restart.
-- `terraform -chdir=infra/terraform fmt -check` → pass, no diff.
-- `AIOPS_ENV_FILE=web/.env.local ./infra/scripts/deploy.sh plan -refresh=false -lock=false`
-  → "No changes. Your infrastructure matches the configuration." (no infra
-  changes, image-tag-only deploy expected).
-- `python3 -m compileall -q src` → pass.
-- `python3 -m pytest tests/test_subscription_onboarding.py tests/test_onboarding_activation.py -q`
-  → 52 passed (includes 2 new tests: reactive reconciliation on poll,
-  reactive check does not fail a genuinely live sync).
-- `ruff check src/onboarding/service.py tests/test_subscription_onboarding.py`
-  → all checks passed.
-- `cd web && npm run build` → pass.
-- No RBAC/Terraform changes in this commit (Python service-layer logic only).
-
-## Deployment Proof (Reactive orphaned-sync reconciliation — 2026-09-03)
-
-- Images built/pushed via `infra/scripts/build-and-push.sh`, tag
-  `orphan-sync-fix-20260903-2333`, all 4 images (aiops-api, aiops-web,
-  mcp-server, azure-mcp); `terraform.tfvars` `image_tag` recorded
-  automatically by the script.
-- `AIOPS_ENV_FILE=web/.env.local ./infra/scripts/deploy.sh apply -auto-approve`
-  → 0 added, 6 changed (container app image references only), 0 destroyed.
-  All 4 Container Apps confirmed serving `orphan-sync-fix-20260903-2333` by
-  the deploy script's built-in wait/check.
-- Endpoint checks: API `/health`=200, `/ready`=200; web `/`=200,
-  `/api/config`=200.
-- No RBAC/Terraform resource changes — image tag update only.
-
-## Validation Proof (Remediation workflow hardening — 2026-09-04)
-
-- `AIOPS_ENV_FILE=web/.env.local ./infra/scripts/deploy.sh plan
-  -refresh=false -lock=false` passed with no infrastructure changes.
-- `uv run python -m compileall -q src` passed.
-- `cd web && npm run build` passed, including lint and TypeScript checks.
-- Local `linux/amd64` API and web container builds passed. The web dependency
-  stage now copies the repository `.npmrc` and restores through
-  `https://packagefeedproxy.microsoft.io/npm/`, avoiding the Defender-blocked
-  direct npmjs.org route.
-- Local image smoke tests passed: API `/health` returned HTTP 200 and web
-  `/api/config` returned HTTP 200.
-- Static Terraform RBAC review passed. The deployment changes no role
-  assignments; existing application permissions remain scoped to ACR, Key
-  Vault, the application resource group for VM patch execution, and the
-  opt-in subscription-level Defender configuration role.
-- Azure Policy assignment enumeration was attempted through the Azure MCP
-  policy command but the tool failed to load its own
-  `Microsoft.Identity.Client` assembly. The image-only Terraform plan remains
-  policy-neutral and introduces no Azure resource or RBAC changes.
-
-## Preparation Proof (Azure MCP timeout reliability — 2026-09-06)
-
-- Live baseline: direct Microsoft Learn fetch 0.34s; Azure MCP initialize
-  0.64s; initialized notification 0.69s; tools/list 0.99s; documentation
-  search 2.76s with a 65.9 KB response.
-- Root cause: the HTTP bridge wrote concurrent requests to one stateful stdio
-  child while assuming FIFO responses, had no queue/execution deadlines, and
-  allowed stale queued work to cross child restarts.
-- Implemented true single-flight execution, exact JSON-RPC ID matching,
-  bounded 5s queue wait and 25s execution budgets, queue backpressure, request
-  and response size bounds, UTF-8-safe framing, child recovery, and mandatory
-  reinitialization after process replacement.
-- Hardened the public ACA backend with APIM's high-entropy gateway assertion,
-  strict inbound JSON-RPC validation, one replica, and one explicit APIM
-  backend request with a 35s timeout.
-- `node --test tests/mcp-stdio-http-bridge.test.js` → 16 passed.
-- `node --check scripts/mcp-stdio-http-bridge.js` → passed.
-- `terraform -chdir=infra/terraform fmt -check` → passed.
-- `terraform -chdir=infra/terraform validate -no-color` → passed.
-- `git diff --check` → passed.
-- Generic Terraform preflight passed install/auth/init/fmt/validate/state/template
-  checks; its unparameterized plan step failed because it does not load this
-  repository's required environment variables.
-- Repository-native targeted plan:
-  `AIOPS_ENV_FILE=web/.env.local ./infra/scripts/deploy.sh plan
-  -refresh=false -lock=false -target=azurerm_container_app.azure_mcp
-  -target=azapi_resource.azure_mcp_server_policy` → 0 add, 2 in-place
-  changes, 0 destroy.
-- `docker build -f Dockerfile.azure-mcp -t azure-mcp-bridge:test .` → passed
-  after reusing the repository's trusted Microsoft npm feed proxy.
-- Local container smoke → unauthenticated direct request 401; authenticated
-  initialize 200; notification 202; tools/list 200 with 67 tools;
-  documentation search 200 in 2.02s with a 47.9 KB response.
-- Three independent code-review passes were completed; all reported
-  concurrency, lifecycle, UTF-8, APIM, authentication, and protocol-validation
-  findings were fixed. Final review: no significant issues.
-- Deployment scope: build/push only the `azure-mcp` image, apply the Azure MCP
-  Container App and APIM policy changes without replacing APIM, then verify
-  unauthorized direct requests return 401 and authenticated APIM
-  initialize/tools/list/documentation requests complete within their budgets.
-
-## Role Assignment Verification (Azure MCP timeout reliability)
-
-- Status: Verified.
-- Identity: `azurerm_user_assigned_identity.azure_mcp`.
-- Roles: `Reader` and `Monitoring Reader` on each explicitly onboarded
-  subscription, plus `AcrPull` on the project registry.
-- Scope rationale: the Azure MCP service is intentionally a cross-subscription
-  read-only operations surface; no Contributor, Owner, write, or mutation role
-  is granted. The timeout/security change adds no RBAC assignments.
-- Backend access: public ACA ingress is retained only because APIM is not VNet
-  injected; the bridge now requires APIM's high-entropy gateway assertion
-  before it can use the managed identity.
-
-## Deployment Proof (Azure MCP timeout reliability — 2026-09-06)
-
-- ACR build `crhy` published
-  `aiopsdevacrg6ludc.azurecr.io/azure-mcp:azure-mcp-timeout-20260906-1454`
-  with digest
-  `sha256:27c94f946e005541cdfbc731122dab820ffbb75ecc662cf5ff976cc99efccc95`.
-- Saved targeted Terraform plan was machine-checked to contain exactly:
-  `azurerm_container_app.azure_mcp` update and
-  `azapi_resource.azure_mcp_server_policy[0]` update.
-- Apply result: 0 added, 2 changed in place, 0 destroyed.
-- Healthy live revision: `aiops-dev-azure-mcp--0000074`, one ready replica,
-  image tag `azure-mcp-timeout-20260906-1454`.
-- Direct backend POST without APIM assertion returns HTTP 401.
-- APIM-authenticated initialize: HTTP 200 in 1.63s; initialized notification:
-  HTTP 202; tools/list: HTTP 200 in 1.21s with 67 tools; documentation search:
-  HTTP 200 in 3.30s.
-- Three concurrent documentation searches all returned HTTP 200 in
-  2.50–3.78s. Bridge telemetry proved single-flight queueing with queue waits
-  of 0ms, 1592ms, and 2172ms and no timeout.
-- Live RBAC remains least privilege: `AcrPull` on ACR, `Reader` and
-  `Monitoring Reader` on the onboarded subscription; no write role added.
-- Post-apply targeted Terraform plan reports no changes.
-
-## Validation Proof (Phase 13 ontology discovery — pre-apply)
-
-- Phase 13 dependency preflight passed against completed and verified Phases 10
-  and 12.
-- `uv run python -m compileall -q src scripts` passed.
-- Plan 13-07 infrastructure, identity, and curator tests passed (26 tests).
-- `terraform -chdir=infra/terraform fmt -check` and `terraform validate`
-  passed.
-- The reviewed targeted plan contains 12 additive resources, 0 updates, and 0
-  destroys. It excludes existing Container Apps, APIM, the Foundry
-  account/project, production Fabric workspace/lakehouse/roles, Exposure jobs,
-  the legacy specialist provisioner, and later Phase 13 resources.
-- A new immutable API image is required before apply because the currently
-  deployed image predates the coordinator CLI and validator script.
-- Live authorization evidence remains a post-apply gate; no authoritative
-  ontology publication is enabled by this deployment.
-
-## Role Assignment Verification (Phase 13 ontology discovery)
-
-- Status: Verified statically; live verification remains required after apply.
-- Coordinator identity: `AcrPull` on the existing registry and Fabric
-  Contributor only in the dedicated non-production discovery-state workspace.
-- Publisher identity: Fabric Contributor only in the separate non-production
-  RBAC-validation workspace. Fabric exposes Contributor as its least broad
-  Lakehouse write/delete role; Admin and Member are not granted.
-- API/web identity: unchanged in the production workspace and receives no role
-  in either Phase 13 workspace.
-- Curator/Foundry project identity: receives no Fabric workspace role and only
-  the exact four reviewed read-only ontology MCP tools.
-- Validation runtime: manual-only ACA Job with API, coordinator, and publisher
-  identities attached solely to prove two denials and one positive
-  stage/CAS/rollback path in the isolated validation workspace.
-- Issues fixed: removed the ineffective Azure resource-group custom data role,
-  decoupled curator deployment from Phase 11 specialist-candidate publication,
-  and eliminated the premature production API Contributor-to-Viewer cutover.
-
-## Deployment Proof (Phase 13 ontology discovery — 2026-09-07)
-
-- Immutable Job image:
-  `aiopsdevacrg6ludc.azurecr.io/aiops-api:phase13-ontology-split-20260906-173930`
-  (`sha256:865bc6aed31e7eb0930962cf825b87aeac7d8526a903ab73d6bf8bc7a3fd3ba1`).
-- Targeted infrastructure apply created 12 additive Phase 13 resources in two
-  passes (the Fabric capacity was resumed after the first pass): 12 added,
-  0 existing resources changed, 0 destroyed.
-- Two later targeted applies updated only the two ontology Job images/arguments;
-  0 resources were destroyed.
-- `aiops-dev-ontology-discovery` is healthy, scheduled every 15 minutes, and its
-  five most recent executions succeeded.
-- Live write matrix execution `aiops-dev-ontology-rbac-check-yuywrdn` succeeded:
-  API and coordinator stage/pointer writes were denied; publisher
-  stage/pointer/rollback/cleanup was authorized.
-- Separate deployer audit succeeded: API, coordinator, and curator have no
-  validation-workspace writer role; publisher is Contributor; curator has
-  exactly the expected four read-only tools, model, and prompt hash.
-- Sanitized evidence is retained in Phase 13 `13-07-LIVE-RBAC.json`.
-- Existing API/web Container Apps, APIM, Foundry account/project, production
-  Fabric workspace/lakehouse/roles, and global API/web image outputs were
-  unchanged.
-
-## Current Release Plan (2026-09-08)
-
-- Source revision: current release branch based on
-  `ac556cc26f435694944d5aa22580cc047a03c010` (`origin/main`), plus the
-  compliance-page test-contract correction required by that revision.
-- Build four immutable `linux/amd64` images from the committed source archive:
-  `aiops-api`, `aiops-web`, `mcp-server`, and `azure-mcp`.
-- Preserve the existing `aiops-dev` environment in subscription
-  `a87a8e64-a52a-4aa8-a760-5e8919d23cd1`, tenant
-  `ffc83107-fcc0-4d2e-8798-d582da36505e`, region `australiaeast`.
-- Use the canonical local Terraform state and its gitignored `terraform.tfvars`;
-  do not synthesize, replace, or silently migrate state in another worktree.
-- Produce a saved, refreshed Terraform plan after the image build. Reject the
-  release if the plan contains any destroy, replacement, unrelated resource
-  change, privilege broadening, or unexpected drift.
-- The expected Phase 13 authorization delta is the additive
-  `fabric_workspace_role_assignment.ontology_state_api[0]`, granting the API
-  managed identity only Fabric Workspace `Viewer` on the ontology state
-  workspace. No API write, publication, Job-start, Member, Contributor, or
-  Admin authority may be added.
-- Apply only the reviewed saved plan. Do not start or stop Phase 13 Jobs during
-  infrastructure deployment.
-- Verify all Container Apps serve the immutable release tag, revisions and
-  replicas are healthy, `/health` and `/ready` succeed, the web application
-  loads over HTTPS, and the API identity's live Fabric role is exactly Viewer.
-- Run authenticated deployed API/UI and Playwright validation after the role
-  assignment is live. Keep Phase 13 release state `BLOCKED/PENDING` and
-  authoritative model-edge count zero until every remaining Plan 21 gate passes.
-
-### Current Release Safety Gates
-
-- Dirty worktrees are excluded from this release and remain untouched.
-- Stale clean Phase 13 branches are not merged because they predate the merged
-  REST-role reconciliation and contain superseded blocker/freeze variants.
-- Build and deployment credentials remain in the existing gitignored
-  environment file and process environment; no secret is passed on a command
-  line or committed.
-- Deployment stops before apply if canonical Terraform state is unavailable.
-- Online validation records only sanitized evidence and deletes ephemeral
-  browser authentication state after Playwright completes.
-
-### Current Release Validation Proof
-
-- 2026-09-08: `uv run python -m ruff check src tests` passed.
-- 2026-09-08: `uv run python -m pytest` passed: 3,842 passed, 1 skipped.
-- 2026-09-08: `cd web && npm run lint` passed.
-- 2026-09-08: `cd web && npm test -- --run` passed: 593 tests.
-- 2026-09-08: `cd web && npm run build` passed.
-- 2026-09-08: `terraform -chdir=infra/terraform fmt -check -recursive` and
-  `terraform -chdir=infra/terraform validate` passed.
-- Azure context was confirmed as subscription
-  `a87a8e64-a52a-4aa8-a760-5e8919d23cd1`, tenant
-  `ffc83107-fcc0-4d2e-8798-d582da36505e`, resource group `aiops-dev-rg`,
-  Container Apps environment `aiops-dev-cae`, and region `australiaeast`.
-- The Terraform recipe preflight remains blocked at `plan` and `state list`
-  because this isolated worktree does not contain the canonical local state,
-  gitignored `terraform.tfvars`, or deployment environment file. Validation
-  must remain incomplete and deployment must not start until those canonical
-  artifacts are supplied without using a dirty worktree.
+# Azure Deployment Plan: Grouped Software SQL API Release
+
+> **Status:** Ready for Validation
+
+Generated: 2026-12-03T00:33:51+08:00
+
+---
+
+## 1. Project Overview
+
+**Goal:** Replace the failed grouped-software SQL candidate with a corrected
+immutable API image that includes its runtime dependency closure, verify its
+direct-revision behavior and populated parity, and cut over only if all
+release gates pass. A revised candidate digest requires renewed approval
+before validation or any Container App mutation.
+
+**Path:** Modernize Existing — scoped image-only release to the existing API
+Container App.
+
+## 2. Requirements
+
+| Attribute | Value |
+|-----------|-------|
+| Classification | Development |
+| Scale | Small — one existing API container and one revision |
+| Budget | Cost-Optimized — no capacity increase; deactivate one older revision |
+| **Subscription** | ME-MngEnvMCAP448721-pangj-1 (`890c9bfc-d09c-4143-9ce5-465e75e3eecc`), confirmed by the existing rollout authorization |
+| **Location** | Australia East (`australiaeast`), confirmed by the existing rollout authorization |
+
+## 3. Components Detected
+
+| Component | Type | Technology | Path |
+|-----------|------|------------|------|
+| AIOps API | API | Python 3.11+, FastAPI, Container image | `src/api/`, root API image |
+| AIOps Workbench | Frontend (unchanged) | Next.js 14, React 18 | `web/` |
+| Existing deployment | Container Apps | API app `aiops-dev-api`, environment `aiops-dev-cae` | `infra/terraform/container_apps.tf` |
+
+Only the existing API image is in scope. The web app, Fabric, Foundry, jobs,
+identities, secrets, networking, and Terraform infrastructure are unchanged.
+
+## 4. Recipe Selection
+
+**Selected:** Existing Container App image-release recipe (Azure CLI image-only
+update after candidate-specific validation).
+
+**Rationale:** This is a scoped update to an existing app, not a new
+provisioning project. The app is Terraform-managed, but its API plan requires
+a current sensitive `api_live_environment` snapshot and can include unrelated
+side effects. The reviewed image-only path preserves the live container
+configuration and avoids a broad Terraform apply. Record the image-only
+Terraform drift for later reconciliation; do not modify Terraform inputs or
+apply infrastructure in this release.
+
+## 5. Architecture
+
+**Stack:** Existing containerized FastAPI service; no new Azure resources.
+
+### Service Mapping
+
+| Component | Azure Service | SKU |
+|-----------|---------------|-----|
+| API | Existing Azure Container App `aiops-dev-api` in `aiops-dev-cae` | Existing `api-d4` D4 workload profile |
+| API image | Existing Azure Container Registry `aiopsdevacr7h0ih3.azurecr.io` | Existing `aiops-api` repository |
+
+### Supporting Services
+
+| Service | Purpose |
+|---------|---------|
+| User-assigned managed identity `aiops-dev-apps-id` | Existing ACR pull identity; no identity or role changes |
+| Key Vault references | Existing API configuration; preserve unchanged |
+| Azure Monitor / Log Analytics | Existing diagnostics; no configuration changes |
+
+### Candidate Image and Source
+
+- Base serving image:
+  `aiopsdevacr7h0ih3.azurecr.io/aiops-api@sha256:4545123082c1ec22097d5fadd0107016eaab1d6af5ad8a1304999c636d9ddcbd`.
+- Rejected candidate:
+  `aiopsdevacr7h0ih3.azurecr.io/aiops-api@sha256:aed46df2addbc84be902c04880850671d6d8c236979cb98b8cdb2ff3f86441a6`.
+- Rejected candidate tag `software-group-sql-20261202-02`; ACR Task `cr9p`;
+  platform `linux/amd64`. It passed compilation and six focused tests but
+  failed local API startup because the overlay omitted runtime dependencies.
+- Revised candidate:
+  `aiopsdevacr7h0ih3.azurecr.io/aiops-api@sha256:e8e179188693d65059ea99b3a9c00d0c0992be73069d0a8a204c937d5e95b107`.
+  Tag `software-group-sql-20261203-02`; ACR Task `cr9q`; platform
+  `linux/amd64`.
+- Revised overlay also includes:
+  - `src/api/dependencies.py`:
+    `23ae1898a3ccf5fc105524ecfaca5ffd4fe7a5f40f42b0e2ba4717fee25ef857`
+  - `src/api/grants.py`:
+    `200c1d5d2202119c539254d51c20186540740fbb8129e02e161a6b56902b13aa`
+  - `src/operations/azure_mcp.py`:
+    `c36b83c7bfd24c4eeca7a636878a027da6c0bb78b5f4c852de8356dd996a27ff`
+- Reviewed source file hashes:
+  - `src/api/routers/inventory.py`:
+    `bfc9e87d1a0b93c1fcb026d553a3f283abdeff3f7009951cc5b0c20b951b04e0`
+  - `src/api/runtime.py`:
+    `65970d966d5862886876ee964603aa8b67ea1e11fee134196d46a8b1583c7097`
+  - `src/intelligence/inventory/product_reader.py`:
+    `e684467b09e76952f054f136fc93420e67e6c31698c87a4ca68c2b3e5d546d83`
+  - `src/intelligence/inventory/query_adapter.py`:
+    `5314860449a25146c323859e12d7e0e823f7027dc8cc4e8c772db235a2f4574a`
+  - `src/intelligence/inventory/rollout.py`:
+    `ff6b4758689f369f0400d2731439f2f2a7b471b3b3d124e375b69d8bf9c73ce9`
+  - `src/intelligence/inventory/sql_availability.py`:
+    `01508c2d97edc2852a085620740152bc3153012b3de2ae501dcfd8b5d8156fed`
+
+### Provisioning Limit Checklist
+
+No Azure resource, environment, workload profile, or quota increase is
+requested. The planned revision slot would be recovered by deactivating the
+named oldest revision; repeat approval is required for the revised candidate.
+
+| Resource Type / Capacity | Number to Deploy or Change | Total After Deployment | Limit / Quota | Notes |
+|---------------------------|---------------------------|------------------------|---------------|-------|
+| `Microsoft.App/managedEnvironments` | 0 | 1 existing | No new environment | Live target is `aiops-dev-cae`; no environment provisioning |
+| `api-d4` active API replica slots | Deactivate 1 oldest revision, then stage 1 candidate | 9 active revisions after staging | Current/max 9; min 0 | Live workload profile reports current 9, maximum 9. Each revision has one 4-CPU/16-GiB replica. Recheck that deactivation frees a slot before staging; never raise the maximum |
+| Managed identities, role assignments, secrets, network resources | 0 | Existing configuration | No change requested | Preserve existing bindings and configuration |
+
+`az quota list` for `Microsoft.App` returned
+`MissingRegistrationForResourceProvider` because `Microsoft.Quota` is not
+registered. Do not register it or request quota: this plan adds no resource or
+profile capacity. The effective ACA limit is read directly from the live
+workload-profile state above.
+
+## 6. Execution Checklist
+
+### Phase 1: Planning
+- [x] Analyze the existing API Container App and deployment state.
+- [x] Gather the scoped image-release requirements and exclusions.
+- [x] Confirm the previously authorized subscription and location.
+- [x] Inventory resource changes and current workload-profile limit; no quota
+      increase or new Azure resources are requested.
+- [x] Scan the API image, app configuration, and relevant deployment path.
+- [x] Select the existing-Container-App image-release recipe.
+- [x] Record architecture, image candidate, capacity strategy, rollback, and
+      validation gates.
+- [x] User approved the revised candidate and rollout plan by replying
+      “continue” to the explicit revised-plan approval request on 2026-12-03.
+
+### Phase 2: Preparation (No Container App or Infrastructure Mutations)
+- [x] Build and test the prior immutable candidate using the reviewed overlay;
+      reject it because the API process did not start.
+- [x] Build and verify the revised nine-file candidate, including local API
+      startup; record its immutable digest below.
+- [x] Prepare the image-only update; verified serving and latest revision
+      templates match apart from image, with environment values omitted.
+- [ ] Before release, recheck target, permissions, policy, identity, registry,
+      profile state, traffic, and rollback.
+- [ ] Verify the proposed oldest revision is still active, healthy, and at
+      0% traffic; do not deactivate it during validation.
+
+### Phase 3: Validation
+- [x] Obtain user approval for the revised digest and rollout plan.
+- [x] Set status to `Ready for Validation` after revised approval.
+- [ ] Invoke `azure-validate` with deployment ID
+      `software-group-sql-20261203-02` after approval;
+      complete all ordered pre-deployment checks and record proof before
+      deployment.
+- [ ] Do not deploy if a validation check fails or remains unknown.
+- [ ] Treat direct candidate health, SQL-source evidence, and populated parity
+      as post-stage gates before traffic changes; they cannot be claimed from
+      image-build evidence alone.
+
+### Phase 4: Deployment
+- [ ] Invoke `azure-deploy` only after validation status is `Validated`.
+- [ ] Deactivate only `aiops-dev-api--fence-20261130-01` using
+      `az containerapp revision deactivate --name aiops-dev-api
+      --resource-group aiops-dev-rg --revision
+      aiops-dev-api--fence-20261130-01 --output none`.
+- [ ] Verify `api-d4` current count is below 9 after deactivation. Stop if no
+      slot is released; do not raise capacity or deactivate another revision.
+- [ ] Stage only the approved revised digest using
+      `az containerapp update --name aiops-dev-api --resource-group aiops-dev-rg
+      --container-name api --image
+      aiopsdevacr7h0ih3.azurecr.io/aiops-api@sha256:e8e179188693d65059ea99b3a9c00d0c0992be73069d0a8a204c937d5e95b107
+      --output none`, preserving the serving revision at 100%.
+- [ ] Verify candidate health/readiness and direct authenticated route. Require
+      SQL-source evidence and populated legacy parity before cutover.
+- [ ] Cut over only if all candidate gates pass; otherwise keep or restore
+      `aiops-dev-api--software-sql-20261202-02` at 100% using
+      `az containerapp ingress traffic set --name aiops-dev-api
+      --resource-group aiops-dev-rg
+      --revision-weight aiops-dev-api--software-sql-20261202-02=100`.
+- [ ] Verify deployment and record the actual image, health, traffic, and
+      workload outcome.
+- [ ] Reconcile or document the image-only Terraform drift without applying
+      unrelated infrastructure changes.
+
+## 7. Validation Proof
+
+### Rejected candidate evidence
+- The prior candidate was built by ACR Task `cr9p` for `linux/amd64` from the
+  reviewed overlay, based on the serving image.
+- Rejected immutable candidate:
+  `aiopsdevacr7h0ih3.azurecr.io/aiops-api@sha256:aed46df2addbc84be902c04880850671d6d8c236979cb98b8cdb2ff3f86441a6`.
+- The Dockerfile verified all six source hashes, compiled the selected
+  modules, and asserted that
+  `FabricSqlInventoryAvailability.software_source_status` is callable.
+- Focused tests passed:
+  `tests/test_inventory_sql_availability.py`,
+  `tests/test_inventory_product_query_new.py`,
+  `tests/test_inventory_read_port.py`,
+  `tests/test_inventory_rollout.py`,
+  `tests/test_inventory_query_adapter.py`, and
+  `tests/test_api_inventory_router.py`.
+- Local startup with the rejected image failed first with
+  `ModuleNotFoundError` for `operations.azure_mcp`, then for `api.grants`.
+  Mounting those modules exposed that the base image's older
+  `api.dependencies.ApiContext` did not accept `azure_mcp_provider`.
+- With current `api/dependencies.py`, `api/grants.py`, and
+  `operations/azure_mcp.py` mounted, plus demo mode and a temporary
+  non-privileged token, `/health` returned HTTP 200. This is diagnostic
+  evidence only; the revised image was subsequently built and tested below.
+- The rejected candidate has not been staged. The oldest revision has not
+  been deactivated; the serving revision remains at 100%.
+
+### Revised candidate evidence
+- ACR Task `cr9q` built tag `software-group-sql-20261203-02` from the isolated
+  nine-file build context. The manifest is `linux/amd64` with immutable digest
+  `sha256:e8e179188693d65059ea99b3a9c00d0c0992be73069d0a8a204c937d5e95b107`.
+- Dockerfile hash assertions, compilation, and imports of `api.runtime`,
+  `api.grants`, and `operations.azure_mcp` passed.
+- The exact ACR digest was pulled and started locally in demo mode with a
+  temporary non-privileged token; `/health` returned HTTP 200. This validates
+  local startup, not production configuration.
+- The candidate remains unstaged. The serving revision remains at 100%.
+
+### Live Azure baseline (2026-12-03)
+- Azure CLI context matches tenant
+  `262a3a77-7d74-4684-8937-897d98d2a17a` and the confirmed subscription above.
+- App is in Multiple revision mode. The serving revision
+  `aiops-dev-api--software-sql-20261202-02` is Healthy/Provisioned and has 100%
+  traffic; the other eight revisions have 0%.
+- All nine revisions are active and Healthy/Provisioned. The oldest,
+  `aiops-dev-api--fence-20261130-01`, is active, Healthy, 0% traffic, and
+  requests one 4-CPU/16-GiB replica. The user authorized deactivating this
+  revision to free capacity; it has not been deactivated.
+- `api-d4` is D4, min 0, current 9, max 9. Do not stage until deactivation
+  releases a slot. No workload-profile increase is authorized or planned.
+- The latest failed revision `aiops-dev-api--0000023` and serving revision
+  have matching container names, resource requests, environment-variable
+  names, secret references, probes, and scaling; only the image differs.
+  Secret values were not read or recorded.
+- Existing registry binding uses `aiops-dev-apps-id`; the previous candidate
+  image was pulled and started by this identity. The app's identities and
+  registry binding remain unchanged.
+- No policy assignments are attached at the resource-group scope. Three
+  existing subscription-scope policy assignments were observed; this release
+  changes no policy or infrastructure. Candidate validation must still
+  verify the actual update is allowed.
+- The prior candidate returned HTTP 500 because its overlay omitted
+  `sql_availability.py`. No revised candidate traffic or current serving
+  changes have occurred.
+- `Microsoft.Quota` is unregistered, so quota CLI data was unavailable. No
+  provider registration or Azure capacity mutation was attempted.
+- Resource Health reports this Container Apps resource type as unsupported;
+  Azure platform Resource Health is not established by this check.
+
+### Required release gates
+- Authenticated direct-revision request returns successfully and proves the
+  intended SQL source; do not log or persist bearer tokens or inventory rows.
+- Compare against the legacy reader on a populated eligible scope and require
+  exact response parity. Empty/empty results do not pass.
+- Unsupported scopes and scopes with visible software mappings remain on the
+  legacy reader.
+- If live SQL evidence or populated parity cannot be established, leave the
+  current serving revision at 100% traffic.
+
+**Validated by:** Not started; revised plan approval is pending
+**Validation timestamp:** Pending
+
+## 8. Files to Generate
+
+| File | Purpose | Status |
+|------|---------|--------|
+| `.azure/deployment-plan.md` | Revised rollout plan and validation record | Ready for Validation |
+| `.azure/deployments/software-group-sql-20261203-01/deployment-plan.md` | Superseded candidate-validation attempt | Preserved |
+| `.azure/deployments/software-group-sql-20261203-02/deployment-plan.md` | Revised candidate-validation plan | Ready for Validation |
+| `.azure/deployments/software-group-sql-20261202-02/` | Rejected candidate build context and evidence | Preserved |
+| `.azure/deployment-plan.gateway-identity-azure-mcp-20261203.md` | Byte-for-byte preservation of the prior unrelated root plan | Preserved |
+| Application source or Terraform files | No application/IaC source changes in this image-only release | Not in scope |
+
+## 9. Next Steps
+
+> Current: Obtain approval for the revised immutable candidate
+
+1. Review and approve the revised candidate digest and unchanged, narrowly
+   scoped rollout actions.
+2. Complete candidate-specific validation using
+   `software-group-sql-20261203-02`.
+3. After validation, follow the approved deployment plan and conditional
+   cutover gates.

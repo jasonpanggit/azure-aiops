@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { CopilotDrawer } from "@/components/ui/CopilotDrawer";
+import { CopilotInsights } from "@/components/ui/CopilotInsights";
 import { CopilotDrawerButton } from "@/components/ui/CopilotDrawerButton";
 import { StatePanel } from "@/components/ui/StatePanel";
 import { FabricMedallionPanel, FABRIC_LAYER_KEYS } from "@/components/fabric/medallion";
@@ -119,7 +120,7 @@ function FabricMedallionPageContent() {
   });
 
   return (
-    <div className="page-container">
+    <div className="page-container operational-page">
       <PageHeader
         eyebrow="Connections"
         title="Fabric medallion by subscription"
@@ -159,7 +160,7 @@ function FabricMedallionPageContent() {
             />
           ) : (
             <>
-              <label className="form-field">
+              <label className="form-field connection-scope-control">
                 <span>Subscription connection</span>
                 <select
                   className="form-control"
@@ -201,7 +202,15 @@ function FabricMedallionPageContent() {
 
       <FabricMedallionPanel asTabPanel={false} refreshKey={refreshKey} scope={fabricScope} />
 
+      <CopilotInsights
+        snapshot={fabricCopilot.snapshot}
+        requestedScope={fabricCopilot.requestedScope}
+        contextLabel="Fabric medallion"
+        onOpenCopilot={() => setCopilotOpen(true)}
+      />
+
       <CopilotDrawer
+        showPageInsight={false}
         open={copilotOpen}
         onClose={() => setCopilotOpen(false)}
         contextLabel="Fabric medallion"

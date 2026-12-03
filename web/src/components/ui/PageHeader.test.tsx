@@ -86,4 +86,12 @@ describe("PageHeader", () => {
     expect(screen.queryByText("Live operational context")).not.toBeInTheDocument();
     expect(screen.queryByRole("status", { name: "Exposure evidence status" })).not.toBeInTheDocument();
   });
+
+  it("provides the shared Operations Copilot insight slot below the header", () => {
+    const { container } = render(<PageHeader {...baseProps} />);
+
+    expect(
+      container.querySelector("[data-copilot-insights-slot]"),
+    ).toHaveAttribute("aria-label", "Operations Copilot page insights");
+  });
 });

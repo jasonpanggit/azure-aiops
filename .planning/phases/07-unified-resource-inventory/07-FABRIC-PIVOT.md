@@ -9,6 +9,14 @@ Fabric/OneLake is the unified inventory data platform and durable source of trut
 
 Inventory remains the owner of acquisition, normalization, retention, source status, and publication lifecycle. Hermes, API, UI, and other subsystems consume inventory through inventory-owned read ports over Fabric-backed data. Hermes must not manage inventory lifecycle, and the long-term pivot must remove duplicate Hermes ARG acquisition for resource identity.
 
+Fabric authority does not mean publishing a dedicated snapshot for every page.
+Inventory publishes canonical family observations, identity projections, source
+status, and the minimal atomic generation metadata needed for consistent reads,
+replay, and rollback. Scope-enforced inventory read ports compose page and
+consumer queries over those contracts. A page-shaped materialization is added
+only when measured scale or latency requires a reusable projection, never merely
+because a UI route exists.
+
 ## Impact
 
 - 07-01 characterization remains valid and protects current dataset names, row shapes, and retention semantics.
@@ -25,6 +33,7 @@ Inventory remains the owner of acquisition, normalization, retention, source sta
 4. Decide how neutral `DatasetStore` relates to Fabric-backed inventory: staging/compatibility, local fallback, or replaced publication backend.
 5. Ensure PaaS and future resource families land in Fabric-backed inventory from the start.
 6. Define consumer read ports over Fabric-backed inventory rather than direct `inventory/*` dataset reads.
+7. Keep page composition out of publication; justify any extra materialized projection with measured query or scale evidence.
 
 ## Execution readiness
 

@@ -14,8 +14,8 @@ interchangeable backends for that payload:
   restarts/redeploys without requiring a mounted volume or a separate
   database.
 
-Both backends expose the same tiny interface: ``read() -> dict`` and
-``write(payload: dict, *, expected_revision: int) -> None``.
+Both backends support legacy revision-checked writes as well as writes
+conditionally bound to the exact snapshot read by the registry.
 """
 
 from __future__ import annotations
@@ -24,9 +24,12 @@ import json
 from pathlib import Path
 from typing import Any, Protocol
 
-from storage.datasets import atomic_text
 from storage.fs import is_onelake_uri
-from storage.onelake_documents import DocumentConflictError, OneLakeDocumentStore
+from storage.onelake_documents import (
+    DocumentConflictError,
+    DocumentSnapshot,
+    OneLakeDocumentStore,
+)
 
 REGISTRY_DOCUMENT = "state/subscription_connections.json"
 
@@ -34,13 +37,67 @@ REGISTRY_DOCUMENT = "state/subscription_connections.json"
 class RegistryStore(Protocol):
     """Backend contract used by :class:`ConnectionRegistry`."""
 
+    @property
+    def snapshot_location(self) -> str: ...
+
     def read(self) -> dict[str, Any]: ...
 
-    def write(self, payload: dict[str, Any], *, expected_revision: int) -> None: ...
+    def read_or_raise(self) -> dict[str, Any]: ...
+
+    def read_snapshot(self) -> DocumentSnapshot: ...
+
+    def write(
+        self,
+        payload: dict[str, Any],
+        *,
+        expected_revision: int,
+        snapshot: DocumentSnapshot | None = None,
+    ) -> None: ...
 
 
 class RegistryStoreConflictError(RuntimeError):
-    """Raised when a concurrent writer advanced the revision mid-update."""
+    """Raised when a registry revision or storage snapshot changed."""
+
+
+def _read_snapshot(documents: OneLakeDocumentStore) -> DocumentSnapshot:
+    try:
+        return documents.read_snapshot(REGISTRY_DOCUMENT)
+    except DocumentConflictError as exc:
+        raise RegistryStoreConflictError(
+            "Registry revision or snapshot changed; reload and retry"
+        ) from exc
+    except ValueError as exc:
+        if isinstance(exc.__cause__, json.JSONDecodeError):
+            raise exc.__cause__ from exc
+        raise
+
+
+def _write(
+    documents: OneLakeDocumentStore,
+    payload: dict[str, Any],
+    *,
+    expected_revision: int,
+    snapshot: DocumentSnapshot | None,
+) -> None:
+    try:
+        if snapshot is None:
+            documents.write(
+                REGISTRY_DOCUMENT, payload, expected_revision=expected_revision
+            )
+        elif int(snapshot.payload.get("revision") or 0) != expected_revision:
+            raise RegistryStoreConflictError(
+                "Registry revision or snapshot changed; reload and retry"
+            )
+        elif snapshot.etag is None:
+            documents.create_only(REGISTRY_DOCUMENT, payload)
+        else:
+            documents.replace_if_match(
+                REGISTRY_DOCUMENT, payload, expected_etag=snapshot.etag
+            )
+    except DocumentConflictError as exc:
+        raise RegistryStoreConflictError(
+            "Registry revision or snapshot changed; reload and retry"
+        ) from exc
 
 
 class FileRegistryStore:
@@ -49,6 +106,12 @@ class FileRegistryStore:
     def __init__(self, root: str) -> None:
         self.root = Path(root).expanduser().resolve()
         self.path = self.root / "state" / "subscription_connections.json"
+        self.documents = OneLakeDocumentStore(self.root)
+
+    @property
+    def snapshot_location(self) -> str:
+        """Return the document root used to bind registry snapshots."""
+        return self.documents.root
 
     def read(self) -> dict[str, Any]:
         if not self.path.exists():
@@ -59,37 +122,68 @@ class FileRegistryStore:
             return {}
         return payload if isinstance(payload, dict) else {}
 
-    def write(self, payload: dict[str, Any], *, expected_revision: int) -> None:
-        current = int(self.read().get("revision") or 0)
-        if current != expected_revision:
-            raise RegistryStoreConflictError(
-                f"Registry changed during update (revision {current}, expected "
-                f"{expected_revision}); reload the connection and retry"
-            )
-        atomic_text(self.path, json.dumps(payload, indent=2, sort_keys=True) + "\n")
+    def read_or_raise(self) -> dict[str, Any]:
+        """Return the registry while distinguishing missing from unreadable data."""
+        try:
+            payload = json.loads(self.path.read_text())
+        except FileNotFoundError:
+            return {}
+        if not isinstance(payload, dict):
+            raise TypeError("Registry document must contain a JSON object")
+        return payload
+
+    def read_snapshot(self) -> DocumentSnapshot:
+        """Return the registry together with its exact storage version."""
+        return _read_snapshot(self.documents)
+
+    def write(
+        self,
+        payload: dict[str, Any],
+        *,
+        expected_revision: int,
+        snapshot: DocumentSnapshot | None = None,
+    ) -> None:
+        _write(
+            self.documents, payload, expected_revision=expected_revision, snapshot=snapshot
+        )
 
 
 class OneLakeRegistryStore:
-    """OneLake-backed store: one JSON document, guarded by a revision field.
+    """OneLake-backed store for one conditionally updated JSON document.
 
-    Concurrency safety comes from the document store's compare-and-swap on
-    ``revision``, exactly as the previous Postgres backend did with a
-    conditional ``UPDATE``.
+    Snapshot-bound writes use the original ETag; direct legacy calls may still
+    use the document store's revision-based compare-and-swap.
     """
 
     def __init__(self, root: str) -> None:
         self.documents = OneLakeDocumentStore(root)
 
+    @property
+    def snapshot_location(self) -> str:
+        """Return the document root used to bind registry snapshots."""
+        return self.documents.root
+
     def read(self) -> dict[str, Any]:
         return self.documents.read(REGISTRY_DOCUMENT)
 
-    def write(self, payload: dict[str, Any], *, expected_revision: int) -> None:
-        try:
-            self.documents.write(
-                REGISTRY_DOCUMENT, payload, expected_revision=expected_revision
-            )
-        except DocumentConflictError as exc:
-            raise RegistryStoreConflictError(str(exc)) from exc
+    def read_or_raise(self) -> dict[str, Any]:
+        """Return the registry while distinguishing missing from unreadable data."""
+        return self.documents.read_or_raise(REGISTRY_DOCUMENT)
+
+    def read_snapshot(self) -> DocumentSnapshot:
+        """Return the registry together with its exact storage version."""
+        return _read_snapshot(self.documents)
+
+    def write(
+        self,
+        payload: dict[str, Any],
+        *,
+        expected_revision: int,
+        snapshot: DocumentSnapshot | None = None,
+    ) -> None:
+        _write(
+            self.documents, payload, expected_revision=expected_revision, snapshot=snapshot
+        )
 
 
 def default_store(root: Path | str) -> RegistryStore:

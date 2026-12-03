@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import ClassVar
 
+import pytest
 from fastapi.testclient import TestClient
 
 from api.app import create_app
@@ -15,6 +16,7 @@ from api.telemetry import ApiTelemetry
 from onboarding.service import SubscriptionOnboardingService
 from operations.autonomous_investigation import (
     _resolve_foundry_agent,
+    run_autonomous_investigation,
     run_context_investigation,
 )
 from operations.foundry_agent import AgentAnswer
@@ -139,6 +141,91 @@ def test_investigation_builds_auditable_ledger_and_evaluation(tmp_path):
     assert all(run["hidden_reasoning_exposed"] is False for run in ledger["agent_runs"])
 
 
+def test_bound_ledger_does_not_expose_binding_or_allow_unverified_history(
+    tmp_path, monkeypatch
+):
+    from operations.autonomous_investigation import InvestigationLedgerStore
+
+    store = InvestigationLedgerStore()
+    ledger = {
+        "ledger_id": "mai-123456789abc",
+        "created_by": "operator@example.com",
+        "delegated_user_sha256": "a" * 64,
+        "scope": {"subscription": ["sub-prod"]},
+        "decisions": [],
+        "approvals": [],
+        "snapshot": {},
+    }
+    monkeypatch.setenv("AIOPS_AGENT_ORCHESTRATION_MODE", "deterministic")
+    monkeypatch.setattr("api.routers.multi_agent.ledger_store", lambda: store)
+    monkeypatch.setattr("api.routers.mcp.ledger_store", lambda: store)
+    monkeypatch.setattr(
+        "api.routers.multi_agent.run_autonomous_investigation",
+        lambda *_args, **_kwargs: ledger,
+    )
+    client = _client(tmp_path)
+    created = client.post(
+        "/api/v1/agents/investigations?subscription=sub-prod",
+        headers=_auth(),
+        json={"objective": "Investigate test resource", "timeout_seconds": 5},
+    )
+    assert created.status_code == 200
+    assert "delegated_user_sha256" not in created.json()["data"]
+    assert "delegated_identity_version" not in created.json()["data"]
+    assert store.get(
+        ledger["ledger_id"], ledger["created_by"], delegated_user_sha256="a" * 64
+    ) is not None
+
+    assert client.get(
+        f"/api/v1/agents/investigations/{ledger['ledger_id']}?subscription=sub-prod",
+        headers=_auth(),
+    ).status_code == 404
+    assert client.post(
+        f"/api/v1/agents/investigations/{ledger['ledger_id']}/actions?subscription=sub-prod",
+        headers=_auth(),
+        json={"action": "accept_finding", "payload": {}},
+    ).status_code == 404
+    assert client.get(
+        f"/api/v1/mcp/snapshots/{ledger['ledger_id']}/replay?subscription=sub-prod",
+        headers=_auth(),
+    ).status_code == 404
+
+
+@pytest.mark.parametrize("mode", ["canonical", "deterministic"])
+def test_data_agent_unavailable_warning_is_preserved_in_ledger(tmp_path, monkeypatch, mode):
+    monkeypatch.setenv("AIOPS_AGENT_ORCHESTRATION_MODE", mode)
+    monkeypatch.setenv("AIOPS_ENABLE_DATA_AGENT_GROUNDING", "true")
+    client = _client(tmp_path)
+    response = client.post(
+        "/api/v1/agents/investigations?subscription=sub-prod",
+        headers=_auth(),
+        json={"objective": 'Investigate "Payroll" network', "timeout_seconds": 5},
+    )
+
+    assert response.status_code == 200
+    data = response.json()["data"]
+    assert sum("admission and audit" in item for item in data["warnings"]) == 1
+    assert sum("admission and audit" in item for item in response.json()["warnings"]) == 1
+    monkeypatch.setenv("AIOPS_ENABLE_DATA_AGENT_GROUNDING", "false")
+    persisted = client.get(
+        f"/api/v1/agents/investigations/{data['ledger_id']}?subscription=sub-prod",
+        headers=_auth(),
+    )
+    assert persisted.status_code == 200
+    assert sum(
+        "admission and audit" in item for item in persisted.json()["data"]["warnings"]
+    ) == 1
+    if mode == "canonical":
+        from operations.investigation_thread_store import investigation_thread_store
+
+        turns = investigation_thread_store().history(
+            data["thread_id"],
+            "operator@example.com",
+            Scope({"subscription": ["sub-prod"]}),
+        )
+        assert sum("admission and audit" in item for item in turns[0]["uncertainty"]) == 1
+
+
 def test_human_controls_update_principal_scoped_ledger(tmp_path):
     client = _client(tmp_path)
     ledger = client.post(
@@ -213,6 +300,41 @@ def test_synthesis_degrades_without_foundry_agent(tmp_path):
     assert ledger["evaluation"]["cost"]["llm_calls"] == 0
 
 
+@pytest.mark.parametrize("executive_available", [True, False])
+def test_autonomous_synthesis_never_uses_generic_narrator(tmp_path, executive_available):
+    class Agent:
+        def __init__(self, name):
+            self.name = name
+            self.calls = 0
+
+        def answer(self, **_kwargs):
+            self.calls += 1
+            return AgentAnswer(text="Scoped synthesis.", agent_name=self.name)
+
+    executive = Agent("executive")
+    generic = Agent("generic")
+    context = _client(tmp_path).app.state.context
+    context.executive_summary_agent_provider = (
+        (lambda: executive) if executive_available else None
+    )
+    context.foundry_agent_provider = lambda: generic
+
+    ledger = run_autonomous_investigation(
+        'Investigate "Payroll" CVE exposure',
+        context=context,
+        scope=Scope.from_mapping({"subscription": ["sub-prod"]}),
+        principal=Principal(subject="operator@example.com", grants=(Grant("admin"),)),
+    )
+
+    assert generic.calls == 0
+    assert executive.calls == int(executive_available)
+    assert ledger["synthesis"]["narration"] == (
+        "Scoped synthesis." if executive_available else ""
+    )
+    if not executive_available:
+        assert ledger["synthesis"]["narration_warning"]
+
+
 def test_page_context_resolves_the_requested_specialist_before_generic_narrator():
     specialist = object()
     generic = object()
@@ -238,15 +360,13 @@ def test_network_page_loads_its_own_agent_not_the_legacy_narrator(monkeypatch):
     from api import runtime
 
     monkeypatch.setattr(runtime, "_foundry_specialist_agents", {})
+    monkeypatch.setenv("AIOPS_AZURE_MCP_URL", "configured")
     monkeypatch.setenv("FOUNDRY_PROJECT_ENDPOINT", "https://example")
     monkeypatch.setenv("FOUNDRY_AGENT_NAME", "operations-copilot")
     monkeypatch.setenv("FOUNDRY_NETWORK_AGENT_NAME", "aiops-network-agent")
     # Resolution must not require a live Foundry data plane.
     monkeypatch.setattr(
         runtime.FoundryPromptAgent, "validate_access", lambda self: None
-    )
-    monkeypatch.setattr(
-        runtime.MicrosoftAgentFrameworkFoundryAgent, "validate_access", lambda self: None
     )
 
     agent = runtime._load_foundry_specialist_agent("network")
@@ -261,55 +381,64 @@ def test_operations_copilot_loader_uses_generic_agent_not_network(monkeypatch):
     from api import runtime
 
     monkeypatch.setattr(runtime, "_foundry_agent", runtime._UNSET)
+    monkeypatch.setenv("AIOPS_AZURE_MCP_URL", "configured")
     monkeypatch.setenv("FOUNDRY_PROJECT_ENDPOINT", "https://example")
     monkeypatch.setenv("FOUNDRY_AGENT_NAME", "operations-copilot")
     monkeypatch.setenv("FOUNDRY_NETWORK_AGENT_NAME", "aiops-network-agent")
     monkeypatch.setattr(
         runtime.FoundryPromptAgent, "validate_access", lambda self: None
     )
+
+    agent = runtime._load_foundry_agent()
+
+    assert agent is not None
+    assert agent.agent_name == "operations-copilot"
+    assert agent.specialist_id == "operations_copilot"
+
+
+def test_maf_mode_keeps_foundry_narration_on_tool_free_rest_adapter(monkeypatch):
+    """Hosted specialist tools cannot bypass the API's scope-bound executor."""
+    from api import runtime
+
+    monkeypatch.setattr(runtime, "_foundry_agent", runtime._UNSET)
+    monkeypatch.setenv("AIOPS_AZURE_MCP_URL", "configured")
+    monkeypatch.setenv("AIOPS_AGENT_ORCHESTRATION_MODE", "maf")
+    monkeypatch.setenv("FOUNDRY_PROJECT_ENDPOINT", "https://example")
+    monkeypatch.setenv("FOUNDRY_AGENT_NAME", "operations-copilot")
+    monkeypatch.setattr(runtime.FoundryPromptAgent, "validate_access", lambda self: None)
+
+    agent = runtime._load_foundry_agent()
+
+    assert agent is not None
+    assert isinstance(agent, runtime.FoundryPromptAgent)
+    assert agent.agent_name == "operations-copilot"
+    assert agent.specialist_id == "operations_copilot"
+
+
+def test_unmediated_legacy_maf_mode_keeps_hosted_tools(monkeypatch):
+    from api import runtime
+
+    monkeypatch.setattr(runtime, "_foundry_agent", runtime._UNSET)
+    monkeypatch.setenv("AIOPS_AGENT_ORCHESTRATION_MODE", "maf")
+    monkeypatch.setenv("FOUNDRY_PROJECT_ENDPOINT", "https://example")
+    monkeypatch.setenv("FOUNDRY_AGENT_NAME", "operations-copilot")
+    for name in (
+        "AIOPS_AZURE_MCP_URL",
+        "AIOPS_AZURE_MCP_AUDIENCE",
+        "AIOPS_AZURE_MCP_API_CLIENT_ID",
+        "FOUNDRY_AGENT_VERSION",
+        "FOUNDRY_OPERATIONS_COPILOT_AGENT_VERSION",
+        "AIOPS_FOUNDRY_VERSION_PINNING_REQUIRED",
+    ):
+        monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(
-        runtime.MicrosoftAgentFrameworkFoundryAgent, "validate_access", lambda self: None
+        runtime.MicrosoftAgentFrameworkFoundryAgent,
+        "validate_access",
+        lambda self: None,
     )
 
     agent = runtime._load_foundry_agent()
-
-    assert agent is not None
-    assert agent.agent_name == "operations-copilot"
-    assert agent.specialist_id == "operations_copilot"
-
-
-def test_maf_mode_loads_operations_copilot_through_maf_adapter(monkeypatch):
-    """The default provider construction uses Microsoft Agent Framework."""
-    from api import runtime
-
-    created = []
-
-    class MafAgent:
-        def __init__(self, **kwargs):
-            self.agent_name = kwargs["agent_name"]
-            self.specialist_id = kwargs["specialist_id"]
-
-        @classmethod
-        def from_env(cls, specialist_id=None):
-            created.append(specialist_id)
-            return cls(
-                agent_name="operations-copilot",
-                specialist_id=specialist_id or "operations_copilot",
-            )
-
-        def validate_access(self):
-            return None
-
-    monkeypatch.setattr(runtime, "_foundry_agent", runtime._UNSET)
-    monkeypatch.setattr(runtime, "MicrosoftAgentFrameworkFoundryAgent", MafAgent)
-    monkeypatch.delenv("AIOPS_AGENT_ORCHESTRATION_MODE", raising=False)
-
-    agent = runtime._load_foundry_agent()
-
-    assert agent is not None
-    assert created == [None]
-    assert agent.agent_name == "operations-copilot"
-    assert agent.specialist_id == "operations_copilot"
+    assert isinstance(agent, runtime.MicrosoftAgentFrameworkFoundryAgent)
 
 
 def test_deterministic_rollback_uses_rest_foundry_adapter(monkeypatch):
@@ -341,7 +470,7 @@ def test_deterministic_rollback_uses_rest_foundry_adapter(monkeypatch):
     agent = runtime._load_foundry_agent()
 
     assert agent is not None
-    assert created == [None]
+    assert created == ["operations_copilot"]
     assert agent.agent_name == "operations-copilot"
     assert agent.specialist_id == "operations_copilot"
 
@@ -357,6 +486,21 @@ def test_specialist_without_its_own_agent_falls_back_to_the_narrator(monkeypatch
     monkeypatch.setattr(runtime, "_load_foundry_agent", lambda: narrator)
 
     assert runtime._load_foundry_specialist_agent("patch") is narrator
+
+
+@pytest.mark.parametrize("pinning_required", ["true", "false"])
+def test_executive_without_its_own_agent_never_falls_back(monkeypatch, pinning_required):
+    from api import runtime
+
+    narrator = object()
+    monkeypatch.setattr(runtime, "_foundry_specialist_agents", {})
+    monkeypatch.setenv("FOUNDRY_PROJECT_ENDPOINT", "https://example")
+    monkeypatch.setenv("FOUNDRY_AGENT_NAME", "generic-copilot")
+    monkeypatch.setenv("AIOPS_FOUNDRY_VERSION_PINNING_REQUIRED", pinning_required)
+    monkeypatch.delenv("FOUNDRY_EXECUTIVE_SUMMARY_AGENT_NAME", raising=False)
+    monkeypatch.setattr(runtime, "_load_foundry_agent", lambda: narrator)
+
+    assert runtime._load_foundry_specialist_agent("executive_summary") is None
 
 
 def test_api_context_resolves_network_specialist_without_generic_fallback(tmp_path):
@@ -413,7 +557,7 @@ def test_contextual_network_specialist_answers_question_instead_of_emitting_find
         page,
         context=context,
         scope=Scope.from_mapping({"subscription": ["sub-prod"]}),
-        principal_subject="operator@example.com",
+        principal=Principal(subject="operator@example.com", grants=(Grant("admin"),)),
     )
 
     assert ledger["synthesis"]["mode"] == "foundry"

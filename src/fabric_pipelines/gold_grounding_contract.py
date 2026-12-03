@@ -36,7 +36,7 @@ class GoldGroundedFinding(BaseModel):
     @field_validator("resource_ids")
     @classmethod
     def _require_scoped_ids(cls, value: list[str]) -> list[str]:
-        if any(not v.startswith("/subscriptions/") for v in value):
+        if any(not v.casefold().startswith("/subscriptions/") for v in value):
             raise ValueError("resource_ids must be full ARM resource IDs")
         return value
 
@@ -72,8 +72,11 @@ def parse_gold_grounded_findings(
         line = raw_line.strip()
         if not line or line.startswith("```"):
             continue
-        if not line.startswith("{"):
-            continue
+        if not line.startswith(("{", "[")):
+            try:
+                json.loads(line)
+            except json.JSONDecodeError:
+                continue
         try:
             parsed.append(GoldGroundedFinding.model_validate_json(line))
             continue
@@ -92,7 +95,7 @@ def parse_gold_grounded_findings(
             continue
         return [_degraded_finding()]
 
-    return parsed
+    return [_degraded_finding()] if failures else parsed
 
 
 __all__ = ["GoldGroundedCitation", "GoldGroundedFinding", "parse_gold_grounded_findings"]

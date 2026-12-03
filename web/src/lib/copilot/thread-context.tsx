@@ -36,9 +36,13 @@ export interface ThreadContinuityContextValue {
   resetReason: ThreadResetReason | null;
   /** Increments whenever the current browser session discards continuity. */
   generation: number;
+  /** Check the live generation before exposing an asynchronous result. */
+  isGenerationCurrent: (generation: number) => boolean;
   acceptServerState: (
     thread: ThreadContinuity,
     expectedGeneration?: number,
+    /** When supplied, accept only if the active handle still matches this value. */
+    expectedThread?: ThreadContinuity | null,
   ) => boolean;
   resetContinuity: (reason?: ThreadResetReason) => void;
 }
@@ -242,9 +246,15 @@ export function ThreadContinuityProvider({
     });
   }, [releaseOwnership, replaceState, storage]);
 
+  const isGenerationCurrent = useCallback(
+    (generation: number) => stateRef.current.generation === generation,
+    [],
+  );
+
   const acceptServerState = useCallback((
     thread: ThreadContinuity,
     expectedGeneration?: number,
+    expectedThread?: ThreadContinuity | null,
   ): boolean => {
     if (
       expectedGeneration !== undefined
@@ -261,6 +271,15 @@ export function ThreadContinuityProvider({
       return false;
     }
     const current = stateRef.current.thread;
+    if (
+      expectedThread !== undefined
+      && (
+        (current?.threadId ?? null) !== (expectedThread?.threadId ?? null)
+        || (current?.threadRevision ?? null) !== (expectedThread?.threadRevision ?? null)
+      )
+    ) {
+      return false;
+    }
     if (
       current
       && current.threadId === thread.threadId
@@ -418,9 +437,10 @@ export function ThreadContinuityProvider({
     requiresServerRevalidation: state.requiresServerRevalidation,
     resetReason: state.resetReason,
     generation: state.generation,
+    isGenerationCurrent,
     acceptServerState,
     resetContinuity,
-  }), [acceptServerState, resetContinuity, state]);
+  }), [acceptServerState, isGenerationCurrent, resetContinuity, state]);
 
   return <ThreadContext.Provider value={value}>{children}</ThreadContext.Provider>;
 }

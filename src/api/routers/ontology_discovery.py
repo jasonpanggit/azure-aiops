@@ -16,6 +16,10 @@ from ontology_discovery.command_intake import (
     CommandIntakeService,
     scope_receipt,
 )
+from ontology_discovery.contracts import (
+    FIXTURE_TERMINAL_STATUSES,
+    fixture_control_records,
+)
 from ontology_discovery.evaluation import EvaluationSnapshot
 from ontology_discovery.evaluation_store import (
     EvaluationSnapshotStore,
@@ -108,6 +112,9 @@ _CHECKPOINT_PAYLOAD_FIELDS = (
     "accepted_count",
     "published_count",
 )
+_VALIDATION_FIXTURE_ROLES = frozenset(
+    {"head-change", "retry-rotation", "later-restart"}
+)
 
 
 def evaluation_scope_key(connection: Mapping[str, object]) -> str:
@@ -136,6 +143,9 @@ class OntologyDiscoveryApi:
         rollback_action: Callable[..., Mapping[str, Any]] | None = None,
         command_intake: CommandIntakeService | None = None,
         connection_reader: Callable[[str], Any] | None = None,
+        validation_connection_reader: Callable[[str], Any] | None = None,
+        validation_connection_lister: Callable[[], Any] | None = None,
+        validation_fixture_control_reader: Callable[[], Any] | None = None,
         clock: Callable[[], datetime] | None = None,
     ) -> None:
         self.onboarding = onboarding
@@ -145,6 +155,11 @@ class OntologyDiscoveryApi:
         self._rollback_action = rollback_action
         self.command_intake = command_intake
         self._connection_reader = connection_reader
+        self._validation_connection_reader = validation_connection_reader
+        self._validation_connection_lister = validation_connection_lister
+        self._validation_fixture_control_reader = (
+            validation_fixture_control_reader
+        )
         self._clock = clock or (lambda: datetime.now(UTC))
 
     def connection(self, connection_id: str) -> dict[str, Any]:
@@ -155,10 +170,213 @@ class OntologyDiscoveryApi:
             return dict(connection)
         return self.onboarding.detail(connection_id)
 
-    def _command_connection(self, connection_id: str) -> Any:
+    def _command_connection(
+        self, connection_id: str, *, validation: bool = False
+    ) -> Any:
+        if validation:
+            if self._validation_connection_reader is None:
+                raise KeyError(connection_id)
+            return self._validation_connection_reader(connection_id)
         if self._connection_reader is not None:
             return self._connection_reader(connection_id)
         return self.onboarding.registry.get(connection_id)
+
+    def validation_connection(self, connection_id: str) -> dict[str, Any]:
+        """Read a connection only from the isolated validation registry."""
+        if self._validation_connection_reader is None:
+            raise KeyError(connection_id)
+        connection = self._validation_connection_reader(connection_id)
+        if hasattr(connection, "to_dict"):
+            return dict(connection.to_dict())
+        return dict(connection)
+
+    def validation_maintenance_target(self) -> dict[str, Any]:
+        """Resolve the sole active, unexpired fixture used for maintenance proof."""
+        if self._validation_connection_lister is None:
+            raise ApiError(
+                ErrorCode.CONFLICT,
+                "Validation maintenance is unavailable",
+                {"reason": "validation_registry_unavailable"},
+            )
+        try:
+            rows = list(self._validation_connection_lister())
+            control = (
+                self._validation_fixture_control_reader()
+                if self._validation_fixture_control_reader is not None
+                else None
+            )
+        except (OSError, ValueError, TypeError) as exc:
+            raise ApiError(
+                ErrorCode.CONFLICT,
+                "Validation maintenance is unavailable",
+                {"reason": "validation_registry_unavailable"},
+            ) from exc
+        if not isinstance(control, Mapping):
+            raise ApiError(
+                ErrorCode.CONFLICT,
+                "Validation maintenance fixture is unavailable",
+                {"reason": "validation_fixture_control_unavailable"},
+            )
+
+        fixtures = []
+        for row in rows:
+            detail = row.to_dict() if hasattr(row, "to_dict") else dict(row)
+            connection_id = str(detail.get("connection_id") or "")
+            metadata = detail.get("metadata")
+            if connection_id.startswith("ontology-fixture-") or (
+                isinstance(metadata, Mapping)
+                and (
+                    "fixture_role" in metadata
+                    or "fixture_drill_hash" in metadata
+                )
+            ):
+                fixtures.append(detail)
+        roles: dict[str, dict[str, Any]] = {}
+        identity: tuple[str, str, int] | None = None
+        for detail in fixtures:
+            metadata = detail.get("metadata")
+            if not isinstance(metadata, Mapping):
+                raise ApiError(
+                    ErrorCode.CONFLICT,
+                    "Validation maintenance fixture is invalid",
+                    {"reason": "validation_fixture_invalid"},
+                )
+            role = str(metadata.get("fixture_role") or "")
+            drill_hash = str(metadata.get("fixture_drill_hash") or "")
+            owner_hash = str(metadata.get("fixture_owner_hash") or "")
+            environment = str(
+                detail.get("environment") or metadata.get("environment") or ""
+            ).strip().casefold()
+            try:
+                fence = int(metadata.get("fixture_fence") or 0)
+            except (TypeError, ValueError) as exc:
+                raise ApiError(
+                    ErrorCode.CONFLICT,
+                    "Validation maintenance fixture is invalid",
+                    {"reason": "validation_fixture_invalid"},
+                ) from exc
+            row_identity = (drill_hash, owner_hash, fence)
+            if (
+                role not in _VALIDATION_FIXTURE_ROLES
+                or role in roles
+                or re.fullmatch(r"[0-9a-f]{64}", drill_hash) is None
+                or re.fullmatch(r"[0-9a-f]{64}", owner_hash) is None
+                or fence < 1
+                or environment != "validation"
+                or detail.get("is_active") is not True
+                or (identity is not None and row_identity != identity)
+            ):
+                raise ApiError(
+                    ErrorCode.CONFLICT,
+                    "Validation maintenance fixture is invalid",
+                    {"reason": "validation_fixture_invalid"},
+                )
+            identity = row_identity
+            roles[role] = detail
+        if len(fixtures) != 3 or set(roles) != _VALIDATION_FIXTURE_ROLES:
+            raise ApiError(
+                ErrorCode.CONFLICT,
+                "An active validation maintenance fixture is required",
+                {"reason": "validation_fixture_unavailable"},
+            )
+        try:
+            drills = fixture_control_records(control)
+        except (TypeError, ValueError) as exc:
+            raise ApiError(
+                ErrorCode.CONFLICT,
+                "Validation maintenance fixture is invalid",
+                {"reason": "validation_fixture_control_mismatch"},
+            ) from exc
+        active = [
+            row
+            for row in drills
+            if row["status"] not in FIXTURE_TERMINAL_STATUSES
+        ]
+        if len(active) != 1 or active[0]["status"] != "prepared":
+            raise ApiError(
+                ErrorCode.CONFLICT,
+                "An active validation maintenance fixture is required",
+                {"reason": "validation_fixture_unavailable"},
+            )
+        drill = active[0]
+        ordered_ids = [
+            str(roles[role].get("connection_id") or "")
+            for role in ("head-change", "retry-rotation", "later-restart")
+        ]
+        drill_ids = drill.get("connection_ids")
+        expected_set_hash = hashlib.sha256(
+            json.dumps(
+                ordered_ids,
+                sort_keys=True,
+                separators=(",", ":"),
+            ).encode()
+        ).hexdigest()
+        try:
+            control_fence = int(control.get("last_fence") or 0)
+            drill_fence = int(drill.get("fence") or 0)
+            expiry = datetime.fromisoformat(str(drill.get("expires_at") or ""))
+        except (TypeError, ValueError) as exc:
+            raise ApiError(
+                ErrorCode.CONFLICT,
+                "Validation maintenance fixture is invalid",
+                {"reason": "validation_fixture_control_mismatch"},
+            ) from exc
+        if (
+            identity is None
+            or drill.get("drill_hash") != identity[0]
+            or drill.get("owner_hash") != identity[1]
+            or drill_fence != identity[2]
+            or drill_ids != ordered_ids
+            or drill.get("connection_set_hash") != expected_set_hash
+            or control_fence != identity[2]
+            or expiry.tzinfo is None
+            or expiry <= self._clock()
+        ):
+            raise ApiError(
+                ErrorCode.CONFLICT,
+                "Validation maintenance fixture is invalid",
+                {"reason": "validation_fixture_control_mismatch"},
+            )
+        target = roles["head-change"]
+        connection_id = str(target.get("connection_id") or "")
+        control = self.run_store.get_reconciliation_control(connection_id)
+        return {
+            "connection_id": connection_id,
+            "expected_revision": int((control or {}).get("revision") or 0),
+        }
+
+    @staticmethod
+    def _connection_environment(detail: Mapping[str, Any]) -> str:
+        """Resolve connection environment across detail/registry shapes."""
+
+        direct = str(detail.get("environment") or "").strip().casefold()
+        if direct:
+            return direct
+        business = detail.get("business_metadata")
+        if isinstance(business, Mapping):
+            value = str(business.get("environment") or "").strip().casefold()
+            if value:
+                return value
+        metadata = detail.get("metadata")
+        if isinstance(metadata, Mapping):
+            value = str(metadata.get("environment") or "").strip().casefold()
+            if value:
+                return value
+            business_meta = metadata.get("business")
+            if isinstance(business_meta, Mapping):
+                value = str(business_meta.get("environment") or "").strip().casefold()
+                if value:
+                    return value
+        mappings = detail.get("environment_mappings")
+        if isinstance(mappings, list) and mappings:
+            first = mappings[0]
+            if isinstance(first, Mapping):
+                return str(
+                    first.get("environment_name")
+                    or first.get("environment")
+                    or ""
+                ).strip().casefold()
+        return ""
 
     def command(self, command_id: str) -> dict[str, Any] | None:
         if self.command_intake is None:
@@ -452,14 +670,19 @@ class OntologyDiscoveryApi:
         reason: str,
         idempotency_key: str,
         cadence_seconds: int | None,
+        validation: bool = False,
     ) -> dict[str, Any]:
         if self.command_intake is None:
             raise ApiError(
                 ErrorCode.CONFLICT,
                 "Ontology maintenance command intake is unavailable",
             )
-        detail = self.connection(connection_id)
-        environment = str(detail.get("environment") or "").strip().casefold()
+        detail = (
+            self.validation_connection(connection_id)
+            if validation
+            else self.connection(connection_id)
+        )
+        environment = self._connection_environment(detail)
         if not environment or environment == "production":
             raise ApiError(
                 ErrorCode.CONFLICT,
@@ -474,7 +697,9 @@ class OntologyDiscoveryApi:
                 "The reconciliation cadence changed; refresh before acting",
                 {"current_revision": current_revision},
             )
-        connection = self._command_connection(connection_id)
+        connection = self._command_connection(
+            connection_id, validation=validation
+        )
         moment = self._clock()
         command = self.command_intake.enqueue_mark_full_reconciliation_due(
             actor_hash=_opaque_hash(actor),
@@ -784,9 +1009,15 @@ def _connection(
     service: OntologyDiscoveryApi,
     connection_id: str,
     scope: Scope,
+    *,
+    validation: bool = False,
 ) -> dict[str, Any]:
     try:
-        detail = service.connection(connection_id)
+        detail = (
+            service.validation_connection(connection_id)
+            if validation
+            else service.connection(connection_id)
+        )
     except Exception as exc:
         raise ApiError(
             ErrorCode.NOT_FOUND,
@@ -1123,6 +1354,66 @@ def request_full_reconciliation(
         reason=payload.reason,
         idempotency_key=payload.idempotency_key,
         cadence_seconds=payload.cadence_seconds,
+    )
+    return envelope(result, evidence=_evidence(connection_id), scope=scope.to_dict())
+
+
+@router.get(
+    "/validation/maintenance-target",
+    summary="Resolve the active validation fixture for maintenance evidence",
+)
+def validation_maintenance_target(
+    context: Context,
+    requested: RequestedScope,
+    principal: MaintainOntologyPrincipal,
+) -> dict[str, Any]:
+    """Return the sole active validation fixture eligible for maintenance."""
+    scope = context.authorizer.effective_scope(
+        principal, ACTION_MAINTAIN_ONTOLOGY, requested
+    )
+    service = _provider(context)
+    target = service.validation_maintenance_target()
+    connection_id = str(target["connection_id"])
+    _connection(service, connection_id, scope, validation=True)
+    return envelope(
+        target,
+        evidence=_evidence(connection_id),
+        scope=scope.to_dict(),
+    )
+
+
+@router.post(
+    "/validation/connections/{connection_id}/maintenance/"
+    "full-reconciliation-due",
+    summary="Request maintenance for the active validation fixture only",
+)
+def request_validation_full_reconciliation(
+    connection_id: str,
+    payload: OntologyMaintenanceRequest,
+    context: Context,
+    requested: RequestedScope,
+    principal: MaintainOntologyPrincipal,
+) -> dict[str, Any]:
+    """Enqueue full reconciliation only for the current fixture head member."""
+    scope = context.authorizer.effective_scope(
+        principal, ACTION_MAINTAIN_ONTOLOGY, requested
+    )
+    service = _provider(context)
+    target = service.validation_maintenance_target()
+    if target["connection_id"] != connection_id:
+        raise ApiError(
+            ErrorCode.NOT_FOUND,
+            "No active validation fixture matches this scope",
+        )
+    _connection(service, connection_id, scope, validation=True)
+    result = service.request_full_reconciliation(
+        connection_id,
+        expected_revision=payload.expected_revision,
+        actor=principal.subject,
+        reason=payload.reason,
+        idempotency_key=payload.idempotency_key,
+        cadence_seconds=payload.cadence_seconds,
+        validation=True,
     )
     return envelope(result, evidence=_evidence(connection_id), scope=scope.to_dict())
 

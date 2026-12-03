@@ -810,6 +810,33 @@ def test_governance_routes_report_unavailable_before_any_sync(tmp_path):
     assert response.json()["error"]["code"] == "provider_unavailable"
 
 
+@pytest.mark.parametrize(
+    "path",
+    ["finops/summary", "identity/summary", "spn/credentials", "exports/executive"],
+)
+def test_governance_routes_preserve_generation_warnings_and_unavailability(tmp_path, path):
+    warning = "Governance source identity is partial for connection c1"
+    snapshot = GovernanceSnapshot(
+        [], warnings=[warning], generation_available=True
+    )
+    scoped = snapshot.scoped(Scope({"subscription": {"sub-a"}}))
+    client = _client(tmp_path, snapshot=scoped)
+
+    response = client.get(f"/api/v1/governance/{path}", headers=_headers())
+
+    assert response.status_code == 200
+    assert response.json()["warnings"].count(warning) == 1
+    snapshot.generation_available = False
+    client = _client(
+        tmp_path, snapshot=snapshot.scoped(Scope({"subscription": {"sub-a"}}))
+    )
+
+    response = client.get(f"/api/v1/governance/{path}", headers=_headers())
+
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "provider_unavailable"
+
+
 def test_identity_summary_returns_evidence_and_scope(tmp_path):
     client = _client(tmp_path, snapshot=_snapshot())
     response = client.get("/api/v1/governance/identity/summary", headers=_headers())

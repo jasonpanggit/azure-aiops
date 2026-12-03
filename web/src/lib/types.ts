@@ -95,6 +95,8 @@ export interface InventorySourceStatus {
   query_version: string;
   row_count: number;
   error: string;
+  /** Null when workspace totals cannot be scoped or deduplicated. */
+  workspace_count?: number | null;
 }
 
 export interface OsInventoryGroup {
@@ -3074,7 +3076,7 @@ export interface CopilotPageSnapshot {
   freshness: CopilotFreshnessRecord[]; scope: CopilotScopeAuthorization;
   evidence: CopilotEvidenceRow[]; question: string; rechecks: string[];
 }
-export type CopilotPageKindV2 = "inventory" | "connections" | "connections_fabric";
+export type CopilotPageKindV2 = "inventory" | "connections" | "connections_fabric" | "resource";
 export type CopilotSnapshotStatusV2 = "ok" | "empty" | "partial" | "unavailable" | "denied";
 export type CopilotFreshnessStatusV2 = "fresh" | "stale" | "partial" | "unavailable";
 export type CopilotEvidenceSeverity = "unknown" | "low" | "medium" | "high" | "critical";
@@ -3143,6 +3145,8 @@ export interface CanonicalCopilotRequest {
   requested_scope: ScopeSelection;
   snapshot: CopilotEvidenceSnapshotV2;
   thread_id?: string;
+  expected_thread_revision?: number;
+  request_key?: string;
   hint?: CopilotPlanHint;
 }
 export interface CanonicalCopilotCitation {
@@ -3174,7 +3178,27 @@ export interface CanonicalCopilotResult {
   citations: CanonicalCopilotCitation[];
   thread_id: string;
   thread_revision: number;
+  request_key?: string;
+  question?: string;
+  synthesis?: CanonicalInvestigationSynthesis | null;
   mutation_authorized: false;
+}
+
+/** Durable request status; only a completed receipt names an exact turn. */
+export interface CopilotRequestReceipt {
+  request_key: string;
+  status: "accepted_outcome_unconfirmed" | "completed" | "rejected_before_admission";
+  durability: "durable";
+  thread_id: string;
+  thread_revision: number;
+}
+
+/** Exact, authorization-checked historical thread snapshot. */
+export interface CopilotRetainedThread {
+  thread_id: string;
+  thread_revision: number;
+  continuation_scope_match: boolean;
+  turns: unknown[];
 }
 
 /**
@@ -3203,6 +3227,9 @@ export interface CanonicalInvestigationSynthesis {
   domain_count: number;
   claims: CanonicalSynthesisClaim[];
   warning: string;
+  mode?: "foundry" | "deterministic" | "unattributed";
+  narration?: string;
+  coordinator?: { name: string; version: string; model: string };
 }
 
 /**
@@ -3231,7 +3258,7 @@ export interface CopilotContextResult {
   page_kind: CopilotPageKind; page_id: string; snapshot_hash: string; stages: string[];
   selected_agents?: AutonomousAgent[]; orchestration?: AgentOrchestrationDecision;
   findings: CopilotContextFinding[]; tool_calls: Array<{ tool: string; arguments: Record<string, unknown>; status: CopilotSnapshotStatus; data: unknown; evidence: EvidenceItem[]; warning: string; }>;
-  synthesis_mode: "foundry" | "deterministic"; synthesis_agent: string;
-  synthesis: { mode?: "foundry" | "deterministic"; narration?: string; warning?: string; text?: string; agent_name?: string; model?: string; grounded?: boolean } | null;
+  synthesis_mode: "foundry" | "deterministic" | "unattributed"; synthesis_agent: string;
+  synthesis: { mode?: "foundry" | "deterministic" | "unattributed"; narration?: string; warning?: string; text?: string; agent_name?: string; model?: string; grounded?: boolean } | null;
   warnings: string[]; ledger_id?: string;
 }

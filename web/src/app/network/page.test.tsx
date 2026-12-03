@@ -41,6 +41,16 @@ vi.mock("@/components/ui/CopilotDrawer", () => ({
   CopilotDrawer: () => null,
 }));
 
+vi.mock("@/components/network/TopologyInsights", () => ({
+  TopologyInsights: ({ selectedSubject }: {
+    selectedSubject?: { label: string } | null;
+  }) => (
+    <div data-testid="topology-insights">
+      {selectedSubject?.label ?? "whole topology"}
+    </div>
+  ),
+}));
+
 vi.mock("@/components/network/TopologyWorkspace", () => ({
   TopologyWorkspace: ({
     topology,
@@ -48,6 +58,7 @@ vi.mock("@/components/network/TopologyWorkspace", () => ({
     ruleFindings,
     detailLevel,
     onDetailLevelChange,
+    onSelectionChange,
     findingsTruncated,
   }: {
     topology: unknown;
@@ -55,6 +66,15 @@ vi.mock("@/components/network/TopologyWorkspace", () => ({
     ruleFindings: unknown[];
     detailLevel: "summary" | "full";
     onDetailLevelChange: (detail: "summary" | "full") => void;
+    onSelectionChange?: (selection: {
+      node: {
+        id: string;
+        label: string;
+        kind: string;
+        entityType: string;
+      } | null;
+      edge: null;
+    }) => void;
     findingsTruncated?: boolean;
   }) => (
     <div data-testid="topology-workspace">
@@ -69,6 +89,20 @@ vi.mock("@/components/network/TopologyWorkspace", () => ({
       </span>
       <button type="button" onClick={() => onDetailLevelChange("full")}>
         Test full detail
+      </button>
+      <button
+        type="button"
+        onClick={() => onSelectionChange?.({
+          node: {
+            id: "/subscriptions/sub-a/resourceGroups/rg/providers/Microsoft.Network/virtualNetworks/hub-a",
+            label: "Hub A",
+            kind: "hub",
+            entityType: "VNet",
+          },
+          edge: null,
+        })}
+      >
+        Test select node
       </button>
     </div>
   ),
@@ -226,6 +260,33 @@ describe("Network page honest totals and server pagination", () => {
     );
   });
 
+  it("propagates the selected topology subject into Copilot context and insights", async () => {
+    const user = userEvent.setup();
+    renderPage();
+
+    await user.click(await screen.findByRole("tab", { name: "Topology" }));
+    await user.click(screen.getByRole("button", { name: "Test select node" }));
+
+    await waitFor(() =>
+      expect(mocks.buildNetworkCopilotContext).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          selection: expect.objectContaining({
+            node: expect.objectContaining({
+              label: "Hub A",
+              kind: "hub",
+            }),
+            edge: null,
+          }),
+        }),
+      ),
+    );
+    expect(screen.getByTestId("topology-insights")).toHaveTextContent("Hub A");
+    const panel = screen.getByRole("tabpanel", { name: "Topology", exact: true });
+    expect(panel).toHaveAttribute("id", "network-analysis-panel");
+    expect(screen.getByRole("tab", { name: "Topology", selected: true })).toHaveAttribute("aria-controls", panel.id);
+    expect(panel.compareDocumentPosition(screen.getByTestId("topology-insights")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
   describe("Network page topology detail requests", () => {
     beforeEach(() => {
       vi.clearAllMocks();
@@ -277,8 +338,11 @@ describe("Network page honest totals and server pagination", () => {
         screen.getByTestId("topology-workspace").parentElement,
       ).toHaveAttribute("aria-busy", "true");
       expect(
-        screen.getByText("Observed network").closest("article"),
-      ).toHaveTextContent("1 / 1");
+        screen.getByText("Observed VNets").closest("article"),
+      ).toHaveTextContent("1 hub / 1 spoke / 0 isolated");
+      expect(
+        within(screen.getByText("Observed VNets").closest("article")!).getByText("2"),
+      ).toBeInTheDocument();
 
       await act(async () => {
         full.resolve(buildTopologyEnvelope());
@@ -370,6 +434,45 @@ describe("Network page honest totals and server pagination", () => {
     expect(
       await screen.findByText("Showing 1–20 of 77 inspection gaps"),
     ).toBeInTheDocument();
+  });
+
+  it.each([
+    { hubs: 0, spokes: 0, isolated: 1, total: 1 },
+    { hubs: 1, spokes: 2, isolated: 3, total: 6 },
+    { hubs: 0, spokes: 0, isolated: 0, total: 0 },
+  ])("counts all observed VNets for $hubs hubs, $spokes spokes, and $isolated isolated", async ({
+    hubs, spokes, isolated, total,
+  }) => {
+    const topology = buildTopologyEnvelope();
+    topology.data.summary = buildNetworkSummary({
+      hub_count: hubs,
+      spoke_count: spokes,
+      isolated_vnet_count: isolated,
+      resource_counts: { vnets: total },
+    });
+    mocks.topology.mockResolvedValue(topology);
+
+    renderPage();
+
+    await waitFor(() => {
+      const metric = screen.getByText("Observed VNets").closest("article")!;
+      expect(within(metric).getByText(String(total))).toBeInTheDocument();
+      expect(metric).toHaveTextContent(
+        `${hubs} hub / ${spokes} spoke / ${isolated} isolated`,
+      );
+    });
+  });
+
+  it("does not report zero observed VNets when topology is unavailable", async () => {
+    mocks.topology.mockRejectedValue(new Error("Topology unavailable"));
+
+    renderPage();
+
+    await waitFor(() => expect(mocks.topology).toHaveBeenCalled());
+    const metric = screen.getByText("Observed VNets").closest("article")!;
+    expect(within(metric).getByText("—")).toBeInTheDocument();
+    expect(metric).toHaveTextContent("VNets across the current scope");
+    expect(within(metric).queryByText("0")).not.toBeInTheDocument();
   });
 
   it("qualifies trust dimensions and describes the bypass finding population", async () => {

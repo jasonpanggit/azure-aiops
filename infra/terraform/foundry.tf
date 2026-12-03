@@ -51,7 +51,12 @@ locals {
   # this projection.
   foundry_azure_mcp_specialist_tools = {
     for id, specialist in local.specialists_by_id :
-    id => specialist.azure_mcp_tools
+    id => var.enable_azure_mcp_request_mediation ? [] : specialist.azure_mcp_tools
+  }
+
+  foundry_specialist_knowledge_search = {
+    for id in keys(local.specialists_by_id) :
+    id => var.enable_foundry_knowledge_search && id != "executive_summary"
   }
 
   # Shared decision rule explaining which of the two independent MCP
@@ -61,6 +66,8 @@ locals {
   # into every specialist prompt to make the choice deterministic rather than
   # left to name-matching alone.
   foundry_mcp_routing_rule = "Routing rule for your tool sources -- they answer different questions, not the same question twice: use your operations-mcp tools for governed, business-context-joined analysis (business impact, policy/design alignment, curated CVE/incident/remediation records, and Fabric-modeled topology) -- this is a curated model that is necessarily incomplete and can lag behind or omit resource configuration it was never ingested to capture. Use your azure-mcp tools (Microsoft's official Azure MCP Server) whenever the question needs the exact, current configuration of a specific Azure resource -- e.g. a firewall's actual rule collections, an NSG's actual rules, a VNet's actual subnets, current Advisor recommendations, Resource Health status, Monitor activity logs, ARM deployment status, cost data, or policy/role assignments -- because operations-mcp's curated topology does not and will never model every resource property. When a finding calls a configuration a gap or deviation from 'design policy' or 'Azure best practice', ground that claim in your knowledge search tool (an Azure AI Search index of governance/design/best-practice documents, cited by source and title) before presenting it as a violation -- do not assert a best-practice claim from memory when this tool exists and can be queried. wellarchitectedframework_serviceguide_get (served via azure-mcp) remains available as a live, per-service fetch of Microsoft's own published Well-Architected Framework guidance when the knowledge search index does not cover a specific service in enough depth. Do not conclude a resource has no configuration, no rules, or no data just because operations-mcp returned none or was silent on it -- that means the curated model does not have it, not that Azure does not have it; call azure-mcp (arm_execute_query, or another specific azure-mcp tool if one exists for that resource type) to get the live, authoritative answer before telling the operator something does not exist. When multiple sources are relevant, call operations-mcp first for governed/business context, then azure-mcp for precise resource-level facts, then your knowledge search tool for the design-policy/best-practice standard to compare against, and clearly attribute each claim to the source it came from."
+
+  foundry_effective_mcp_routing_rule = var.enable_azure_mcp_request_mediation ? "Azure resource retrieval is performed by the request-bound API mediation layer. Do not call a direct Azure MCP tool or claim live Azure state that is not present in the evidence supplied to you. If the supplied evidence does not answer a resource-specific question, state that the current resource evidence is unavailable. Use operations-mcp for governed, business-context-joined analysis and knowledge search for cited design-policy or best-practice evidence." : local.foundry_mcp_routing_rule
 
   # ---------------------------------------------------------------------------
   # Tool registry: single source of truth for "what does this tool do and when
@@ -137,20 +144,19 @@ locals {
           local.foundry_azure_mcp_specialist_tools[id]
         ) : "- ${name} (${local.foundry_tool_registry[name].server}): ${local.foundry_tool_registry[name].purpose}"
       ],
-      var.enable_foundry_knowledge_search ? [
+      local.foundry_specialist_knowledge_search[id] ? [
         "- knowledge search (azure-ai-search): Search a general-purpose, citable knowledge base (design standards, governance policy, and Azure best-practice guidance -- not limited to any single framework) for evidence grounding a design-policy or best-practice claim."
       ] : [],
-      length(local.foundry_specialist_tools[id]) + length(local.foundry_azure_mcp_specialist_tools[id]) == 0 && !var.enable_foundry_knowledge_search ? [
+      length(local.foundry_specialist_tools[id]) + length(local.foundry_azure_mcp_specialist_tools[id]) == 0 && !local.foundry_specialist_knowledge_search[id] ? [
         "- none: you are aggregation-only. Synthesize the specialist findings supplied to you and never claim evidence you did not receive."
       ] : []
     ))
   }
 
-  # Shared read-only behavioral contract applied verbatim to every
-  # specialist. Previously this prose was retyped once per specialist, which
-  # is how the eight prompts drifted from one another; it is stated once here
-  # and composed below.
+  # Read-only behavioral contracts for tool-calling specialists and the
+  # aggregation-only executive, respectively.
   foundry_specialist_behavior_rule = "Never ask the user for permission or confirmation before calling a tool; call every tool you need autonomously in the same turn and only then respond. Answer the operator's actual question directly; do not replace the answer with a generic inventory of findings. Lead with the answer, then give only the evidence needed to support it. Do not repeat the same finding in both prose and a list. Never assume evidence that no tool call returned, distinguish observed facts from derived inference and unknowns, cite the tool call each claim came from, call out stale, empty, unavailable, or denied results, and state plainly when the available evidence cannot answer the question. Never invent identifiers, policy results, resources, or freshness, and never execute or suggest an unapproved production mutation."
+  foundry_executive_behavior_rule  = "Answer the operator's actual question directly; do not replace the answer with a generic inventory of findings. Lead with the answer, then give only the supplied evidence needed to support it. Do not repeat the same finding in both prose and a list. Distinguish observed facts from derived inference and unknowns, cite the supplied finding each claim came from, call out stale, empty, unavailable, or denied results, and state plainly when the available evidence cannot answer the question. Never invent identifiers, policy results, resources, or freshness, and never execute or suggest an unapproved production mutation."
 
   # The only hand-authored specialist prose left: the domain directive that
   # the manifest's declarative purpose cannot express. Keys are indexed (not
@@ -173,8 +179,8 @@ locals {
   }
 
   # Role/behavior prompt per specialist -- deliberately contains NO tool
-  # names. Identity and purpose come from the manifest, the shared behavioral
-  # contract and the domain directive are the reviewed prose, and tool names
+  # names. Identity and purpose come from the manifest, the applicable
+  # behavioral contract and domain directive are reviewed prose, and tool names
   # are injected separately from foundry_tool_registry via
   # foundry_specialist_tool_guide (above). The registry therefore stays the
   # single source of truth for "what tools exist and when to use them"
@@ -184,7 +190,7 @@ locals {
       "You are the ${specialist.display_name} Agent specialist.",
       "Purpose: ${specialist.purpose}",
       local.foundry_specialist_domain_directives[id],
-      local.foundry_specialist_behavior_rule,
+      id == "executive_summary" ? local.foundry_executive_behavior_rule : local.foundry_specialist_behavior_rule,
     ])
   }
 
@@ -196,7 +202,9 @@ locals {
   # what the agent is actually granted.
   foundry_specialist_instructions = {
     for id, role_prompt in local.foundry_specialist_role_prompts : id =>
-    "${role_prompt} ${local.foundry_mcp_routing_rule} Your available tools:\n${local.foundry_specialist_tool_guide[id]}"
+    id == "executive_summary"
+    ? "${role_prompt} Your available tools:\n${local.foundry_specialist_tool_guide[id]}"
+    : "${role_prompt} ${local.foundry_effective_mcp_routing_rule} Your available tools:\n${local.foundry_specialist_tool_guide[id]}"
   }
 
   # MCP tool-call config for the governed Operations executor relay. Only
@@ -212,7 +220,7 @@ locals {
   # MCP tool-call config for the standalone Azure MCP Server (@azure/mcp),
   # giving specialists a second, independent tool-caller for live Azure
   # resource state (see local.foundry_azure_mcp_specialist_tools above).
-  foundry_azure_mcp_tool_config = var.enable_apim ? {
+  foundry_azure_mcp_tool_config = var.enable_apim && !var.enable_azure_mcp_request_mediation ? {
     type                  = "mcp"
     server_label          = "azure-mcp"
     server_url            = local.foundry_azure_mcp_server_url
@@ -222,9 +230,7 @@ locals {
 
   # Knowledge-search tool-call config: Azure AI Search wired as a first-class
   # Foundry "azure_ai_search" tool (distinct from the two `mcp` tool-callers
-  # above). Applied identically to every specialist -- there is one shared
-  # index, so (unlike the MCP tools) there is no per-specialist allowed_tools
-  # selection to make.
+  # above). The aggregation-only executive summary receives no tools.
   # NOTE: unlike the `mcp` tool type above (which resolves a bare connection
   # *name* via ProjectManagedIdentity), the `azure_ai_search` tool type
   # requires the full connection *resource ID*
@@ -254,13 +260,29 @@ locals {
   # is impossible without a manifest or reviewed-variable change. The default
   # prefix/suffix reproduce the eight names already deployed
   # (manifest `network` -> `aiops-network-agent`) and extend deterministically
-  # to the four added specialists, so this migration adds four agents rather
-  # than orphaning eight.
+  # to the four added specialists. An explicitly isolated executive name keeps
+  # the previous agent's mutable `latest` reference untouched.
   # ---------------------------------------------------------------------------
   foundry_specialist_agent_names = {
     for id, specialist in local.specialists_by_id :
-    id => "${var.foundry_agent_name_prefix}${specialist.foundry.name}${var.foundry_agent_name_suffix}"
+    id => id == "executive_summary" && var.foundry_executive_agent_name_override != "" ? var.foundry_executive_agent_name_override : "${var.foundry_agent_name_prefix}${specialist.foundry.name}${var.foundry_agent_name_suffix}"
   }
+
+  foundry_executive_reserved_names = concat(
+    [
+      lower("${var.foundry_agent_name_prefix}${local.specialists_by_id["executive_summary"].foundry.name}${var.foundry_agent_name_suffix}"),
+      lower(var.foundry_agent_name),
+      lower(local.ontology_curator_agent_name),
+    ],
+    [for id, name in local.foundry_specialist_agent_names : lower(name) if id != "executive_summary"],
+    [for legacy in values(var.foundry_specialists) : lower(legacy.name)],
+  )
+  foundry_executive_name_isolated = var.foundry_executive_agent_name_override == "" || !contains(
+    local.foundry_executive_reserved_names, lower(var.foundry_executive_agent_name_override)
+  )
+  foundry_selective_executive_name_isolated = var.foundry_selective_executive_agent_name == "" || !contains(
+    local.foundry_executive_reserved_names, lower(var.foundry_selective_executive_agent_name)
+  )
 
   # Version stamp = reviewed release + the manifest's own per-specialist
   # contract version. Foundry agent versions are additive and immutable, so a
@@ -291,19 +313,20 @@ locals {
 
   foundry_specialists_json = jsonencode({
     for id, deployment in local.foundry_specialist_deployment : id => merge(deployment, {
+      name   = id == "executive_summary" && var.foundry_selective_executive_agent_name != "" ? var.foundry_selective_executive_agent_name : deployment.name
       prompt = local.foundry_specialist_instructions[id]
       tools = concat(
-        local.foundry_mcp_tool_config == null ? [] : [
+        local.foundry_mcp_tool_config == null || length(local.foundry_specialist_tools[id]) == 0 ? [] : [
           merge(local.foundry_mcp_tool_config, {
             allowed_tools = local.foundry_specialist_tools[id]
           })
         ],
-        local.foundry_azure_mcp_tool_config == null ? [] : [
+        local.foundry_azure_mcp_tool_config == null || length(local.foundry_azure_mcp_specialist_tools[id]) == 0 ? [] : [
           merge(local.foundry_azure_mcp_tool_config, {
             allowed_tools = local.foundry_azure_mcp_specialist_tools[id]
           })
         ],
-        local.foundry_ai_search_tool_config == null ? [] : [
+        local.foundry_ai_search_tool_config == null || !local.foundry_specialist_knowledge_search[id] ? [] : [
           local.foundry_ai_search_tool_config
         ]
       )
@@ -328,6 +351,30 @@ locals {
       allowed_tools = local.ontology_curator_tools
     })
   ]
+  ontology_curator_isolated_mcp        = var.enable_ontology_curator_agent && var.enable_apim && var.ontology_curator_mcp_identity != null
+  ontology_curator_mcp_connection_name = "${local.base}-ontology-curator-mcp"
+  ontology_curator_api_grant = [{
+    role              = "reader"
+    scope             = { subscription = [var.subscription_id] }
+    mcp_specialist_id = "ontology_curator"
+  }]
+  ontology_curator_entra_grants_json = local.ontology_curator_isolated_mcp ? jsonencode(merge(
+    jsondecode(var.entra_grants_json),
+    { (var.ontology_curator_mcp_identity.principal_id) = local.ontology_curator_api_grant }
+  )) : var.entra_grants_json
+  ontology_maintenance_enabled = var.enable_ontology_curator_agent && var.ontology_maintenance_principal_id != ""
+  ontology_maintenance_subject = lower(var.ontology_maintenance_principal_id)
+  ontology_maintenance_api_grants = [
+    for role in ["reader", "ontology_maintainer"] : {
+      role  = role
+      scope = { subscription = [var.subscription_id] }
+    }
+  ]
+  ontology_api_reconciliation_enabled = local.ontology_curator_isolated_mcp || local.ontology_maintenance_enabled
+  ontology_effective_entra_grants_json = local.ontology_maintenance_enabled ? jsonencode(merge(
+    jsondecode(local.ontology_curator_entra_grants_json),
+    { (local.ontology_maintenance_subject) = local.ontology_maintenance_api_grants }
+  )) : local.ontology_curator_entra_grants_json
 
   # ---------------------------------------------------------------------------
   # Promotion boundary: create -> validate -> promote
@@ -437,6 +484,7 @@ locals {
   )
 
   foundry_activation_selection_valid = (
+    lower(var.foundry_specialist_activation_target) == "preserve" ||
     lower(var.foundry_specialist_activation_target) == "legacy" ||
     (lower(var.foundry_specialist_activation_target) == "active" && local.foundry_promotion_validated) ||
     (lower(var.foundry_specialist_activation_target) == "rollback" && local.foundry_rollback_validated)
@@ -492,7 +540,7 @@ locals {
   # publication; active and rollback revisions always require provider IDs.
   foundry_version_pinning_required = (
     var.foundry_version_pinning_runtime_verified ||
-    lower(var.foundry_specialist_activation_target) != "legacy"
+    contains(["active", "rollback"], lower(var.foundry_specialist_activation_target))
   )
 
   # Model deployment name handed to the live parity gate so the deployed
@@ -509,7 +557,7 @@ locals {
   # it carries the unique suffix.
   foundry_subdomain = "${var.name_prefix}-${var.environment}-ai-${local.suffix}"
 
-  foundry_project_name = "${local.base}-ops"
+  foundry_project_name = "${local.base}-ops-${local.suffix}"
 
   # Data-plane endpoint the API calls to invoke the prompt agent. The project
   # resource exports an endpoints map, but the key has moved between provider
@@ -533,8 +581,14 @@ locals {
 
   # Second native MCP surface: the standalone Azure MCP Server, onboarded in
   # apim.tf as azapi_resource.azure_mcp_server at path "azure-mcp".
+  # Its live Foundry connection requests a distinct audience; keep that
+  # override separate from the audience the APIM policies validate.
   foundry_azure_mcp_server_url      = var.enable_apim ? "${azurerm_api_management.main[0].gateway_url}/azure-mcp" : null
   foundry_azure_mcp_connection_name = "${local.base}-azure-mcp"
+  foundry_azure_mcp_connection_audience = coalesce(
+    var.foundry_azure_mcp_connection_audience,
+    local.apim_audience,
+  )
 
   # Knowledge base: Azure AI Search service/index name and the Foundry
   # project connection name that points at it (see azapi_resource.foundry_ai_search_connection
@@ -672,6 +726,120 @@ resource "azapi_resource" "foundry_mcp_connection" {
   }
 }
 
+resource "azapi_resource" "ontology_curator_mcp_connection" {
+  count                     = local.ontology_curator_isolated_mcp ? 1 : 0
+  type                      = "Microsoft.CognitiveServices/accounts/projects/connections@2025-04-01-preview"
+  name                      = local.ontology_curator_mcp_connection_name
+  parent_id                 = azurerm_cognitive_account_project.ops.id
+  schema_validation_enabled = false
+  body = {
+    properties = {
+      authType      = "AgenticIdentityToken"
+      category      = "RemoteTool"
+      target        = local.foundry_mcp_server_url
+      audience      = local.apim_audience
+      isSharedToAll = false
+      metadata      = { ApiType = "Azure" }
+    }
+  }
+}
+
+data "azapi_resource" "ontology_curator_api" {
+  count                  = local.ontology_api_reconciliation_enabled ? 1 : 0
+  type                   = "Microsoft.App/containerApps@2025-01-01"
+  resource_id            = "${azurerm_resource_group.main.id}/providers/Microsoft.App/containerApps/${local.base}-api"
+  response_export_values = ["properties.template", "properties.configuration.registries", "identity"]
+}
+
+locals {
+  ontology_curator_live_containers = local.ontology_api_reconciliation_enabled ? data.azapi_resource.ontology_curator_api[0].output.properties.template.containers : []
+  ontology_curator_live_grants = jsondecode(local.ontology_api_reconciliation_enabled ? one([
+    for env in one([for container in local.ontology_curator_live_containers : container if container.name == "api"]).env :
+    env.value if env.name == "AIOPS_API_GATEWAY_GRANTS"
+  ]) : "{}")
+}
+
+resource "azapi_resource_action" "ontology_curator_api_grant" {
+  count       = local.ontology_curator_isolated_mcp ? 1 : 0
+  type        = "Microsoft.App/containerApps@2025-01-01"
+  resource_id = data.azapi_resource.ontology_curator_api[0].id
+  method      = "PATCH"
+  body        = local.ontology_curator_api_patch
+  lifecycle {
+    precondition {
+      condition     = local.ontology_live_subjects_unique
+      error_message = "Live API grants must not contain case-insensitive duplicate subjects."
+    }
+    precondition {
+      condition     = local.ontology_curator_live_grant_compatible
+      error_message = "Curator grant reconciliation must not overwrite an existing different principal grant."
+    }
+    precondition {
+      condition     = local.ontology_curator_maintenance_subjects_distinct
+      error_message = "The proposal-only curator cannot also be the maintenance principal."
+    }
+  }
+}
+
+resource "azapi_resource_action" "ontology_curator_api_registry" {
+  count       = local.ontology_curator_isolated_mcp ? 1 : 0
+  type        = "Microsoft.App/containerApps@2025-01-01"
+  resource_id = data.azapi_resource.ontology_curator_api[0].id
+  method      = "PATCH"
+  body = {
+    properties = {
+      configuration = {
+        registries = [
+          for registry in data.azapi_resource.ontology_curator_api[0].output.properties.configuration.registries :
+          registry.server != local.registry_server ? registry : {
+            server   = registry.server
+            identity = azurerm_user_assigned_identity.apps.id
+          }
+        ]
+      }
+    }
+  }
+  lifecycle {
+    precondition {
+      condition = contains([
+        for id in keys(data.azapi_resource.ontology_curator_api[0].output.identity.userAssignedIdentities) : lower(id)
+        ], lower(azurerm_user_assigned_identity.apps.id)) && length([
+        for registry in data.azapi_resource.ontology_curator_api[0].output.properties.configuration.registries :
+        registry if registry.server == local.registry_server
+      ]) == 1
+      error_message = "Registry recovery requires the existing apps identity and exactly one matching ACR entry."
+    }
+  }
+}
+
+resource "azapi_resource_action" "ontology_maintenance_api_grant" {
+  count       = local.ontology_maintenance_enabled ? 1 : 0
+  type        = "Microsoft.App/containerApps@2025-01-01"
+  resource_id = data.azapi_resource.ontology_curator_api[0].id
+  method      = "PATCH"
+  body        = local.ontology_maintenance_api_patch
+  lifecycle {
+    precondition {
+      condition     = local.ontology_live_subjects_unique
+      error_message = "Live API grants must not contain case-insensitive duplicate subjects."
+    }
+    precondition {
+      condition     = var.api_image_digest != ""
+      error_message = "Maintenance authorization requires a separately reviewed immutable API image."
+    }
+    precondition {
+      condition     = local.ontology_maintenance_live_grant_compatible
+      error_message = "Maintenance reconciliation must not overwrite an existing different subject grant."
+    }
+    precondition {
+      condition     = local.ontology_curator_maintenance_subjects_distinct
+      error_message = "The proposal-only curator cannot also be the maintenance principal."
+    }
+  }
+
+  depends_on = [azapi_resource_action.ontology_curator_api_grant]
+}
+
 # Second project connection: the standalone Azure MCP Server, mirroring
 # foundry_mcp_connection above. Same auth pattern (ProjectManagedIdentity,
 # validated by apim.tf's azure-mcp-inbound.xml policy), distinct target/name
@@ -688,7 +856,7 @@ resource "azapi_resource" "foundry_azure_mcp_connection" {
       category      = "RemoteTool"
       target        = local.foundry_azure_mcp_server_url
       isSharedToAll = false
-      audience      = local.apim_audience
+      audience      = local.foundry_azure_mcp_connection_audience
       metadata = {
         ApiType = "Azure"
       }
@@ -1001,16 +1169,17 @@ resource "terraform_data" "foundry_agent" {
   # endpoint is included so that pointing at a rebuilt project also re-creates
   # the agent.
   triggers_replace = {
-    endpoint           = local.foundry_project_endpoint
-    agent_name         = var.foundry_agent_name
-    model              = azurerm_cognitive_deployment.chat.name
-    instructions       = sha256(local.agent_instructions)
-    specialists        = sha256(local.foundry_specialists_json)
-    promotion_artifact = local.foundry_promotion_artifact_path
-    rollout_script     = filesha256("${path.module}/../scripts/create-foundry-agent.sh")
-    parity_validator   = filesha256("${path.module}/../../scripts/validate_specialist_parity.py")
-    runtime_verified   = var.foundry_version_pinning_runtime_verified
-    rollback_rotation  = var.foundry_specialist_rollback_rotation
+    endpoint                    = local.foundry_project_endpoint
+    agent_name                  = var.foundry_agent_name
+    model                       = azurerm_cognitive_deployment.chat.name
+    instructions                = sha256(local.agent_instructions)
+    specialists                 = sha256(local.foundry_specialists_json)
+    promotion_artifact          = local.foundry_promotion_artifact_path
+    rollout_script              = filesha256("${path.module}/../scripts/create-foundry-agent.sh")
+    parity_validator            = filesha256("${path.module}/../../scripts/validate_specialist_parity.py")
+    runtime_verified            = var.foundry_version_pinning_runtime_verified
+    rollback_rotation           = var.foundry_specialist_rollback_rotation
+    selective_executive_version = var.foundry_selective_executive_provider_version
   }
 
   lifecycle {
@@ -1020,8 +1189,36 @@ resource "terraform_data" "foundry_agent" {
     }
 
     precondition {
+      condition     = local.foundry_executive_name_isolated
+      error_message = "The executive name override must differ from the existing executive, coordinator, curator, and other specialist names."
+    }
+
+    precondition {
       condition     = local.foundry_promotion_artifact_path != ""
       error_message = "Candidate publication requires a persistent foundry_specialist_promotion_artifact path."
+    }
+
+    precondition {
+      condition = (var.foundry_selective_executive_provider_version == "") == (
+        var.foundry_selective_executive_agent_name == ""
+      )
+      error_message = "Selective executive validation requires both the isolated agent name and its provider version."
+    }
+
+    precondition {
+      condition = var.foundry_selective_executive_provider_version == "" || (
+        local.foundry_selective_executive_name_isolated &&
+        local.foundry_promotion_artifact_present &&
+        local.foundry_promotion_status_ok
+      )
+      error_message = "Selective executive validation requires an isolated name and an existing validated promotion record."
+    }
+
+    precondition {
+      condition = var.foundry_executive_agent_name_override == "" || (
+        var.foundry_selective_executive_provider_version != ""
+      )
+      error_message = "Publishing with an isolated executive name requires selective validation; disable candidate publication before clearing the selective inputs."
     }
   }
 
@@ -1044,14 +1241,26 @@ resource "terraform_data" "foundry_agent" {
       # live gate against those exact IDs, and writes the validated artifact
       # that a LATER plan reads. Nothing written here can activate in this
       # apply.
-      FOUNDRY_PROMOTION_RECORD           = local.foundry_promotion_artifact_path
-      FOUNDRY_SPECIALIST_MANIFEST_DIGEST = local.specialist_manifest_digest
-      FOUNDRY_SPECIALIST_RELEASE         = var.foundry_specialist_release
-      FOUNDRY_MODEL_DEPLOYMENT_NAME      = local.foundry_model_deployment_name
-      OPERATIONS_MCP_SERVER_URL          = local.foundry_mcp_server_url == null ? "" : local.foundry_mcp_server_url
-      AZURE_MCP_SERVER_URL               = local.foundry_azure_mcp_server_url == null ? "" : local.foundry_azure_mcp_server_url
-      MCP_APIM_AUDIENCE                  = local.apim_audience
-      FOUNDRY_ROLLBACK_ROTATION          = var.foundry_specialist_rollback_rotation
+      FOUNDRY_PROMOTION_RECORD                     = local.foundry_promotion_artifact_path
+      FOUNDRY_SPECIALIST_MANIFEST_DIGEST           = local.specialist_manifest_digest
+      FOUNDRY_SPECIALIST_RELEASE                   = var.foundry_specialist_release
+      FOUNDRY_SELECTIVE_EXECUTIVE_PROVIDER_VERSION = var.foundry_selective_executive_provider_version
+      FOUNDRY_MODEL_DEPLOYMENT_NAME                = local.foundry_model_deployment_name
+      OPERATIONS_MCP_SERVER_URL                    = local.foundry_mcp_server_url == null ? "" : local.foundry_mcp_server_url
+      AZURE_MCP_SERVER_URL                         = local.foundry_azure_mcp_server_url == null ? "" : local.foundry_azure_mcp_server_url
+      FOUNDRY_OPERATIONS_MCP_CONNECTION_ID = (
+        var.enable_apim ? azapi_resource.foundry_mcp_connection[0].id : ""
+      )
+      FOUNDRY_AZURE_MCP_CONNECTION_ID = (
+        var.enable_apim ? azapi_resource.foundry_azure_mcp_connection[0].id : ""
+      )
+      FOUNDRY_AI_SEARCH_CONNECTION_ID = (
+        var.enable_foundry_knowledge_search ? azapi_resource.foundry_ai_search_connection[0].id : ""
+      )
+      FOUNDRY_AI_SEARCH_INDEX_NAME = var.enable_foundry_knowledge_search ? var.foundry_knowledge_index_name : ""
+      MCP_APIM_AUDIENCE            = local.apim_audience
+      AZURE_MCP_REQUEST_MEDIATION  = tostring(var.enable_azure_mcp_request_mediation)
+      FOUNDRY_ROLLBACK_ROTATION    = var.foundry_specialist_rollback_rotation
     }
   }
 
@@ -1061,6 +1270,7 @@ resource "terraform_data" "foundry_agent" {
     azurerm_role_assignment.deployer_foundry_manager,
     azapi_resource.foundry_mcp_connection,
     azapi_resource.foundry_azure_mcp_connection,
+    azapi_resource.azure_mcp_server_policy,
     azapi_resource.foundry_ai_search_connection,
     azurerm_role_assignment.foundry_project_search_index_data_contributor,
     azurerm_role_assignment.foundry_project_search_service_contributor,
@@ -1116,6 +1326,58 @@ resource "terraform_data" "foundry_ontology_curator_agent" {
 }
 
 # ---------------------------------------------------------------------------
+resource "terraform_data" "ontology_curator_mcp_candidate" {
+  count = local.ontology_curator_isolated_mcp ? 1 : 0
+
+  triggers_replace = {
+    endpoint          = local.foundry_project_endpoint
+    name              = local.ontology_curator_agent_name
+    source_version    = var.ontology_curator_mcp_identity.source_version
+    definition_sha256 = var.ontology_curator_mcp_identity.definition_sha256
+    connection        = local.ontology_curator_mcp_connection_name
+    script            = filesha256("${path.module}/../../scripts/publish_foundry_curator_version.py")
+  }
+
+  provisioner "local-exec" {
+    command = "cd ${path.module}/../.. && python3 -m scripts.publish_foundry_curator_version"
+    environment = {
+      FOUNDRY_PROJECT_ENDPOINT       = local.foundry_project_endpoint
+      FOUNDRY_ONTOLOGY_AGENT_NAME    = local.ontology_curator_agent_name
+      FOUNDRY_CURATOR_SOURCE_VERSION = var.ontology_curator_mcp_identity.source_version
+      FOUNDRY_CURATOR_DEFINITION_SHA = var.ontology_curator_mcp_identity.definition_sha256
+      FOUNDRY_CURATOR_MCP_CONNECTION = local.ontology_curator_mcp_connection_name
+    }
+  }
+
+  depends_on = [
+    terraform_data.foundry_ontology_curator_agent,
+    azapi_resource.ontology_curator_mcp_connection,
+    azapi_resource_action.ontology_curator_api_grant,
+  ]
+}
+
+resource "terraform_data" "ontology_curator_endpoint_pin" {
+  count = var.enable_ontology_curator_agent && var.ontology_curator_provider_version != "" ? 1 : 0
+
+  triggers_replace = {
+    endpoint = local.foundry_project_endpoint
+    name     = local.ontology_curator_agent_name
+    version  = var.ontology_curator_provider_version
+    script   = filesha256("${path.module}/../../scripts/configure_foundry_curator_endpoint.py")
+  }
+
+  provisioner "local-exec" {
+    command = "python3 ${path.module}/../../scripts/configure_foundry_curator_endpoint.py"
+    environment = {
+      FOUNDRY_PROJECT_ENDPOINT       = local.foundry_project_endpoint
+      FOUNDRY_ONTOLOGY_AGENT_NAME    = local.ontology_curator_agent_name
+      FOUNDRY_ONTOLOGY_AGENT_VERSION = var.ontology_curator_provider_version
+    }
+  }
+
+  depends_on = [terraform_data.foundry_ontology_curator_agent]
+}
+
 # Stage 2 of the promotion boundary: the parity gate resource.
 #
 # This resource is what the active Container Apps revision depends on, so a
@@ -1138,6 +1400,11 @@ resource "terraform_data" "foundry_specialist_promotion_gate" {
   }
 
   lifecycle {
+    precondition {
+      condition     = local.foundry_executive_name_isolated
+      error_message = "The executive name override must differ from the existing executive, coordinator, curator, and other specialist names."
+    }
+
     precondition {
       condition     = lower(var.foundry_specialist_activation_target) != "active" || local.foundry_promotion_status_ok
       error_message = "Specialist promotion artifact is present but its status is not \"validated\"; it was produced by a held or failed parity gate and must not be activated."

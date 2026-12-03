@@ -1,0 +1,166 @@
+table silver_compliance
+	lineageTag: ff78d7fe-7f3f-4d7c-8791-223a3c6e89b4
+	sourceLineageTag: [dbo].[silver_compliance]
+
+	column tenant_id
+		dataType: string
+		lineageTag: f0ff99ca-5097-48aa-9c16-0c7954f2b8f8
+		sourceLineageTag: tenant_id
+		summarizeBy: none
+		sourceColumn: tenant_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column subscription_id
+		dataType: string
+		lineageTag: 5e14815a-dfee-4915-8666-6d95a72523b3
+		sourceLineageTag: subscription_id
+		summarizeBy: none
+		sourceColumn: subscription_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column resource_id
+		dataType: string
+		lineageTag: ec459f93-cdc5-42fc-aca2-af10c3ff9c17
+		sourceLineageTag: resource_id
+		summarizeBy: none
+		sourceColumn: resource_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column timestamp
+		dataType: string
+		lineageTag: 9750fece-de98-4376-90c6-b3e32f7b5d72
+		sourceLineageTag: timestamp
+		summarizeBy: none
+		sourceColumn: timestamp
+
+		annotation SummarizationSetBy = Automatic
+
+	column change_version
+		dataType: string
+		lineageTag: 173b83d5-6740-4533-9ce4-27d76144704c
+		sourceLineageTag: change_version
+		summarizeBy: none
+		sourceColumn: change_version
+
+		annotation SummarizationSetBy = Automatic
+
+	column ingestion_run_id
+		dataType: string
+		lineageTag: 7c075182-9b6f-4d2e-9514-c25ae0533147
+		sourceLineageTag: ingestion_run_id
+		summarizeBy: none
+		sourceColumn: ingestion_run_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column entity_type
+		dataType: string
+		lineageTag: 9394b603-2ba0-4056-a6e1-4de98be5f580
+		sourceLineageTag: entity_type
+		summarizeBy: none
+		sourceColumn: entity_type
+
+		annotation SummarizationSetBy = Automatic
+
+	column name
+		dataType: string
+		lineageTag: de1bfeca-2792-4cb9-ab79-7c1e5da5d894
+		sourceLineageTag: name
+		summarizeBy: none
+		sourceColumn: name
+
+		annotation SummarizationSetBy = Automatic
+
+	column resource_type
+		dataType: string
+		lineageTag: 25bb4447-e3ef-4579-b8f8-fa349e0549c7
+		sourceLineageTag: resource_type
+		summarizeBy: none
+		sourceColumn: resource_type
+
+		annotation SummarizationSetBy = Automatic
+
+	column location
+		dataType: string
+		lineageTag: eb16c18b-a3fe-43d2-bcde-0b3e22c09894
+		sourceLineageTag: location
+		summarizeBy: none
+		sourceColumn: location
+
+		annotation SummarizationSetBy = Automatic
+
+	column payload_json
+		dataType: string
+		lineageTag: 89c92c59-f9f7-4851-8df6-2b68ff938caa
+		sourceLineageTag: payload_json
+		summarizeBy: none
+		sourceColumn: payload_json
+
+		annotation SummarizationSetBy = Automatic
+
+	column assessed_resource_id
+		dataType: string
+		lineageTag: 43f8f945-837c-4812-8088-6c76c1201ad4
+		sourceLineageTag: assessed_resource_id
+		summarizeBy: none
+		sourceColumn: assessed_resource_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column status
+		dataType: string
+		lineageTag: 1a34c2d0-867e-4b90-a79f-23e8635591cf
+		sourceLineageTag: status
+		summarizeBy: none
+		sourceColumn: status
+
+		annotation SummarizationSetBy = Automatic
+
+	column last_modified
+		dataType: string
+		lineageTag: 70e2719b-683b-4e3a-99aa-4ff10ce6ebb0
+		sourceLineageTag: last_modified
+		summarizeBy: none
+		sourceColumn: last_modified
+
+		annotation SummarizationSetBy = Automatic
+
+	column available_updates
+		dataType: int64
+		formatString: 0
+		lineageTag: df7c8566-7e92-4527-9989-046105848711
+		sourceLineageTag: available_updates
+		summarizeBy: sum
+		sourceColumn: available_updates
+
+		annotation SummarizationSetBy = Automatic
+
+	column missing_critical_updates
+		dataType: int64
+		formatString: 0
+		lineageTag: 3ff9cc41-d11c-4b3c-be5a-4ae84f195f9e
+		sourceLineageTag: missing_critical_updates
+		summarizeBy: sum
+		sourceColumn: missing_critical_updates
+
+		annotation SummarizationSetBy = Automatic
+
+	column missing_security_updates
+		dataType: int64
+		formatString: 0
+		lineageTag: 2bbc6236-a66b-4979-904b-314ac0debe7e
+		sourceLineageTag: missing_security_updates
+		summarizeBy: sum
+		sourceColumn: missing_security_updates
+
+		annotation SummarizationSetBy = Automatic
+
+	partition silver_compliance = entity
+		mode: directLake
+		source
+			entityName: silver_compliance
+			expressionSource: 'DirectLake - operational_context_graph_v2'
+

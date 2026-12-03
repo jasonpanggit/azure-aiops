@@ -7,11 +7,11 @@ same object graph through :func:`build_onboarding_service`.
 from __future__ import annotations
 
 import dataclasses
+from pathlib import Path
 from typing import Any
 
 from onboarding.config import ConnectorConfig
 from ontology.subscription_connection import SubscriptionConnection
-from storage.fs import join_root
 
 from .azure_clients import (
     AzureCostManagementClient,
@@ -24,6 +24,7 @@ from .ingestion_service import IngestionService
 from .metadata import BusinessMetadata
 from .monitor_logs import AzureMonitorLogsClient, LogsQueryLimits
 from .monitor_prometheus import AzureMonitorPrometheusClient
+from .paths import connection_dataset_root
 from .registry import ConnectionRegistry
 from .service import SubscriptionOnboardingService
 from .sync import ConnectionSyncCoordinator
@@ -38,6 +39,7 @@ def build_onboarding_service(
     arg_client: Any = None,
     config_path: str = "",
     fabric_config_path: str = "",
+    source_lock_root: str | Path | None = None,
 ) -> SubscriptionOnboardingService:
     """Build the onboarding service, wired for connection-scoped sync.
 
@@ -46,6 +48,8 @@ def build_onboarding_service(
     publisher. Manual ontology refresh is durable intake only; the scheduled
     coordinator dispatches through the separately authorized publisher.
     Connection ingestion remains available through ``sync``/``sync_async``.
+    When supplied, ``source_lock_root`` coordinates those syncs with shared
+    inventory publication even if the registry uses a different root.
     """
     credential_resolver = resolver or CredentialResolver(provider=default_secret_provider())
     arg_factory = (
@@ -74,6 +78,7 @@ def build_onboarding_service(
         sync_coordinator=coordinator,
         resolver=credential_resolver,
         secret_writer=secret_writer,
+        source_lock_root=source_lock_root,
     )
     return service
 
@@ -82,11 +87,14 @@ def build_connection_ingestion(
     config: ConnectorConfig,
     connection: SubscriptionConnection,
     resolver: CredentialResolver | None = None,
+    *,
+    retirement_safe_partitioning: bool = False,
+    inventory_read_port: Any = None,
 ) -> IngestionService:
     """Ingestion scoped to exactly one connection's subscription and dataset root."""
     scoped = dataclasses.replace(
         config,
-        output_dir=join_root(str(config.output_dir), "connections", _slug(connection.connection_id)),
+        output_dir=connection_dataset_root(config.output_dir, connection.connection_id),
         subscriptions=(connection.subscription_id,),
         management_groups=(),
         tenant_id=connection.tenant_id,
@@ -98,6 +106,8 @@ def build_connection_ingestion(
         tenant_id=connection.tenant_id,
         max_workers=scoped.max_query_workers,
         management_group_ids=(),
+        connection_id=connection.connection_id,
+        retirement_safe_partitioning=retirement_safe_partitioning,
     )
     # The connection-scoped factory is the sole Logs authority. It supplies
     # the credential and hard query limits; IngestionService supplies only
@@ -113,6 +123,7 @@ def build_connection_ingestion(
         source=source,
         cost_source=cost_source,
         logs_client=logs_client,
+        inventory_read_port=inventory_read_port,
     )
 
 
@@ -133,7 +144,7 @@ def build_connection_inventory_pipeline(
 
     scoped = dataclasses.replace(
         config,
-        output_dir=join_root(str(config.output_dir), "connections", _slug(connection.connection_id)),
+        output_dir=connection_dataset_root(config.output_dir, connection.connection_id),
         subscriptions=(connection.subscription_id,),
         management_groups=(),
         tenant_id=connection.tenant_id,
@@ -145,6 +156,7 @@ def build_connection_inventory_pipeline(
         tenant_id=connection.tenant_id,
         max_workers=scoped.max_query_workers,
         management_group_ids=(),
+        connection_id=connection.connection_id,
     )
     logs_client = build_connection_logs_client(scoped, connection, resolver)
     return InventoryPipeline(scoped, source=source, logs_client=logs_client)
@@ -155,10 +167,9 @@ def build_connection_arg_client(
     connection: SubscriptionConnection,
     resolver: CredentialResolver | None = None,
 ) -> AzureResourceGraphClient:
-    """Build an ARG client authenticated with one connection's service principal."""
-    credential_resolver = resolver or CredentialResolver(provider=default_secret_provider())
+    """Build an ARG client using the connection's explicitly selected identity."""
     return AzureResourceGraphClient(
-        credential_resolver.build(connection.credential),
+        build_connection_credential(connection, resolver),
         page_size=config.page_size,
         max_pages=config.max_pages,
         timeout=config.command_timeout_seconds,
@@ -170,10 +181,9 @@ def build_connection_cost_client(
     connection: SubscriptionConnection,
     resolver: CredentialResolver | None = None,
 ) -> AzureCostManagementClient:
-    """Build a Cost Management client authenticated with one connection SPN."""
-    credential_resolver = resolver or CredentialResolver(provider=default_secret_provider())
+    """Build a Cost Management client using the connection's selected identity."""
     return AzureCostManagementClient(
-        credential_resolver.build(connection.credential),
+        build_connection_credential(connection, resolver),
         timeout=config.command_timeout_seconds,
         max_workers=config.max_query_workers,
     )
@@ -184,10 +194,9 @@ def build_connection_monitor_metrics_client(
     connection: SubscriptionConnection,
     resolver: CredentialResolver | None = None,
 ) -> AzureMonitorMetricsClient:
-    """Build a Monitor Metrics client authenticated with one connection SPN."""
-    credential_resolver = resolver or CredentialResolver(provider=default_secret_provider())
+    """Build a Monitor Metrics client using the connection's selected identity."""
     return AzureMonitorMetricsClient(
-        credential_resolver.build(connection.credential),
+        build_connection_credential(connection, resolver),
         timeout=config.command_timeout_seconds,
     )
 
@@ -197,15 +206,14 @@ def build_connection_logs_client(
     connection: SubscriptionConnection,
     resolver: CredentialResolver | None = None,
 ) -> AzureMonitorLogsClient:
-    """Build a Logs Query client authenticated with one connection SPN.
+    """Build a Logs Query client using the connection's selected identity.
 
     Mirrors :func:`build_connection_monitor_metrics_client` but targets the
     Azure Monitor Logs Query API (KQL), used for classic guest performance
     counters (memory/disk-free) that the platform Metrics API cannot supply.
     """
-    credential_resolver = resolver or CredentialResolver(provider=default_secret_provider())
     return AzureMonitorLogsClient(
-        credential_resolver.build(connection.credential),
+        build_connection_credential(connection, resolver),
         limits=LogsQueryLimits(timeout_seconds=config.command_timeout_seconds),
     )
 
@@ -215,18 +223,28 @@ def build_connection_prometheus_client(
     connection: SubscriptionConnection,
     resolver: CredentialResolver | None = None,
 ) -> AzureMonitorPrometheusClient:
-    """Build an Azure Monitor Prometheus client authenticated with one connection SPN.
+    """Build a Prometheus client using the connection's selected identity.
 
     Mirrors :func:`build_connection_logs_client` but targets the managed-
     Prometheus PromQL API, used for OpenTelemetry-based guest metrics
     (memory/disk-free) that land in an Azure Monitor Workspace instead of a
     Log Analytics workspace.
     """
-    credential_resolver = resolver or CredentialResolver(provider=default_secret_provider())
     return AzureMonitorPrometheusClient(
-        credential_resolver.build(connection.credential),
+        build_connection_credential(connection, resolver),
         timeout=config.command_timeout_seconds,
     )
+
+
+def build_connection_credential(
+    connection: SubscriptionConnection,
+    resolver: CredentialResolver | None = None,
+) -> Any:
+    """Resolve the connection's explicit MI or SP credential without ambient fallback."""
+    credential_resolver = resolver or CredentialResolver(
+        provider=default_secret_provider()
+    )
+    return credential_resolver.build(connection.credential)
 
 
 def connection_context(connection: SubscriptionConnection) -> dict[str, str]:
@@ -254,10 +272,6 @@ def connection_context(connection: SubscriptionConnection) -> dict[str, str]:
     }
     context.update({key: str(value) for key, value in optional.items() if value})
     return context
-
-
-def _slug(value: str) -> str:
-    return "".join(char if char.isalnum() or char in "-_" else "-" for char in str(value)).strip("-")
 
 
 __all__ = [

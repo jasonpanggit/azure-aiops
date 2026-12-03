@@ -3,6 +3,7 @@
 import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { CopilotDrawer } from "@/components/ui/CopilotDrawer";
+import { CopilotInsights } from "@/components/ui/CopilotInsights";
 import { CopilotDrawerButton } from "@/components/ui/CopilotDrawerButton";
 import { EvidenceBar } from "@/components/ui/EvidenceBar";
 import { MetricCard } from "@/components/ui/MetricCard";
@@ -20,6 +21,7 @@ import {
   type InventoryCopilotRecord,
 } from "@/lib/copilot/page-adapters";
 import { useScope } from "@/lib/scope-context";
+import { handleTabListKeyDown } from "@/lib/tab-list";
 import { inventoryApi } from "@/lib/services";
 import { ApiError } from "@/lib/types";
 import type {
@@ -218,7 +220,7 @@ function InventorySetupHint({ error }: { error: Error | ApiError | null }) {
 
 function NarrativePanel({ narrative }: { narrative: ReturnType<typeof useApi<Envelope<InventoryNarrative>>> }) {
   return (
-    <section aria-label="Inventory risk narrative" className="detail-panel">
+    <section id="inventory-narrative" aria-label="Inventory risk narrative" className="detail-panel">
       <div className="card-header">
         <h2>Inventory risk narrative</h2>
         {narrative.data && (
@@ -233,7 +235,8 @@ function NarrativePanel({ narrative }: { narrative: ReturnType<typeof useApi<Env
         <StatePanel title="Loading risk narrative" message="Summarizing scoped inventory aggregates." tone="loading" />
       )}
       {narrative.error && (
-        <StatePanel title="Risk narrative unavailable" message={inventoryUnavailableMessage(narrative.error)} tone="error" />
+        <StatePanel title="Risk narrative unavailable" message={inventoryUnavailableMessage(narrative.error)} tone="error"
+          action={<button type="button" className="button button-secondary" onClick={narrative.refetch}>Retry risk narrative</button>} />
       )}
       {narrative.data && (
         <div className="narrative-body">
@@ -298,6 +301,7 @@ function NarrativePanel({ narrative }: { narrative: ReturnType<typeof useApi<Env
   );
 }
 
+/** Scoped inventory records, exact drill-downs and explicit operator reviews. */
 export default function InventoryPage() {
   const { scope } = useScope();
   const [copilotOpen, setCopilotOpen] = useState(false);
@@ -757,8 +761,7 @@ export default function InventoryPage() {
     closeAzureGroup();
   }, [azureProviderFilter, azureSearch, azureSkuFilter, azureTypeFilter]);
 
-  // Reload the open OS/software drill-down on page change. Page 0 is already
-  // loaded by the open handlers, so skip it to avoid a duplicate request.
+  // Page 0 is loaded by open and pagination callbacks; later pages load here.
   useEffect(() => {
     if (!selectedKey || detailPage === 0) return;
     if (tab === "software") void loadSoftwareGroup(selectedKey, detailPage);
@@ -975,7 +978,7 @@ export default function InventoryPage() {
   }
 
   return (
-    <main className="page-shell inventory-page">
+    <main className="page-container operational-page inventory-page">
       <PageHeader
         eyebrow="Inventory"
         title="Inventory"
@@ -984,19 +987,19 @@ export default function InventoryPage() {
           ? <CopilotDrawerButton onClick={() => setCopilotOpen(true)} label="Ask Copilot about inventory" />
           : undefined}
         metadata={
-          inventory.data && (
+          activeCopilotState.data && (
             <EvidenceBar
-              evidence={inventory.data.evidence}
+              evidence={activeCopilotState.data.evidence}
               sourceStatus={Object.fromEntries(
-                Object.entries(inventory.data.data.source_status).map(([source, status]) => [source, status.state]),
+                Object.entries(activeCopilotState.data.data.source_status).map(([source, status]) => [source, status.state]),
               )}
-              warnings={inventory.data.warnings}
+              warnings={activeCopilotState.data.warnings}
             />
           )
         }
       />
 
-      <div role="tablist" aria-label="Inventory views" className="tab-list">
+      <div role="tablist" aria-label="Inventory views" className="tab-list" onKeyDown={handleTabListKeyDown}>
         <button
           id="os-inventory-tab"
           type="button"
@@ -1032,18 +1035,25 @@ export default function InventoryPage() {
         </button>
       </div>
 
-      {tab !== "azure" && <NarrativePanel narrative={narrative} />}
+      <nav className="section-nav" aria-label="Inventory sections">
+        {activeCopilotState.data && <a href="#inventory-summary">Loaded summary</a>}
+        <a href="#inventory-records">Records and filters</a>
+        {tab === "software" && <a href="#inventory-normalization">Normalization review</a>}
+        {tab === "os" && reviewGroup && <a href="#inventory-lifecycle">Lifecycle review</a>}
+        {tab !== "azure" && <a href="#inventory-narrative">Risk narrative</a>}
+      </nav>
+      {activeCopilotState.data && <p className="muted inventory-summary-coverage">Summary and charts reflect groups loaded on this page and current filters, not the entire estate.</p>}
       <InventorySetupHint
         error={
           tab === "azure"
             ? azureInventory.error
-            : inventory.error ?? softwareInventory.error ?? mappings.error ?? narrative.error
+            : tab === "software" ? softwareInventory.error ?? mappings.error : inventory.error
         }
       />
 
       {tab === "software" ? (
         <section id="installed-software-panel" role="tabpanel" aria-labelledby="installed-software-tab" tabIndex={0}>
-          <section aria-label="Installed software summary" className="metric-grid">
+          {softwareInventory.data && <section id="inventory-summary" aria-label="Installed software summary" className="metric-grid">
             <MetricCard label="Software groups" value={filteredSoftwareGroups.length} detail="Canonical name and version" />
             <MetricCard label="Installations" value={softwareTotal} detail="Authorized current rows" />
             <MetricCard
@@ -1052,17 +1062,9 @@ export default function InventoryPage() {
               detail="Exact resource join required"
               tone={unlinkedSoftware > 0 ? "warning" : "success"}
             />
-          </section>
-          <section aria-label="Installed software dashboard" className="inventory-dashboard">
-            <div className="card-header"><h2>Top software by install count</h2><span className="muted">{filteredSoftwareGroups.length} shown</span></div>
-            {filteredSoftwareGroups.slice(0, 5).map((group, _index, ranked) => (
-              <div className="inventory-bar-row" key={group.key}>
-                <span>{group.software_name} {group.software_version}</span>
-                <div className="inventory-bar" style={{ width: `${ranked[0]?.install_count ? Math.max(6, (group.install_count / ranked[0].install_count) * 100) : 0}%` }} aria-hidden="true" />
-                <strong>{group.install_count}</strong>
-              </div>
-            ))}
-          </section>
+          </section>}
+          <section id="inventory-records" aria-label="Installed software records and filters" className="inventory-records">
+          <div className="section-heading"><div><h2>Installed software records</h2><p>Filter loaded groups and inspect exact scoped machine records.</p></div></div>
           <div className="inventory-filters" aria-label="Installed software filters">
             <label>
               Search software
@@ -1151,7 +1153,9 @@ export default function InventoryPage() {
             />
           )}
           {filteredSoftwareGroups.length > 0 && (
-            <section aria-label="Installed software groups" className="data-table-wrap">
+            <section aria-label="Installed software groups" className="inventory-group-list">
+              <p className="muted inventory-scroll-hint">Scroll the table or focus it and use arrow keys to inspect all columns.</p>
+              <div className="table-scroll" tabIndex={0} role="region" aria-label="Installed software group table">
               <table className="data-table">
                 <thead>
                   <tr>
@@ -1175,6 +1179,7 @@ export default function InventoryPage() {
                       <td>{group.source_types.map((source) => source === "azure_vm" ? "Azure VM" : source === "arc" ? "Arc" : "Unlinked").join(", ")}</td>
                       <td>
                         <button
+                          className="button button-secondary"
                           type="button"
                           onClick={() => (expanded ? closeSoftwareGroup() : openSoftwareGroup(group))}
                           aria-expanded={expanded}
@@ -1198,8 +1203,8 @@ export default function InventoryPage() {
                               <div className="inline-detail-header">
                                 <span className="muted">{softwareDetail.length} of {group.install_count} installations · exact server lookup</span>
                                 <div className="detail-actions">
-                                  <button type="button" onClick={exportSoftwareDetail}>Export CSV</button>
-                                  <button type="button" onClick={closeSoftwareGroup}>Close</button>
+                                  <button className="button button-secondary" type="button" onClick={exportSoftwareDetail}>Export CSV</button>
+                                  <button className="button button-secondary" type="button" onClick={closeSoftwareGroup}>Close</button>
                                 </div>
                               </div>
                               {softwareDetailEnvelope && (
@@ -1211,7 +1216,7 @@ export default function InventoryPage() {
                                   warnings={softwareDetailEnvelope.warnings}
                                 />
                               )}
-                              <div className="table-scroll">
+                              <div className="table-scroll" tabIndex={0} role="region" aria-label="Installed software machine table">
                                 <table className="data-table detail-table">
                                   <thead>
                                     <tr>
@@ -1252,7 +1257,10 @@ export default function InventoryPage() {
                                 pagination={detailPagination}
                                 pageRows={softwareDetail.length}
                                 page={detailPage}
-                                onPageChange={setDetailPage}
+                                onPageChange={(page) => {
+                                  setDetailPage(page);
+                                  if (page === 0 && selectedKey) void loadSoftwareGroup(selectedKey, 0);
+                                }}
                                 label="installations"
                               />
                             </section>
@@ -1265,6 +1273,7 @@ export default function InventoryPage() {
                   })}
                 </tbody>
               </table>
+              </div>
               <TablePagination
                 pagination={softwareInventory.data?.pagination}
                 pageRows={softwareGroups.length}
@@ -1279,12 +1288,16 @@ export default function InventoryPage() {
               />
             </section>
           )}
+          </section>
           {mappingError && <StatePanel title="Mapping decision unavailable" message={mappingError} tone="error" />}
-          {mappingItems.length > 0 && (
-            <section aria-label="Software normalization review" className="detail-panel">
+            <section id="inventory-normalization" aria-label="Software normalization review" className="detail-panel inventory-review">
               <h2>Normalization review</h2>
               <p>Only approved mappings change software group counts.</p>
-              <ul>
+              {mappings.error ? <StatePanel title="Normalization review is unavailable" message={mappings.error.message} tone="error"
+                action={<button className="button button-secondary" type="button" onClick={mappings.refetch}>Retry normalization review</button>} />
+                : mappings.loading ? <p role="status">Reading server-owned normalization mappings.</p>
+                : mappingItems.length === 0 ? <p>No normalization mappings were returned for this scope.</p> : null}
+              <ul className="inventory-review-list">
                 {mappingItems.map((mapping) => (
                   <li key={mapping.mapping_id}>
                     <strong>{mapping.raw_name} {mapping.raw_version}</strong>
@@ -1298,6 +1311,7 @@ export default function InventoryPage() {
                     {mapping.status === "suggested" && (
                       <>
                         <button
+                          className="button button-primary"
                           type="button"
                           disabled={mappingSubmitting === mapping.mapping_id}
                           onClick={() => void decideMapping(mapping, "approve")}
@@ -1305,6 +1319,7 @@ export default function InventoryPage() {
                           Approve mapping
                         </button>
                         <button
+                          className="button button-secondary"
                           type="button"
                           disabled={mappingSubmitting === mapping.mapping_id}
                           onClick={() => void decideMapping(mapping, "reject")}
@@ -1317,16 +1332,17 @@ export default function InventoryPage() {
                 ))}
               </ul>
             </section>
-          )}
         </section>
       ) : tab === "azure" ? (
         <section id="azure-inventory-panel" role="tabpanel" aria-labelledby="azure-inventory-tab" tabIndex={0}>
-          <section aria-label="Azure inventory summary" className="metric-grid">
+          {azureInventory.data && <section id="inventory-summary" aria-label="Azure inventory summary" className="metric-grid">
             <MetricCard label="Resource types" value={filteredAzureGroups.length} detail="Grouped by type, SKU, and tier" />
             <MetricCard label="Azure resources" value={azureResourceTotal} detail="Authorized current rows" />
             <MetricCard label="Providers" value={azureProviders.length} detail="Distinct Azure resource providers" />
-          </section>
+          </section>}
 
+          <section id="inventory-records" aria-label="Azure records and filters" className="inventory-records">
+          <div className="section-heading"><div><h2>Azure resource records</h2><p>Filter loaded groups and inspect exact scoped resource records.</p></div></div>
           <div className="inventory-export-bar">
             <div>
               <strong>Full resource export</strong>
@@ -1334,34 +1350,13 @@ export default function InventoryPage() {
                 Every in-scope resource across OS and platform families, for topology, policy, and audit joins.
               </span>
             </div>
-            <button type="button" onClick={exportAllResources} disabled={allResourcesExporting}>
+            <button className="button button-secondary" type="button" onClick={exportAllResources} disabled={allResourcesExporting}>
               {allResourcesExporting ? "Preparing export…" : "Export all resources (CSV)"}
             </button>
           </div>
           {allResourcesError && (
             <StatePanel title="Resource export unavailable" message={allResourcesError} tone="error" />
           )}
-
-          <section aria-label="Azure inventory dashboard" className="inventory-dashboard">
-            <div className="card-header">
-              <h2>Top resource types by count</h2>
-              <span className="muted">{filteredAzureGroups.length} shown</span>
-            </div>
-            {azureTopGroups.map((group) => {
-              const peak = azureTopGroups[0]?.resource_count ?? 0;
-              return (
-                <div className="inventory-bar-row" key={group.key}>
-                  <span>{resourceTypeLabel(group.resource_type)}</span>
-                  <div
-                    className="inventory-bar"
-                    style={{ width: `${peak ? Math.max(6, (group.resource_count / peak) * 100) : 0}%` }}
-                    aria-hidden="true"
-                  />
-                  <strong>{group.resource_count}</strong>
-                </div>
-              );
-            })}
-          </section>
 
           <div className="inventory-filters" aria-label="Azure inventory filters">
             <label>
@@ -1441,7 +1436,9 @@ export default function InventoryPage() {
           )}
 
           {filteredAzureGroups.length > 0 && (
-            <section aria-label="Azure inventory groups" className="data-table-wrap">
+            <section aria-label="Azure inventory groups" className="inventory-group-list">
+              <p className="muted inventory-scroll-hint">Scroll the table or focus it and use arrow keys to inspect all columns.</p>
+              <div className="table-scroll" tabIndex={0} role="region" aria-label="Azure group table">
               <table className="data-table">
                 <thead>
                   <tr>
@@ -1467,6 +1464,7 @@ export default function InventoryPage() {
                       <td>{group.resource_count}</td>
                       <td>
                         <button
+                          className="button button-secondary"
                           type="button"
                           onClick={() => (expanded ? closeAzureGroup() : openAzureGroup(group))}
                           aria-expanded={expanded}
@@ -1490,11 +1488,11 @@ export default function InventoryPage() {
                               <div className="inline-detail-header">
                                 <span className="muted">{azureDetail.length} of {group.resource_count} resources</span>
                                 <div className="detail-actions">
-                                  <button type="button" onClick={exportAzureDetail}>Export CSV</button>
-                                  <button type="button" onClick={closeAzureGroup}>Close</button>
+                                  <button className="button button-secondary" type="button" onClick={exportAzureDetail}>Export CSV</button>
+                                  <button className="button button-secondary" type="button" onClick={closeAzureGroup}>Close</button>
                                 </div>
                               </div>
-                              <div className="table-scroll">
+                              <div className="table-scroll" tabIndex={0} role="region" aria-label="Azure resource detail table">
                                 <table className="detail-table">
                                   <thead>
                                     <tr>
@@ -1532,7 +1530,10 @@ export default function InventoryPage() {
                                 pagination={azureDetailPagination}
                                 pageRows={azureDetail.length}
                                 page={azureDetailPage}
-                                onPageChange={setAzureDetailPage}
+                                onPageChange={(page) => {
+                                  setAzureDetailPage(page);
+                                  if (page === 0 && azureSelectedKey) void loadAzureGroup(azureSelectedKey, 0);
+                                }}
                                 label="resources"
                               />
                             </section>
@@ -1545,6 +1546,7 @@ export default function InventoryPage() {
                   })}
                 </tbody>
               </table>
+              </div>
               <TablePagination
                 pagination={azureInventory.data?.pagination}
                 pageRows={azureGroups.length}
@@ -1559,10 +1561,11 @@ export default function InventoryPage() {
               />
             </section>
           )}
+          </section>
         </section>
       ) : (
         <section id="os-inventory-panel" role="tabpanel" aria-labelledby="os-inventory-tab" tabIndex={0}>
-          <section aria-label="OS inventory summary" className="metric-grid">
+          {inventory.data && <section id="inventory-summary" aria-label="OS inventory summary" className="metric-grid">
             <MetricCard label="OS groups" value={groups.length} detail="Authorized OS identities" />
             <MetricCard label="Machines" value={totalMachines} detail="After scope filtering" />
             <MetricCard
@@ -1577,28 +1580,10 @@ export default function InventoryPage() {
               detail="Unknown lifecycle mapping"
               tone={reviewCount > 0 ? "warning" : "success"}
             />
-          </section>
-          <section aria-label="OS inventory dashboard" className="inventory-dashboard">
-            <div className="card-header"><h2>EOL risk distribution</h2><span className="muted">{totalMachines} machines</span></div>
-            {(["expired", "expiring", "supported", "review"] as const).map((bucket) => {
-              const count = filteredGroups.filter((group) => riskBucket(group) === bucket).reduce((total, group) => total + group.machine_count, 0);
-              return (
-                <div className="inventory-bar-row" key={bucket}>
-                  <span>{bucket === "expiring" ? "Expiring within 90 days" : bucket === "review" ? "Needs review" : bucket[0].toUpperCase() + bucket.slice(1)}</span>
-                  <div className={`inventory-bar inventory-bar-${bucket}`} style={{ width: `${totalMachines ? Math.max(count ? 4 : 0, (count / totalMachines) * 100) : 0}%` }} aria-hidden="true" />
-                  <strong>{count}</strong>
-                </div>
-              );
-            })}
-            <div className="card-header inventory-chart-secondary"><h2>Top OS versions</h2></div>
-            {filteredGroups.slice(0, 5).map((group, _index, ranked) => (
-              <div className="inventory-bar-row" key={group.key}>
-                <span>{group.os_name} {group.os_version}</span>
-                <div className={`inventory-bar inventory-bar-${riskBucket(group)}`} style={{ width: `${ranked[0]?.machine_count ? Math.max(6, (group.machine_count / ranked[0].machine_count) * 100) : 0}%` }} aria-hidden="true" />
-                <strong>{group.machine_count}</strong>
-              </div>
-            ))}
-          </section>
+          </section>}
+
+          <section id="inventory-records" aria-label="OS records and filters" className="inventory-records">
+          <div className="section-heading"><div><h2>Operating-system records</h2><p>Filter loaded groups and inspect exact scoped machine records.</p></div></div>
           <div className="inventory-filters" aria-label="OS inventory filters">
             <label>
               Search OS
@@ -1709,7 +1694,9 @@ export default function InventoryPage() {
           )}
 
           {filteredGroups.length > 0 && (
-            <section aria-label="OS inventory groups" className="data-table-wrap">
+            <section aria-label="OS inventory groups" className="inventory-group-list">
+              <p className="muted inventory-scroll-hint">Scroll the table or focus it and use arrow keys to inspect all columns.</p>
+              <div className="table-scroll" tabIndex={0} role="region" aria-label="OS group table">
               <table className="data-table">
                 <thead>
                   <tr>
@@ -1738,6 +1725,7 @@ export default function InventoryPage() {
                       </td>
                       <td>
                         <button
+                          className="button button-secondary"
                           type="button"
                           onClick={() => (expanded ? closeGroup() : openGroup(group))}
                           aria-expanded={expanded}
@@ -1746,7 +1734,7 @@ export default function InventoryPage() {
                           {expanded ? "Hide machines" : "View machines"}
                         </button>
                         {group.review_required && (
-                          <button type="button" onClick={() => openLifecycleReview(group)}>
+                          <button className="button button-secondary" type="button" onClick={() => openLifecycleReview(group)}>
                             Review EOL date
                           </button>
                         )}
@@ -1766,10 +1754,10 @@ export default function InventoryPage() {
                               <div className="inline-detail-header">
                                 <span className="muted">{detail.length} of {group.machine_count} machines</span>
                                 <div className="detail-actions">
-                                  <button type="button" onClick={closeGroup}>Close</button>
+                                  <button className="button button-secondary" type="button" onClick={closeGroup}>Close</button>
                                 </div>
                               </div>
-                              <div className="table-scroll">
+                              <div className="table-scroll" tabIndex={0} role="region" aria-label="OS machine table">
                                 <table className="data-table detail-table">
                                   <thead>
                                     <tr>
@@ -1797,7 +1785,10 @@ export default function InventoryPage() {
                                 pagination={detailPagination}
                                 pageRows={detail.length}
                                 page={detailPage}
-                                onPageChange={setDetailPage}
+                                onPageChange={(page) => {
+                                  setDetailPage(page);
+                                  if (page === 0 && selectedKey) void loadOsGroup(selectedKey, 0);
+                                }}
                                 label="machines"
                               />
                             </section>
@@ -1810,6 +1801,7 @@ export default function InventoryPage() {
                   })}
                 </tbody>
               </table>
+              </div>
               <TablePagination
                 pagination={inventory.data?.pagination}
                 pageRows={groups.length}
@@ -1824,9 +1816,10 @@ export default function InventoryPage() {
               />
             </section>
           )}
+          </section>
 
           {reviewGroup && (
-            <section aria-label="EOL lifecycle review" className="detail-panel">
+            <section id="inventory-lifecycle" aria-label="EOL lifecycle review" className="detail-panel inventory-review">
               <h2>Review lifecycle: {reviewGroup.os_name} {reviewGroup.os_version}</h2>
               {reviewError && <StatePanel title="Lifecycle review unavailable" message={reviewError} tone="error" />}
               {review && (
@@ -1837,7 +1830,7 @@ export default function InventoryPage() {
                       : "No catalog winner was selected. Review every cited candidate before confirming."}
                   </p>
                   {review.candidates.length > 0 && (
-                    <ul>
+                    <ul className="inventory-review-list">
                       {review.candidates.map((candidate) => (
                         <li key={candidate.candidate_id}>
                           <strong>{candidate.date}</strong> · {candidate.source_kind} · confidence {candidate.confidence}
@@ -1848,6 +1841,7 @@ export default function InventoryPage() {
                           </a>
                           {review.status === "review_required" && (
                             <button
+                              className="button button-primary"
                               type="button"
                               disabled={reviewSubmitting}
                               onClick={() => confirmLifecycle(candidate.candidate_id)}
@@ -1861,21 +1855,24 @@ export default function InventoryPage() {
                   )}
                   {review.status === "review_required" && (
                     <form
+                      className="inventory-review-form"
+                      aria-label="Confirm lifecycle date"
                       onSubmit={(event) => {
                         event.preventDefault();
                         void confirmLifecycle();
                       }}
                     >
-                      <label>
-                        Or enter a date
+                      <label className="form-field">
+                        Manual support end date
                         <input
+                          className="form-control"
                           type="date"
                           value={manualDate}
                           onChange={(event) => setManualDate(event.target.value)}
                           required
                         />
                       </label>
-                      <button type="submit" disabled={reviewSubmitting || !manualDate}>
+                      <button className="button button-primary" type="submit" disabled={reviewSubmitting || !manualDate}>
                         Confirm manual date
                       </button>
                     </form>
@@ -1886,6 +1883,63 @@ export default function InventoryPage() {
           )}
         </section>
       )}
+
+      {tab === "software" && softwareInventory.data && filteredSoftwareGroups.length > 0 && (
+        <section aria-label="Installed software dashboard" className="inventory-dashboard">
+          <div className="card-header"><h2>Top software by install count</h2><span className="muted">Loaded, filtered groups</span></div>
+          {[...filteredSoftwareGroups].sort((a, b) => b.install_count - a.install_count).slice(0, 5).map((group, _index, ranked) => (
+            <div className="inventory-bar-row" key={group.key}>
+              <span>{group.software_name} {group.software_version}</span>
+              <div className="inventory-bar" style={{ width: `${ranked[0]?.install_count ? Math.max(6, (group.install_count / ranked[0].install_count) * 100) : 0}%` }} aria-hidden="true" />
+              <strong>{group.install_count}</strong>
+            </div>
+          ))}
+        </section>
+      )}
+      {tab === "azure" && azureInventory.data && filteredAzureGroups.length > 0 && (
+        <section aria-label="Azure inventory dashboard" className="inventory-dashboard">
+          <div className="card-header"><h2>Top resource types by count</h2><span className="muted">Loaded, filtered groups</span></div>
+          {azureTopGroups.map((group) => (
+            <div className="inventory-bar-row" key={group.key}>
+              <span>{resourceTypeLabel(group.resource_type)}</span>
+              <div className="inventory-bar" style={{ width: `${azureTopGroups[0]?.resource_count ? Math.max(6, (group.resource_count / azureTopGroups[0].resource_count) * 100) : 0}%` }} aria-hidden="true" />
+              <strong>{group.resource_count}</strong>
+            </div>
+          ))}
+        </section>
+      )}
+      {tab === "os" && inventory.data && filteredGroups.length > 0 && (
+        <section aria-label="OS inventory dashboard" className="inventory-dashboard">
+          <div className="card-header"><h2>EOL risk distribution</h2><span className="muted">{totalMachines} machines in loaded, filtered groups</span></div>
+          {(["expired", "expiring", "supported", "review"] as const).map((bucket) => {
+            const count = machinesInBucket(bucket);
+            return (
+              <div className="inventory-bar-row" key={bucket}>
+                <span>{bucket === "expiring" ? "Expiring within 90 days" : bucket === "review" ? "Needs review" : bucket[0].toUpperCase() + bucket.slice(1)}</span>
+                <div className={`inventory-bar inventory-bar-${bucket}`} style={{ width: `${totalMachines ? Math.max(count ? 4 : 0, (count / totalMachines) * 100) : 0}%` }} aria-hidden="true" />
+                <strong>{count}</strong>
+              </div>
+            );
+          })}
+          <div className="card-header inventory-chart-secondary"><h2>Top OS versions</h2></div>
+          {[...filteredGroups].sort((a, b) => b.machine_count - a.machine_count).slice(0, 5).map((group, _index, ranked) => (
+            <div className="inventory-bar-row" key={group.key}>
+              <span>{group.os_name} {group.os_version}</span>
+              <div className={`inventory-bar inventory-bar-${riskBucket(group)}`} style={{ width: `${ranked[0]?.machine_count ? Math.max(6, (group.machine_count / ranked[0].machine_count) * 100) : 0}%` }} aria-hidden="true" />
+              <strong>{group.machine_count}</strong>
+            </div>
+          ))}
+        </section>
+      )}
+      {tab !== "azure" && <NarrativePanel narrative={narrative} />}
+      {copilotReady && (
+        <CopilotInsights
+          snapshot={copilotContext.snapshot}
+          requestedScope={copilotContext.requestedScope}
+          contextLabel="Inventory and data health"
+          onOpenCopilot={() => setCopilotOpen(true)}
+        />
+      )}
       <CopilotDrawer
         open={copilotOpen && copilotReady}
         onClose={() => setCopilotOpen(false)}
@@ -1893,6 +1947,7 @@ export default function InventoryPage() {
         requestedScope={copilotContext.requestedScope}
         snapshot={copilotContext.snapshot}
         starterQuestions={copilotContext.starterQuestions}
+        showPageInsight={false}
       />
     </main>
   );

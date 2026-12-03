@@ -18,6 +18,7 @@ import {
 } from "@/components/exposure/DefenderHandoff";
 import { SourceSectionState } from "@/components/exposure/SourceSectionState";
 import { CopilotDrawer } from "@/components/ui/CopilotDrawer";
+import { CopilotInsights } from "@/components/ui/CopilotInsights";
 import { CopilotDrawerButton } from "@/components/ui/CopilotDrawerButton";
 import { buildDefenderPostureCopilotContext } from "@/lib/copilot/page-adapters";
 import {
@@ -435,24 +436,24 @@ function CommonEvidence<T>({
       .filter((value): value is string => Boolean(value)) ?? [];
   const counts = section.data?.contract.counts;
   return (
-    <p className="table-secondary">
-      Generation:{" "}
-      {section.data?.contract.query.generation ||
-        section.envelope?.knowledge_version ||
-        "unavailable"}
-      {evidenceIds.length > 0
-        ? ` · Evidence: ${evidenceIds.join(", ")}`
-        : " · Evidence identifiers unavailable"}
+    <div>
       {counts
-        ? ` · ${counts.represented.toLocaleString(
+        ? <p className="table-secondary">{`${counts.represented.toLocaleString(
             "en-US",
           )} represented findings · ${counts.total.toLocaleString(
             "en-US",
           )} total findings · ${counts.excluded.toLocaleString(
             "en-US",
-          )} excluded findings`
-        : ""}
-    </p>
+          )} excluded findings`}</p>
+        : null}
+      <details className="source-section-details" open={section.status === "partial" || section.status === "stale"}>
+        <summary>Evidence identifiers</summary>
+        <p className="table-secondary">
+          Generation: {section.data?.contract.query.generation || section.envelope?.knowledge_version || "unavailable"}
+          {evidenceIds.length > 0 ? ` · Evidence: ${evidenceIds.join(", ")}` : " · Evidence identifiers unavailable"}
+        </p>
+      </details>
+    </div>
   );
 }
 
@@ -1111,7 +1112,7 @@ export default function DefenderPosturePage() {
         }
       />
 
-      <nav aria-label="Defender posture sections">
+      <nav className="section-nav" aria-label="Defender posture sections">
         <a href="#defender-overview">{`Overview (${sectionCount(
           overview,
         )}, ${overview.status})`}</a>
@@ -1232,8 +1233,16 @@ export default function DefenderPosturePage() {
         <ContainerContent images={containers.data?.items ?? []} />
       </DefenderSection>
 
+      <CopilotInsights
+        snapshot={defenderCopilot.snapshot}
+        requestedScope={defenderCopilot.requestedScope}
+        contextLabel="Defender posture"
+        onOpenCopilot={() => setCopilotOpen(true)}
+      />
+
       <CopilotDrawer
         open={copilotOpen}
+        showPageInsight={false}
         onClose={() => setCopilotOpen(false)}
         contextLabel="Defender posture"
         requestedScope={defenderCopilot.requestedScope}

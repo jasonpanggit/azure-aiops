@@ -30,6 +30,7 @@ test = ["pytest>=9.0.3,<10", "ruff>=0.16,<0.17", "fastapi>=0.115,<1", "httpx>=0.
 
 [project.scripts]
 aiops-inventory = "onboarding.cli:main"
+aiops-publication-authority = "ontology_discovery.publication_authority_cli:main"
 
 [build-system]
 requires = ["hatchling>=1.27"]
@@ -39,6 +40,8 @@ build-backend = "hatchling.build"
 packages = ["src/fabric", "src/fabric_pipelines", "src/storage", "src/ontology", "src/ontology_discovery", "src/semantic", "src/agents", "src/operations", "src/intelligence", "src/onboarding", "src/api"]
 
 [tool.hatch.build.targets.wheel.force-include]
+"src/ontology_discovery/sql_control/schema.sql" = "ontology_discovery/sql_control/schema.sql"
+"src/ontology_discovery/sql_control/permissions.sql" = "ontology_discovery/sql_control/permissions.sql"
 "skills/operational-context-graph/SKILL.md" = "skills/operational-context-graph/SKILL.md"
 # The specialist contract is data, not code, and the loader resolves it next
 # to operations/specialist_manifest.py. Force-including it pins that stable

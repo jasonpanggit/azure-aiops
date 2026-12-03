@@ -27,6 +27,7 @@ IDENTITY_TF = ROOT / "infra" / "terraform" / "ontology_discovery_identity.tf"
 JOB_TF = ROOT / "infra" / "terraform" / "ontology_discovery_job.tf"
 FOUNDRY_TF = ROOT / "infra" / "terraform" / "foundry.tf"
 CONTAINER_APPS_TF = ROOT / "infra" / "terraform" / "container_apps.tf"
+DEPLOYMENT_BINDINGS_TF = ROOT / "infra" / "terraform" / "deployment_bindings.tf"
 FIXTURES = ROOT / "tests" / "fixtures" / "ontology_publisher_rbac"
 
 
@@ -58,6 +59,23 @@ def test_publisher_uses_the_least_broad_working_fabric_workspace_role() -> None:
     assert "Admin" not in assignment
     assert "Member" not in assignment
     assert "Platform limitation" in terraform
+
+
+def test_publisher_registry_role_import_ignores_only_the_create_time_check() -> None:
+    assignment = _resource(
+        JOB_TF.read_text(encoding="utf-8"),
+        "azurerm_role_assignment",
+        "ontology_publisher_acr_pull",
+    )
+
+    assert "scope                            = azurerm_container_registry.main.id" in assignment
+    assert 'role_definition_name             = "AcrPull"' in assignment
+    assert (
+        "principal_id                     = "
+        "azurerm_user_assigned_identity.ontology_publisher.principal_id"
+    ) in assignment
+    assert "skip_service_principal_aad_check = true" in assignment
+    assert "ignore_changes = [skip_service_principal_aad_check]" in assignment
 
 
 def test_two_nonproduction_workspaces_isolate_state_and_validation_writers() -> None:
@@ -156,6 +174,21 @@ def test_nonproduction_workspaces_reuse_capacity_and_have_explicit_descriptions(
     assert '"${local.base}-ontology-rbac-validation"' in validation_workspace
 
 
+def test_evidence_identity_is_viewer_in_the_isolated_rbac_workspace() -> None:
+    identity = IDENTITY_TF.read_text(encoding="utf-8")
+    assignment = _resource(
+        identity,
+        "fabric_workspace_role_assignment",
+        "ontology_rbac_validation_evidence_viewer",
+    )
+
+    assert "workspace_id = fabric_workspace.ontology_rbac_validation[0].id" in assignment
+    assert 'role         = "Viewer"' in assignment
+    assert "azurerm_user_assigned_identity.azure_mcp.principal_id" in assignment
+    assert 'type = "ServicePrincipal"' in assignment
+    assert "Contributor" not in assignment
+
+
 def test_publisher_has_no_model_or_app_runtime_grant() -> None:
     identity = IDENTITY_TF.read_text(encoding="utf-8")
     job = JOB_TF.read_text(encoding="utf-8")
@@ -198,18 +231,21 @@ def test_authoritative_capability_matrix_and_job_start_denials_are_exact() -> No
         "foundry_ontology_curator_agent",
     )
 
+    api_bindings = DEPLOYMENT_BINDINGS_TF.read_text(encoding="utf-8")
     assert {
         "AIOPS_CONNECTION_HOME",
         "AIOPS_ONTOLOGY_COMMAND_HOME",
         "AIOPS_ONTOLOGY_STATE_HOME",
         "AIOPS_ONTOLOGY_PUBLICATION_HOME",
     } <= {
-        line.split('"')[1]
-        for line in api.splitlines()
-        if 'name  = "AIOPS_' in line
+        line.strip().split()[0]
+        for line in api_bindings.splitlines()
+        if line.strip().startswith("AIOPS_") and " = " in line
     }
-    assert "AIOPS_ONTOLOGY_DISPATCH_HOME" not in api
-    assert "AIOPS_ONTOLOGY_PUBLISHER_CLIENT_ID" not in api
+    assert "for_each = local.api_missing_deployment_binding_names" in api
+    assert "local.api_snapshot_capabilities_match" in api
+    assert '"AIOPS_ONTOLOGY_DISPATCH_HOME"' in api_bindings
+    assert '"AIOPS_ONTOLOGY_PUBLISHER_CLIENT_ID"' in api_bindings
 
     for name in (
         "AIOPS_CONNECTION_HOME",
@@ -232,6 +268,13 @@ def test_authoritative_capability_matrix_and_job_start_denials_are_exact() -> No
     assert "AIOPS_ONTOLOGY_STATE_HOME" not in publisher
     assert "AIOPS_IDENTITY_CLASS" in publisher
     assert 'value = "publisher"' in publisher
+
+    for job in (coordinator, publisher):
+        assert 'name  = "AIOPS_DEPLOYMENT_TENANT_ID"\n        value = var.tenant_id' in job
+        assert (
+            'name  = "AIOPS_DEPLOYMENT_SUBSCRIPTION_ID"\n        value = var.subscription_id'
+            in job
+        )
 
     assert "Microsoft.App/jobs/start/action" not in jobs
     assert "Microsoft.App/jobs/start/action" not in identity

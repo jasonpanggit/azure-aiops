@@ -5,10 +5,11 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from fastapi.testclient import TestClient
-from test_api_copilot_investigation import HEADERS, _context
+from test_api_copilot_investigation import HEADERS, TOKEN, _context
 
 from api.app import create_app
 from api.evidence import Evidence
+from api.rbac import Grant, Principal
 from api.scope import Scope
 from operations.foundry_agent import FoundryAgentError
 from operations.investigation_thread_store import (
@@ -34,6 +35,8 @@ from operations.orchestration_service import (
 )
 from operations.specialist_manifest import INVENTORY_DATA_HEALTH_ID
 from operations.tools import STATUS_OK, ToolResult
+
+_PRINCIPAL = Principal(subject="operator@example.com", grants=(Grant("admin"),))
 
 
 def _request(*, thread_id: str | None = None) -> InvestigationRequest:
@@ -763,6 +766,130 @@ def test_canonical_route_bounds_large_selected_paas_evidence(tmp_path):
     )
 
 
+def test_inventory_drawer_routes_exact_azure_question_through_canonical_policy(
+    tmp_path, monkeypatch
+):
+    subscription = "12345678-1234-1234-1234-123456789abc"
+    monkeypatch.setenv("AIOPS_AZURE_MCP_URL", "https://example.invalid")
+    calls = []
+
+    def execute(**kwargs):
+        calls.append(kwargs)
+        return ToolResult(status=STATUS_OK, data={"groups": []})
+
+    monkeypatch.setattr(
+        "operations.orchestration_service.execute_azure_tool", execute
+    )
+    context = _context(tmp_path, None)
+    client = TestClient(create_app(context), raise_server_exceptions=False)
+    body = _canonical_body(
+        question=f"List resource groups in subscription {subscription}",
+        requested_scope={"subscription": [subscription]},
+    )
+
+    response = client.post(
+        f"/api/v1/copilot/investigations?subscription={subscription}",
+        json=body,
+        headers=HEADERS,
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["data"]["selected_tools"] == ["azure_mcp.group_list"]
+    assert calls[0]["arguments"] == {"subscription": subscription}
+
+
+@pytest.mark.parametrize("default_hint", [False, True])
+@pytest.mark.parametrize(
+    "case", ["narrowed", "explicit_other", "foreign_scope", "unsupported_dimension"]
+)
+def test_inventory_azure_question_respects_requested_scope(
+    tmp_path, monkeypatch, default_hint, case
+):
+    subscription_a = "12345678-1234-1234-1234-123456789abc"
+    subscription_b = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+    allowed = [subscription_a] if case == "foreign_scope" else [
+        subscription_a, subscription_b
+    ]
+    principal = Principal(
+        subject="reader",
+        grants=(Grant("reader", Scope({"subscription": allowed})),),
+    )
+    client = TestClient(
+        create_app(_context(tmp_path, None, principals={TOKEN: principal})),
+        raise_server_exceptions=False,
+    )
+    monkeypatch.setenv("AIOPS_AZURE_MCP_URL", "https://example.invalid")
+    calls = []
+
+    def execute(**kwargs):
+        calls.append(kwargs)
+        return ToolResult(status=STATUS_OK, data={"groups": []})
+
+    monkeypatch.setattr("operations.orchestration_service.execute_azure_tool", execute)
+    requested = {
+        "subscription": [
+            subscription_b if case == "foreign_scope" else subscription_a
+        ]
+    }
+    if case == "unsupported_dimension":
+        requested["environment"] = ["production"]
+    body = _canonical_body(
+        question=(
+            f"List resource groups in subscription {subscription_b}"
+            if case == "explicit_other" else "List resource groups"
+        ),
+        requested_scope=requested,
+    )
+    if not default_hint:
+        body.pop("hint")
+    response = client.post(
+        "/api/v1/copilot/investigations",
+        params=[("subscription", value) for value in allowed],
+        json=body,
+        headers=HEADERS,
+    )
+
+    if case == "narrowed":
+        assert response.status_code == 200, response.text
+        assert response.json()["data"]["selected_tools"] == ["azure_mcp.group_list"]
+        assert len(calls) == 1
+        assert calls[0]["arguments"] == {"subscription": subscription_a}
+        assert calls[0]["scope"] == Scope({"subscription": [subscription_a]})
+    else:
+        assert response.status_code == 400, response.text
+        assert calls == []
+
+
+def test_inventory_azure_question_does_not_infer_ambiguous_subscription(
+    tmp_path, monkeypatch
+):
+    subscription_a = "12345678-1234-1234-1234-123456789abc"
+    subscription_b = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+    scope = Scope({"subscription": [subscription_a, subscription_b]})
+    principal = Principal(subject="reader", grants=(Grant("reader", scope),))
+    client = TestClient(
+        create_app(_context(tmp_path, None, principals={TOKEN: principal})),
+        raise_server_exceptions=False,
+    )
+    monkeypatch.setenv("AIOPS_AZURE_MCP_URL", "https://example.invalid")
+    calls = []
+    monkeypatch.setattr(
+        "operations.orchestration_service.execute_azure_tool",
+        lambda **kwargs: calls.append(kwargs),
+    )
+    response = client.post(
+        "/api/v1/copilot/investigations",
+        params=[("subscription", subscription_a), ("subscription", subscription_b)],
+        json=_canonical_body(
+            question="List resource groups", requested_scope=scope.to_dict()
+        ),
+        headers=HEADERS,
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["data"]["selected_tools"] == ["inventory_resources"]
+    assert calls == []
+
+
 def test_canonical_route_rejects_conflicting_inventory_context_before_io(
     tmp_path,
 ):
@@ -995,6 +1122,161 @@ def test_investigate_context_canonical_stamps_contract_version(tmp_path, monkeyp
     assert response.status_code == 200
     data = response.json()["data"]
     assert data.get("contract_version") == "1"
+
+
+@pytest.mark.parametrize("mode", ["canonical", "deterministic"])
+def test_context_route_reports_data_agent_unavailable(tmp_path, monkeypatch, mode):
+    monkeypatch.setenv("AIOPS_AGENT_ORCHESTRATION_MODE", mode)
+    monkeypatch.setenv("AIOPS_ENABLE_DATA_AGENT_GROUNDING", "true")
+    client = TestClient(create_app(_context(tmp_path, None)), raise_server_exceptions=False)
+    response = client.post(
+        "/api/v1/copilot/investigate-context?subscription=sub-a",
+        json={
+            "snapshot": {
+                "version": "1",
+                "page_kind": "network",
+                "page_id": "topology",
+                "question": "What firewall gaps exist?",
+                "scope": {"declared": {}},
+                "evidence": [],
+                "selected_resources": [],
+                "freshness": [],
+                "rechecks": [],
+            }
+        },
+        headers=HEADERS,
+    )
+
+    assert response.status_code == 200
+    assert any("admission and audit" in item for item in response.json()["data"]["warnings"])
+    assert any("admission and audit" in item for item in response.json()["warnings"])
+    if mode == "canonical":
+        from operations.investigation_thread_store import investigation_thread_store
+
+        thread_history = investigation_thread_store().history(
+            response.json()["data"]["thread_id"],
+            "admin@example.com",
+            Scope({"subscription": ["sub-a"]}),
+        )
+        assert any(
+            "admission and audit" in item for item in thread_history[0]["uncertainty"]
+        )
+
+
+def test_canonical_investigations_route_reports_data_agent_unavailable(tmp_path, monkeypatch):
+    monkeypatch.setenv("AIOPS_ENABLE_DATA_AGENT_GROUNDING", "true")
+    client = TestClient(create_app(_context(tmp_path, None)), raise_server_exceptions=False)
+    response = client.post(
+        "/api/v1/copilot/investigations?subscription=sub-a",
+        json=_canonical_body(),
+        headers=HEADERS,
+    )
+
+    assert response.status_code == 200
+    assert any("admission and audit" in item for item in response.json()["data"]["uncertainty"])
+    assert any("admission and audit" in item for item in response.json()["warnings"])
+    from operations.investigation_thread_store import investigation_thread_store
+
+    thread_history = investigation_thread_store().history(
+        response.json()["data"]["thread_id"],
+        "admin@example.com",
+        Scope({"subscription": ["sub-a"]}),
+    )
+    assert any("admission and audit" in item for item in thread_history[0]["uncertainty"])
+
+
+@pytest.mark.parametrize("unsupported", [False, True])
+def test_canonical_data_agent_warning_is_recorded_for_the_correct_turn(
+    tmp_path, monkeypatch, unsupported
+):
+    monkeypatch.setenv("AIOPS_AGENT_ORCHESTRATION_MODE", "canonical")
+    monkeypatch.setenv("AIOPS_ENABLE_DATA_AGENT_GROUNDING", "true")
+    monkeypatch.setattr(
+        "operations.orchestration_service.call_tool",
+        lambda *_args, **_kwargs: ToolResult(status="empty"),
+    )
+    session_id = f"data-agent-warning-{unsupported}"
+    body = {
+        "question": "Tell me about Retail Banking",
+        "session_id": session_id,
+        "tool": "retired_legacy_tool" if unsupported else "business_service_context",
+        "tool_arguments": {} if unsupported else {"name": "Retail Banking"},
+    }
+    client = TestClient(create_app(_context(tmp_path, None)))
+    first = client.post(
+        "/api/v1/copilot/investigate?subscription=sub-a", json=body, headers=HEADERS
+    )
+    monkeypatch.setenv("AIOPS_ENABLE_DATA_AGENT_GROUNDING", "false")
+    second = client.post(
+        "/api/v1/copilot/investigate?subscription=sub-a", json=body, headers=HEADERS
+    )
+    history = client.get(
+        f"/api/v1/copilot/history/{session_id}?subscription=sub-a", headers=HEADERS
+    )
+
+    assert first.status_code == second.status_code == history.status_code == 200
+    first_warnings = first.json()["data"]["warnings"]
+    second_warnings = second.json()["data"]["warnings"]
+    turns = history.json()["data"]["turns"]
+    assert any("admission and audit" in item for item in first_warnings)
+    assert not any("admission and audit" in item for item in second_warnings)
+    assert len(turns) == 2
+    assert any("admission and audit" in item for item in turns[0]["uncertainty"])
+    assert not any("admission and audit" in item for item in turns[1]["uncertainty"])
+
+
+@pytest.mark.parametrize("concurrent", [False, True])
+def test_extra_uncertainty_respects_result_limit_without_losing_warnings(concurrent):
+    from operations.orchestration_contract import (
+        MAX_RESULT_UNCERTAINTY,
+        OrchestrationResult,
+    )
+
+    scope = Scope({"subscription": ["sub-a"]})
+    class ConcurrentStore(InvestigationThreadStore):
+        should_conflict = concurrent
+
+        def append(self, *args, **kwargs):
+            if self.should_conflict:
+                self.should_conflict = False
+                super().append(*args, **kwargs)
+                raise ThreadRevisionConflict(current_revision=kwargs["expected_revision"] + 1)
+            return super().append(*args, **kwargs)
+
+    store = ConcurrentStore()
+    thread = store.create("operator-a", scope)
+    original = [f"Existing warning {index}" for index in range(MAX_RESULT_UNCERTAINTY)]
+    result = OrchestrationResult(
+        status="partial",
+        policy_status="accepted",
+        uncertainty=original,
+        coverage=SnapshotCoverage(visible_count=0, total_count=0, complete=False),
+        thread_id=thread.thread_id,
+        thread_revision=1,
+    )
+    service = OrchestrationService(
+        thread_store=store,
+        additional_uncertainty=("Data Agent unavailable",),
+    )
+
+    updated = service._record_turn(
+        thread,
+        principal_subject="operator-a",
+        requested_scope=scope,
+        question="What changed?",
+        result=result,
+    )
+
+    assert len(updated.uncertainty) == MAX_RESULT_UNCERTAINTY
+    assert OrchestrationResult.model_validate(updated.model_dump()) == updated
+    retained = "\n".join(updated.uncertainty)
+    assert all(warning in retained for warning in original)
+    assert "Data Agent unavailable" in retained
+    if concurrent:
+        assert "concurrent turn" in retained
+    assert store.history(thread.thread_id, "operator-a", scope)[-1]["uncertainty"] == (
+        updated.uncertainty
+    )
 
 
 @pytest.mark.parametrize(
@@ -1446,8 +1728,14 @@ def test_multi_agent_non_canonical_preserves_legacy_loop(
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("executive_available", [True, False])
+@pytest.mark.parametrize("coordinator", [
+    None,
+    {"name": "executive-agent", "version": "2", "model": "model"},
+    {"name": "executive-agent", "version": "2", "model": ""},
+])
 def test_context_canonical_supported_page_translates_evidence_and_kind(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, executive_available, coordinator
 ):
     """BLOCKER-A: When a page kind IS in the canonical contract,
     _run_context_via_canonical must translate the ACTUAL page kind, submitted
@@ -1460,6 +1748,13 @@ def test_context_canonical_supported_page_translates_evidence_and_kind(
     from operations.orchestration_contract import Citation, SnapshotCoverage
 
     captured_requests: list[object] = []
+    captured_narrators: list[object] = []
+    narrator = object() if executive_available else None
+    resolved_ids = []
+
+    def resolve_specialist(agent_id):
+        resolved_ids.append(agent_id)
+        return narrator
 
     # Build a controlled OrchestrationResult via the real dataclass
     from operations.orchestration_contract import OrchestrationResult
@@ -1493,10 +1788,28 @@ def test_context_canonical_supported_page_translates_evidence_and_kind(
         ],
         thread_id="thr-" + "a" * 32,
         thread_revision=1,
+        synthesis={
+            "status": "synthesized",
+            "reason": "explicit_intent",
+            "domain_count": 1,
+            "claims": [
+                {
+                    "finding_id": "network:summary",
+                    "summary": "The selected hub has three scoped dependents.",
+                    "evidence_refs": ["conn-ev-1"],
+                    "confidence": "high",
+                    "freshness": "current",
+                    "uncertainty": [],
+                }
+            ],
+            "warning": "",
+            **({"mode": "foundry", "coordinator": coordinator} if coordinator else {}),
+        },
     )
 
     def _capture_execute(self, request, **kwargs):
         captured_requests.append(request)
+        captured_narrators.append(self.executive_agent)
         return fake_result
 
     monkeypatch.setattr(OrchestrationService, "execute", _capture_execute)
@@ -1533,13 +1846,18 @@ def test_context_canonical_supported_page_translates_evidence_and_kind(
 
     ledger = _run_context_via_canonical(
         snapshot,
-        context=_context(tmp_path, None),
+        context=SimpleNamespace(
+            specialist_agent=resolve_specialist,
+            foundry_agent=lambda: pytest.fail("generic narrator must not be used"),
+        ),
         scope=scope,
-        principal_subject="test@example.com",
+        principal=Principal(subject="test@example.com", grants=(Grant("admin"),)),
     )
 
     # --- Canonical request must carry the ACTUAL page kind ---
     assert len(captured_requests) == 1
+    assert captured_narrators == [narrator]
+    assert resolved_ids == ["executive_summary"]
     req = captured_requests[0]
     assert req.snapshot.page_kind == "connections", (
         "Canonical snapshot must use the real page_kind, not hardcoded 'inventory'"
@@ -1556,6 +1874,12 @@ def test_context_canonical_supported_page_translates_evidence_and_kind(
     assert ledger["page_kind"] == "connections"
     assert ledger["contract_version"] == "1"
     assert ledger["orchestration"]["selected_ids"] == ["connections_health"]
+    attributed = bool(coordinator and coordinator["model"])
+    assert ledger["synthesis_mode"] == ("foundry" if attributed else "unattributed")
+    assert ledger["synthesis_agent"] == ("executive-agent" if attributed else "")
+    assert ledger["synthesis"]["narration"] == (
+        "The selected hub has three scoped dependents."
+    )
 
     # Tool calls must preserve canonical data (not strip it)
     assert len(ledger["tool_calls"]) == 1
@@ -1583,6 +1907,74 @@ def test_context_canonical_supported_page_translates_evidence_and_kind(
     # Warnings must reflect canonical uncertainty
     assert "visible subset is incomplete" in ledger["warnings"]
     assert ledger.get("thread_id", "").startswith("thr-")
+
+
+def test_context_canonical_selected_vnet_plans_topology_and_dependents(
+    tmp_path, monkeypatch
+):
+    from types import SimpleNamespace
+
+    from operations.orchestration_contract import (
+        OrchestrationResult,
+        SnapshotCoverage,
+    )
+
+    selected_vnet = (
+        "/subscriptions/sub-a/resourceGroups/rg/providers/"
+        "Microsoft.Network/virtualNetworks/hub-a"
+    )
+    captured_plans = []
+    fake_result = OrchestrationResult(
+        status="ok",
+        policy_status="accepted",
+        selected_specialists=["network"],
+        selected_tools=["network_topology", "hub_dependents"],
+        tool_results=[],
+        uncertainty=[],
+        coverage=SnapshotCoverage(
+            visible_count=0,
+            total_count=0,
+            complete=False,
+        ),
+        citations=[],
+        thread_id="thr-" + "b" * 32,
+        thread_revision=1,
+    )
+
+    def _capture_execute(self, request, **kwargs):
+        captured_plans.append(self.planner(request))
+        return fake_result
+
+    monkeypatch.setattr(OrchestrationService, "execute", _capture_execute)
+    snapshot = SimpleNamespace(
+        page_kind="network",
+        page_id="network-topology",
+        question="Give me an executive summary of hub-a.",
+        evidence=[],
+        freshness=[],
+        selected_resources=[
+            SimpleNamespace(
+                resource_id=selected_vnet,
+                resource_type="Microsoft.Network/virtualNetworks",
+            )
+        ],
+    )
+
+    from api.routers.copilot import _run_context_via_canonical
+
+    _run_context_via_canonical(
+        snapshot,
+        context=_context(tmp_path, None),
+        scope=SimpleNamespace(to_dict=lambda: {"subscription": ["sub-a"]}),
+        principal=Principal(subject="test@example.com", grants=(Grant("admin"),)),
+    )
+
+    calls = captured_plans[0].steps[0].tool_calls
+    assert [call.tool for call in calls] == [
+        "network_topology",
+        "hub_dependents",
+    ]
+    assert calls[1].arguments == {"vnet_id": selected_vnet}
 
 
 # ---------------------------------------------------------------------------
@@ -1846,7 +2238,7 @@ def test_execute_from_question_routes_domain_intent(
         question,
         scope=Scope({"subscription": ["sub-a"]}),
         context=object(),
-        principal_subject="operator@example.com",
+        principal=_PRINCIPAL,
     )
 
     assert captured[0].snapshot.page_kind == expected_page_kind
@@ -2100,7 +2492,7 @@ def test_legacy_adapter_does_not_reset_thread_on_storage_outage(monkeypatch):
             "Show inventory health",
             scope=Scope({"subscription": ["sub-a"]}),
             context=object(),
-            principal_subject="operator@example.com",
+            principal=_PRINCIPAL,
             session_id="outage-session",
         )
 
@@ -2465,7 +2857,7 @@ def test_question_route_handles_stable_aliases(
         question,
         scope=Scope({"subscription": ["sub-a"]}),
         context=object(),
-        principal_subject="operator@example.com",
+        principal=_PRINCIPAL,
     )
 
     assert captured[0].snapshot.page_kind == expected_page_kind
@@ -2487,13 +2879,445 @@ def test_unmatched_question_returns_explicit_unsupported_without_tool_io(
         "Please explain this view",
         scope=Scope({"subscription": ["sub-a"]}),
         context=object(),
-        principal_subject="operator@example.com",
+        principal=_PRINCIPAL,
     )
 
     assert result.status == "unavailable"
     assert result.fallback_reason == "unsupported_intent"
     assert result.selected_specialists == []
     assert calls == []
+
+
+def test_mediated_question_uses_granted_planned_tools(monkeypatch):
+    from operations.orchestration_service import execute_from_question
+
+    monkeypatch.setenv("AIOPS_AZURE_MCP_URL", "https://example.invalid")
+    calls = []
+
+    def execute(name, arguments, *, context, scope, principal):
+        calls.append((name, dict(arguments), scope, principal))
+        return _result()
+
+    monkeypatch.setattr("operations.orchestration_service.call_tool", execute)
+    scope = Scope({"subscription": ["sub-a"]})
+    result = execute_from_question(
+        "Investigate CVE-2026-1234",
+        scope=scope,
+        context=object(),
+        principal=_PRINCIPAL,
+    )
+
+    assert result.selected_tools == ["cve_detail", "cve_attack_path"]
+    assert calls == [
+        ("cve_detail", {"cve_id": "CVE-2026-1234"}, scope, _PRINCIPAL),
+        ("cve_attack_path", {"cve_id": "CVE-2026-1234"}, scope, _PRINCIPAL),
+    ]
+
+
+def test_mediated_question_routes_exact_resource_group_request_to_azure(monkeypatch):
+    from operations.orchestration_service import execute_from_question
+
+    subscription = "12345678-1234-1234-1234-123456789abc"
+    monkeypatch.setenv("AIOPS_AZURE_MCP_URL", "https://example.invalid")
+    calls = []
+
+    def execute(**kwargs):
+        calls.append(kwargs)
+        return _result()
+
+    monkeypatch.setattr("operations.orchestration_service.execute_azure_tool", execute)
+    scope = Scope({"subscription": [subscription]})
+    result = execute_from_question(
+        f"List resource groups in subscription {subscription}",
+        scope=scope,
+        context=object(),
+        principal=_PRINCIPAL,
+    )
+
+    assert result.selected_tools == ["azure_mcp.group_list"]
+    assert calls[0]["tool"] == "azure_mcp.group_list"
+    assert calls[0]["specialist_id"] == "inventory_data_health"
+    assert calls[0]["arguments"] == {"subscription": subscription}
+    assert calls[0]["scope"] == scope
+
+
+def test_mediated_question_rejects_foreign_subscription_before_azure_io(monkeypatch):
+    from operations.orchestration_service import execute_from_question
+
+    allowed = "12345678-1234-1234-1234-123456789abc"
+    foreign = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+    monkeypatch.setenv("AIOPS_AZURE_MCP_URL", "https://example.invalid")
+    monkeypatch.setattr(
+        "operations.orchestration_service.execute_azure_tool",
+        lambda **_kwargs: pytest.fail("foreign subscription must not reach Azure MCP"),
+    )
+
+    result = execute_from_question(
+        f"List resource groups in subscription {foreign}",
+        scope=Scope({"subscription": [allowed]}),
+        context=object(),
+        principal=_PRINCIPAL,
+    )
+
+    assert result.status == "unavailable"
+    assert result.fallback_reason == "no_granted_planned_tool"
+
+
+def test_mediated_question_rejects_foreign_resource_id_before_azure_io(monkeypatch):
+    from operations.orchestration_service import execute_from_question
+
+    allowed = "12345678-1234-1234-1234-123456789abc"
+    foreign = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+    resource_id = (
+        f"/subscriptions/{foreign}/resourceGroups/rg-a/providers/"
+        "Microsoft.Compute/virtualMachines/vm-a"
+    )
+    monkeypatch.setenv("AIOPS_AZURE_MCP_URL", "https://example.invalid")
+    monkeypatch.setattr(
+        "operations.orchestration_service.execute_azure_tool",
+        lambda **_kwargs: pytest.fail("foreign resource must not reach Azure MCP"),
+    )
+
+    result = execute_from_question(
+        f"Show resource health for {resource_id}",
+        scope=Scope({"subscription": [allowed]}),
+        context=object(),
+        principal=_PRINCIPAL,
+    )
+
+    assert result.status == "unavailable"
+    assert result.fallback_reason == "no_granted_planned_tool"
+
+
+def test_mediated_question_uses_single_scoped_subscription_without_repeating_it(
+    monkeypatch,
+):
+    from operations.orchestration_service import execute_from_question
+
+    subscription = "12345678-1234-1234-1234-123456789abc"
+    monkeypatch.setenv("AIOPS_AZURE_MCP_URL", "https://example.invalid")
+    calls = []
+    monkeypatch.setattr(
+        "operations.orchestration_service.execute_azure_tool",
+        lambda **kwargs: calls.append(kwargs) or _result(),
+    )
+
+    result = execute_from_question(
+        "List resource groups",
+        scope=Scope({"subscription": [subscription]}),
+        context=object(),
+        principal=_PRINCIPAL,
+    )
+
+    assert result.selected_tools == ["azure_mcp.group_list"]
+    assert calls[0]["arguments"] == {"subscription": subscription}
+
+
+def test_mediated_question_never_turns_natural_language_into_resource_graph(
+    monkeypatch,
+):
+    from operations.orchestration_service import execute_from_question
+
+    monkeypatch.setenv("AIOPS_AZURE_MCP_URL", "https://example.invalid")
+    monkeypatch.setattr(
+        "operations.orchestration_service.execute_azure_tool",
+        lambda **_kwargs: pytest.fail("Resource Graph requires an explicit hint"),
+    )
+
+    result = execute_from_question(
+        "Run Resource Graph query resources | project id",
+        scope=Scope.unrestricted(),
+        context=object(),
+        principal=_PRINCIPAL,
+    )
+
+    assert result.status == "unavailable"
+    assert result.selected_tools == []
+
+
+@pytest.mark.parametrize(
+    ("question", "scope", "expected_tool", "expected_arguments", "specialist_id"),
+    [
+        (
+            "Which subscriptions are available?",
+            Scope.unrestricted(),
+            "SUBSCRIPTION_LIST",
+            {},
+            "inventory_data_health",
+        ),
+        (
+            "List resource groups",
+            Scope({"subscription": ["12345678-1234-1234-1234-123456789abc"]}),
+            "GROUP_LIST",
+            {"subscription": "12345678-1234-1234-1234-123456789abc"},
+            "inventory_data_health",
+        ),
+        (
+            "Summarize Azure Advisor recommendations in subscription 12345678-1234-1234-1234-123456789abc",
+            Scope.unrestricted(),
+            "ADVISOR_SUMMARY",
+            {"subscription": "12345678-1234-1234-1234-123456789abc"},
+            "finops",
+        ),
+        (
+            "List Azure Advisor recommendations in subscription 12345678-1234-1234-1234-123456789abc",
+            Scope.unrestricted(),
+            "ADVISOR_LIST",
+            {"subscription": "12345678-1234-1234-1234-123456789abc"},
+            "finops",
+        ),
+        (
+            "Show cost totals in subscription 12345678-1234-1234-1234-123456789abc",
+            Scope.unrestricted(),
+            "COST_SUMMARY",
+            {"subscription": "12345678-1234-1234-1234-123456789abc"},
+            "finops",
+        ),
+        (
+            "List policy assignments in subscription 12345678-1234-1234-1234-123456789abc",
+            Scope.unrestricted(),
+            "POLICY_ASSIGNMENT_LIST",
+            {"subscription": "12345678-1234-1234-1234-123456789abc"},
+            "governance",
+        ),
+        (
+            "List role assignments in subscription 12345678-1234-1234-1234-123456789abc",
+            Scope.unrestricted(),
+            "ROLE_ASSIGNMENT_LIST",
+            {"subscription": "12345678-1234-1234-1234-123456789abc"},
+            "identity_access",
+        ),
+        (
+            "Show service health events in subscription 12345678-1234-1234-1234-123456789abc",
+            Scope.unrestricted(),
+            "HEALTH_EVENTS_LIST",
+            {"subscription": "12345678-1234-1234-1234-123456789abc"},
+            "resource_health_observability",
+        ),
+        (
+            "Show resource health for /subscriptions/12345678-1234-1234-1234-123456789abc/resourceGroups/rg-a/providers/Microsoft.Compute/virtualMachines/vm-a",
+            Scope({"subscription": ["12345678-1234-1234-1234-123456789abc"]}),
+            "RESOURCE_HEALTH_GET",
+            {
+                "subscription": "12345678-1234-1234-1234-123456789abc",
+                "resourceId": "/subscriptions/12345678-1234-1234-1234-123456789abc/resourceGroups/rg-a/providers/Microsoft.Compute/virtualMachines/vm-a",
+            },
+            "resource_health_observability",
+        ),
+        (
+            "List activity logs for /subscriptions/12345678-1234-1234-1234-123456789abc/resourceGroups/rg-a/providers/Microsoft.Compute/virtualMachines/vm-a in the last 24 hours",
+            Scope({"subscription": ["12345678-1234-1234-1234-123456789abc"]}),
+            "ACTIVITY_LOG_LIST",
+            {
+                "subscription": "12345678-1234-1234-1234-123456789abc",
+                "resourceId": "/subscriptions/12345678-1234-1234-1234-123456789abc/resourceGroups/rg-a/providers/Microsoft.Compute/virtualMachines/vm-a",
+                "hours": 24,
+            },
+            "resource_health_observability",
+        ),
+        (
+            "Show VM named vm-a in resource group rg-a in subscription 12345678-1234-1234-1234-123456789abc",
+            Scope.unrestricted(),
+            "COMPUTE_VM_GET",
+            {
+                "subscription": "12345678-1234-1234-1234-123456789abc",
+                "resource-group": "rg-a",
+                "vm-name": "vm-a",
+            },
+            "patch",
+        ),
+        (
+            "Show Function App named fn-a in resource group rg-a in subscription 12345678-1234-1234-1234-123456789abc",
+            Scope.unrestricted(),
+            "FUNCTIONAPP_GET",
+            {
+                "subscription": "12345678-1234-1234-1234-123456789abc",
+                "resource-group": "rg-a",
+                "function-app": "fn-a",
+            },
+            "patch",
+        ),
+        (
+            "Show App Service named web-a in resource group rg-a in subscription 12345678-1234-1234-1234-123456789abc",
+            Scope.unrestricted(),
+            "WEBAPP_GET",
+            {
+                "subscription": "12345678-1234-1234-1234-123456789abc",
+                "resource-group": "rg-a",
+                "app": "web-a",
+            },
+            "patch",
+        ),
+        (
+            "Show deployment status for deployment deploy-a in resource group rg-a in subscription 12345678-1234-1234-1234-123456789abc",
+            Scope.unrestricted(),
+            "DEPLOYMENT_STATUS",
+            {
+                "subscription": "12345678-1234-1234-1234-123456789abc",
+                "resource-group": "rg-a",
+                "deployment-name": "deploy-a",
+            },
+            "change",
+        ),
+        (
+            "Give best practices for Azure Functions?",
+            Scope.unrestricted(),
+            "SERVICE_GUIDE",
+            {"service": "Azure Functions"},
+            "governance",
+        ),
+    ],
+)
+def test_azure_question_plans_only_manifest_read_operations(
+    question, scope, expected_tool, expected_arguments, specialist_id
+):
+    from operations import orchestration_service
+
+    planned = orchestration_service._azure_question_call(question, scope)
+    expected_tool = getattr(orchestration_service, expected_tool)
+
+    assert planned == (expected_tool, expected_arguments)
+    specialist = orchestration_service._azure_question_specialist(expected_tool, None)
+    assert specialist is not None
+    assert specialist.id == specialist_id
+
+
+@pytest.mark.parametrize(
+    ("question", "scope"),
+    [
+        ("List resource groups", Scope.unrestricted()),
+        (
+            "List resource groups",
+            Scope({"subscription": ["12345678-1234-1234-1234-123456789abc", "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"]}),
+        ),
+        (
+            "Show VM named vm-a in subscription 12345678-1234-1234-1234-123456789abc",
+            Scope.unrestricted(),
+        ),
+        (
+            "Show deployment status in resource group rg-a in subscription 12345678-1234-1234-1234-123456789abc",
+            Scope.unrestricted(),
+        ),
+        (
+            "Show resource health in subscription 12345678-1234-1234-1234-123456789abc",
+            Scope.unrestricted(),
+        ),
+    ],
+)
+def test_azure_question_does_not_plan_without_required_selectors(question, scope):
+    from operations.orchestration_service import _azure_question_call
+
+    assert _azure_question_call(question, scope) is None
+
+
+@pytest.mark.parametrize("include_granted", [True, False])
+def test_mediated_question_does_not_run_tools_outside_specialist_grant(
+    monkeypatch, include_granted
+):
+    from operations.orchestration_service import execute_from_question
+
+    monkeypatch.setenv("AIOPS_AZURE_MCP_URL", "https://example.invalid")
+    planned = [("inventory_resources", {})]
+    if include_granted:
+        planned.insert(0, ("cve_detail", {"cve_id": "CVE-2026-1234"}))
+    monkeypatch.setattr("operations.investigation._plan", lambda _question: planned)
+    calls = []
+    monkeypatch.setattr(
+        "operations.orchestration_service.call_tool",
+        lambda name, *_args, **_kwargs: calls.append(name) or _result(),
+    )
+
+    result = execute_from_question(
+        "Investigate CVE-2026-1234",
+        scope=Scope({"subscription": ["sub-a"]}),
+        context=object(),
+        principal=_PRINCIPAL,
+    )
+
+    assert calls == (["cve_detail"] if include_granted else [])
+    assert any("omitted" in warning for warning in result.uncertainty)
+    if not include_granted:
+        assert result.status == "unavailable"
+        assert result.fallback_reason == "no_granted_planned_tool"
+
+
+def test_mediated_explicit_hint_does_not_use_question_planner(monkeypatch):
+    from operations.orchestration_service import execute_from_question
+
+    monkeypatch.setenv("AIOPS_AZURE_MCP_URL", "https://example.invalid")
+    monkeypatch.setattr(
+        "operations.investigation._plan",
+        lambda _question: pytest.fail("explicit hints must not use question planning"),
+    )
+    calls = []
+    monkeypatch.setattr(
+        "operations.orchestration_service.call_tool",
+        lambda name, *_args, **_kwargs: calls.append(name) or _result(),
+    )
+
+    result = execute_from_question(
+        "Investigate CVE-2026-1234",
+        scope=Scope({"subscription": ["sub-a"]}),
+        context=object(),
+        principal=_PRINCIPAL,
+        hint_tool="cve_detail",
+        hint_arguments={"cve_id": "CVE-2026-1234"},
+    )
+
+    assert result.selected_tools == ["cve_detail"]
+    assert calls == ["cve_detail"]
+
+
+def test_mediated_question_rejects_invalid_planned_arguments(monkeypatch):
+    from operations.orchestration_service import execute_from_question
+
+    monkeypatch.setenv("AIOPS_AZURE_MCP_URL", "https://example.invalid")
+    monkeypatch.setattr(
+        "operations.investigation._plan", lambda _question: [("cve_detail", {})]
+    )
+    calls = []
+    monkeypatch.setattr(
+        "operations.orchestration_service.call_tool",
+        lambda name, *_args, **_kwargs: calls.append(name) or _result(),
+    )
+    result = execute_from_question(
+        "Investigate CVE-2026-1234",
+        scope=Scope({"subscription": ["sub-a"]}),
+        context=object(),
+        principal=_PRINCIPAL,
+    )
+
+    assert result.fallback_reason == "no_granted_planned_tool"
+    assert calls == []
+
+
+@pytest.mark.parametrize("authorized", [True, False])
+def test_mediated_question_http_checks_read_grant_before_planning(
+    tmp_path, monkeypatch, authorized
+):
+    from test_api_copilot_investigation import TOKEN
+
+    monkeypatch.setenv("AIOPS_AGENT_ORCHESTRATION_MODE", "canonical")
+    monkeypatch.setenv("AIOPS_AZURE_MCP_URL", "https://example.invalid")
+    calls = []
+    monkeypatch.setattr(
+        "operations.orchestration_service.call_tool",
+        lambda name, *_args, **_kwargs: calls.append(name) or _result(),
+    )
+    principal = Principal(
+        subject="operator",
+        grants=(Grant("reader"),) if authorized else (),
+    )
+    context = _context(tmp_path, None, principals={TOKEN: principal})
+    client = TestClient(create_app(context), raise_server_exceptions=False)
+    response = client.post(
+        "/api/v1/copilot/investigate",
+        headers=HEADERS,
+        json={"question": "Investigate CVE-2026-1234"},
+    )
+
+    assert response.status_code == (200 if authorized else 403)
+    assert calls == (["cve_detail", "cve_attack_path"] if authorized else [])
 
 
 def test_ownership_question_without_subject_is_explicitly_unavailable(
@@ -2512,7 +3336,7 @@ def test_ownership_question_without_subject_is_explicitly_unavailable(
         "Who has ownership of this resource?",
         scope=Scope({"subscription": ["sub-a"]}),
         context=object(),
-        principal_subject="operator@example.com",
+        principal=_PRINCIPAL,
     )
 
     assert result.status == "unavailable"
@@ -2538,7 +3362,7 @@ def test_empty_required_argument_hint_is_unavailable_without_fallback_io(
         "Who has ownership of this resource?",
         scope=Scope({"subscription": ["sub-a"]}),
         context=object(),
-        principal_subject="operator@example.com",
+        principal=_PRINCIPAL,
         hint_tool="business_service_context",
         hint_arguments={},
     )
@@ -2575,7 +3399,7 @@ def test_incident_terms_take_precedence_over_embedded_network_markers(
         "Investigate the security breach incident",
         scope=Scope({"subscription": ["sub-a"]}),
         context=object(),
-        principal_subject="operator@example.com",
+        principal=_PRINCIPAL,
     )
 
     assert captured[0].snapshot.page_kind == "incident"
@@ -2625,7 +3449,7 @@ def test_concurrent_first_legacy_session_turns_share_one_thread(monkeypatch):
             question,
             scope=Scope({"subscription": ["sub-a"]}),
             context=object(),
-            principal_subject="operator@example.com",
+            principal=_PRINCIPAL,
             session_id=session_id,
         )
 

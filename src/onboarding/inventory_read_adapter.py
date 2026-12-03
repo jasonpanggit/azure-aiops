@@ -16,7 +16,13 @@ resourceGroup, location, tags, properties).
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from typing import Any
+
+from intelligence.inventory.query_adapter import (
+    InventoryQueryUnavailableError,
+    InventoryScanBatch,
+)
 
 
 class InventoryReadAdapter:
@@ -82,7 +88,100 @@ class InventoryReadAdapter:
                 }
                 for row in rows
             ]
-        return list(self.port.list_resources(scope, limit=10_000)["resources"])
+        return [row for batch in self.iter_resources(scope) for row in batch]
+
+    def iter_resources(
+        self, scope: Any, *, batch_size: int = 500
+    ) -> Iterator[list[dict[str, Any]]]:
+        """Yield validated batches from a complete, single-generation scan.
+
+        Callers must exhaust the iterator before using any rows as complete.
+        """
+        for batch in self.iter_scan_batches(scope, batch_size=batch_size):
+            yield batch.resources
+
+    def iter_scan_batches(
+        self, scope: Any, *, batch_size: int = 500
+    ) -> Iterator[InventoryScanBatch]:
+        """Yield validated batches, including their captured generation and total."""
+        if self.port is None:
+            raise InventoryQueryUnavailableError("inventory scan is unavailable")
+        if type(batch_size) is not int or not 1 <= batch_size <= 512:
+            raise ValueError("batch_size must be between 1 and 512")
+        generation: str | None = None
+        total: int | None = None
+        count = 0
+        complete = False
+        identities: set[str] = set()
+        for batch in self.port.scan_resources(scope, batch_size=batch_size):
+            if complete:
+                raise InventoryQueryUnavailableError("inventory scan continued after completion")
+            if not isinstance(batch.generation_id, str) or not batch.generation_id.strip():
+                raise InventoryQueryUnavailableError("inventory scan generation is invalid")
+            if generation is None:
+                generation = batch.generation_id
+            elif batch.generation_id != generation:
+                raise InventoryQueryUnavailableError("inventory scan generation changed")
+            if type(batch.total) is not int or batch.total < 0:
+                raise InventoryQueryUnavailableError("inventory scan total is invalid")
+            if total is None:
+                total = batch.total
+            elif batch.total != total:
+                raise InventoryQueryUnavailableError("inventory scan total changed")
+            if type(batch.complete) is not bool or not isinstance(batch.resources, list):
+                raise InventoryQueryUnavailableError("inventory scan batch is invalid")
+            if len(batch.resources) > batch_size or (not batch.resources and not batch.complete):
+                raise InventoryQueryUnavailableError("inventory scan batch did not progress")
+            count += len(batch.resources)
+            if count > total or (batch.complete and count != total):
+                raise InventoryQueryUnavailableError("inventory scan count is inconsistent")
+            for row in batch.resources:
+                if not isinstance(row, dict):
+                    raise InventoryQueryUnavailableError("inventory scan resource is invalid")
+                resource_id = row.get("resource_id")
+                if not isinstance(resource_id, str) or not resource_id.strip():
+                    raise InventoryQueryUnavailableError("inventory scan identity is invalid")
+                identity = resource_id.strip().casefold()
+                if identity in identities:
+                    raise InventoryQueryUnavailableError("inventory scan contains duplicate identities")
+                identities.add(identity)
+            complete = batch.complete
+            yield batch
+        if not complete:
+            raise InventoryQueryUnavailableError("inventory scan ended before completion")
+
+    @staticmethod
+    def containment_from_resources(resource_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Derive the existing containment projection from the scanned snapshot."""
+        containment: dict[str, dict[str, Any]] = {}
+        for row in resource_rows:
+            subscription_id = str(row.get("subscription_id") or "").strip()
+            resource_group = str(row.get("resource_group") or "").strip()
+            if not subscription_id:
+                continue
+            subscription_key = f"/subscriptions/{subscription_id}".casefold()
+            containment.setdefault(
+                subscription_key,
+                {
+                    "id": subscription_key,
+                    "kind": "subscription",
+                    "parent_id": None,
+                    "subscription_id": subscription_id,
+                },
+            )
+            if resource_group:
+                group_key = f"{subscription_key}/resourcegroups/{resource_group}".casefold()
+                containment.setdefault(
+                    group_key,
+                    {
+                        "id": group_key,
+                        "kind": "resource_group",
+                        "parent_id": subscription_key,
+                        "subscription_id": subscription_id,
+                        "resource_group": resource_group,
+                    },
+                )
+        return sorted(containment.values(), key=lambda item: item["id"])
 
     def patch_assessments(self) -> list[dict[str, Any]]:
         """Read patch-domain rows for the compatibility query projection.
@@ -175,12 +274,12 @@ def _resources_to_arg_rows(resource_rows: list[dict[str, Any]]) -> list[dict[str
                 "subscriptionId": row.get("subscription_id") or "",
                 "resourceGroup": row.get("resource_group") or "",
                 "location": row.get("location") or "",
-                "tags": row.get("tags") or {},
+                "tags": row.get("tags", {}),
                 # Full raw provider payload, passed through unchanged. This is
                 # the lossless-properties proof (Pitfall 1 / INV-11): nothing
                 # nested (delegations, serviceEndpoints, etc.) is re-derived
                 # or dropped en route.
-                "properties": row.get("properties") or {},
+                "properties": row.get("properties", {}),
             }
         )
     return rows

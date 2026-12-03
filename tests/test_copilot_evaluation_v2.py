@@ -10,17 +10,23 @@ principal, a resource id, or anything resembling hidden reasoning.
 
 from __future__ import annotations
 
+import io
 import json
 from typing import Any
 
 import pytest
 
 import api.telemetry as telemetry_module
+from api.delegated_identity import (
+    DelegatedFabricUserIdentity,
+    delegated_user_fingerprint,
+)
 from api.scope import Scope
 from api.telemetry import ApiTelemetry, OrchestrationTelemetry
 from operations.foundry_agent import (
     EXECUTIVE_SPECIALIST_ID,
     FoundryAgentError,
+    FoundryPromptAgent,
     executive_synthesis_input,
     normalize_cited_findings,
     validate_executive_synthesis,
@@ -29,6 +35,7 @@ from operations.investigation_thread_store import (
     InvestigationThread,
     InvestigationThreadStore,
     InvestigationThreadTurn,
+    ThreadNotFound,
     ThreadRevisionConflict,
 )
 from operations.orchestration_contract import (
@@ -187,6 +194,45 @@ def test_normalized_findings_carry_citations_and_drop_raw_payloads() -> None:
             "evidence_refs",
             "observation_status",
         }
+
+
+def test_normalized_network_findings_include_only_safe_operational_summary() -> None:
+    findings = normalize_cited_findings(
+        [
+            {
+                "call_id": "network:topology",
+                "specialist_id": "network",
+                "tool": "network_topology",
+                "status": STATUS_OK,
+                "data": {
+                    "summary": {
+                        "hub_count": 2,
+                        "spoke_count": 7,
+                        "internal_secret": "must-not-leak",
+                    },
+                    "topology": {
+                        "credential": "must-not-leak",
+                        "hubs": [
+                            {
+                                "vnet_id": "/subscriptions/sub-a/vnets/hub-a",
+                                "name": "hub-a",
+                                "role": "hub",
+                                "peer_count": 3,
+                            }
+                        ],
+                    },
+                },
+                "evidence": [{"source_engine": "network"}],
+            }
+        ],
+        selected_resource_ids=["/subscriptions/sub-a/vnets/hub-a"],
+    )
+
+    assert findings[0]["summary"] == (
+        "Scoped network topology reported ok: hub_count=2, spoke_count=7; "
+        "selected hub hub-a, peer_count=3."
+    )
+    assert "must-not-leak" not in json.dumps(findings)
 
 
 def test_findings_without_citations_are_not_material() -> None:
@@ -639,6 +685,73 @@ def test_qualifying_turn_makes_exactly_one_executive_call() -> None:
     context = json.dumps(executive.calls[0]["context"])
     assert set(json.loads(context)) == {"findings", "retained_evidence"}
     assert "arguments" not in context
+    assert "mode" not in turn.result.synthesis
+    assert "coordinator" not in turn.result.synthesis
+
+
+@pytest.mark.parametrize("model", ["model-v1", ""])
+def test_executive_provenance_requires_verified_provider_metadata(monkeypatch, model) -> None:
+    agent = FoundryPromptAgent(
+        project_endpoint="https://example.test",
+        agent_name="executive-agent",
+        specialist_id=EXECUTIVE_SPECIALIST_ID,
+        agent_version="2",
+    )
+    metadata = {
+        "name": "executive-agent",
+        "version": "2",
+        "definition": {"kind": "prompt", "tools": []},
+    }
+    monkeypatch.setattr(agent._tokens, "token", lambda: "test-token")
+    monkeypatch.setattr(
+        "operations.foundry_agent.urllib.request.urlopen",
+        lambda *_args, **_kwargs: io.BytesIO(json.dumps(metadata).encode()),
+    )
+    captured = {}
+
+    def build_prompt(question, context):
+        captured["question"] = question
+        captured["context"] = context
+        return "synthetic prompt"
+
+    def post(_path, payload, **_kwargs):
+        assert payload["tool_choice"] == "none"
+        answer = RecordingExecutive().answer(**captured)
+        return {
+            "agent_reference": {"name": "executive-agent", "version": "2"},
+            "model": model,
+            "output_text": answer.text,
+        }
+
+    monkeypatch.setattr(agent, "build_prompt", build_prompt)
+    monkeypatch.setattr(agent, "_post", post)
+    service = _service(
+        planner=lambda _r: _plan("vulnerability", "patch"),
+        executive_agent=agent,
+    )
+    scope = Scope({"subscription": ["sub-a"]})
+    turn = service.execute_turn(
+        _request("Which subscriptions are exposed and vulnerable?"),
+        context=object(),
+        principal_subject="operator-a",
+        effective_scope=scope,
+    )
+
+    assert turn.synthesis.status == "synthesized"
+    synthesis = turn.result.synthesis
+    assert synthesis is not None
+    if model:
+        assert synthesis["mode"] == "foundry"
+        assert synthesis["coordinator"] == {
+            "name": "executive-agent", "version": "2", "model": model,
+        }
+        assert synthesis["narration"] == synthesis["claims"][0]["summary"]
+        history = service.thread_store.history(turn.result.thread_id, "operator-a", scope)
+        assert history[0]["synthesis"]["coordinator"] == synthesis["coordinator"]
+    else:
+        assert "mode" not in synthesis
+        assert "coordinator" not in synthesis
+        assert "narration" not in synthesis
 
 
 def test_invalid_executive_citations_degrade_to_specialist_findings() -> None:
@@ -762,6 +875,161 @@ def test_execute_still_returns_the_canonical_result_only() -> None:
     assert result.thread_revision == 1
     assert result.synthesis
     assert result.synthesis["status"] == "skipped"
+
+
+def test_canonical_thread_uses_the_validated_user_on_create_and_continuation() -> None:
+    identity = DelegatedFabricUserIdentity(
+        principal_subject="operator-a",
+        tenant_id="11111111-1111-4111-8111-111111111111",
+        object_id="22222222-2222-4222-8222-222222222222",
+    )
+    other_user = DelegatedFabricUserIdentity(
+        principal_subject="operator-a",
+        tenant_id=identity.tenant_id,
+        object_id="33333333-3333-4333-8333-333333333333",
+    )
+    scope = Scope({"subscription": ["sub-a"]})
+    service = _service(planner=lambda _r: _plan("vulnerability"))
+    request = _request("Which paths reach the VM?")
+    first = service.execute(
+        request,
+        context=object(),
+        principal_subject="operator-a",
+        effective_scope=scope,
+        delegated_user=identity,
+    )
+    fingerprint = delegated_user_fingerprint(identity)
+    assert fingerprint not in json.dumps(first.model_dump(mode="json"))
+    assert identity.object_id not in json.dumps(first.model_dump(mode="json"))
+    assert len(
+        service.thread_store.history(
+            first.thread_id, "operator-a", scope, delegated_user_sha256=fingerprint
+        )
+    ) == 1
+
+    continued_request = request.model_copy(update={"thread_id": first.thread_id})
+    for candidate in (None, other_user):
+        with pytest.raises(ThreadNotFound):
+            service.execute_turn(
+                continued_request,
+                context=object(),
+                principal_subject="operator-a",
+                effective_scope=scope,
+                delegated_user=candidate,
+            )
+    second = service.execute_turn(
+        continued_request,
+        context=object(),
+        principal_subject="operator-a",
+        effective_scope=scope,
+        delegated_user=identity,
+    ).result
+    third = service.unsupported(
+        continued_request,
+        principal_subject="operator-a",
+        effective_scope=scope,
+        delegated_user=identity,
+    )
+    assert second.thread_revision == 2
+    assert third.thread_revision == 3
+    assert len(
+        service.thread_store.history(
+            first.thread_id, "operator-a", scope, delegated_user_sha256=fingerprint
+        )
+    ) == 3
+
+
+def test_unsupported_canonical_turn_creates_a_bound_thread() -> None:
+    identity = DelegatedFabricUserIdentity(
+        principal_subject="operator-a",
+        tenant_id="11111111-1111-4111-8111-111111111111",
+        object_id="22222222-2222-4222-8222-222222222222",
+    )
+    scope = Scope({"subscription": ["sub-a"]})
+    service = _service()
+    result = service.unsupported(
+        _request("Unsupported request"),
+        principal_subject="operator-a",
+        effective_scope=scope,
+        delegated_user=identity,
+    )
+    assert len(
+        service.thread_store.history(
+            result.thread_id,
+            "operator-a",
+            scope,
+            delegated_user_sha256=delegated_user_fingerprint(identity),
+        )
+    ) == 1
+    with pytest.raises(ThreadNotFound):
+        service.thread_store.history(result.thread_id, "operator-a", scope)
+
+
+@pytest.mark.parametrize(
+    "identity",
+    [
+        DelegatedFabricUserIdentity(
+            principal_subject="another-operator",
+            tenant_id="11111111-1111-4111-8111-111111111111",
+            object_id="22222222-2222-4222-8222-222222222222",
+        ),
+        DelegatedFabricUserIdentity(
+            principal_subject="operator-a",
+            tenant_id="11111111-1111-4111-8111-111111111111",
+            object_id="not-a-guid",
+        ),
+    ],
+)
+def test_invalid_delegated_identity_cannot_create_a_canonical_thread(
+    identity: DelegatedFabricUserIdentity,
+) -> None:
+    service = _service(planner=lambda _r: _plan("vulnerability"))
+    with pytest.raises(ThreadNotFound):
+        service.execute(
+            _request("Which paths reach the VM?"),
+            context=object(),
+            principal_subject="operator-a",
+            effective_scope=Scope({"subscription": ["sub-a"]}),
+            delegated_user=identity,
+        )
+    assert not service.thread_store._threads
+
+
+def test_bound_canonical_thread_keeps_identity_during_revision_retry() -> None:
+    class ConcurrentBoundStore(InvestigationThreadStore):
+        def __init__(self) -> None:
+            super().__init__()
+            self.presented: list[str | None] = []
+
+        def append(self, *args: Any, **kwargs: Any) -> InvestigationThread:
+            self.presented.append(kwargs.get("delegated_user_sha256"))
+            if len(self.presented) == 1:
+                concurrent = super().append(*args, **kwargs)
+                raise ThreadRevisionConflict(current_revision=concurrent.revision)
+            return super().append(*args, **kwargs)
+
+    identity = DelegatedFabricUserIdentity(
+        principal_subject="operator-a",
+        tenant_id="11111111-1111-4111-8111-111111111111",
+        object_id="22222222-2222-4222-8222-222222222222",
+    )
+    store = ConcurrentBoundStore()
+    service = OrchestrationService(
+        planner=lambda _r: _plan("vulnerability"),
+        executor=_executor,
+        thread_store=store,
+    )
+    result = service.execute(
+        _request("Which paths reach the VM?"),
+        context=object(),
+        principal_subject="operator-a",
+        effective_scope=Scope({"subscription": ["sub-a"]}),
+        delegated_user=identity,
+    )
+
+    assert result.thread_revision == 2
+    assert store.presented == [delegated_user_fingerprint(identity)] * 2
+    assert "concurrent turn" in " ".join(result.uncertainty)
 
 
 def test_cas_retry_persists_committed_revision_and_reconciliation_warning() -> None:
@@ -1497,6 +1765,32 @@ def test_release_case_selection_uses_the_external_versioned_corpus():
         evaluate_agents.select_cases(cases, ["legacy-inline-case"])
 
 
+@pytest.mark.parametrize(
+    "arguments",
+    [[], ["--api", "https://api.example.test"], ["--resource", "api://test"]],
+)
+def test_live_evaluation_requires_explicit_target_before_credentials(monkeypatch, arguments):
+    import sys
+
+    evaluate_agents = _load_evaluate_agents()
+    monkeypatch.setattr(evaluate_agents, "_token", lambda *_: pytest.fail("live token requested"))
+    monkeypatch.setattr(sys, "argv", ["evaluate_agents.py", *arguments])
+    with pytest.raises(SystemExit) as error:
+        evaluate_agents.main()
+    assert error.value.code == 2
+
+
+def test_offline_artifact_validation_needs_no_live_target(tmp_path, monkeypatch):
+    import sys
+
+    evaluate_agents = _load_evaluate_agents()
+    monkeypatch.setattr(evaluate_agents, "_token", lambda *_: pytest.fail("live token requested"))
+    monkeypatch.setattr(
+        sys, "argv", ["evaluate_agents.py", "--validate-artifact", str(tmp_path / "missing.json")]
+    )
+    assert evaluate_agents.main() == 2
+
+
 def test_main_release_run_executes_cases_from_the_external_corpus(
     tmp_path, monkeypatch
 ):
@@ -1550,6 +1844,10 @@ def test_main_release_run_executes_cases_from_the_external_corpus(
         "argv",
         [
             "evaluate_agents.py",
+            "--api",
+            "https://api.example.test",
+            "--resource",
+            "api://test",
             "--dataset",
             str(dataset),
             "--thresholds",

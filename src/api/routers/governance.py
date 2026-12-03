@@ -63,10 +63,10 @@ def _snapshot(context: Context, scope: Scope) -> GovernanceSnapshot:
         if context.governance_generation_provider is not None
         else context.resolve_provider("governance", optional=True)
     )
-    if provider is None:
+    if provider is None or not provider.generation_available:
         raise ApiError(
             ErrorCode.PROVIDER_UNAVAILABLE,
-            "Governance data is unavailable because no connection has synced yet",
+            "Governance data is unavailable because no verified generation is available",
             {"capability": "governance", "provider_state": "unavailable"},
         )
     return provider.scoped(scope)
@@ -116,7 +116,10 @@ def _spn(snapshot: GovernanceSnapshot) -> SpnGovernanceEngine:
 
 
 def _identity_warnings(snapshot: GovernanceSnapshot) -> list[str]:
-    return [] if snapshot.has_identity_data else [_NO_IDENTITY_DATA]
+    return [
+        *snapshot.warnings,
+        *([] if snapshot.has_identity_data else [_NO_IDENTITY_DATA]),
+    ]
 
 
 @router.get("/finops/summary", summary="Cost accountability summary")
@@ -128,6 +131,7 @@ def finops_summary(context: Context, scope: ReadScope) -> dict[str, Any]:
         # Savings figures are Azure Advisor's own computation, not ours.
         evidence=_evidence(snapshot, FINOPS_ENGINE),
         scope=scope.to_dict(),
+        warnings=snapshot.warnings,
     )
 
 
@@ -142,6 +146,7 @@ def finops_opportunities(context: Context, scope: ReadScope) -> dict[str, Any]:
         },
         evidence=_evidence(snapshot, FINOPS_ENGINE),
         scope=scope.to_dict(),
+        warnings=snapshot.warnings,
     )
 
 
@@ -155,6 +160,7 @@ def finops_waste(context: Context, scope: ReadScope) -> dict[str, Any]:
         # from observed utilisation, so it is a medium-confidence signal.
         evidence=_evidence(snapshot, FINOPS_ENGINE, confidence=CONFIDENCE_MEDIUM),
         scope=scope.to_dict(),
+        warnings=snapshot.warnings,
     )
 
 
@@ -173,6 +179,7 @@ def finops_attribution(
         {"dimension": dimension, "groups": groups, "count": len(groups)},
         evidence=_evidence(snapshot, FINOPS_ENGINE),
         scope=scope.to_dict(),
+        warnings=snapshot.warnings,
     )
 
 
@@ -262,6 +269,7 @@ def spn_credentials(context: Context, scope: ReadScope) -> dict[str, Any]:
         # a complete record rather than a sampled one.
         evidence=_evidence(snapshot, SPN_ENGINE),
         scope=scope.to_dict(),
+        warnings=snapshot.warnings,
     )
 
 
@@ -328,7 +336,7 @@ def audit_export(
     )
     sections: dict[str, Any] = {}
     engines: list[str] = []
-    warnings: list[str] = []
+    warnings: list[str] = list(snapshot.warnings)
 
     if kind == "subscription_onboarding":
         engines.append(SPN_ENGINE)
@@ -381,6 +389,7 @@ def audit_export(
         )
         warnings.extend(_identity_warnings(snapshot))
 
+    warnings = list(dict.fromkeys(warnings))
     return envelope(
         builder.build(kind, sections, engines=engines, warnings=warnings),
         evidence=_evidence(snapshot, engines[0] if engines else IDENTITY_ENGINE),

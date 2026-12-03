@@ -5,6 +5,7 @@
   "scripts": {
     "dev": "next dev",
     "build": "next build",
+    "build:pilot": "next build pilot",
     "clean:next": "rm -rf .next",
     "start": "npm run clean:next && next dev",
     "start:api": "../scripts/start-api.sh",

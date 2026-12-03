@@ -19,6 +19,12 @@ variable "ontology_discovery_schedule" {
 
 locals {
   ontology_discovery_image = var.ontology_discovery_image_digest != "" ? "${local.registry_server}/${var.api_image_repository}@${var.ontology_discovery_image_digest}" : (var.api_image_digest != "" ? local.api_image : (var.ontology_discovery_image_tag != "" ? "${local.registry_server}/${var.api_image_repository}:${var.ontology_discovery_image_tag}" : local.api_image))
+  ontology_job_images = {
+    for name in ["coordinator", "publisher", "rbac_validator", "evidence", "prepare", "cleanup"] :
+    name => contains(keys(var.ontology_job_image_digests), name) ? "${local.registry_server}/${var.api_image_repository}@${var.ontology_job_image_digests[name]}" : local.ontology_discovery_image
+  }
+  ontology_job_cpu    = var.ontology_job_resources == null ? var.api_cpu : var.ontology_job_resources.cpu
+  ontology_job_memory = var.ontology_job_resources == null ? var.api_memory : var.ontology_job_resources.memory
 
   ontology_connection_home            = var.enable_fabric ? "abfss://${fabric_workspace.ops[0].id}@onelake.dfs.fabric.microsoft.com/${fabric_lakehouse.context_graph[0].id}/Files/aiops/connections" : "/tmp/aiops/connections"
   ontology_command_home               = var.enable_fabric ? "abfss://${fabric_workspace.ontology_command[0].id}@onelake.dfs.fabric.microsoft.com/${fabric_lakehouse.ontology_command[0].id}/Files/aiops/ontology/commands" : "/tmp/aiops/ontology/commands"
@@ -28,6 +34,22 @@ locals {
   ontology_validation_connection_home = var.enable_fabric ? "abfss://${fabric_workspace.ontology_discovery_state[0].id}@onelake.dfs.fabric.microsoft.com/${fabric_lakehouse.ontology_discovery_state[0].id}/Files/aiops/validation/connection-registry" : "/tmp/aiops/validation/connection-registry"
   ontology_fixture_home               = var.enable_fabric ? "abfss://${fabric_workspace.ontology_discovery_state[0].id}@onelake.dfs.fabric.microsoft.com/${fabric_lakehouse.ontology_discovery_state[0].id}/Files/aiops/validation/fixture-control" : "/tmp/aiops/validation/fixture-control"
   ontology_drill_home                 = var.enable_fabric ? "abfss://${fabric_workspace.ontology_rbac_validation[0].id}@onelake.dfs.fabric.microsoft.com/${fabric_lakehouse.ontology_rbac_validation[0].id}/Files/aiops/validation/publisher-drill" : "/tmp/aiops/validation/publisher-drill"
+  ontology_ingestion_source_identity  = lower(trim(var.ontology_ingestion_source_home, "/"))
+  ontology_ingestion_source_isolated = local.ontology_ingestion_source_identity == "" ? true : alltrue([
+    for root in [
+      local.ontology_connection_home,
+      local.ontology_validation_connection_home,
+      local.ontology_command_home,
+      local.ontology_state_home,
+      local.ontology_dispatch_home,
+      local.ontology_publication_home,
+      local.ontology_fixture_home,
+      local.ontology_drill_home,
+    ] :
+    local.ontology_ingestion_source_identity != lower(trim(root, "/"))
+    && !startswith(local.ontology_ingestion_source_identity, "${lower(trim(root, "/"))}/")
+    && !startswith(lower(trim(root, "/")), "${local.ontology_ingestion_source_identity}/")
+  ])
 }
 
 resource "azurerm_user_assigned_identity" "ontology_coordinator" {
@@ -43,10 +65,32 @@ resource "azurerm_user_assigned_identity" "ontology_coordinator" {
 }
 
 resource "azurerm_role_assignment" "ontology_coordinator_acr_pull" {
-  scope                            = azurerm_container_registry.main.id
+  scope                            = replace(azurerm_container_registry.main.id, "resourceGroups", "resourcegroups")
   role_definition_name             = "AcrPull"
   principal_id                     = azurerm_user_assigned_identity.ontology_coordinator.principal_id
   skip_service_principal_aad_check = true
+}
+
+resource "azurerm_role_assignment" "ontology_coordinator_source_credential" {
+  for_each = var.ontology_source_credential_secret_names
+
+  scope                            = "${azurerm_key_vault.main.id}/secrets/${each.value}"
+  role_definition_name             = "Key Vault Secrets User"
+  principal_id                     = azurerm_user_assigned_identity.ontology_coordinator.principal_id
+  skip_service_principal_aad_check = true
+}
+
+resource "azurerm_role_assignment" "ontology_coordinator_foundry_consumer" {
+  scope                            = azurerm_cognitive_account_project.ops.id
+  role_definition_name             = "Foundry Agent Consumer"
+  principal_id                     = azurerm_user_assigned_identity.ontology_coordinator.principal_id
+  skip_service_principal_aad_check = true
+}
+
+resource "azurerm_role_assignment" "ontology_coordinator_foundry_runtime" {
+  scope                = azurerm_cognitive_account_project.ops.id
+  role_definition_name = "Foundry Project Runtime User"
+  principal_id         = azurerm_user_assigned_identity.ontology_coordinator.principal_id
 }
 
 resource "azurerm_role_assignment" "ontology_publisher_acr_pull" {
@@ -54,6 +98,11 @@ resource "azurerm_role_assignment" "ontology_publisher_acr_pull" {
   role_definition_name             = "AcrPull"
   principal_id                     = azurerm_user_assigned_identity.ontology_publisher.principal_id
   skip_service_principal_aad_check = true
+
+  lifecycle {
+    # This create-only option is not returned on import; avoid a spurious RBAC write.
+    ignore_changes = [skip_service_principal_aad_check]
+  }
 }
 
 resource "azurerm_container_app_job" "ontology_discovery" {
@@ -63,10 +112,9 @@ resource "azurerm_container_app_job" "ontology_discovery" {
   container_app_environment_id = azurerm_container_app_environment.main.id
   workload_profile_name        = "Consumption"
 
-  # One bounded pass must terminate before the next ordinary cadence.  The
-  # retry budget is intentionally finite so a poisoned run cannot produce an
-  # unbounded job storm.
-  replica_timeout_in_seconds = 900
+  # Manual validation covers the 1800-second durable run budget plus startup
+  # and settlement. Scheduled passes retain their ordinary cadence bound.
+  replica_timeout_in_seconds = var.ontology_discovery_environment == "validation" ? 2100 : 900
   replica_retry_limit        = 2
 
   identity {
@@ -79,18 +127,28 @@ resource "azurerm_container_app_job" "ontology_discovery" {
     identity = azurerm_user_assigned_identity.ontology_coordinator.id
   }
 
-  schedule_trigger_config {
-    cron_expression          = var.ontology_discovery_schedule
-    parallelism              = 1
-    replica_completion_count = 1
+  dynamic "schedule_trigger_config" {
+    for_each = var.ontology_discovery_environment == "validation" ? [] : [1]
+    content {
+      cron_expression          = var.ontology_discovery_schedule
+      parallelism              = 1
+      replica_completion_count = 1
+    }
+  }
+  dynamic "manual_trigger_config" {
+    for_each = var.ontology_discovery_environment == "validation" ? [1] : []
+    content {
+      parallelism              = 1
+      replica_completion_count = 1
+    }
   }
 
   template {
     container {
       name   = "ontology-discovery"
-      image  = var.deploy_images ? local.ontology_discovery_image : local.placeholder_image
-      cpu    = var.api_cpu
-      memory = var.api_memory
+      image  = var.deploy_images ? local.ontology_job_images.coordinator : local.placeholder_image
+      cpu    = local.ontology_job_cpu
+      memory = local.ontology_job_memory
 
       command = [
         "python",
@@ -138,6 +196,14 @@ resource "azurerm_container_app_job" "ontology_discovery" {
         value = azurerm_user_assigned_identity.ontology_coordinator.client_id
       }
       env {
+        name  = "AIOPS_DEPLOYMENT_TENANT_ID"
+        value = var.tenant_id
+      }
+      env {
+        name  = "AIOPS_DEPLOYMENT_SUBSCRIPTION_ID"
+        value = var.subscription_id
+      }
+      env {
         name  = "APPLICATIONINSIGHTS_CONNECTION_STRING"
         value = azurerm_application_insights.main.connection_string
       }
@@ -154,20 +220,43 @@ resource "azurerm_container_app_job" "ontology_discovery" {
 
       env {
         name  = "FOUNDRY_ONTOLOGY_AGENT_VERSION"
-        value = local.ontology_curator_agent_version
+        value = var.ontology_curator_provider_version
       }
 
       env {
         name  = "AIOPS_CONFIG_PATH"
         value = "/app/config.yaml"
       }
+
+      dynamic "env" {
+        for_each = var.ontology_ingestion_source_home == "" ? [] : [var.ontology_ingestion_source_home]
+        content {
+          name  = "AIOPS_CONNECTOR_OUTPUT_DIR"
+          value = env.value
+        }
+      }
     }
   }
 
   tags = local.tags
 
+  lifecycle {
+    precondition {
+      condition     = var.ontology_curator_provider_version != ""
+      error_message = "The coordinator requires a separately reviewed immutable Foundry provider version; a release label or latest-agent lookup is not an invocation pin."
+    }
+    precondition {
+      condition     = local.ontology_ingestion_source_isolated
+      error_message = "The shared ingestion source must not overlap any coordinator, publisher, or validation capability root."
+    }
+  }
+
   depends_on = [
+    terraform_data.ontology_curator_endpoint_pin,
     azurerm_role_assignment.ontology_coordinator_acr_pull,
+    azurerm_role_assignment.ontology_coordinator_source_credential,
+    azurerm_role_assignment.ontology_coordinator_foundry_consumer,
+    azurerm_role_assignment.ontology_coordinator_foundry_runtime,
     fabric_workspace_role_assignment.ontology_coordinator_state,
     fabric_workspace_role_assignment.ontology_command_coordinator,
     fabric_workspace_role_assignment.ontology_dispatch_coordinator,
@@ -220,9 +309,9 @@ resource "azurerm_container_app_job" "ontology_publisher" {
   template {
     container {
       name    = "ontology-publisher"
-      image   = var.deploy_images ? local.ontology_discovery_image : local.placeholder_image
-      cpu     = var.api_cpu
-      memory  = var.api_memory
+      image   = var.deploy_images ? local.ontology_job_images.publisher : local.placeholder_image
+      cpu     = local.ontology_job_cpu
+      memory  = local.ontology_job_memory
       command = ["python", "-m", "ontology_discovery.publisher_cli"]
       args    = ["run-once"]
 
@@ -254,9 +343,31 @@ resource "azurerm_container_app_job" "ontology_publisher" {
         name  = "AIOPS_FABRIC_CONFIG"
         value = "/app/fabric.config.yaml"
       }
+      dynamic "env" {
+        for_each = var.enable_fabric ? [1] : []
+        content {
+          name  = "AIOPS_FABRIC_CONFIG_JSON"
+          value = local.publisher_fabric_config
+        }
+      }
+      dynamic "env" {
+        for_each = var.ontology_ingestion_source_home == "" ? [] : [var.ontology_ingestion_source_home]
+        content {
+          name  = "AIOPS_CONNECTOR_OUTPUT_DIR"
+          value = env.value
+        }
+      }
       env {
         name  = "AZURE_CLIENT_ID"
         value = azurerm_user_assigned_identity.ontology_publisher.client_id
+      }
+      env {
+        name  = "AIOPS_DEPLOYMENT_TENANT_ID"
+        value = var.tenant_id
+      }
+      env {
+        name  = "AIOPS_DEPLOYMENT_SUBSCRIPTION_ID"
+        value = var.subscription_id
       }
       env {
         name  = "AIOPS_ONTOLOGY_PUBLISHER_CLIENT_ID"
@@ -290,6 +401,13 @@ resource "azurerm_container_app_job" "ontology_publisher" {
   }
 
   tags = local.tags
+
+  lifecycle {
+    precondition {
+      condition     = local.ontology_ingestion_source_isolated
+      error_message = "The shared ingestion source must not overlap any coordinator, publisher, or validation capability root."
+    }
+  }
 
   depends_on = [
     azurerm_role_assignment.ontology_publisher_acr_pull,
@@ -344,9 +462,9 @@ resource "azurerm_container_app_job" "ontology_rbac_validation" {
   template {
     container {
       name   = "ontology-rbac-validation"
-      image  = var.deploy_images ? local.ontology_discovery_image : local.placeholder_image
-      cpu    = var.api_cpu
-      memory = var.api_memory
+      image  = var.deploy_images ? local.ontology_job_images.rbac_validator : local.placeholder_image
+      cpu    = local.ontology_job_cpu
+      memory = local.ontology_job_memory
 
       command = [
         "python",
@@ -432,7 +550,7 @@ resource "azurerm_container_app_job" "ontology_evidence_read" {
   }
   registry {
     server   = local.registry_server
-    identity = azurerm_user_assigned_identity.azure_mcp.id
+    identity = replace(azurerm_user_assigned_identity.azure_mcp.id, "resourceGroups", "resourcegroups")
   }
   manual_trigger_config {
     parallelism              = 1
@@ -441,9 +559,9 @@ resource "azurerm_container_app_job" "ontology_evidence_read" {
   template {
     container {
       name    = "ontology-evidence-read"
-      image   = var.deploy_images ? local.ontology_discovery_image : local.placeholder_image
-      cpu     = var.api_cpu
-      memory  = var.api_memory
+      image   = var.deploy_images ? local.ontology_job_images.evidence : local.placeholder_image
+      cpu     = local.ontology_job_cpu
+      memory  = local.ontology_job_memory
       command = ["python", "/app/scripts/collect_ontology_evidence.py"]
       args    = ["--emit-console-record"]
 
@@ -465,11 +583,11 @@ resource "azurerm_container_app_job" "ontology_evidence_read" {
       }
       env {
         name  = "AIOPS_EVIDENCE_API_URL"
-        value = "https://${azurerm_container_app.api.ingress[0].fqdn}"
+        value = var.ontology_evidence_api_url != "" ? var.ontology_evidence_api_url : local.api_base_url
       }
       env {
         name  = "AIOPS_EVIDENCE_API_SCOPE"
-        value = "${var.entra_api_audience}/.default"
+        value = var.ontology_evidence_api_scope != "" ? var.ontology_evidence_api_scope : "${var.entra_api_audience}/.default"
       }
       env {
         name  = "AIOPS_EVIDENCE_STATE_WORKSPACE_ID"
@@ -517,7 +635,6 @@ resource "azurerm_container_app_job" "ontology_evidence_read" {
   depends_on = [
     azurerm_role_assignment.azure_mcp_acr_pull,
   ]
-  tags = local.tags
 }
 
 resource "azurerm_container_app_job" "ontology_fixture_prepare" {
@@ -537,7 +654,7 @@ resource "azurerm_container_app_job" "ontology_fixture_prepare" {
   }
   registry {
     server   = local.registry_server
-    identity = azurerm_user_assigned_identity.ontology_coordinator.id
+    identity = replace(azurerm_user_assigned_identity.ontology_coordinator.id, "resourceGroups", "resourcegroups")
   }
   manual_trigger_config {
     parallelism              = 1
@@ -546,9 +663,9 @@ resource "azurerm_container_app_job" "ontology_fixture_prepare" {
   template {
     container {
       name    = "ontology-fixture-prepare"
-      image   = var.deploy_images ? local.ontology_discovery_image : local.placeholder_image
-      cpu     = var.api_cpu
-      memory  = var.api_memory
+      image   = var.deploy_images ? local.ontology_job_images.prepare : local.placeholder_image
+      cpu     = local.ontology_job_cpu
+      memory  = local.ontology_job_memory
       command = ["python", "-m", "ontology_discovery.runtime"]
       args    = ["fixture-prepare"]
       env {
@@ -556,8 +673,16 @@ resource "azurerm_container_app_job" "ontology_fixture_prepare" {
         value = "validation"
       }
       env {
+        name  = "AIOPS_ONTOLOGY_FIXTURE_SOURCE_MIRROR_MODE"
+        value = "generated-prefix-source-mirror-v2"
+      }
+      env {
         name  = "AIOPS_CONNECTION_HOME"
         value = local.ontology_validation_connection_home
+      }
+      env {
+        name  = "AIOPS_SOURCE_CONNECTION_HOME"
+        value = local.ontology_connection_home
       }
       env {
         name  = "AIOPS_ONTOLOGY_STATE_HOME"
@@ -586,6 +711,10 @@ resource "azurerm_container_app_job" "ontology_fixture_prepare" {
     fabric_workspace_role_assignment.ontology_coordinator_state,
   ]
   tags = local.tags
+
+  lifecycle {
+    ignore_changes = [tags]
+  }
 }
 
 resource "azurerm_container_app_job" "ontology_fixture_cleanup" {
@@ -614,9 +743,9 @@ resource "azurerm_container_app_job" "ontology_fixture_cleanup" {
   template {
     container {
       name    = "ontology-fixture-cleanup"
-      image   = var.deploy_images ? local.ontology_discovery_image : local.placeholder_image
-      cpu     = var.api_cpu
-      memory  = var.api_memory
+      image   = var.deploy_images ? local.ontology_job_images.cleanup : local.placeholder_image
+      cpu     = local.ontology_job_cpu
+      memory  = local.ontology_job_memory
       command = ["python", "-m", "ontology_discovery.runtime"]
       args    = ["fixture-cleanup"]
       env {
@@ -626,6 +755,10 @@ resource "azurerm_container_app_job" "ontology_fixture_cleanup" {
       env {
         name  = "AIOPS_CONNECTION_HOME"
         value = local.ontology_validation_connection_home
+      }
+      env {
+        name  = "AIOPS_SOURCE_CONNECTION_HOME"
+        value = local.ontology_connection_home
       }
       env {
         name  = "AIOPS_ONTOLOGY_STATE_HOME"

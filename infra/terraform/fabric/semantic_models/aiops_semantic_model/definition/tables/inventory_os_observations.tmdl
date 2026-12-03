@@ -1,0 +1,219 @@
+table inventory_os_observations
+	lineageTag: cd8e33ad-941e-4f0c-94eb-47ed4449a6ec
+	sourceLineageTag: [dbo].[inventory_os_observations]
+
+	column resource_id
+		dataType: string
+		lineageTag: a023472a-2b02-49a0-904d-8840747da3e6
+		sourceLineageTag: resource_id
+		summarizeBy: none
+		sourceColumn: resource_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column machine_name
+		dataType: string
+		lineageTag: 44992d4a-b30c-4614-bdc4-d14be7a144a8
+		sourceLineageTag: machine_name
+		summarizeBy: none
+		sourceColumn: machine_name
+
+		annotation SummarizationSetBy = Automatic
+
+	column source_type
+		dataType: string
+		lineageTag: 26edc48d-40f0-4ad1-be2c-543183180910
+		sourceLineageTag: source_type
+		summarizeBy: none
+		sourceColumn: source_type
+
+		annotation SummarizationSetBy = Automatic
+
+	column os_name
+		dataType: string
+		lineageTag: b1accece-672a-4be1-a922-c70b026e9345
+		sourceLineageTag: os_name
+		summarizeBy: none
+		sourceColumn: os_name
+
+		annotation SummarizationSetBy = Automatic
+
+	column os_version
+		dataType: string
+		lineageTag: 8cd4ee9e-52ca-4b0a-ab88-bf0afbb5eaba
+		sourceLineageTag: os_version
+		summarizeBy: none
+		sourceColumn: os_version
+
+		annotation SummarizationSetBy = Automatic
+
+	column subscription_id
+		dataType: string
+		lineageTag: bd28fd85-aa5f-4610-9e9f-2ba550253fb3
+		sourceLineageTag: subscription_id
+		summarizeBy: none
+		sourceColumn: subscription_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column resource_group
+		dataType: string
+		lineageTag: 2ccbc08b-ab28-4b04-b89a-b427778d3ab3
+		sourceLineageTag: resource_group
+		summarizeBy: none
+		sourceColumn: resource_group
+
+		annotation SummarizationSetBy = Automatic
+
+	column environment
+		dataType: string
+		lineageTag: 13d245c0-75c5-40ac-bf81-6d6d37e0cf07
+		sourceLineageTag: environment
+		summarizeBy: none
+		sourceColumn: environment
+
+		annotation SummarizationSetBy = Automatic
+
+	column observed_at
+		dataType: string
+		lineageTag: e574dcff-ba68-496c-bdd8-aa2fd591ef6b
+		sourceLineageTag: observed_at
+		summarizeBy: none
+		sourceColumn: observed_at
+
+		annotation SummarizationSetBy = Automatic
+
+	column source_status
+		dataType: string
+		lineageTag: a9d8bca2-ffca-4f35-9afc-f5de75315079
+		sourceLineageTag: source_status
+		summarizeBy: none
+		sourceColumn: source_status
+
+		annotation SummarizationSetBy = Automatic
+
+	column lifecycle_status
+		dataType: string
+		lineageTag: 721facb3-e486-4cc4-a389-a0c8b6439a4a
+		sourceLineageTag: lifecycle_status
+		summarizeBy: none
+		sourceColumn: lifecycle_status
+
+		annotation SummarizationSetBy = Automatic
+
+	column support_end
+		dataType: string
+		lineageTag: 4872a744-9d5c-4477-854c-a52e50b51fdd
+		sourceLineageTag: support_end
+		summarizeBy: none
+		sourceColumn: support_end
+
+		annotation SummarizationSetBy = Automatic
+
+	column days_remaining
+		dataType: int64
+		formatString: 0
+		lineageTag: 3f3f04eb-ccb5-4299-a13c-bedcb7d0e666
+		sourceLineageTag: days_remaining
+		summarizeBy: sum
+		sourceColumn: days_remaining
+
+		annotation SummarizationSetBy = Automatic
+
+	column review_required
+		dataType: boolean
+		formatString: """TRUE"";""TRUE"";""FALSE"""
+		lineageTag: 4e12356e-c983-406f-bce5-ad6f0f089916
+		sourceLineageTag: review_required
+		summarizeBy: none
+		sourceColumn: review_required
+
+		annotation SummarizationSetBy = Automatic
+
+	column query_version
+		dataType: string
+		lineageTag: 3a7ebe0c-1b09-4db0-9f59-a91262d77934
+		sourceLineageTag: query_version
+		summarizeBy: none
+		sourceColumn: query_version
+
+		annotation SummarizationSetBy = Automatic
+
+	column os_type
+		dataType: string
+		lineageTag: 4d498f51-1b74-47b7-9395-102b37ed734c
+		sourceLineageTag: os_type
+		summarizeBy: none
+		sourceColumn: os_type
+
+		annotation SummarizationSetBy = Automatic
+
+	column image_publisher
+		dataType: string
+		lineageTag: 0630933b-2be1-4e50-9dc0-e76580e2042a
+		sourceLineageTag: image_publisher
+		summarizeBy: none
+		sourceColumn: image_publisher
+
+		annotation SummarizationSetBy = Automatic
+
+	column image_offer
+		dataType: string
+		lineageTag: b80b9d89-6209-44a4-89c8-34c646b72618
+		sourceLineageTag: image_offer
+		summarizeBy: none
+		sourceColumn: image_offer
+
+		annotation SummarizationSetBy = Automatic
+
+	column image_sku
+		dataType: string
+		lineageTag: 23f0173f-2356-4a32-b25f-89956991ce57
+		sourceLineageTag: image_sku
+		summarizeBy: none
+		sourceColumn: image_sku
+
+		annotation SummarizationSetBy = Automatic
+
+	column image_version
+		dataType: string
+		lineageTag: 5d2a1575-dec2-4323-9b52-71142bd329da
+		sourceLineageTag: image_version
+		summarizeBy: none
+		sourceColumn: image_version
+
+		annotation SummarizationSetBy = Automatic
+
+	column computer_name
+		dataType: string
+		lineageTag: 29dec654-b117-481d-810a-7e2c05f982ed
+		sourceLineageTag: computer_name
+		summarizeBy: none
+		sourceColumn: computer_name
+
+		annotation SummarizationSetBy = Automatic
+
+	column machine_status
+		dataType: string
+		lineageTag: 355bffb8-a525-49d5-a807-4feed645e08e
+		sourceLineageTag: machine_status
+		summarizeBy: none
+		sourceColumn: machine_status
+
+		annotation SummarizationSetBy = Automatic
+
+	column support_channel
+		dataType: string
+		lineageTag: 9ac907c7-f566-44dd-8903-0410a392bf27
+		sourceLineageTag: support_channel
+		summarizeBy: none
+		sourceColumn: support_channel
+
+		annotation SummarizationSetBy = Automatic
+
+	partition inventory_os_observations = entity
+		mode: directLake
+		source
+			entityName: inventory_os_observations
+			expressionSource: 'DirectLake - operational_context_graph_v2'
+

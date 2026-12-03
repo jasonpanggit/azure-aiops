@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 import httpx
 
 from .fabric_client import FabricClient
+from .semantic_definition_validator import validate_semantic_model_definition
 
 if TYPE_CHECKING:
     from ontology_discovery.generation_resolver import (
@@ -65,6 +66,7 @@ def build_semantic_model_definition(
     generation: GenerationSelection | None = None,
     table_aliases: Mapping[str, CompatibilityAlias] | None = None,
 ) -> dict[str, Any]:
+    """Build a deterministic scaffold, not a validated deployable model."""
     semantic_model_name = _validate_name(display_name, "display_name")
     tables = _normalize_gold_tables(gold_tables)
     if table_aliases is not None:
@@ -289,9 +291,16 @@ def deploy_semantic_model(
     display_name: str,
     gold_tables: list[str],
 ) -> dict[str, Any]:
+    """Deploy only a structurally supported candidate; block before remote access."""
     workspace = _validate_name(workspace_id, "workspace_id")
     semantic_name = _validate_name(display_name, "display_name")
     definition = build_semantic_model_definition(semantic_name, gold_tables)
+    validation = validate_semantic_model_definition(definition)
+    if not validation["valid"]:
+        return {
+            **_blocked_result("InvalidSemanticModelDefinition"),
+            "validation": validation,
+        }
 
     existing = _resolve_by_name(manager, workspace, semantic_name)
     if existing:

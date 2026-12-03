@@ -909,6 +909,48 @@ def test_fabric_medallion_reads_live_delta_metadata_when_json_snapshot_is_empty(
     assert governance.json()["data"]["tag_gap_count"] == 1
 
 
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "/api/v1/fabric-medallion/layers",
+        "/api/v1/fabric-medallion/datasets/gold_example",
+        "/api/v1/fabric-medallion/manifest",
+        "/api/v1/fabric-medallion/governance",
+        "/api/v1/fabric-medallion/ingestion-history",
+        "/api/v1/fabric-medallion/capabilities",
+    ],
+)
+def test_fabric_medallion_rejects_stale_fallback_instead_of_reporting_empty_data(
+    client, tmp_path, monkeypatch, endpoint
+):
+    from api.routers import fabric_medallion as fabric_medallion_router
+    from fabric.auth import FabricAuthConfig
+    from fabric.config import FabricRuntimeConfig
+
+    config = FabricRuntimeConfig(
+        auth=FabricAuthConfig(mode="service_principal", tenant_id=TENANT, client_id=CLIENT),
+        source_data_root=tmp_path,
+        workspace_id=SUB_A,
+        lakehouse_id=SUB_B,
+    )
+    monkeypatch.setenv("AIOPS_DEPLOYMENT_TENANT_ID", SUB_A)
+    monkeypatch.setattr(fabric_medallion_router, "_runtime_config", lambda: config)
+    monkeypatch.setattr(fabric_medallion_router, "_connection_rows", lambda _context: [])
+    monkeypatch.setattr(
+        fabric_medallion_router,
+        "build_credential",
+        lambda _auth: pytest.fail("stale Fabric config reached authentication"),
+    )
+
+    response = client.get(endpoint, headers=_auth(ADMIN_TOKEN))
+
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "provider_unavailable"
+    assert response.json()["error"]["message"] == (
+        "Fabric configuration does not match the selected deployment"
+    )
+
+
 def test_fabric_medallion_governance_delta_fallback_filters_scope(
     tmp_path, monkeypatch
 ):
@@ -1192,14 +1234,6 @@ class TestFabricMedallionRouterTask2:
         )
         monkeypatch.setattr(
             fabric_medallion_router,
-            "_semantic_readiness",
-            lambda _context, _scope: {
-                "status": "deployment-blocked",
-                "reason": "definition_validated_not_deployed",
-            },
-        )
-        monkeypatch.setattr(
-            fabric_medallion_router,
             "gold_grounding_configured",
             lambda _scope: True,
         )
@@ -1254,14 +1288,210 @@ class TestFabricMedallionRouterTask2:
         ]
         assert all("principal" not in role for role in data["data_access_roles"]["roles"])
         assert data["maintenance"]["status"] == "healthy"
-        assert data["semantic_readiness"]["status"] == "deployment-blocked"
-        assert data["data_agent_readiness"]["status"] == "available"
+        assert data["semantic_readiness"] == {
+            "status": "unknown",
+            "reason": "no_recorded_semantic_model_deployment_result",
+        }
+        assert data["data_agent_readiness"] == {"status": "unknown", "configured": True}
         assert data["lineage"]["native_lineage_url"].endswith("/workspace-abc")
         assert any(
             row["table_name"] == "gold_operational_context"
             and row["lineage"]["upstream_count"] == 1
             for row in data["lineage"]["datasets"]
         )
+
+    def test_capacity_is_not_queried_outside_effective_subscription_scope(
+        self, fabric_medallion_capabilities_client, monkeypatch
+    ):
+        from api.routers import fabric_medallion as fabric_medallion_router
+
+        monkeypatch.setattr(
+            fabric_medallion_router,
+            "_capacity_config",
+            lambda _context, _scope: {
+                "subscription_id": SUB_B,
+                "resource_group": "rg-platform",
+                "capacity_name": "capacity-platform",
+                "workspace_id": "workspace-abc",
+                "lakehouse_id": "lakehouse-def",
+            },
+        )
+        calls = []
+        monkeypatch.setattr(
+            fabric_medallion_router,
+            "check_capacity_state",
+            lambda **kwargs: calls.append(kwargs) or {"status": "healthy"},
+        )
+        monkeypatch.setattr(
+            fabric_medallion_router,
+            "list_roles",
+            lambda *_args: calls.append("roles") or [{"name": "private-role"}],
+        )
+        monkeypatch.setattr(
+            fabric_medallion_router,
+            "last_maintenance_status",
+            lambda *_args: calls.append("maintenance") or {"status": "healthy"},
+        )
+
+        response = fabric_medallion_capabilities_client.get(
+            "/api/v1/fabric-medallion/capabilities",
+            headers=_auth(SCOPED_TOKEN),
+        )
+
+        assert response.status_code == 200
+        assert response.json()["data"]["capacity"]["status"] == "unknown"
+        assert response.json()["data"]["capacity"]["reason"] == (
+            "platform_subscription_outside_effective_scope"
+        )
+        assert response.json()["data"]["data_access_roles"]["status"] == "unknown"
+        assert response.json()["data"]["data_access_roles"]["roles"] == []
+        assert response.json()["data"]["maintenance"]["status"] == "unknown"
+        assert response.json()["data"]["lineage"]["native_lineage_url"] == ""
+        assert calls == []
+
+    def test_platform_capabilities_work_with_matching_scoped_subscription(
+        self, fabric_medallion_capabilities_client
+    ):
+        response = fabric_medallion_capabilities_client.get(
+            "/api/v1/fabric-medallion/capabilities",
+            headers=_auth(SCOPED_TOKEN),
+        )
+
+        assert response.status_code == 200
+        data = response.json()["data"]
+        assert data["capacity"]["status"] == "healthy"
+        assert data["data_access_roles"]["status"] == "available"
+        assert data["maintenance"]["status"] == "healthy"
+        assert data["lineage"]["native_lineage_url"].endswith("/workspace-abc")
+
+    def test_platform_capabilities_are_unknown_when_business_scope_cannot_be_proven(
+        self, fabric_medallion_capabilities_client, monkeypatch
+    ):
+        from api.routers import fabric_medallion as fabric_medallion_router
+
+        calls = []
+        monkeypatch.setattr(
+            fabric_medallion_router,
+            "check_capacity_state",
+            lambda **kwargs: calls.append(kwargs) or {"status": "healthy"},
+        )
+        monkeypatch.setattr(
+            fabric_medallion_router,
+            "list_roles",
+            lambda *_args: calls.append("roles") or [{"name": "private-role"}],
+        )
+        monkeypatch.setattr(
+            fabric_medallion_router,
+            "last_maintenance_status",
+            lambda *_args: calls.append("maintenance") or {"status": "healthy"},
+        )
+
+        response = fabric_medallion_capabilities_client.get(
+            "/api/v1/fabric-medallion/capabilities",
+            headers=_auth(SERVICE_ADMIN_TOKEN),
+        )
+
+        assert response.status_code == 200
+        data = response.json()["data"]
+        assert data["capacity"]["reason"] == "platform_scope_not_established"
+        assert data["data_access_roles"]["status"] == "unknown"
+        assert data["maintenance"]["status"] == "unknown"
+        assert data["lineage"]["native_lineage_url"] == ""
+        assert calls == []
+
+    def test_fabric_data_agent_without_configuration_is_not_available(
+        self, fabric_medallion_capabilities_client, monkeypatch
+    ):
+        from api.routers import fabric_medallion as fabric_medallion_router
+
+        monkeypatch.setattr(fabric_medallion_router, "gold_grounding_configured", lambda _scope: False)
+        response = fabric_medallion_capabilities_client.get(
+            "/api/v1/fabric-medallion/capabilities",
+            headers=_auth(ADMIN_TOKEN),
+        )
+        assert response.status_code == 200
+        assert response.json()["data"]["data_agent_readiness"] == {
+            "status": "unknown",
+            "configured": False,
+        }
+
+    def test_fabric_data_agent_configuration_does_not_require_a_delegated_token(
+        self, fabric_medallion_capabilities_client, monkeypatch
+    ):
+        from api.routers import fabric_medallion as fabric_medallion_router
+        from operations.gold_grounding_specialist import gold_grounding_configured
+
+        monkeypatch.setattr(
+            fabric_medallion_router, "gold_grounding_configured", gold_grounding_configured
+        )
+        monkeypatch.setenv("FABRIC_WORKSPACE_ID", "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
+        monkeypatch.setenv("FABRIC_GOLD_GROUNDING_AGENT_ID", "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb")
+        monkeypatch.delenv("FABRIC_DELEGATED_TOKEN", raising=False)
+        response = fabric_medallion_capabilities_client.get(
+            "/api/v1/fabric-medallion/capabilities",
+            headers=_auth(ADMIN_TOKEN),
+        )
+
+        assert response.status_code == 200
+        assert response.json()["data"]["data_agent_readiness"] == {
+            "status": "unknown",
+            "configured": True,
+        }
+
+    @pytest.mark.parametrize(
+        "publication_rows",
+        [
+            [],
+            [{"status": "succeeded", "message": ""}],
+            [{"status": "failed", "message": "ontology publication failed"}],
+            [{"status": "unavailable", "message": "ontology publication rejected"}],
+        ],
+    )
+    def test_ontology_publication_does_not_determine_semantic_model_readiness(
+        self, fabric_medallion_capabilities_client, monkeypatch, publication_rows
+    ):
+        from api.routers import fabric_medallion as fabric_medallion_router
+
+        monkeypatch.setattr(
+            fabric_medallion_router,
+            "_publication_attempt_rows",
+            lambda _context, _scope: publication_rows,
+        )
+        response = fabric_medallion_capabilities_client.get(
+            "/api/v1/fabric-medallion/capabilities",
+            headers=_auth(ADMIN_TOKEN),
+        )
+        assert response.status_code == 200
+        assert response.json()["data"]["semantic_readiness"] == {
+            "status": "unknown",
+            "reason": "no_recorded_semantic_model_deployment_result",
+        }
+
+    def test_ontology_publication_failures_remain_in_ingestion_history(
+        self, fabric_medallion_capabilities_client, monkeypatch
+    ):
+        from api.routers import fabric_medallion as fabric_medallion_router
+
+        failed_attempt = {
+            "projection_name": "Operational_Context_Graph",
+            "status": "failed",
+            "attempted_at": "2026-01-01T00:00:00Z",
+            "attempts": 3,
+            "retry_eligible": True,
+            "message": "ontology publication failed",
+            "source": "publication-state",
+        }
+        monkeypatch.setattr(
+            fabric_medallion_router,
+            "_publication_attempt_rows",
+            lambda _context, _scope: [failed_attempt],
+        )
+        response = fabric_medallion_capabilities_client.get(
+            "/api/v1/fabric-medallion/ingestion-history",
+            headers=_auth(ADMIN_TOKEN),
+        )
+        assert response.status_code == 200
+        assert failed_attempt in response.json()["data"]["runs"]
 
     def test_fabric_medallion_capacity_config_prefers_runtime_config(
         self, tmp_path, monkeypatch

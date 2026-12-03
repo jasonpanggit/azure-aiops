@@ -2,6 +2,7 @@
 
 import { useMemo, useState } from "react";
 import { CopilotDrawer } from "@/components/ui/CopilotDrawer";
+import { CopilotInsights } from "@/components/ui/CopilotInsights";
 import { CopilotDrawerButton } from "@/components/ui/CopilotDrawerButton";
 import { EvidenceBar } from "@/components/ui/EvidenceBar";
 import { MetricCard } from "@/components/ui/MetricCard";
@@ -35,6 +36,7 @@ function money(amount: number | null | undefined, currency: string): string {
   return `${Math.round(amount).toLocaleString()}${suffix}`;
 }
 
+/** Reviews scoped cost evidence without treating unknown savings as zero. */
 export default function FinOpsPage() {
   const { scope } = useScope();
   const [dimension, setDimension] = useState<Dimension>("subscription");
@@ -159,7 +161,7 @@ export default function FinOpsPage() {
   });
 
   return (
-    <div className="page-container">
+    <div className="page-container operational-page finops-workspace">
       <PageHeader
         eyebrow="Financial accountability"
         title="Where is spend signal available?"
@@ -191,6 +193,16 @@ export default function FinOpsPage() {
         ]}
       />
 
+      {!error && !loading && (
+        <nav className="section-nav" aria-label="Cost sections">
+          <a href="#cost-overview">Overview</a>
+          {(totals?.unavailable_metrics?.length ?? 0) > 0 && <a href="#cost-coverage">Coverage gaps</a>}
+          <a href="#cost-attribution">Attribution</a>
+          <a href="#cost-opportunities">Savings opportunities</a>
+          <a href="#cost-waste">Waste</a>
+        </nav>
+      )}
+
       {error ? (
         <StatePanel
           title="Cost intelligence is unavailable"
@@ -208,12 +220,13 @@ export default function FinOpsPage() {
         />
       ) : (
         <>
-          <div className="metric-grid">
+          <div id="cost-overview" className="metric-grid" role="region" aria-label="Cost overview">
             <MetricCard
               label="Identified annual savings"
               value={money(totals?.identified_annual_savings ?? null, currency)}
               detail="Azure Advisor's own computation, not an estimate of ours"
               tone="success"
+              size="text"
             />
             <MetricCard
               label="Savings opportunities"
@@ -235,14 +248,15 @@ export default function FinOpsPage() {
               }
               detail={billedSpendDetail}
               tone={totals?.actual_spend !== undefined ? "success" : "critical"}
+              size="text"
             />
           </div>
 
           {(totals?.unavailable_metrics?.length ?? 0) > 0 && (
-            <section className="card">
+            <section id="cost-coverage" className="card" aria-labelledby="cost-coverage-heading">
               <div className="card-header">
                 <div>
-                  <h2>What this page cannot tell you</h2>
+                  <h2 id="cost-coverage-heading">Coverage gaps</h2>
                   <p>
                     These figures are deliberately absent rather than estimated,
                     so nothing here is mistaken for billed cost.
@@ -250,7 +264,7 @@ export default function FinOpsPage() {
                 </div>
               </div>
               <div className="card-body">
-                <div className="table-scroll">
+                <div className="table-scroll" tabIndex={0} role="region" aria-label="Unavailable cost metrics">
                   <table className="operations-table">
                     <thead>
                       <tr>
@@ -276,18 +290,19 @@ export default function FinOpsPage() {
             </section>
           )}
 
-          <section className="card">
+          <section id="cost-attribution" className="card" aria-labelledby="cost-attribution-heading">
             <div className="card-header">
               <div>
-                <h2>Attribution</h2>
+                <h2 id="cost-attribution-heading">Attribution</h2>
                 <p>Which part of the business owns the identified savings.</p>
               </div>
-              <div className="segmented-control" aria-label="Attribution dimension">
+              <div className="segmented-control" role="group" aria-label="Attribution dimension">
                 {DIMENSIONS.map((item) => (
                   <button
                     key={item}
                     type="button"
                     className={item === dimension ? "segmented-active" : ""}
+                    aria-pressed={item === dimension}
                     onClick={() => setDimension(item)}
                   >
                     {titleize(item)}
@@ -296,7 +311,14 @@ export default function FinOpsPage() {
               </div>
             </div>
             <div className="card-body">
-              {attribution.loading ? (
+              {attribution.error ? (
+                <StatePanel
+                  title="Attribution is unavailable"
+                  message={attribution.error.message}
+                  tone="error"
+                  action={<button className="button button-secondary" type="button" onClick={attribution.refetch}>Retry attribution</button>}
+                />
+              ) : attribution.loading ? (
                 <StatePanel
                   title="Grouping"
                   message={`Attributing savings by ${titleize(dimension).toLowerCase()}.`}
@@ -315,7 +337,7 @@ export default function FinOpsPage() {
                   resultCount={filteredAttributionGroups.length}
                   totalCount={attributionGroups.length}
                 />
-                <div className="table-scroll">
+                <div className="table-scroll" tabIndex={0} role="region" aria-label="Attributed savings records">
                   <table className="operations-table">
                     <thead>
                       <tr>
@@ -345,7 +367,7 @@ export default function FinOpsPage() {
                 </div>
                 </>
               )}
-              <TablePagination
+              {!attribution.error && !attribution.loading && <TablePagination
                 total={attributionPaging.total}
                 pageRows={attributionPaging.pageRows.length}
                 page={attributionPaging.page}
@@ -353,14 +375,14 @@ export default function FinOpsPage() {
                 pageSize={attributionPaging.pageSize}
                 onPageSizeChange={attributionPaging.setPageSize}
                 label="groups"
-              />
+              />}
             </div>
           </section>
 
-          <section className="card">
+          <section id="cost-opportunities" className="card" aria-labelledby="cost-opportunities-heading">
             <div className="card-header">
               <div>
-                <h2>Savings opportunities</h2>
+                <h2 id="cost-opportunities-heading">Savings opportunities</h2>
                 <p>
                   Azure Advisor cost recommendations, richest quantified saving
                   first.
@@ -381,7 +403,7 @@ export default function FinOpsPage() {
                   resultCount={filteredOpportunities.length}
                   totalCount={rows.length}
                 />
-                <div className="table-scroll">
+                <div className="table-scroll" tabIndex={0} role="region" aria-label="Savings opportunity records">
                   <table className="operations-table">
                     <thead>
                       <tr>
@@ -440,10 +462,10 @@ export default function FinOpsPage() {
             </div>
           </section>
 
-          <section className="card">
+          <section id="cost-waste" className="card" aria-labelledby="cost-waste-heading">
             <div className="card-header">
               <div>
-                <h2>Waste</h2>
+                <h2 id="cost-waste-heading">Waste</h2>
                 <p>
                   Resources that are provisioned but not delivering value, from
                   Advisor and from observed inventory state.
@@ -464,7 +486,7 @@ export default function FinOpsPage() {
                   resultCount={filteredWasteRows.length}
                   totalCount={wasteRows.length}
                 />
-                <div className="table-scroll">
+                <div className="table-scroll" tabIndex={0} role="region" aria-label="Waste resource records">
                   <table className="operations-table">
                     <thead>
                       <tr>
@@ -519,7 +541,15 @@ export default function FinOpsPage() {
         </>
       )}
 
+      <CopilotInsights
+        snapshot={finopsCopilot.snapshot}
+        requestedScope={finopsCopilot.requestedScope}
+        contextLabel="Financial accountability"
+        onOpenCopilot={() => setCopilotOpen(true)}
+      />
+
       <CopilotDrawer
+        showPageInsight={false}
         open={copilotOpen}
         onClose={() => setCopilotOpen(false)}
         contextLabel="Financial accountability"

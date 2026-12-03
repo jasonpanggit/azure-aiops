@@ -95,14 +95,48 @@ describe("Operational Digital Twin workspace", () => {
     renderPage();
 
     expect(await screen.findByRole("heading", { name: "Twin model" })).toBeInTheDocument();
-    expect(screen.getAllByText("Payroll").length).toBeGreaterThan(0);
+    expect((await screen.findAllByText("Payroll")).length).toBeGreaterThan(0);
     expect(screen.getByText(/prior state retained/)).toBeInTheDocument();
     expect(await screen.findByText("Traffic inspection and hub dependencies degrade.")).toBeInTheDocument();
     expect(screen.getByText(/Consequence: Payroll -> Payroll API/)).toBeInTheDocument();
-    expect(screen.getByText("operational-twin-export")).toBeInTheDocument();
+    const navigation = screen.getByRole("navigation", { name: "Twin sections" });
+    for (const link of navigation.querySelectorAll("a")) {
+      expect(document.querySelector(link.getAttribute("href")!)).toBeInTheDocument();
+    }
+    const scenarioSection = screen.getByRole("region", { name: "Scenario analysis" });
+    expect(scenarioSection.compareDocumentPosition(screen.getByRole("region", { name: "Temporal view" })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByText("View suggested questions").closest("details")).not.toHaveAttribute("open");
+    expect(document.querySelectorAll(".copilot-insights")).toHaveLength(1);
+    expect(screen.getByRole("region", { name: "Raw twin export" }).compareDocumentPosition(document.querySelector(".copilot-insights")!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.queryByText("operational-twin-export")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByText("Inspect export data"));
+    expect(await screen.findByText("operational-twin-export")).toBeInTheDocument();
 
     fireEvent.change(screen.getByLabelText("Scenario"), { target: { value: "cve_exploitation" } });
     await waitFor(() => expect(scenario).toHaveBeenLastCalledWith("cve_exploitation", "vm-payroll-1", {}));
+  });
+
+  it("mounts export data only while its disclosure is expanded", async () => {
+    renderPage();
+    await waitFor(() => expect(twinExport).toHaveBeenCalled());
+
+    expect(screen.queryByRole("region", { name: "Raw twin export data" }))
+      .not.toBeInTheDocument();
+    const disclosure = screen.getByText("Inspect export data");
+    fireEvent.click(disclosure);
+    const data = await screen.findByRole("region", { name: "Raw twin export data" });
+    expect(data).toHaveAttribute("tabindex", "0");
+    expect(data).toHaveTextContent("operational-twin-export");
+    expect(data).toHaveTextContent("payroll-vm");
+
+    fireEvent.click(disclosure);
+    await waitFor(() => expect(
+      screen.queryByRole("region", { name: "Raw twin export data" }),
+    ).not.toBeInTheDocument());
+
+    fireEvent.click(disclosure);
+    expect(await screen.findByRole("region", { name: "Raw twin export data" }))
+      .toHaveTextContent("operational-twin-export");
   });
 
   it("offers a read-only Copilot entry point that opens the shared drawer in place", async () => {

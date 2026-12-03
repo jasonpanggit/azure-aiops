@@ -134,6 +134,7 @@ def run_inventory_refresh(
     """
     from fabric.auth import build_credential, build_delta_storage_options
     from fabric.config import FabricRuntimeConfig
+    from fabric.deployment_bindings import validate_setup_fabric_runtime
     from fabric.fabric_client import FabricClient
     from fabric.lakehouse_manager import LakehouseManager
     from fabric.workspace_manager import WorkspaceManager
@@ -170,6 +171,7 @@ def run_inventory_refresh(
         tenant_id=config.tenant_id,
         max_workers=config.max_query_workers,
         management_group_ids=config.management_groups,
+        connection_id=connection_id,
     )
     from azure.identity import DefaultAzureCredential
 
@@ -186,6 +188,7 @@ def run_inventory_refresh(
             )
             delta_writer = DeltaWriter()
         else:
+            validate_setup_fabric_runtime(fabric_config)
             credential = build_credential(fabric_config.auth)
             client = FabricClient(credential)
             workspace = WorkspaceManager(client).resolve(

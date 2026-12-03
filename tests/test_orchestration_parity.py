@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from api.dependencies import ApiContext
+from api.rbac import Grant, Principal
 from api.scope import Scope
 from operations.autonomous_investigation import (
     AGENTS,
@@ -335,6 +336,7 @@ def test_parameterized_tool_arguments_are_bounded_and_missing_inputs_skip_io(
         "Summarize network health",
         context=object(),
         scope=Scope.unrestricted(),
+        principal=Principal(subject="operator@example.com", grants=(Grant("admin"),)),
     )
 
     assert calls == []
@@ -368,7 +370,7 @@ def test_empty_network_snapshot_skips_fabric_iq_enrichment_io(monkeypatch):
         ),
         context=SimpleNamespace(),
         scope=Scope.unrestricted(),
-        principal_subject="operator@example.com",
+        principal=Principal(subject="operator@example.com", grants=(Grant("admin"),)),
     )
 
     assert calls == []

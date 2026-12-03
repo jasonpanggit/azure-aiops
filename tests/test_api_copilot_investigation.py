@@ -106,6 +106,25 @@ def test_investigation_reports_fact_status_ok_for_matched_service(client):
     assert matched[0]["evidence"], "an observed fact must carry evidence"
 
 
+def test_data_agent_flag_reports_unavailable_without_changing_legacy_evidence(
+    client, monkeypatch
+):
+    monkeypatch.setenv("AIOPS_AGENT_ORCHESTRATION_MODE", "deterministic")
+    monkeypatch.setenv("AIOPS_ENABLE_DATA_AGENT_GROUNDING", "true")
+    response = _investigate(client, "Tell me about Retail Banking", session_id="unavailable-gold")
+
+    assert response.status_code == 200
+    data = response.json()["data"]
+    assert data["tool_calls"]
+    assert any("admission and audit" in warning for warning in data["warnings"])
+    assert any("admission and audit" in warning for warning in response.json()["warnings"])
+    history = client.get("/api/v1/copilot/history/unavailable-gold", headers=HEADERS)
+    assert any(
+        "admission and audit" in warning
+        for warning in history.json()["data"]["turns"][0]["warnings"]
+    )
+
+
 def test_investigation_hint_tool_bypasses_planner(client):
     response = _investigate(
         client,

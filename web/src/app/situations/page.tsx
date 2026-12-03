@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { SituationTable } from "@/components/SituationTable";
 import { CopilotDrawer } from "@/components/ui/CopilotDrawer";
+import { CopilotInsights } from "@/components/ui/CopilotInsights";
 import { CopilotDrawerButton } from "@/components/ui/CopilotDrawerButton";
 import { EvidenceBar } from "@/components/ui/EvidenceBar";
 import { PageHeader } from "@/components/ui/PageHeader";
@@ -66,7 +67,7 @@ export default function SituationsPage() {
   });
 
   return (
-    <div className="page-container">
+    <div className="page-container operational-page">
       <PageHeader
         eyebrow="Operate"
         title="Which situations need triage?"
@@ -106,6 +107,7 @@ export default function SituationsPage() {
               type="button"
               key={value}
               className={priority === value ? "segmented-active" : ""}
+              aria-pressed={priority === value}
               onClick={() => { setPriority(value); setPage(0); }}
             >
               {value === "all" ? "All priorities" : value}
@@ -122,7 +124,7 @@ export default function SituationsPage() {
         />
       ) : !envelope ? (
         <StatePanel
-          title="Loading Situation queue"
+          title="Loading situation queue"
           message="Correlating incident evidence and business impact."
           tone="loading"
         />
@@ -151,7 +153,15 @@ export default function SituationsPage() {
         </div>
       )}
 
+      <CopilotInsights
+        snapshot={situationsCopilot.snapshot}
+        requestedScope={situationsCopilot.requestedScope}
+        contextLabel="Situations queue"
+        onOpenCopilot={() => setCopilotOpen(true)}
+      />
+
       <CopilotDrawer
+        showPageInsight={false}
         open={copilotOpen}
         onClose={() => setCopilotOpen(false)}
         contextLabel="Situations queue"

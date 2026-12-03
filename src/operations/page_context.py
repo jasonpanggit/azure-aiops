@@ -542,15 +542,18 @@ class PageSnapshot(SnapshotModel):
                 raise ValueError(f"recheck {check!r} is not a named evidence row")
         return self
 
-    def validate_effective_scope(self, effective: Scope) -> None:
+    def validate_effective_scope(self, effective: Scope) -> Scope:
+        """Validate the snapshot and return its narrowed read scope."""
         declared = Scope.from_mapping(self.scope.declared)
-        if not effective.is_unrestricted():
-            for dimension, values in declared.dimensions.items():
-                allowed = effective.values(dimension)
-                if not allowed or not values <= allowed:
-                    raise ValueError(
-                        "snapshot scope is wider than the effective read scope"
-                    )
+        for dimension, values in declared.dimensions.items():
+            allowed = effective.values(dimension)
+            if allowed and not values <= allowed:
+                raise ValueError(
+                    "snapshot scope is wider than the effective read scope"
+                )
+        effective = effective.intersect(declared)
+        if not effective.is_satisfiable():
+            raise ValueError("snapshot scope is outside the effective read scope")
         if not self.scope.authorized:
             raise ValueError("snapshot scope authorization is not valid")
         for resource in self.selected_resources:
@@ -573,6 +576,7 @@ class PageSnapshot(SnapshotModel):
                 raise ValueError(
                     "evidence resource is outside the effective read scope"
                 )
+        return effective
 
     def snapshot_hash(self) -> str:
         encoded = json.dumps(

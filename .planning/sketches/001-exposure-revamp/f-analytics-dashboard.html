@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Sketch F — Analytics Dashboard</title>
+<style>
+  :root{
+    --color-canvas:#f3f6fa; --color-surface:#fff; --color-surface-subtle:#fafbfd;
+    --color-text:#16202b; --color-text-secondary:#57626f; --color-text-muted:#8993a1;
+    --color-border:#e6eaf0; --color-border-strong:#cfd6e0;
+    --color-brand:#0f6cbd; --color-brand-hover:#115ea3; --color-brand-subtle:#eaf3fc;
+    --color-critical:#b42318; --color-critical-subtle:#fdecea;
+    --color-high:#c2540a; --color-high-subtle:#fdf0e6;
+    --color-warning:#8a6100; --color-warning-subtle:#fff8e1;
+    --color-success:#107c10; --color-success-subtle:#eaf6ea;
+    --color-info:#005a9e; --color-info-subtle:#eaf3fc;
+    --shadow-card:0 1px 2px rgb(16 37 63/6%),0 8px 22px rgb(16 37 63/6%);
+    --radius-md:12px; --radius-lg:16px;
+    font-family:"Segoe UI",system-ui,-apple-system,sans-serif;
+  }
+  *{box-sizing:border-box;}
+  body{margin:0;background:var(--color-canvas);color:var(--color-text);}
+  .main{max-width:1240px;margin:0 auto;padding:30px 36px 60px;}
+  .crumb{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.08em;color:var(--color-text-muted);margin-bottom:6px;}
+  .headrow{display:flex;justify-content:space-between;align-items:flex-end;margin-bottom:18px;}
+  h1{font-size:26px;margin:0;font-weight:650;letter-spacing:-.01em;}
+  .subtitle{color:var(--color-text-secondary);font-size:13.5px;margin:5px 0 0;max-width:600px;}
+  .tabs{display:flex;gap:2px;background:#fff;border-radius:10px;padding:4px;border:1px solid var(--color-border);width:fit-content;margin-bottom:20px;box-shadow:var(--shadow-card);}
+  .tabs a{padding:8px 18px;border-radius:8px;font-size:13px;font-weight:600;color:var(--color-text-secondary);text-decoration:none;}
+  .tabs a.active{background:var(--color-brand);color:#fff;}
+
+  .dash-grid{display:grid;grid-template-columns:1.1fr 1.3fr 1fr;gap:14px;margin-bottom:16px;}
+  .card{background:var(--color-surface);border:1px solid var(--color-border);border-radius:var(--radius-lg);box-shadow:var(--shadow-card);overflow:hidden;}
+  .card-pad{padding:16px 18px;}
+  .card-title{font-size:12px;font-weight:700;color:var(--color-text-secondary);text-transform:uppercase;letter-spacing:.04em;margin-bottom:12px;}
+
+  /* Donut chart via conic-gradient */
+  .donut-wrap{display:flex;align-items:center;gap:16px;}
+  .donut{width:96px;height:96px;border-radius:50%;flex-shrink:0;
+    background:conic-gradient(var(--color-critical) 0 20%, var(--color-high) 20% 60%, var(--color-warning) 60% 78%, var(--color-success) 78% 100%);
+    position:relative;}
+  .donut::after{content:"";position:absolute;inset:14px;background:#fff;border-radius:50%;display:flex;}
+  .donut-center{position:absolute;inset:14px;display:flex;flex-direction:column;align-items:center;justify-content:center;font-weight:700;font-size:18px;}
+  .donut-center span{font-size:9px;font-weight:600;color:var(--color-text-muted);text-transform:uppercase;}
+  .legend{display:flex;flex-direction:column;gap:6px;font-size:12px;}
+  .legend .row{display:flex;align-items:center;gap:6px;}
+  .legend .sw{width:8px;height:8px;border-radius:2px;}
+  .legend .n{margin-left:auto;font-weight:700;}
+
+  /* Bar chart (findings by target) */
+  .bar-row{display:flex;align-items:center;gap:10px;margin-bottom:10px;font-size:12px;}
+  .bar-label{width:64px;flex-shrink:0;color:var(--color-text-secondary);font-weight:600;}
+  .bar-track{flex:1;height:10px;background:var(--color-surface-subtle);border-radius:6px;overflow:hidden;}
+  .bar-fill{height:100%;border-radius:6px;background:linear-gradient(90deg,var(--color-brand),#3ea3e0);}
+  .bar-n{width:24px;text-align:right;font-weight:700;flex-shrink:0;}
+
+  /* SLA gauge */
+  .gauge-wrap{display:flex;flex-direction:column;align-items:center;}
+  .gauge{width:120px;height:64px;position:relative;overflow:hidden;margin:0 auto;}
+  .gauge svg{width:120px;height:120px;position:absolute;top:0;left:0;}
+  .gauge-value{position:absolute;bottom:2px;left:0;right:0;text-align:center;font-size:22px;font-weight:700;color:var(--color-success);}
+  .gauge-label{font-size:11px;color:var(--color-text-muted);margin-top:4px;text-transform:uppercase;letter-spacing:.04em;}
+
+  /* Trend sparkline row */
+  .trend-row{display:flex;align-items:flex-end;gap:16px;}
+  .trend-item{flex:1;text-align:center;}
+  .trend-item svg{width:100%;height:34px;}
+  .trend-label{font-size:11px;color:var(--color-text-muted);margin-top:4px;}
+  .trend-value{font-size:15px;font-weight:700;}
+
+  .toolbar{display:flex;align-items:center;gap:14px;padding:15px 20px;border-bottom:1px solid var(--color-border);background:var(--color-surface-subtle);flex-wrap:wrap;}
+  .seg{display:inline-flex;background:#fff;border:1px solid var(--color-border-strong);border-radius:8px;padding:3px;}
+  .seg button{border:0;background:transparent;padding:7px 14px;font-size:12.5px;font-weight:600;color:var(--color-text-secondary);border-radius:6px;cursor:pointer;}
+  .seg button.active{background:var(--color-brand);color:#fff;}
+  .search input{padding:7px 12px;border:1px solid var(--color-border-strong);border-radius:8px;font-size:12.5px;width:220px;}
+  .toggle-wrap{margin-left:auto;padding:8px 12px;background:#fff;border:1px solid var(--color-border-strong);border-radius:8px;display:flex;align-items:center;gap:7px;font-size:12.5px;color:var(--color-text-secondary);}
+  .filter-chip{border:1px solid var(--color-border-strong);border-radius:999px;padding:6px 12px;font-size:12px;font-weight:600;color:var(--color-text-secondary);background:#fff;}
+
+  table{width:100%;border-collapse:collapse;}
+  thead th{text-align:left;font-size:11px;text-transform:uppercase;letter-spacing:.04em;color:var(--color-text-muted);padding:11px 20px;border-bottom:1px solid var(--color-border);}
+  tbody td{padding:13px 20px;border-bottom:1px solid var(--color-border);vertical-align:top;font-size:13px;}
+  tbody tr:hover{background:#f6faff;}
+  .rank{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;border-radius:8px;background:var(--color-brand-subtle);color:var(--color-brand);font-weight:700;font-size:12.5px;}
+  .finding-title{font-weight:600;}
+  .finding-sub{color:var(--color-text-secondary);font-size:12.5px;margin-top:2px;}
+  .sev-chip{display:inline-flex;align-items:center;gap:5px;font-size:11px;font-weight:700;padding:3px 9px;border-radius:999px;}
+  .sev-critical{background:var(--color-critical-subtle);color:var(--color-critical);}
+  .sev-high{background:var(--color-high-subtle);color:var(--color-high);}
+  .target-name{font-weight:600;}
+  .target-kind{font-size:11px;color:var(--color-text-muted);display:block;}
+  .rid{font-family:ui-monospace,monospace;font-size:11px;color:var(--color-text-muted);display:block;max-width:190px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:2px;}
+  .badge-neutral{display:inline-block;font-size:11px;font-weight:600;color:var(--color-text-muted);background:#f0f2f5;padding:3px 9px;border-radius:6px;}
+  .action-btn{display:inline-block;padding:6px 13px;border-radius:8px;background:var(--color-brand);color:#fff;font-size:12.5px;font-weight:600;text-decoration:none;}
+</style>
+</head>
+<body>
+<div class="main">
+  <div class="crumb">Exposure Management</div>
+  <div class="headrow">
+    <div>
+      <h1>Patch priorities</h1>
+      <p class="subtitle">Review patch and vulnerability evidence by priority, VM, or container image with governed next actions.</p>
+    </div>
+  </div>
+  <div class="tabs"><a href="#">Overview</a><a href="#">Defender exposure</a><a class="active" href="#">Patch priorities</a></div>
+
+  <div class="dash-grid">
+    <div class="card card-pad">
+      <div class="card-title">Severity distribution</div>
+      <div class="donut-wrap">
+        <div class="donut"><div class="donut-center">9<span>Total</span></div></div>
+        <div class="legend">
+          <div class="row"><span class="sw" style="background:var(--color-critical)"></span>Critical<span class="n">3</span></div>
+          <div class="row"><span class="sw" style="background:var(--color-high)"></span>High<span class="n">4</span></div>
+          <div class="row"><span class="sw" style="background:var(--color-warning)"></span>Medium<span class="n">1</span></div>
+          <div class="row"><span class="sw" style="background:var(--color-success)"></span>Low<span class="n">1</span></div>
+        </div>
+      </div>
+    </div>
+    <div class="card card-pad">
+      <div class="card-title">Findings by target</div>
+      <div class="bar-row"><div class="bar-label">vm1</div><div class="bar-track"><div class="bar-fill" style="width:78%"></div></div><div class="bar-n">7</div></div>
+      <div class="bar-row"><div class="bar-label">vm2</div><div class="bar-track"><div class="bar-fill" style="width:22%"></div></div><div class="bar-n">2</div></div>
+      <div class="bar-row"><div class="bar-label">images</div><div class="bar-track"><div class="bar-fill" style="width:0%"></div></div><div class="bar-n">0</div></div>
+    </div>
+    <div class="card card-pad" style="display:flex;gap:18px;align-items:center;">
+      <div class="gauge-wrap">
+        <div class="gauge">
+          <svg viewBox="0 0 120 70">
+            <path d="M10 65 A50 50 0 0 1 110 65" fill="none" stroke="#e6eaf0" stroke-width="10" stroke-linecap="round"/>
+            <path d="M10 65 A50 50 0 0 1 90 22" fill="none" stroke="#107c10" stroke-width="10" stroke-linecap="round"/>
+          </svg>
+          <div class="gauge-value">78%</div>
+        </div>
+        <div class="gauge-label">SLA compliance</div>
+      </div>
+    </div>
+  </div>
+
+  <section class="card" style="margin-bottom:18px;">
+    <div class="toolbar">
+      <div class="seg"><button class="active">By patch</button><button>By VM</button><button>By image</button></div>
+      <div class="search"><input placeholder="Search patches and vulnerabilities" /></div>
+      <span class="filter-chip">Target: Servers ▾</span>
+      <label class="toggle-wrap"><input type="checkbox" /> Include installed / resolved</label>
+    </div>
+    <table>
+      <thead><tr><th>Rank</th><th>Finding</th><th>Target</th><th>Evidence</th><th>SLA</th><th>Priority</th><th>Action</th></tr></thead>
+      <tbody>
+        <tr>
+          <td><span class="rank">1</span></td>
+          <td><div class="finding-title">KB5122874</div><div class="finding-sub"><span class="sev-chip sev-critical">Critical</span> 2026-09 Servicing Stack Update for Windows Server 2016</div></td>
+          <td><span class="target-name">vm1</span><span class="target-kind">Server</span><span class="rid" title="/subscriptions/a87a8e64-a52a-4aa8-a760-5e8919d23cd1/…">/subscriptions/a87a8e64…5e89…</span></td>
+          <td><span class="badge-neutral">aum · KB evidence</span></td>
+          <td><span class="badge-neutral">Not yet scored</span></td>
+          <td><span class="badge-neutral">Not yet scored</span></td>
+          <td><span class="badge-neutral">No safe action</span></td>
+        </tr>
+        <tr>
+          <td><span class="rank">2</span></td>
+          <td><div class="finding-title">KB5123099</div><div class="finding-sub"><span class="sev-chip sev-high">High</span> 2026-09 Cumulative Update for Windows Server 2016</div></td>
+          <td><span class="target-name">vm1</span><span class="target-kind">Server</span><span class="rid">/subscriptions/a87a8e64…5e89…</span></td>
+          <td><span class="badge-neutral">aum · KB evidence</span></td>
+          <td><span class="badge-neutral">Not yet scored</span></td>
+          <td><span class="badge-neutral">Not yet scored</span></td>
+          <td><span class="badge-neutral">No safe action</span></td>
+        </tr>
+        <tr>
+          <td><span class="rank">3</span></td>
+          <td><div class="finding-title">KB890830</div><div class="finding-sub"><span class="sev-chip sev-high">High</span> Windows Malicious Software Removal Tool x64 - v5.145</div></td>
+          <td><span class="target-name">vm2</span><span class="target-kind">Server</span><span class="rid">/subscriptions/a87a8e64…5e89…</span></td>
+          <td><span class="badge-neutral">aum · KB evidence</span></td>
+          <td><span class="badge-neutral">Not yet scored</span></td>
+          <td><span class="badge-neutral">Not yet scored</span></td>
+          <td><a class="action-btn" href="#">Install</a></td>
+        </tr>
+      </tbody>
+    </table>
+  </section>
+</div>
+</body>
+</html>

@@ -94,6 +94,30 @@ resource "fabric_workspace_role_assignment" "ontology_publisher" {
   }
 }
 
+resource "fabric_workspace_role_assignment" "ontology_rbac_validation_evidence_viewer" {
+  count = var.enable_fabric ? 1 : 0
+
+  workspace_id = fabric_workspace.ontology_rbac_validation[0].id
+  role         = "Viewer"
+
+  principal = {
+    id   = azurerm_user_assigned_identity.azure_mcp.principal_id
+    type = "ServicePrincipal"
+  }
+}
+
+resource "fabric_workspace_role_assignment" "ontology_rbac_validation_provisioning_group" {
+  count = var.enable_fabric ? 1 : 0
+
+  workspace_id = fabric_workspace.ontology_rbac_validation[0].id
+  role         = "Member"
+
+  principal = {
+    id   = var.fabric_workspace_provisioning_group_object_id
+    type = "Group"
+  }
+}
+
 # Production command, dispatch, and publication roots are isolated from one
 # another so process composition cannot accidentally widen authority by
 # aliasing paths in the shared operational lakehouse.

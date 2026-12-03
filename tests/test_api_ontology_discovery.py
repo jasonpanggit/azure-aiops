@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from datetime import UTC, datetime
 from pathlib import Path
@@ -21,6 +22,7 @@ from api.runtime import _ontology_api_roots, build_context
 from api.scope import Scope
 from api.telemetry import ApiTelemetry
 from onboarding.service import SubscriptionOnboardingService
+from ontology.subscription_connection import SubscriptionConnection
 from ontology_discovery.command_intake import (
     CommandIntakeService,
     CoordinatorCommandConsumer,
@@ -568,6 +570,14 @@ def test_production_api_requires_exact_distinct_onelake_capability_roots() -> No
         "AIOPS_CONNECTION_HOME": (
             "abfss://workspace@onelake.dfs.fabric.microsoft.com/lake/Files/connections"
         ),
+        "AIOPS_ONTOLOGY_VALIDATION_CONNECTION_HOME": (
+            "abfss://workspace@onelake.dfs.fabric.microsoft.com/"
+            "validation-lake/Files/connections"
+        ),
+        "AIOPS_ONTOLOGY_VALIDATION_FIXTURE_HOME": (
+            "abfss://workspace@onelake.dfs.fabric.microsoft.com/"
+            "validation-lake/Files/fixture-control"
+        ),
         "AIOPS_ONTOLOGY_STATE_HOME": (
             "abfss://workspace@onelake.dfs.fabric.microsoft.com/lake/Files/state"
         ),
@@ -581,6 +591,12 @@ def test_production_api_requires_exact_distinct_onelake_capability_roots() -> No
 
     assert _ontology_api_roots(roots) == {
         "connection": roots["AIOPS_CONNECTION_HOME"],
+        "validation_connection": roots[
+            "AIOPS_ONTOLOGY_VALIDATION_CONNECTION_HOME"
+        ],
+        "validation_fixture": roots[
+            "AIOPS_ONTOLOGY_VALIDATION_FIXTURE_HOME"
+        ],
         "state": roots["AIOPS_ONTOLOGY_STATE_HOME"],
         "publication": roots["AIOPS_ONTOLOGY_PUBLICATION_HOME"],
         "command": roots["AIOPS_ONTOLOGY_COMMAND_HOME"],
@@ -594,6 +610,34 @@ def test_production_api_requires_exact_distinct_onelake_capability_roots() -> No
     aliased["AIOPS_ONTOLOGY_COMMAND_HOME"] = roots["AIOPS_ONTOLOGY_STATE_HOME"]
     with pytest.raises(ValueError, match="pairwise distinct"):
         _ontology_api_roots(aliased)
+    nested = dict(roots)
+    nested["AIOPS_ONTOLOGY_COMMAND_HOME"] = (
+        roots["AIOPS_ONTOLOGY_STATE_HOME"] + "/commands"
+    )
+    with pytest.raises(ValueError, match="pairwise distinct"):
+        _ontology_api_roots(nested)
+    encoded = dict(roots)
+    encoded["AIOPS_ONTOLOGY_COMMAND_HOME"] = (
+        roots["AIOPS_ONTOLOGY_STATE_HOME"].replace("/state", "/st%61te/commands")
+    )
+    with pytest.raises(ValueError, match="pairwise distinct"):
+        _ontology_api_roots(encoded)
+
+
+def test_validation_api_rejects_equal_literal_encoded_root_variants(tmp_path: Path) -> None:
+    roots = {
+        "AIOPS_RUNTIME_MODE": "validation",
+        "AIOPS_HOME": str(tmp_path),
+        "AIOPS_ONTOLOGY_STATE_HOME": (
+            "abfss://workspace@onelake.dfs.fabric.microsoft.com/lake/Files/state/%2e%2e/../x"
+        ),
+        "AIOPS_ONTOLOGY_COMMAND_HOME": (
+            "abfss://workspace@onelake.dfs.fabric.microsoft.com/lake/Files/state/x"
+        ),
+    }
+
+    with pytest.raises(ValueError, match="pairwise distinct"):
+        _ontology_api_roots(roots)
 
 
 def test_default_runtime_enqueues_manual_and_rollback_commands_without_authority(
@@ -726,3 +770,204 @@ def test_maintenance_command_requires_distinct_authority_and_coordinator_cas(
     assert control is not None
     assert control["force_full"] is True
     assert control["revision"] == 1
+
+
+@pytest.mark.parametrize(
+    "head_connection_id", ["ontology-fixture-active-head-change", "demo"]
+)
+def test_validation_maintenance_is_limited_to_active_validation_fixture(
+    api_fixture: dict[str, Any],
+    head_connection_id: str,
+) -> None:
+    provider = api_fixture["provider"]
+    command_root = api_fixture["tmp_path"] / "validation-maintenance-commands"
+    provider.command_intake = CommandIntakeService(str(command_root))
+    expiry = "2026-09-07T03:00:00+00:00"
+    drill_hash = "a" * 64
+    owner_hash = "b" * 64
+    validation_rows = {
+        (
+            head_connection_id
+            if role == "head-change"
+            else f"ontology-fixture-active-{role}"
+        ): SubscriptionConnection(
+            connection_id=(
+                head_connection_id
+                if role == "head-change"
+                else f"ontology-fixture-active-{role}"
+            ),
+            name=f"Fixture {role}",
+            tenant_id=TENANT,
+            subscription_id=SUB_A,
+            metadata={
+                "environment": "validation",
+                "fixture_role": role,
+                "fixture_drill_hash": drill_hash,
+                "fixture_owner_hash": owner_hash,
+                "fixture_fence": 3,
+            },
+        )
+        for role in ("head-change", "retry-rotation", "later-restart")
+    }
+    provider._validation_connection_reader = validation_rows.__getitem__
+    provider._validation_connection_lister = lambda: list(validation_rows.values())
+    connection_ids = [
+        head_connection_id,
+        "ontology-fixture-active-retry-rotation",
+        "ontology-fixture-active-later-restart",
+    ]
+    fixture_control: dict[str, Any] = {
+        "last_fence": 3,
+        "drills": [
+            {
+                "drill_hash": drill_hash,
+                "owner_hash": owner_hash,
+                "fence": 3,
+                "status": "prepared",
+                "expires_at": expiry,
+                "connection_ids": connection_ids,
+                "connection_set_hash": hashlib.sha256(
+                    json.dumps(
+                        connection_ids,
+                        sort_keys=True,
+                        separators=(",", ":"),
+                    ).encode()
+                ).hexdigest(),
+            }
+        ],
+    }
+    provider._validation_fixture_control_reader = lambda: fixture_control
+    client = api_fixture["client"]
+
+    denied = client.get(
+        "/api/v1/ontology-discovery/validation/maintenance-target",
+        params={"subscription": SUB_A},
+        headers=_headers("operator"),
+    )
+    assert denied.status_code == 403
+
+    target_response = client.get(
+        "/api/v1/ontology-discovery/validation/maintenance-target",
+        params={"subscription": SUB_A},
+        headers=_headers("maintainer"),
+    )
+    assert target_response.status_code == 200, target_response.text
+    target = target_response.json()["data"]
+    assert target["connection_id"] == head_connection_id
+    assert target["expected_revision"] == 0
+    for status in ("cleaning", "preparing"):
+        fixture_control["drills"].append({"status": status})
+        blocked = client.get(
+            "/api/v1/ontology-discovery/validation/maintenance-target",
+            params={"subscription": SUB_A},
+            headers=_headers("maintainer"),
+        )
+        assert blocked.status_code == 409
+        fixture_control["drills"].pop()
+    fixture_control["last_fence"] = "3"
+    malformed = client.get(
+        "/api/v1/ontology-discovery/validation/maintenance-target",
+        params={"subscription": SUB_A},
+        headers=_headers("maintainer"),
+    )
+    assert malformed.status_code == 409
+    fixture_control["last_fence"] = 3
+    fixture_control["prepare_intent"] = {}
+    unknown_field = client.get(
+        "/api/v1/ontology-discovery/validation/maintenance-target",
+        params={"subscription": SUB_A},
+        headers=_headers("maintainer"),
+    )
+    assert unknown_field.status_code == 409
+    del fixture_control["prepare_intent"]
+    drills = fixture_control["drills"]
+    fixture_control["drills"] = None
+    malformed_drills = client.get(
+        "/api/v1/ontology-discovery/validation/maintenance-target",
+        params={"subscription": SUB_A},
+        headers=_headers("maintainer"),
+    )
+    assert malformed_drills.status_code == 409
+    fixture_control["drills"] = drills
+    fixture_control["drills"][0]["status"] = "cleaned"
+    stale = client.get(
+        "/api/v1/ontology-discovery/validation/maintenance-target",
+        params={"subscription": SUB_A},
+        headers=_headers("maintainer"),
+    )
+    assert stale.status_code == 409
+    fixture_control["drills"][0]["status"] = "prepared"
+
+    fixture_control["drills"][0]["fence"] = 4
+    mismatched = client.get(
+        "/api/v1/ontology-discovery/validation/maintenance-target",
+        params={"subscription": SUB_A},
+        headers=_headers("maintainer"),
+    )
+    assert mismatched.status_code == 409
+    fixture_control["drills"][0]["fence"] = 3
+
+    response = client.post(
+        "/api/v1/ontology-discovery/validation/connections/"
+        f"{head_connection_id}/maintenance/"
+        "full-reconciliation-due",
+        params={"subscription": SUB_A},
+        headers=_headers("maintainer"),
+        json={
+            "expected_revision": target["expected_revision"],
+            "reason": "force one full validation reconciliation",
+            "idempotency_key": "validation-maintenance-command-1",
+            "cadence_seconds": 3600,
+        },
+    )
+    assert response.status_code == 200, response.text
+    command = response.json()["data"]
+    assert command["connection_id"] == target["connection_id"]
+    assert command["type"] == "mark_full_reconciliation_due"
+
+    provider._validation_connection_lister = list
+    unavailable = client.get(
+        "/api/v1/ontology-discovery/validation/maintenance-target",
+        params={"subscription": SUB_A},
+        headers=_headers("maintainer"),
+    )
+    assert unavailable.status_code == 409
+
+
+def test_maintenance_command_accepts_non_production_environment_from_registry_metadata(
+    tmp_path: Path,
+) -> None:
+    run_store = OntologyRunStore(tmp_path / "ontology-runs.json")
+    onboarding = SubscriptionOnboardingService(
+        tmp_path / "aiops",
+        ontology_run_store=run_store,
+        clock=lambda: NOW,
+    )
+    onboarding.add(
+        connection_id="conn-a",
+        name="conn-a",
+        tenant_id=TENANT,
+        subscription_id=SUB_A,
+        client_id=CLIENT,
+        secret_ref="kv://test/credential",
+        metadata={"environment": "development"},
+    )
+    provider = OntologyDiscoveryApi(
+        onboarding=onboarding,
+        run_store=run_store,
+        command_intake=CommandIntakeService(str(tmp_path / "maintenance-commands")),
+        connection_reader=onboarding.registry.get,
+        clock=lambda: NOW,
+    )
+
+    command = provider.request_full_reconciliation(
+        "conn-a",
+        expected_revision=0,
+        actor="maintainer@example.com",
+        reason="verify metadata environment path",
+        idempotency_key="maintenance-command-metadata-env",
+        cadence_seconds=3600,
+    )
+
+    assert command["type"] == "mark_full_reconciliation_due"
+    assert command["status"] == "pending"

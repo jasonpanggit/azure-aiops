@@ -97,6 +97,50 @@ def _auth() -> dict[str, str]:
     return {"Authorization": "Bearer " + TOKEN}
 
 
+def test_unavailable_inventory_reader_returns_a_redacted_503(client: TestClient) -> None:
+    from intelligence.inventory.query_adapter import InventoryQueryUnavailableError
+
+    class Unavailable:
+        def list_resources(self, *_args, **_kwargs):
+            raise InventoryQueryUnavailableError("private upstream resource")
+
+    client.app.state.context.inventory_read_port_provider = lambda: Unavailable()
+    response = client.get("/api/v1/inventory/resources", headers=_auth())
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "provider_unavailable"
+    assert "private" not in response.text
+
+
+def test_canary_drift_does_not_fall_back_to_the_local_reader(client: TestClient) -> None:
+    from intelligence.inventory.query_adapter import InventoryShadowReport
+    from intelligence.inventory.read_port import InventoryReadPort
+    from intelligence.inventory.rollout import (
+        InventoryReaderSelector,
+        InventoryReaderStage,
+        StagedInventoryReadPort,
+    )
+
+    context = client.app.state.context
+    local = InventoryReadPort(context.resolve_provider("inventory"))
+    staged = StagedInventoryReadPort(
+        InventoryReaderSelector(InventoryReaderStage.CANARY, frozenset({"sub-a"})),
+        local,
+        lambda _: (None, InventoryShadowReport(("unavailable",))),
+        lambda: None,
+    )
+    context.inventory_read_port_provider = lambda: staged
+
+    canary = client.get(
+        "/api/v1/inventory/resources", params={"subscription": "sub-a"}, headers=_auth()
+    )
+    other = client.get(
+        "/api/v1/inventory/resources", params={"subscription": "sub-b"}, headers=_auth()
+    )
+    assert canary.status_code == 503
+    assert canary.json()["error"]["code"] == "provider_unavailable"
+    assert other.status_code == 200
+
+
 def test_os_collection_is_scoped_before_grouping(client: TestClient) -> None:
     response = client.get(
         "/api/v1/inventory/os",
@@ -413,3 +457,40 @@ def test_inventory_narrative_timeout_and_malformed_output_are_fact_only(
     assert body["data"]["status"] == "fact_only"
     assert body["data"]["fact_summary"].startswith("0 machines across 0 OS groups")
     assert any("Foundry prompt agent failed" in warning for warning in body["warnings"])
+
+
+def test_inventory_route_uses_registered_read_port(client: TestClient) -> None:
+    from intelligence.inventory.read_port import InventoryReadPort
+
+    context = client.app.state.context
+    expected_port = InventoryReadPort(context.inventory_provider())
+    calls = []
+
+    class RecordingPort:
+        def list_resources(self, scope, *, offset, limit):
+            calls.append((scope.to_dict(), offset, limit))
+            return expected_port.list_resources(scope, offset=offset, limit=limit)
+
+    context.inventory_read_port_provider = RecordingPort
+    context.inventory_provider = lambda: pytest.fail(
+        "inventory route must use the registered read port"
+    )
+    response = client.get(
+        "/api/v1/inventory/resources",
+        params={"subscription": "sub-a", "offset": 1, "limit": 2},
+        headers=_auth(),
+    )
+    assert response.status_code == 200
+    body = response.json()
+    scope = Scope.from_mapping({"subscription": ["sub-a"]})
+    expected = expected_port.list_resources(scope, offset=1, limit=2)
+    assert body["scope"] == scope.to_dict()
+    assert body["data"]["resources"] == expected["resources"]
+    assert body["pagination"]["total"] == expected["total"]
+    assert body["data"]["query_version"]
+    assert body["evidence"][0]["source_engine"] == "intelligence.inventory.InventoryService"
+    assert body["evidence"][0]["source_table"] == "inventory/resource_observations"
+    assert body["evidence"][0]["timestamp"] == expected["observed_at"]
+    red = "WAVE0_RED: registered inventory read port not wired"
+    if calls != [(scope.to_dict(), 1, 2)]:
+        pytest.fail(red)

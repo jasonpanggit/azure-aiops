@@ -95,6 +95,50 @@ def test_fabric_client_retries_transient_response_and_paginates() -> None:
     assert calls[-1].endswith("continuationToken=next")
 
 
+def test_fabric_client_keeps_skill_attribution_across_retries() -> None:
+    headers = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        headers.append(request.headers.get("x-ms-fabric-skill"))
+        if len(headers) == 1:
+            return httpx.Response(429, request=request, headers={"Retry-After": "0"})
+        return httpx.Response(200, request=request, json={"value": []})
+
+    client = FabricClient(
+        FakeCredential(),
+        http_client=httpx.Client(transport=httpx.MockTransport(handler)),
+        sleep=lambda _: None,
+    )
+    client.request("POST", "/catalog/search", telemetry_skill="onelake-catalog-govern-cli")
+    assert headers == ["onelake-catalog-govern-cli"] * 2
+
+
+def test_fabric_client_get_definition_fetches_completed_operation_result() -> None:
+    operation = "11111111-1111-4111-8111-111111111111"
+    paths = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        paths.append(request.url.path)
+        if request.url.path.endswith("/getDefinition"):
+            return httpx.Response(
+                202, request=request,
+                headers={"x-ms-operation-id": operation, "Retry-After": "0"},
+            )
+        if request.url.path.endswith("/result"):
+            return httpx.Response(200, request=request, json={"definition": {"parts": []}})
+        return httpx.Response(200, request=request, json={"status": "Succeeded"})
+
+    client = FabricClient(
+        FakeCredential(),
+        http_client=httpx.Client(transport=httpx.MockTransport(handler)),
+        sleep=lambda _: None,
+    )
+    assert client.request("POST", "/workspaces/w/items/i/getDefinition") == {
+        "definition": {"parts": []}
+    }
+    assert paths[-1] == f"/v1/operations/{operation}/result"
+
+
 def test_fabric_client_follows_continuation_uri() -> None:
     calls = []
 

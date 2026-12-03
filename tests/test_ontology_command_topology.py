@@ -274,3 +274,8 @@ def test_default_openapi_exposes_complete_ontology_command_surface(
         "/api/v1/ontology-discovery/connections/{connection_id}/"
         "maintenance/full-reconciliation-due"
     ) in paths
+    assert "/api/v1/ontology-discovery/validation/maintenance-target" in paths
+    assert (
+        "/api/v1/ontology-discovery/validation/connections/{connection_id}/"
+        "maintenance/full-reconciliation-due"
+    ) in paths

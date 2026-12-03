@@ -20,7 +20,6 @@ class _InventorySource:
         return {
             spec.name: list(self.fixture.get(spec.name, []))
             for spec in specs
-            if spec.name in self.fixture
         }
 
 
@@ -249,4 +248,3 @@ def test_identity_source_defaults_to_arg_with_no_behavior_change(tmp_path: Path)
             explicit_entities[entity_type]
         )
     assert _sorted_json(default_relationships) == _sorted_json(explicit_relationships)
-

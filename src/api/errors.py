@@ -148,8 +148,15 @@ _AMBIGUOUS_MARKERS = ("ambiguous",)
 
 def translate(exc: Exception) -> ApiError:
     """Normalize any domain exception into the API error contract."""
+    from intelligence.inventory.local_query_adapter import (
+        InventoryFallbackIncompleteError,
+    )
+    from intelligence.inventory.query_adapter import InventoryQueryUnavailableError
+
     if isinstance(exc, ApiError):
         return exc
+    if isinstance(exc, (InventoryFallbackIncompleteError, InventoryQueryUnavailableError)):
+        return ApiError(ErrorCode.PROVIDER_UNAVAILABLE, "Inventory reader is unavailable")
     if isinstance(exc, ConnectionNotFoundError):
         return ApiError(ErrorCode.NOT_FOUND, str(exc))
     if isinstance(exc, DuplicateConnectionError):

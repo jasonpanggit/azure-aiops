@@ -63,6 +63,13 @@ within the same tenant.
   single most important gap to close before an enterprise pilot handling
   regulated data: track as a pilot go-live conditional, not a hard blocker
   for a design-partner/internal pilot.
+- The Operations MCP dispatcher logs tool authorization outcomes with a
+  correlation ID, specialist, reviewed tool name, and a SHA-256 pseudonym of
+  the authenticated subject. It omits raw principals, scope values, arguments,
+  and evidence. These diagnostic events are not a complete or durable audit
+  trail and do not by themselves prove Foundry caller isolation. Executed MCP
+  results include the same correlation ID so a reviewed diagnostic can match a
+  tool result to its server-side event.
 - Remediation plan approvals, CAB evidence, and incident collaboration notes
   are currently `localStorage`-based (see `RELIABILITY.md`), so there is no
   server-side audit trail for governance actions yet. This must be disclosed

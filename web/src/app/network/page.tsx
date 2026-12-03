@@ -10,6 +10,8 @@ import { StatePanel } from "@/components/ui/StatePanel";
 import { TablePagination } from "@/components/ui/TablePagination";
 import { TopologyWorkspace } from "@/components/network/TopologyWorkspace";
 import type { TopologyDetailLevel } from "@/components/network/TopologyWorkspace";
+import { TopologyInsights } from "@/components/network/TopologyInsights";
+import type { TopologySelection } from "@/components/network/TopologyGraph";
 import { StatusBadge, statusTone } from "@/components/ui/StatusBadge";
 import { useApi } from "@/hooks/useApi";
 import { titleize } from "@/lib/format";
@@ -17,6 +19,7 @@ import { presentVerdict } from "@/lib/flow-verdict";
 import { buildNetworkCopilotContext } from "@/lib/copilot/page-adapters";
 import { scopeToSearchParams } from "@/lib/scope";
 import { useScope } from "@/lib/scope-context";
+import { handleTabListKeyDown } from "@/lib/tab-list";
 import { networkApi } from "@/lib/services";
 import { ApiError } from "@/lib/types";
 import type { FlowResult, NetworkGap, NetworkPolicyRule, NetworkSeverity, NetworkSummary, RuleFinding } from "@/lib/types";
@@ -61,6 +64,10 @@ export default function NetworkPage() {
     : NETWORK_PAGE_SIZE;
   const [topologyDetail, setTopologyDetail] =
     useState<TopologyDetailLevel>("summary");
+  const [topologySelection, setTopologySelection] = useState<TopologySelection>({
+    node: null,
+    edge: null,
+  });
   const [policyFeedback, setPolicyFeedback] = useState<{ tone: "success" | "warning"; message: string } | null>(null);
   const [pendingPolicyRefresh, setPendingPolicyRefresh] = useState<{
     beforeGapTotal: number;
@@ -122,6 +129,7 @@ export default function NetworkPage() {
     setFindingPage(0);
     setFindingPageSize(NETWORK_PAGE_SIZE);
     setPaginationScopeKey(scopeKey);
+    setTopologySelection({ node: null, edge: null });
   }, [paginationScopeKey, scopeKey]);
 
   useEffect(() => {
@@ -225,10 +233,24 @@ export default function NetworkPage() {
     gaps: gaps.data,
     findings: findings.data,
     bypass: bypass.data,
+    selection: topologySelection,
   });
+  const selectedTopologySubject = topologySelection.node
+    ? {
+        label: topologySelection.node.label,
+        kind: "node",
+        resourceId: topologySelection.node.id,
+      }
+    : topologySelection.edge
+      ? {
+          label: topologySelection.edge.label || "topology connection",
+          kind: "connection",
+          resourceId: `${topologySelection.edge.source} -> ${topologySelection.edge.target}`,
+        }
+      : null;
 
   return (
-    <div className="page-container">
+    <div className="page-container operational-page">
       <PageHeader
         eyebrow="Network intelligence"
         title="Topology & traffic paths"
@@ -254,9 +276,11 @@ export default function NetworkPage() {
 
       <div className="metric-grid network-metrics">
         <MetricCard
-          label="Observed network"
-          value={summary ? `${summary.hub_count} / ${summary.spoke_count}` : "—"}
-          detail="Hub / spoke VNets across the current scope"
+          label="Observed VNets"
+          value={summary ? summary.hub_count + summary.spoke_count + summary.isolated_vnet_count : "—"}
+          detail={summary
+            ? `${summary.hub_count} hub / ${summary.spoke_count} spoke / ${summary.isolated_vnet_count} isolated`
+            : "VNets across the current scope"}
         />
         <MetricCard
           label="Inspection bypass findings"
@@ -288,7 +312,7 @@ export default function NetworkPage() {
         </div>
       )}
 
-      <div className="workspace-tabs" role="tablist" aria-label="Network analysis views">
+      <div className="workspace-tabs" role="tablist" aria-label="Network analysis views" onKeyDown={handleTabListKeyDown}>
         {(
           [
             ["flow", "Path analysis"],
@@ -299,9 +323,12 @@ export default function NetworkPage() {
           ] as Array<[NetworkTab, string]>
         ).map(([value, label]) => (
           <button
+            id={`network-${value}-tab`}
             type="button"
             role="tab"
             aria-selected={tab === value}
+            tabIndex={tab === value ? 0 : -1}
+            aria-controls="network-analysis-panel"
             className={tab === value ? "workspace-tab-active" : ""}
             onClick={() => setTab(value)}
             key={value}
@@ -311,6 +338,7 @@ export default function NetworkPage() {
         ))}
       </div>
 
+      <section id="network-analysis-panel" role="tabpanel" aria-labelledby={`network-${tab}-tab`} tabIndex={0}>
       {tab === "flow" && <TrafficFlowWorkspace />}
       {tab === "topology" && (
         topology.error && !topology.data ? (
@@ -345,6 +373,7 @@ export default function NetworkPage() {
               warnings={topologyWarnings.length > 0 ? topologyWarnings : null}
               knowledgeVersion={topology.data?.knowledge_version ?? null}
               graphFreshness={topology.data?.graph_freshness}
+              onSelectionChange={setTopologySelection}
             />
           </section>
         )
@@ -410,8 +439,18 @@ export default function NetworkPage() {
           refreshing={pendingPolicyRefresh !== null}
         />
       )}
+      </section>
+
+      {topology.data && (
+        <TopologyInsights
+          snapshot={networkCopilot.snapshot}
+          selectedSubject={selectedTopologySubject}
+          onOpenCopilot={() => setCopilotOpen(true)}
+        />
+      )}
 
       <CopilotDrawer
+        showPageInsight={false}
         open={copilotOpen}
         onClose={() => setCopilotOpen(false)}
         contextLabel="Network topology"

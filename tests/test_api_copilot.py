@@ -105,6 +105,40 @@ def test_narrates_retrieved_context(client, agent):
     assert engines == {"semantic.SemanticEngine", "operations.FoundryPromptAgent"}
 
 
+@pytest.mark.parametrize("flag", ["", "false", "true", "invalid"])
+def test_data_agent_flag_cannot_bypass_missing_admission_and_audit(
+    client, agent, monkeypatch, flag
+):
+    from api import fabric_iq_auth
+    from fabric import data_agent_mcp_client
+
+    monkeypatch.setenv("AIOPS_ENABLE_DATA_AGENT_GROUNDING", flag)
+    monkeypatch.setenv("FABRIC_WORKSPACE_ID", "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
+    monkeypatch.setenv("FABRIC_GOLD_GROUNDING_AGENT_ID", "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb")
+
+    def unexpected_call(**_kwargs):
+        pytest.fail("unadmitted Data Agent enrichment must not obtain a token or call MCP")
+
+    monkeypatch.setattr(fabric_iq_auth, "create_fabric_user_delegation", unexpected_call)
+    monkeypatch.setattr(data_agent_mcp_client, "query_data_agent", unexpected_call)
+
+    response = _ask(client, "show list of VMs")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["data"]["answer"]["text"] == "Two virtual machines are in scope."
+    assert len(agent.calls) == 1
+    assert "gold_grounding" not in agent.calls[0]["context"]
+    assert {item["source_engine"] for item in body["evidence"]} == {
+        "semantic.SemanticEngine",
+        "operations.FoundryPromptAgent",
+    }
+    if flag == "true":
+        assert any("admission and audit" in warning for warning in body["warnings"])
+    else:
+        assert not body.get("warnings")
+
+
 def test_agent_is_grounded_only_on_retrieved_context(client, agent):
     body = _ask(client, "show list of VMs").json()
     grounding = agent.calls[0]["context"]

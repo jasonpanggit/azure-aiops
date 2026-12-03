@@ -29,6 +29,7 @@ from .models import EnvelopeModel, ErrorModel
 from .routers import compliance as compliance_routes
 from .routers import (
     connections,
+    fabric_data_agent,
     fabric_medallion,
     graph,
     inventory,
@@ -64,6 +65,7 @@ semantic snapshots.
 """
 logger = logging.getLogger("aiops.api")
 _CORRELATION_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{7,127}$")
+_REMEDIATION_PLANNER_REFRESH_INTERVAL_SECONDS = 30
 _ERROR_RESPONSES = {
     str(status): {
         "description": description,
@@ -199,6 +201,61 @@ def _start_background_refresh(app: FastAPI, context: ApiContext) -> None:
         thread.join(timeout=5)
 
 
+def _refresh_remediation_planner(context: ApiContext) -> None:
+    """Refresh the all-subscription remediation planner outside request handling."""
+    provider = context.hybrid_remediation_provider
+    if provider is None:
+        return
+    subscriptions = {
+        str(connection.subscription_id)
+        for connection in context.onboarding.registry.list(include_disabled=False)
+        if str(connection.subscription_id)
+    }
+    if subscriptions:
+        provider(sorted(subscriptions))
+
+
+def _start_remediation_planner_refresh(app: FastAPI, context: ApiContext) -> None:
+    """Warm the short-lived remediation cache before it can block a page request."""
+    if context.hybrid_remediation_provider is None:
+        return
+
+    @app.on_event("startup")
+    def _start() -> None:
+        try:
+            _refresh_remediation_planner(context)
+        except Exception:
+            logger.exception("remediation_planner_warmup_failed")
+
+        stop_event = threading.Event()
+
+        def _loop() -> None:
+            # The provider rebuilds only after its 30-second TTL expires.
+            # Polling sooner would return the cached value and postpone the
+            # actual refresh until the following interval.
+            while not stop_event.wait(_REMEDIATION_PLANNER_REFRESH_INTERVAL_SECONDS):
+                try:
+                    _refresh_remediation_planner(context)
+                except Exception:
+                    logger.exception("remediation_planner_refresh_failed")
+
+        thread = threading.Thread(
+            target=_loop, name="remediation-planner-refresh", daemon=True
+        )
+        thread.start()
+        app.state.remediation_planner_refresh_stop = stop_event
+        app.state.remediation_planner_refresh_thread = thread
+
+    @app.on_event("shutdown")
+    def _stop() -> None:
+        stop_event = getattr(app.state, "remediation_planner_refresh_stop", None)
+        thread = getattr(app.state, "remediation_planner_refresh_thread", None)
+        if stop_event is not None:
+            stop_event.set()
+        if thread is not None:
+            thread.join(timeout=5)
+
+
 def _start_verification_coordinator(app: FastAPI, context: ApiContext) -> None:
     """Drive every due remediation execution on a dedicated background thread.
 
@@ -275,6 +332,7 @@ def create_app(context: ApiContext | None = None, **kwargs: Any) -> FastAPI:
     )
     app.state.context = context
     _start_background_refresh(app, context)
+    _start_remediation_planner_refresh(app, context)
     _start_verification_coordinator(app, context)
     configured_origins = os.environ.get(
         "AIOPS_API_CORS_ORIGINS",
@@ -287,12 +345,13 @@ def create_app(context: ApiContext | None = None, **kwargs: Any) -> FastAPI:
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
-        expose_headers=["X-Correlation-ID"],
+        expose_headers=["X-Correlation-ID", "WWW-Authenticate"],
     )
     _register_openapi(app)
     telemetry = context.telemetry
 
     app.include_router(connections.router)
+    app.include_router(fabric_data_agent.router)
     app.include_router(fabric_medallion.router)
     app.include_router(compliance_routes.router)
     app.include_router(context_routes.router)
@@ -355,6 +414,13 @@ def create_app(context: ApiContext | None = None, **kwargs: Any) -> FastAPI:
                     status_holder["status_code"] = message["status"]
                     headers = message.setdefault("headers", [])
                     headers.append((b"x-correlation-id", correlation_id.encode("latin-1")))
+                    if request.url.path.rstrip("/") in fabric_data_agent.PRIVATE_PATHS:
+                        headers[:] = [
+                            (name, value)
+                            for name, value in headers
+                            if name.lower() != b"cache-control"
+                        ]
+                        headers.append((b"cache-control", b"no-store"))
                 await send(message)
 
             try:
@@ -423,7 +489,16 @@ def create_app(context: ApiContext | None = None, **kwargs: Any) -> FastAPI:
         return JSONResponse(status_code=error.status_code, content=_error_body(error, request))
 
     async def _domain_error(request: Request, exc: Exception) -> JSONResponse:
-        error = translate(exc)
+        path = request.url.path.rstrip("/")
+        if path in fabric_data_agent.PRIVATE_PATHS:
+            message = (
+                "Delegation check is unavailable"
+                if path == fabric_data_agent.DELEGATION_CHECK_PATH
+                else "Fabric Data Agent query is unavailable"
+            )
+            error = ApiError(ErrorCode.INTERNAL, message)
+        else:
+            error = translate(exc)
         logger.warning(
             "api_domain_error correlation_id=%s error_code=%s",
             getattr(request.state, "correlation_id", ""),
@@ -438,6 +513,11 @@ def create_app(context: ApiContext | None = None, **kwargs: Any) -> FastAPI:
     # 404 such as ConnectionNotFoundError still printed a full traceback and
     # tore down the connection. These handlers live in ExceptionMiddleware,
     # which returns the response without re-raising.
+    from intelligence.inventory.local_query_adapter import (
+        InventoryFallbackIncompleteError,
+    )
+    from intelligence.inventory.query_adapter import InventoryQueryUnavailableError
+
     for _domain_exc in (
         LookupError,
         ValueError,
@@ -447,6 +527,8 @@ def create_app(context: ApiContext | None = None, **kwargs: Any) -> FastAPI:
         OnboardingError,
         SecretNotFoundError,
         SecretStorageError,
+        InventoryFallbackIncompleteError,
+        InventoryQueryUnavailableError,
     ):
         app.add_exception_handler(_domain_exc, _domain_error)
 
@@ -458,7 +540,14 @@ def create_app(context: ApiContext | None = None, **kwargs: Any) -> FastAPI:
             getattr(request.state, "correlation_id", ""),
             error.code,
         )
-        return JSONResponse(status_code=error.status_code, content=_error_body(error, request))
+        headers = (
+            {"Cache-Control": "no-store"}
+            if request.url.path.rstrip("/") in fabric_data_agent.PRIVATE_PATHS
+            else None
+        )
+        return JSONResponse(
+            status_code=error.status_code, content=_error_body(error, request), headers=headers
+        )
 
     @app.get("/health", tags=["meta"], summary="Liveness and provider state")
     def health() -> dict[str, Any]:
@@ -490,15 +579,6 @@ def create_app(context: ApiContext | None = None, **kwargs: Any) -> FastAPI:
 
     @app.get("/ready", tags=["meta"], summary="Provider readiness")
     def readiness() -> JSONResponse:
-        if context.provider_runtime is not None:
-            # Never block this probe request behind a slow/rate-limited
-            # provider loader (e.g. NVD CVE enrichment): if a refresh is
-            # already running (background timer or a concurrent probe),
-            # `blocking=False` skips waiting and serves the last known
-            # state instead. Container Apps kills the container if a probe
-            # doesn't respond within its timeout, so a blocking refresh here
-            # can turn a slow upstream dependency into a crash loop.
-            context.provider_runtime.refresh(blocking=False)
         body = health()
         ready = body["readiness"] in {"ready", "partial", "stale"}
         return JSONResponse(status_code=200 if ready else 503, content=body)

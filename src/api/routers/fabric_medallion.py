@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 from typing import Any
 
@@ -12,6 +13,10 @@ from fabric.auth import build_credential, build_delta_storage_options
 from fabric.capacity_health import check_capacity_state
 from fabric.config import FabricRuntimeConfig
 from fabric.data_access_roles import list_roles
+from fabric.deployment_bindings import (
+    validate_setup_fabric_runtime,
+    validate_setup_fabric_targets,
+)
 from fabric.lineage import entity_lineage_summary, native_lineage_url
 from fabric.medallion_health import dataset_status
 from fabric.table_maintenance import last_maintenance_status
@@ -22,11 +27,12 @@ from storage.delta_writer import DeltaWriter
 from storage.onelake_writer import OneLakeWriter
 
 from ..dependencies import Context, ReadScope
-from ..errors import not_found
+from ..errors import ApiError, ErrorCode, not_found
 from ..evidence import CONFIDENCE_HIGH, Evidence, envelope
 from ..scope import Scope
 
 router = APIRouter(prefix="/api/v1/fabric-medallion", tags=["fabric-medallion"])
+logger = logging.getLogger(__name__)
 
 SOURCE_ENGINE = "fabric.medallion_health"
 SOURCE_TABLE = "metadata_source_status"
@@ -43,8 +49,20 @@ def _runtime_config() -> FabricRuntimeConfig | None:
     config_path = os.environ.get("AIOPS_FABRIC_CONFIG", "fabric.config.yaml").strip() or "fabric.config.yaml"
     try:
         return FabricRuntimeConfig.load(config_path)
-    except Exception:  # noqa: BLE001 - missing Fabric config degrades to JSON snapshot reads only
+    except Exception as exc:  # noqa: BLE001 - unavailable Fabric config degrades to JSON snapshot reads only
+        logger.warning("Fabric runtime config could not be loaded (%s)", type(exc).__name__)
         return None
+
+
+def _remote_config_allowed(
+    config: FabricRuntimeConfig, *, subscription_id: str | None = None
+) -> bool:
+    try:
+        validate_setup_fabric_runtime(config, subscription_id=subscription_id)
+    except (TypeError, ValueError) as exc:
+        logger.warning("Fabric runtime binding rejected: %s", exc)
+        return False
+    return True
 
 
 def _evidence(*, source_engine: str, source_table: str, timestamp: str = "") -> Evidence:
@@ -128,6 +146,11 @@ def _lakehouse_delta_rows(table_name: str) -> list[dict[str, Any]]:
             local_root=config.local_onelake_root,
         )
         return DeltaWriter().read(onelake.table_uri(layer, logical_name))
+    if not _remote_config_allowed(config):
+        raise ApiError(
+            ErrorCode.PROVIDER_UNAVAILABLE,
+            "Fabric configuration does not match the selected deployment",
+        )
     if not workspace_id or not lakehouse_id:
         return []
     credential = build_credential(config.auth)
@@ -356,17 +379,14 @@ def _publication_attempt_rows(context: Context, scope: Scope) -> list[dict[str, 
     return sorted(mapped, key=lambda row: str(row.get("attempted_at") or ""), reverse=True)
 
 
-def _capacity_config(context: Context, scope: Scope) -> dict[str, str]:
+def _capacity_config(_context: Context, _scope: Scope) -> dict[str, str]:
     config = _runtime_config()
-    scope_subscriptions = scope.to_dict().get("subscription") or []
-    subscription_id = str(scope_subscriptions[0] if scope_subscriptions else "")
-    if not subscription_id:
-        subscription_id = str(
+    result = {
+        "subscription_id": str(
             getattr(getattr(config, "capacity", None), "subscription_id", "")
             or os.environ.get("AIOPS_FABRIC_CAPACITY_SUBSCRIPTION_ID", "")
-        ).strip()
-    return {
-        "subscription_id": subscription_id,
+            or os.environ.get("AIOPS_DEPLOYMENT_SUBSCRIPTION_ID", "")
+        ).strip(),
         "resource_group": str(
             getattr(getattr(config, "capacity", None), "resource_group", "")
             or os.environ.get("AIOPS_FABRIC_CAPACITY_RESOURCE_GROUP", "")
@@ -378,6 +398,56 @@ def _capacity_config(context: Context, scope: Scope) -> dict[str, str]:
         "workspace_id": str(getattr(config, "workspace_id", "") or os.environ.get("FABRIC_WORKSPACE_ID", "")).strip(),
         "lakehouse_id": str(getattr(config, "lakehouse_id", "")).strip(),
     }
+    if config is not None:
+        allowed = _remote_config_allowed(config, subscription_id=result["subscription_id"])
+    else:
+        try:
+            validate_setup_fabric_targets(
+                result["workspace_id"],
+                subscription_id=result["subscription_id"] or None,
+            )
+        except (TypeError, ValueError) as exc:
+            logger.warning("Fabric runtime binding rejected: %s", exc)
+            allowed = False
+        else:
+            allowed = True
+    if allowed:
+        return result
+    return {**dict.fromkeys(result, ""), "configuration_error": "fabric_runtime_binding_mismatch"}
+
+
+def _platform_scope_reason(config: dict[str, str], scope: Scope) -> str:
+    if config.get("configuration_error"):
+        return config["configuration_error"]
+    if not scope.is_satisfiable():
+        return "effective_scope_unsatisfiable"
+    if scope.is_unrestricted():
+        return ""
+    subscription_id = str(config.get("subscription_id") or "").strip()
+    if not subscription_id:
+        return "platform_subscription_not_configured"
+    subscriptions = scope.values("subscription")
+    if subscriptions and subscription_id.casefold() not in subscriptions:
+        return "platform_subscription_outside_effective_scope"
+    if not scope.matches({"subscription": subscription_id}):
+        return "platform_scope_not_established"
+    return ""
+
+
+def _capacity_state(config: dict[str, str], scope: Scope) -> dict[str, str]:
+    scope_reason = _platform_scope_reason(config, scope)
+    if scope_reason:
+        return {"state": "unknown", "reason": scope_reason}
+    subscription_id = str(config.get("subscription_id") or "").strip()
+    if not subscription_id:
+        return {"state": "unknown", "reason": "platform_subscription_not_configured"}
+    if not config.get("resource_group") or not config.get("capacity_name"):
+        return {"state": "unknown", "reason": "capacity_target_not_configured"}
+    return check_capacity_state(
+        subscription_id=subscription_id,
+        resource_group=config["resource_group"],
+        capacity_name=config["capacity_name"],
+    )
 
 
 def _semantic_entities(context: Context) -> dict[str, dict[str, Any]]:
@@ -401,16 +471,10 @@ def _semantic_entities(context: Context) -> dict[str, dict[str, Any]]:
     return normalized
 
 
-def _semantic_readiness(context: Context, scope: Scope) -> dict[str, str]:
-    attempts = _publication_attempt_rows(context, scope)
-    latest = attempts[0] if attempts else None
-    if latest:
-        if str(latest.get("status") or "") == "succeeded":
-            return {"status": "available"}
-        reason = str(latest.get("message") or "") or "no_recorded_semantic_model_deployment_result"
-        return {"status": "deployment-blocked", "reason": reason}
+def _semantic_readiness(_context: Context, _scope: Scope) -> dict[str, str]:
+    # Ontology publication attempts do not verify semantic-model deployment or queries.
     return {
-        "status": "deployment-blocked",
+        "status": "unknown",
         "reason": "no_recorded_semantic_model_deployment_result",
     }
 
@@ -630,30 +694,43 @@ def medallion_capabilities(context: Context, scope: ReadScope) -> dict[str, Any]
     config = _capacity_config(context, scope)
     source_rows = _scoped_source_rows(context, scope)
 
-    raw_capacity = check_capacity_state(
-        subscription_id=str(config.get("subscription_id") or ""),
-        resource_group=str(config.get("resource_group") or ""),
-        capacity_name=str(config.get("capacity_name") or ""),
-    )
+    raw_capacity = _capacity_state(config, scope)
     capacity = dict(raw_capacity)
     capacity.setdefault("status", str(raw_capacity.get("state") or "unknown"))
 
     workspace_id = str(config.get("workspace_id") or "")
     lakehouse_id = str(config.get("lakehouse_id") or "")
-    try:
-        roles = list_roles(workspace_id, lakehouse_id)
+    platform_scope_reason = _platform_scope_reason(config, scope)
+    if platform_scope_reason:
         role_state = {
-            "status": "available",
-            "total_roles": len(roles),
-            "roles": [_role_summary(role) for role in roles if isinstance(role, dict)],
+            "status": "unknown",
+            "reason": platform_scope_reason,
+            "total_roles": 0,
+            "roles": [],
         }
-    except Exception:  # noqa: BLE001 - role summary is best-effort and read-only
-        role_state = {"status": "unavailable", "total_roles": 0, "roles": []}
+        maintenance = {
+            "status": "unknown",
+            "reason": platform_scope_reason,
+            "last_run_at": "",
+            "activity_name": "",
+        }
+    else:
+        try:
+            roles = list_roles(workspace_id, lakehouse_id)
+            role_state = {
+                "status": "available",
+                "total_roles": len(roles),
+                "roles": [_role_summary(role) for role in roles if isinstance(role, dict)],
+            }
+        except Exception as exc:  # noqa: BLE001 - role summary is best-effort and read-only
+            logger.warning("Fabric data access roles unavailable (%s)", type(exc).__name__)
+            role_state = {"status": "unavailable", "total_roles": 0, "roles": []}
 
-    try:
-        maintenance = last_maintenance_status(workspace_id, lakehouse_id)
-    except Exception:  # noqa: BLE001 - maintenance read degrades to unknown
-        maintenance = {"status": "unknown", "last_run_at": "", "activity_name": ""}
+        try:
+            maintenance = last_maintenance_status(workspace_id, lakehouse_id)
+        except Exception as exc:  # noqa: BLE001 - maintenance read degrades to unknown
+            logger.warning("Fabric maintenance status unavailable (%s)", type(exc).__name__)
+            maintenance = {"status": "unknown", "last_run_at": "", "activity_name": ""}
 
     entities = _semantic_entities(context)
     lineage_rows: list[dict[str, Any]] = []
@@ -679,20 +756,23 @@ def medallion_capabilities(context: Context, scope: ReadScope) -> dict[str, Any]
                 "lineage": entity_lineage_summary(lineage_ref, entities),
             }
         )
-    try:
-        workspace_lineage_url = native_lineage_url(workspace_id)
-    except Exception:  # noqa: BLE001 - no workspace configured
+    if platform_scope_reason:
         workspace_lineage_url = ""
+    else:
+        try:
+            workspace_lineage_url = native_lineage_url(workspace_id)
+        except Exception:  # noqa: BLE001 - no workspace configured
+            workspace_lineage_url = ""
 
-    data_agent_ready = bool(gold_grounding_configured(scope))
+    data_agent_configured = bool(gold_grounding_configured(scope))
     capabilities = {
         "capacity": capacity,
         "data_access_roles": role_state,
         "maintenance": maintenance,
         "semantic_readiness": _semantic_readiness(context, scope),
         "data_agent_readiness": {
-            "status": "available" if data_agent_ready else "unknown",
-            "configured": data_agent_ready,
+            "status": "unknown",
+            "configured": data_agent_configured,
         },
         "lineage": {
             "native_lineage_url": workspace_lineage_url,

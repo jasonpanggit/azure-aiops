@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { CopilotDrawer } from "@/components/ui/CopilotDrawer";
+import { CopilotInsights } from "@/components/ui/CopilotInsights";
 import { CopilotDrawerButton } from "@/components/ui/CopilotDrawerButton";
 import { EvidenceBar } from "@/components/ui/EvidenceBar";
 import { MetricCard } from "@/components/ui/MetricCard";
@@ -57,6 +58,7 @@ export default function OperationalTwinPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [copilotOpen, setCopilotOpen] = useState(false);
+  const [exportExpanded, setExportExpanded] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -171,11 +173,11 @@ export default function OperationalTwinPage() {
   });
 
   return (
-    <main className="page-container twin-workspace" aria-label="Operational Digital Twin">
+    <main className="page-container twin-workspace operational-page" aria-label="Operational Digital Twin">
       <PageHeader
-        eyebrow="Operational Digital Twin"
-        title="Current and historical model of operational reality"
-        description="A request-time twin that connects semantic relationships with live topology, vulnerabilities, incidents, and governed remediation outcomes."
+        eyebrow="Operational context"
+        title="Operational digital twin"
+        description="Explore current dependencies, compare revisions, and estimate scenario impact. This request-time model is advisory."
         actions={
           <div className="twin-header-actions" aria-label="Twin actions">
             <CopilotDrawerButton onClick={() => setCopilotOpen(true)} label="Ask Copilot about the twin" />
@@ -208,6 +210,16 @@ export default function OperationalTwinPage() {
         />
       ) : null}
 
+      <nav className="section-nav" aria-label="Twin sections">
+        <a href="#twin-model">Twin model</a>
+        <a href="#twin-traversal">Business impact</a>
+        <a href="#twin-scenario">Scenario analysis</a>
+        <a href="#twin-temporal">Temporal view</a>
+        <a href="#twin-dependencies">Dependency evolution</a>
+        <a href="#twin-questions">Questions to explore</a>
+        <a href="#twin-export">Raw twin export</a>
+      </nav>
+
       <div className="predeploy-summary">
         <section className="card">
           <div className="card-header">
@@ -225,8 +237,8 @@ export default function OperationalTwinPage() {
       </div>
 
       <section className="workspace-grid twin-grid">
-        <section className="card">
-          <div className="card-header"><div><h2>Twin model</h2><p>Canonical entities, relationships, versions, provenance, and confidence.</p></div><StatusBadge label={`${snapshot?.data.confidence ?? "unknown"} confidence`} tone={statusTone(snapshot?.data.confidence)} /></div>
+        <section id="twin-model" className="card" aria-labelledby="twin-model-heading">
+          <div className="card-header"><div><h2 id="twin-model-heading">Twin model</h2><p>Review represented entities, relationships, revision, and confidence.</p></div><StatusBadge label={`${snapshot?.data.confidence ?? "unknown"} confidence`} tone={statusTone(snapshot?.data.confidence)} /></div>
           <div className="card-body">
           <div className="entity-pill-row" aria-label="Twin entity counts">
             {["business_service", "application", "environment", "subscription", "resource", "vulnerability", "incident", "remediation", "owner"].map((kind) => (
@@ -241,8 +253,8 @@ export default function OperationalTwinPage() {
           </div>
         </section>
 
-        <section className="card">
-          <div className="card-header"><div><h2>Business impact traversal</h2><p>Resource to application, service, owner, and consequence.</p></div></div>
+        <section id="twin-traversal" className="card" aria-labelledby="twin-traversal-heading">
+          <div className="card-header"><div><h2 id="twin-traversal-heading">Business impact traversal</h2><p>Trace a resource to its applications, services, owners, and reported consequences.</p></div></div>
           <div className="card-body">
           {traversal ? (
             <>
@@ -263,24 +275,8 @@ export default function OperationalTwinPage() {
           </div>
         </section>
 
-        <section className="card">
-          <div className="card-header"><div><h2>Temporal view</h2><p>Current state, previous revision, change history, and risk trend.</p></div></div>
-          <div className="card-body">
-          <p className="panel-lead">{comparison?.data.summary ?? "No comparison loaded."}</p>
-          <ol className="timeline-list">
-            {(snapshot?.data.timeline ?? []).slice(0, 6).map((event, index) => (
-              <li key={`${event.type}-${event.timestamp}-${index}`}>
-                <strong>{event.type.replaceAll("_", " ")}</strong>
-                <span>{event.summary}</span>
-                <small>{event.timestamp}</small>
-              </li>
-            ))}
-          </ol>
-          </div>
-        </section>
-
-        <section className="card">
-          <div className="card-header"><div><h2>Scenario analysis</h2><p>Impact of failure, exploitation, patching, and architecture changes.</p></div></div>
+        <section id="twin-scenario" className="card" aria-labelledby="twin-scenario-heading">
+          <div className="card-header"><div><h2 id="twin-scenario-heading">Scenario analysis</h2><p>Estimate impact without executing infrastructure changes. Validate assumptions before acting.</p></div></div>
           <div className="card-body">
           <label className="field-label" htmlFor="scenario">
             Scenario
@@ -300,8 +296,24 @@ export default function OperationalTwinPage() {
           </div>
         </section>
 
-        <section className="card">
-          <div className="card-header"><div><h2>Dependency evolution</h2><p>Relationship count changes by dependency type.</p></div></div>
+        <section id="twin-temporal" className="card" aria-labelledby="twin-temporal-heading">
+          <div className="card-header"><div><h2 id="twin-temporal-heading">Temporal view</h2><p>Compare revisions and review the latest observed changes.</p></div></div>
+          <div className="card-body">
+          <p className="panel-lead">{comparison?.data.summary ?? "No comparison loaded."}</p>
+          <ol className="timeline-list">
+            {(snapshot?.data.timeline ?? []).slice(0, 6).map((event, index) => (
+              <li key={`${event.type}-${event.timestamp}-${index}`}>
+                <strong>{event.type.replaceAll("_", " ")}</strong>
+                <span>{event.summary}</span>
+                <small>{event.timestamp}</small>
+              </li>
+            ))}
+          </ol>
+          </div>
+        </section>
+
+        <section id="twin-dependencies" className="card" aria-labelledby="twin-dependencies-heading">
+          <div className="card-header"><div><h2 id="twin-dependencies-heading">Dependency evolution</h2><p>Compare current and prior relationship counts by type.</p></div></div>
           <div className="card-body">
           <div className="compact-table" role="table" aria-label="Dependency evolution">
             {(snapshot?.data.temporal.dependency_evolution ?? []).slice(0, 8).map((row) => (
@@ -315,9 +327,11 @@ export default function OperationalTwinPage() {
           </div>
         </section>
 
-        <section className="card">
-          <div className="card-header"><div><h2>Copilot grounding context</h2><p>Time-aware questions agents can answer from the twin.</p></div></div>
+        <section id="twin-questions" className="card" aria-labelledby="twin-questions-heading">
+          <div className="card-header"><div><h2 id="twin-questions-heading">Questions to explore</h2><p>Use these prompts to investigate the twin with Copilot.</p></div></div>
           <div className="card-body">
+          <details className="source-section-details">
+            <summary>View suggested questions</summary>
           <div className="recommended-action-list">
             {[
               "Which business services are affected if this route changes?",
@@ -328,20 +342,42 @@ export default function OperationalTwinPage() {
               <span key={question}>{question}</span>
             ))}
           </div>
+          </details>
           </div>
         </section>
       </section>
 
-      <section className="workspace-grid">
-        <section className="card">
-          <div className="card-header"><div><h2>Raw twin export</h2><p>Serializable twin state for audit, API consumers, and Copilot tooling.</p></div></div>
+      <section id="twin-export" className="card" aria-labelledby="twin-export-heading">
+          <div className="card-header"><div><h2 id="twin-export-heading">Raw twin export</h2><p>Inspect the complete exported state. Use Copy export to copy the full payload.</p></div></div>
           <div className="card-body">
-          <StructuredData value={exported?.data ?? snapshot?.data ?? {}} />
+            <details
+              className="twin-export-details"
+              onToggle={(event) => setExportExpanded(event.currentTarget.open)}
+            >
+              <summary>Inspect export data</summary>
+              {exportExpanded && (
+                <div
+                  className="twin-export-data"
+                  role="region"
+                  aria-label="Raw twin export data"
+                  tabIndex={0}
+                >
+                  <StructuredData value={exported?.data ?? snapshot?.data ?? {}} />
+                </div>
+              )}
+            </details>
           </div>
-        </section>
       </section>
+
+      <CopilotInsights
+        snapshot={twinCopilot.snapshot}
+        requestedScope={twinCopilot.requestedScope}
+        contextLabel="Operational twin"
+        onOpenCopilot={() => setCopilotOpen(true)}
+      />
 
       <CopilotDrawer
+        showPageInsight={false}
         open={copilotOpen}
         onClose={() => setCopilotOpen(false)}
         contextLabel="Operational twin"

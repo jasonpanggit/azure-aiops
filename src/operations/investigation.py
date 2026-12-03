@@ -35,6 +35,7 @@ from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import Any
 
+from api.delegated_identity import is_valid_delegated_user_fingerprint
 from api.scope import Scope
 from operations.foundry_agent import FoundryAgentError
 from operations.tools import (
@@ -417,7 +418,19 @@ class ConversationStore:
         self._max_turns = max_turns
         self._ttl_seconds = ttl_seconds
         self._lock = threading.Lock()
-        self._sessions: OrderedDict[str, _SessionState] = OrderedDict()
+        self._sessions: OrderedDict[tuple[str, str | None], _SessionState] = (
+            OrderedDict()
+        )
+
+    @staticmethod
+    def _session_key(
+        session_id: str, delegated_user_sha256: str | None
+    ) -> tuple[str, str | None]:
+        if delegated_user_sha256 is not None and not is_valid_delegated_user_fingerprint(
+            delegated_user_sha256
+        ):
+            raise ValueError("A valid delegated user fingerprint is required")
+        return session_id, delegated_user_sha256
 
     def _evict_expired(self) -> None:
         now = time.time()
@@ -430,35 +443,55 @@ class ConversationStore:
             del self._sessions[key]
 
     def record(
-        self, session_id: str, principal_subject: str, investigation: Investigation
+        self,
+        session_id: str,
+        principal_subject: str,
+        investigation: Investigation,
+        *,
+        delegated_user_sha256: str | None = None,
     ) -> None:
         if not session_id:
             return
+        key = self._session_key(session_id, delegated_user_sha256)
         with self._lock:
             self._evict_expired()
-            state = self._sessions.get(session_id)
+            state = self._sessions.get(key)
             if state is None or state.principal_subject != principal_subject:
                 state = _SessionState(principal_subject=principal_subject)
             state.turns.append(investigation.to_dict())
             state.turns = state.turns[-self._max_turns :]
             state.last_seen = time.time()
-            self._sessions[session_id] = state
-            self._sessions.move_to_end(session_id)
+            self._sessions[key] = state
+            self._sessions.move_to_end(key)
             while len(self._sessions) > self._max_sessions:
                 self._sessions.popitem(last=False)
 
-    def history(self, session_id: str, principal_subject: str) -> list[dict[str, Any]]:
+    def history(
+        self,
+        session_id: str,
+        principal_subject: str,
+        *,
+        delegated_user_sha256: str | None = None,
+    ) -> list[dict[str, Any]]:
+        key = self._session_key(session_id, delegated_user_sha256)
         with self._lock:
-            state = self._sessions.get(session_id)
+            state = self._sessions.get(key)
             if state is None or state.principal_subject != principal_subject:
                 return []
             return list(state.turns)
 
-    def clear(self, session_id: str, principal_subject: str) -> None:
+    def clear(
+        self,
+        session_id: str,
+        principal_subject: str,
+        *,
+        delegated_user_sha256: str | None = None,
+    ) -> None:
+        key = self._session_key(session_id, delegated_user_sha256)
         with self._lock:
-            state = self._sessions.get(session_id)
+            state = self._sessions.get(key)
             if state is not None and state.principal_subject == principal_subject:
-                del self._sessions[session_id]
+                del self._sessions[key]
 
 
 # Process-wide singleton: conversation state is a runtime concern (like

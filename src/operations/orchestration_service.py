@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import threading
 import time
@@ -14,13 +15,40 @@ from typing import Any
 
 from pydantic import ValidationError
 
+from api.delegated_identity import (
+    DelegatedFabricUserIdentity,
+    delegated_user_binding,
+)
 from api.errors import ApiError
+from api.rbac import Principal
 from api.scope import Scope
+from operations.azure_mcp import (
+    ACTIVITY_LOG_LIST,
+    ADVISOR_LIST,
+    ADVISOR_SUMMARY,
+    AZURE_MCP_TOOLS,
+    COMPUTE_VM_GET,
+    COST_SUMMARY,
+    DEPLOYMENT_STATUS,
+    FUNCTIONAPP_GET,
+    GROUP_LIST,
+    HEALTH_EVENTS_LIST,
+    POLICY_ASSIGNMENT_LIST,
+    RESOURCE_HEALTH_GET,
+    ROLE_ASSIGNMENT_LIST,
+    SERVICE_GUIDE,
+    SUBSCRIPTION_LIST,
+    WEBAPP_GET,
+    execute_azure_tool,
+    validate_azure_arguments,
+)
 from operations.foundry_agent import (
     FoundryAgentError,
     executive_synthesis_input,
+    narration_only_required,
     normalize_cited_findings,
     validate_executive_synthesis,
+    verified_executive_coordinator,
 )
 from operations.investigation_thread_store import (
     OBSERVATION_CURRENT,
@@ -40,6 +68,7 @@ from operations.maf_orchestrator import (
 from operations.mcp_server import validate_tool_arguments
 from operations.orchestration_contract import (
     COVERAGE_CITATION_ID,
+    MAX_RESULT_UNCERTAINTY,
     CandidatePlan,
     Citation,
     EvidenceSnapshotV2,
@@ -68,7 +97,7 @@ Planner = Callable[[InvestigationRequest], CandidatePlan | Mapping[str, Any]]
 Executor = Callable[..., ToolResult]
 _MAX_LEGACY_SESSIONS = 2_000
 _legacy_session_lock = threading.Lock()
-_legacy_session_threads: OrderedDict[tuple[str, str], str] = OrderedDict()
+_legacy_session_threads: OrderedDict[tuple[str, str, str | None], str] = OrderedDict()
 _STABLE_QUESTION_ROUTES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     (
         "incident",
@@ -119,6 +148,21 @@ _STABLE_QUESTION_ROUTES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
 )
 
 
+def _merge_result_uncertainty(
+    existing: Sequence[str], additions: Sequence[str]
+) -> list[str]:
+    merged = list(existing)
+    for warning in additions:
+        if warning not in merged:
+            merged.append(warning)
+    if len(merged) > MAX_RESULT_UNCERTAINTY:
+        return [
+            *merged[: MAX_RESULT_UNCERTAINTY - 1],
+            "\n".join(merged[MAX_RESULT_UNCERTAINTY - 1 :]),
+        ]
+    return merged
+
+
 class PlannerUnavailableError(RuntimeError):
     """The configured planner adapter cannot currently produce a proposal."""
 
@@ -163,7 +207,10 @@ def _question_route(
     manifest = load_specialist_manifest()
     if hint_tool:
         for specialist in manifest.specialists:
-            if hint_tool in specialist.operations_mcp_tools:
+            if hint_tool in specialist.operations_mcp_tools or (
+                hint_tool in AZURE_MCP_TOOLS
+                and AZURE_MCP_TOOLS[hint_tool] in specialist.azure_mcp_tools
+            ):
                 return _preferred_page_kind(specialist), specialist
 
     lowered = question.casefold()
@@ -192,27 +239,183 @@ def _question_route(
     return "copilot", None
 
 
+def _azure_question_call(
+    question: str, scope: Scope
+) -> tuple[str, dict[str, Any]] | None:
+    """Build one Azure MCP call only when the question supplies exact selectors."""
+
+    lowered = question.casefold()
+    subscription_ids = re.findall(
+        r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b",
+        lowered,
+    )
+    scoped_subscriptions = scope.values("subscription")
+    subscription = (
+        subscription_ids[0]
+        if len(set(subscription_ids)) == 1
+        else next(iter(scoped_subscriptions))
+        if not subscription_ids and len(scoped_subscriptions) == 1
+        else ""
+    )
+    resource_id_match = re.search(
+        r"(/subscriptions/[^\s\"']+/providers/[^\s\"']+)",
+        question,
+        flags=re.IGNORECASE,
+    )
+
+    def named_value(label: str) -> str:
+        match = re.search(
+            rf"\b{label}\s+(?:named\s+|called\s+)?[\"']?"
+            r"([A-Za-z0-9_.()-]{1,90})[\"']?"
+            r"(?=\s+(?:in|under|within|,|$)|$)",
+            question,
+            flags=re.IGNORECASE,
+        )
+        return match.group(1) if match else ""
+
+    if not resource_id_match and re.search(
+        r"\b(list|show|which|what)\b.*\bsubscriptions\b", lowered
+    ):
+        return SUBSCRIPTION_LIST, {}
+    if re.search(r"\bresource groups\b", lowered) and subscription:
+        return GROUP_LIST, {"subscription": subscription}
+    if re.search(r"\badvisor\b", lowered) and subscription:
+        if re.search(r"\b(summary|summarize|breakdown|by category|categories)\b", lowered):
+            return ADVISOR_SUMMARY, {"subscription": subscription}
+        if re.search(r"\b(recommendations?|list|show|which)\b", lowered):
+            return ADVISOR_LIST, {"subscription": subscription}
+    if re.search(r"\b(cost|spend|finops)\b", lowered) and subscription:
+        return COST_SUMMARY, {"subscription": subscription}
+    if re.search(r"\b(policy assignments?|effective policies)\b", lowered) and subscription:
+        return POLICY_ASSIGNMENT_LIST, {"subscription": subscription}
+    if re.search(r"\b(role assignments?|rbac permissions?)\b", lowered) and subscription:
+        return ROLE_ASSIGNMENT_LIST, {"subscription": subscription}
+    if re.search(r"\b(service health|health events?)\b", lowered) and subscription:
+        return HEALTH_EVENTS_LIST, {"subscription": subscription}
+
+    if resource_id_match and subscription:
+        resource_id = resource_id_match.group(1).rstrip(".,;)")
+        if re.search(r"\b(activity|change) logs?\b", lowered):
+            hours_match = re.search(r"\blast\s+([0-9]{1,3})\s+hours?\b", lowered)
+            if hours_match:
+                return ACTIVITY_LOG_LIST, {
+                    "subscription": subscription,
+                    "resourceId": resource_id,
+                    "hours": int(hours_match.group(1)),
+                }
+        if re.search(r"\b(resource )?health|availability\b", lowered):
+            return RESOURCE_HEALTH_GET, {
+                "subscription": subscription,
+                "resourceId": resource_id,
+            }
+
+    if re.search(r"\b(virtual machine|vm)\b", lowered) and subscription:
+        vm_name = named_value(r"(?:virtual machine|vm)")
+        resource_group = named_value(r"resource group")
+        if vm_name and resource_group:
+            return COMPUTE_VM_GET, {
+                "subscription": subscription,
+                "resource-group": resource_group,
+                "vm-name": vm_name,
+            }
+    if re.search(r"\bfunction app\b", lowered) and subscription:
+        app_name = named_value(r"function app")
+        resource_group = named_value(r"resource group")
+        if app_name and resource_group:
+            return FUNCTIONAPP_GET, {
+                "subscription": subscription,
+                "resource-group": resource_group,
+                "function-app": app_name,
+            }
+    if re.search(r"\b(app service|web app)\b", lowered) and subscription:
+        app_name = named_value(r"(?:app service|web app)")
+        resource_group = named_value(r"resource group")
+        if app_name and resource_group:
+            return WEBAPP_GET, {
+                "subscription": subscription,
+                "resource-group": resource_group,
+                "app": app_name,
+            }
+    if re.search(r"\bdeployment status\b", lowered) and subscription:
+        deployment_name = named_value(r"deployment(?!\s+status)")
+        resource_group = named_value(r"resource group")
+        if deployment_name and resource_group:
+            return DEPLOYMENT_STATUS, {
+                "subscription": subscription,
+                "resource-group": resource_group,
+                "deployment-name": deployment_name,
+            }
+    if re.search(r"\b(well.architected|service guide|best practices?)\b", lowered):
+        match = re.search(
+            r"\b(?:for|about)\s+([A-Za-z0-9][A-Za-z0-9 _-]{0,80}?)(?:[?.!,]|$)",
+            question,
+            flags=re.IGNORECASE,
+        )
+        if match:
+            return SERVICE_GUIDE, {"service": match.group(1).strip()}
+    return None
+
+
+def _azure_question_specialist(
+    tool: str,
+    selected: SpecialistDefinition | None,
+) -> SpecialistDefinition | None:
+    """Keep automatic Azure routing inside the manifest's read-only grants."""
+
+    if selected is not None and AZURE_MCP_TOOLS[tool] in selected.azure_mcp_tools:
+        return selected
+    preferred = {
+        GROUP_LIST: "inventory_data_health",
+        SUBSCRIPTION_LIST: "inventory_data_health",
+        ADVISOR_LIST: "finops",
+        ADVISOR_SUMMARY: "finops",
+        COST_SUMMARY: "finops",
+        POLICY_ASSIGNMENT_LIST: "governance",
+        ROLE_ASSIGNMENT_LIST: "identity_access",
+        HEALTH_EVENTS_LIST: "resource_health_observability",
+        RESOURCE_HEALTH_GET: "resource_health_observability",
+        ACTIVITY_LOG_LIST: "resource_health_observability",
+        COMPUTE_VM_GET: "patch",
+        FUNCTIONAPP_GET: "patch",
+        WEBAPP_GET: "patch",
+        DEPLOYMENT_STATUS: "change",
+        SERVICE_GUIDE: "governance",
+    }.get(tool)
+    if preferred is None:
+        return None
+    candidate = load_specialist_manifest().require(preferred)
+    return (
+        candidate
+        if AZURE_MCP_TOOLS[tool] in candidate.azure_mcp_tools
+        else None
+    )
+
+
 def _legacy_session_thread(
     session_id: str,
     principal_subject: str,
+    *,
+    delegated_user_sha256: str | None = None,
 ) -> str | None:
     if not session_id:
         return None
-    key = (principal_subject, session_id)
+    key = (principal_subject, session_id, delegated_user_sha256)
     with _legacy_session_lock:
         store = investigation_thread_store()
         thread_id = (
             store.resolve_legacy_binding(
                 session_id,
                 principal_subject,
+                delegated_user_sha256=delegated_user_sha256,
             )
             if store.is_durable
             else _legacy_session_threads.get(key)
         )
         if thread_id is not None:
             _legacy_session_threads[key] = thread_id
-        if thread_id is not None:
             _legacy_session_threads.move_to_end(key)
+            while len(_legacy_session_threads) > _MAX_LEGACY_SESSIONS:
+                _legacy_session_threads.popitem(last=False)
         return thread_id
 
 
@@ -220,16 +423,22 @@ def _legacy_session_thread_for_execution(
     session_id: str,
     principal_subject: str,
     scope: Scope,
+    *,
+    delegated_user_sha256: str | None = None,
 ) -> str | None:
     """Atomically bind a first legacy turn to one canonical thread."""
 
     if not session_id:
         return None
-    key = (principal_subject, session_id)
+    key = (principal_subject, session_id, delegated_user_sha256)
     with _legacy_session_lock:
         store = investigation_thread_store()
         thread_id = (
-            store.resolve_legacy_binding(session_id, principal_subject)
+            store.resolve_legacy_binding(
+                session_id,
+                principal_subject,
+                delegated_user_sha256=delegated_user_sha256,
+            )
             if store.is_durable
             else _legacy_session_threads.get(key)
         )
@@ -238,17 +447,18 @@ def _legacy_session_thread_for_execution(
                 session_id,
                 principal_subject,
                 scope,
+                delegated_user_sha256=delegated_user_sha256,
             )
             thread_id = store.bind_legacy_session(
                 session_id,
                 principal_subject,
                 thread_id,
+                delegated_user_sha256=delegated_user_sha256,
             )
-            _legacy_session_threads[key] = thread_id
-            while len(_legacy_session_threads) > _MAX_LEGACY_SESSIONS:
-                _legacy_session_threads.popitem(last=False)
-        else:
-            _legacy_session_threads.move_to_end(key)
+        _legacy_session_threads[key] = thread_id
+        _legacy_session_threads.move_to_end(key)
+        while len(_legacy_session_threads) > _MAX_LEGACY_SESSIONS:
+            _legacy_session_threads.popitem(last=False)
         return thread_id
 
 
@@ -256,6 +466,8 @@ def _adopt_or_create_thread(
     session_id: str,
     principal_subject: str,
     scope: Scope,
+    *,
+    delegated_user_sha256: str | None = None,
 ) -> str:
     """Adopt an active legacy conversation, or start an empty thread.
 
@@ -264,6 +476,13 @@ def _adopt_or_create_thread(
     over. The legacy store is only read -- its turns are copied and stamped
     historical -- so old records stay byte-for-byte as they were written.
     """
+
+    if delegated_user_sha256 is not None:
+        return investigation_thread_store().create(
+            principal_subject,
+            scope,
+            delegated_user_sha256=delegated_user_sha256,
+        ).thread_id
 
     try:
         from operations.investigation import conversation_store
@@ -286,15 +505,18 @@ def _remember_legacy_session_thread(
     session_id: str,
     principal_subject: str,
     thread_id: str,
+    *,
+    delegated_user_sha256: str | None = None,
 ) -> None:
     if not session_id:
         return
-    key = (principal_subject, session_id)
+    key = (principal_subject, session_id, delegated_user_sha256)
     with _legacy_session_lock:
         thread_id = investigation_thread_store().bind_legacy_session(
             session_id,
             principal_subject,
             thread_id,
+            delegated_user_sha256=delegated_user_sha256,
         )
         _legacy_session_threads[key] = thread_id
         _legacy_session_threads.move_to_end(key)
@@ -305,15 +527,25 @@ def _remember_legacy_session_thread(
 def _forget_legacy_session_thread(
     session_id: str,
     principal_subject: str,
+    *,
+    expected_thread_id: str | None,
+    delegated_user_sha256: str | None = None,
 ) -> None:
     if not session_id:
         return
-    investigation_thread_store().forget_legacy_binding(
-        session_id,
-        principal_subject,
-    )
+    key = (principal_subject, session_id, delegated_user_sha256)
     with _legacy_session_lock:
-        _legacy_session_threads.pop((principal_subject, session_id), None)
+        store = investigation_thread_store()
+        if not store.is_durable and _legacy_session_threads.get(key) != expected_thread_id:
+            raise ThreadRevisionConflict(current_revision=0)
+        store.forget_legacy_binding(
+            session_id,
+            principal_subject,
+            delegated_user_sha256=delegated_user_sha256,
+            expected_thread_id=expected_thread_id,
+        )
+        if _legacy_session_threads.get(key) == expected_thread_id:
+            _legacy_session_threads.pop(key, None)
 
 
 _EXECUTIVE_INTENT_PATTERNS: tuple[str, ...] = (
@@ -346,6 +578,7 @@ class ExecutiveSynthesis:
     claims: list[dict[str, Any]] = field(default_factory=list)
     warning: str = ""
     used_retained_evidence: list[dict[str, Any]] = field(default_factory=list)
+    coordinator: dict[str, str] | None = None
 
 
 @dataclass(frozen=True)
@@ -386,6 +619,16 @@ def executive_synthesis_decision(
     return SynthesisDecision(False, "single_domain", domain_count)
 
 
+def _delegated_thread_binding(
+    delegated_user: DelegatedFabricUserIdentity | None,
+    principal_subject: str,
+) -> dict[str, str]:
+    try:
+        return delegated_user_binding(delegated_user, principal_subject)
+    except ValueError:
+        raise ThreadNotFound(reason="principal_mismatch") from None
+
+
 class OrchestrationService:
     """Execute a fully validated plan and persist only authorized result state."""
 
@@ -399,6 +642,7 @@ class OrchestrationService:
         clock: Callable[[], float] = time.monotonic,
         executive_agent: Any = None,
         telemetry: Any = None,
+        additional_uncertainty: Sequence[str] = (),
     ) -> None:
         self.planner = planner
         self.executor = executor
@@ -407,6 +651,7 @@ class OrchestrationService:
         self.clock = clock
         self.executive_agent = executive_agent
         self.telemetry = telemetry
+        self.additional_uncertainty = tuple(additional_uncertainty)
 
     def execute(
         self,
@@ -415,16 +660,27 @@ class OrchestrationService:
         context: Any,
         principal_subject: str,
         effective_scope: Scope,
+        principal: Principal | None = None,
         max_wall_seconds: float | None = None,
+        delegated_user: DelegatedFabricUserIdentity | None = None,
+        expected_thread_revision: int | None = None,
+        request_key: str | None = None,
     ) -> OrchestrationResult:
-        """Execute one canonical request and return only the canonical result."""
+        """Execute one canonical request and return only the canonical result.
+
+        A supplied delegated user must come from the validated request.
+        """
 
         return self.execute_turn(
             request,
             context=context,
             principal_subject=principal_subject,
             effective_scope=effective_scope,
+            principal=principal,
             max_wall_seconds=max_wall_seconds,
+            delegated_user=delegated_user,
+            expected_thread_revision=expected_thread_revision,
+            request_key=request_key,
         ).result
 
     def execute_turn(
@@ -434,10 +690,15 @@ class OrchestrationService:
         context: Any,
         principal_subject: str,
         effective_scope: Scope,
+        principal: Principal | None = None,
         max_wall_seconds: float | None = None,
+        delegated_user: DelegatedFabricUserIdentity | None = None,
+        expected_thread_revision: int | None = None,
+        request_key: str | None = None,
     ) -> OrchestrationTurn:
-        """Execute one canonical request after all authorization gates pass."""
+        """Execute a request; any delegated user must be validated by its caller."""
 
+        thread_binding = _delegated_thread_binding(delegated_user, principal_subject)
         if self.telemetry is None:
             api_telemetry = getattr(context, "telemetry", None)
             self.telemetry = getattr(api_telemetry, "orchestration", None)
@@ -455,11 +716,16 @@ class OrchestrationService:
                 request.thread_id,
                 principal_subject,
                 requested_scope,
+                **thread_binding,
             )
             thread_outcome = "continued"
         else:
-            thread = self.thread_store.create(principal_subject, requested_scope)
+            thread = self.thread_store.create(
+                principal_subject, requested_scope, **thread_binding
+            )
             thread_outcome = "created"
+        if expected_thread_revision is not None and thread.revision != expected_thread_revision:
+            raise ThreadRevisionConflict(current_revision=thread.revision)
         self._record_thread_metric(thread_outcome, thread.durability)
         started = self.clock()
         candidate, policy_status, fallback_reason = self._resolve_candidate(
@@ -490,12 +756,24 @@ class OrchestrationService:
                     budget_exhausted = True
                     break
                 selected_tools.append(call.tool)
-                result = self.executor(
-                    call.tool,
-                    call.arguments,
-                    context=context,
-                    scope=requested_scope,
-                )
+                if call.tool in AZURE_MCP_TOOLS:
+                    result = execute_azure_tool(
+                        tool=call.tool,
+                        arguments=call.arguments,
+                        scope=requested_scope,
+                        specialist_id=step.specialist_id,
+                        principal=principal,
+                        principal_subject=principal_subject,
+                        context=context,
+                        timeout_seconds=max(0.001, deadline - self.clock()),
+                    )
+                else:
+                    result = self.executor(
+                        call.tool,
+                        call.arguments,
+                        context=context,
+                        scope=requested_scope,
+                    )
                 if not isinstance(result, ToolResult):
                     raise TypeError("orchestration executor must return ToolResult")
                 tool_statuses.append(result.status)
@@ -555,6 +833,10 @@ class OrchestrationService:
             request.question,
             tool_results,
             retained_evidence=retained_evidence,
+            selected_resource_ids=[
+                str(getattr(entity, "resource_id", "") or "")
+                for entity in request.snapshot.selected_entities
+            ],
             deadline=deadline,
         )
         if synthesis.warning:
@@ -589,6 +871,19 @@ class OrchestrationService:
                 "domain_count": synthesis.domain_count,
                 "claims": synthesis.claims,
                 "warning": synthesis.warning,
+                **(
+                    {
+                        "mode": "foundry",
+                        "narration": " ".join(
+                            str(claim["summary"]).strip()
+                            for claim in synthesis.claims
+                            if str(claim["summary"]).strip()
+                        ),
+                        "coordinator": synthesis.coordinator,
+                    }
+                    if synthesis.coordinator is not None
+                    else {}
+                ),
             },
         )
         return OrchestrationTurn(
@@ -598,6 +893,9 @@ class OrchestrationService:
                 requested_scope=requested_scope,
                 question=request.question,
                 result=result,
+                expected_thread_revision=expected_thread_revision,
+                request_key=request_key,
+                **thread_binding,
             ),
             synthesis=synthesis,
         )
@@ -670,11 +968,15 @@ class OrchestrationService:
         tool_results: Sequence[Mapping[str, Any]],
         *,
         retained_evidence: Sequence[Mapping[str, Any]],
+        selected_resource_ids: Sequence[str] = (),
         deadline: float | None = None,
     ) -> ExecutiveSynthesis:
         """Run at most one citation-closed aggregation call, or none at all."""
 
-        findings = normalize_cited_findings(tool_results)
+        findings = normalize_cited_findings(
+            tool_results,
+            selected_resource_ids=selected_resource_ids,
+        )
         decision = executive_synthesis_decision(question, findings)
         if not decision.admitted:
             synthesis = ExecutiveSynthesis(
@@ -782,11 +1084,13 @@ class OrchestrationService:
                 for claim in claims
                 for ref in claim.get("evidence_refs") or []
             }
+            coordinator = verified_executive_coordinator(self.executive_agent, answer)
             synthesis = ExecutiveSynthesis(
                 status="synthesized",
                 reason=decision.reason,
                 domain_count=decision.domain_count,
                 claims=claims,
+                coordinator=coordinator,
                 used_retained_evidence=[
                     dict(item)
                     for item in synthesis_input["retained_evidence"]
@@ -870,23 +1174,36 @@ class OrchestrationService:
         principal_subject: str,
         effective_scope: Scope,
         reason: str = "unsupported_intent",
+        delegated_user: DelegatedFabricUserIdentity | None = None,
+        expected_thread_revision: int | None = None,
+        request_key: str | None = None,
     ) -> OrchestrationResult:
-        """Persist an explicitly unsupported no-I/O turn."""
+        """Persist a no-I/O turn; any delegated user must be caller-validated."""
 
+        thread_binding = _delegated_thread_binding(delegated_user, principal_subject)
         requested_scope = self.policy.validate_request(request, effective_scope)
         if request.thread_id:
             thread = self.thread_store.authorize(
                 request.thread_id,
                 principal_subject,
                 requested_scope,
+                **thread_binding,
             )
         else:
-            thread = self.thread_store.create(principal_subject, requested_scope)
+            thread = self.thread_store.create(
+                principal_subject, requested_scope, **thread_binding
+            )
+        if expected_thread_revision is not None and thread.revision != expected_thread_revision:
+            raise ThreadRevisionConflict(current_revision=thread.revision)
         result = OrchestrationResult(
             status=STATUS_UNAVAILABLE,
             policy_status="fallback",
             fallback_reason=reason,
-            uncertainty=["No supported specialist intent matched the question."],
+            uncertainty=[
+                "No planned tool is available to this specialist with the supplied arguments."
+                if reason == "no_granted_planned_tool"
+                else "No supported specialist intent matched the question."
+            ],
             coverage=request.snapshot.coverage,
             citations=self._snapshot_citations(request),
             thread_id=thread.thread_id,
@@ -898,6 +1215,9 @@ class OrchestrationService:
             requested_scope=requested_scope,
             question=request.question,
             result=result,
+            expected_thread_revision=expected_thread_revision,
+            request_key=request_key,
+            **thread_binding,
         )
 
     def _record_turn(
@@ -908,36 +1228,58 @@ class OrchestrationService:
         requested_scope: Scope,
         question: str,
         result: OrchestrationResult,
+        delegated_user_sha256: str | None = None,
+        expected_thread_revision: int | None = None,
+        request_key: str | None = None,
     ) -> OrchestrationResult:
         """Append one turn under optimistic concurrency and report the outcome.
 
-        Two tabs on the same thread are a normal thing for an operator to do,
-        so a superseded revision is reconciled once against the current record
-        rather than failing the turn. The reconciliation is stated in
-        ``uncertainty`` so the caller knows its revision was not the one it
-        read.
+        Legacy turns reconcile a superseded revision once and report it in
+        ``uncertainty``. Keyed turns retain their exact admitted revision and
+        fail on conflict instead of rebasing.
         """
 
+        if self.additional_uncertainty:
+            result = result.model_copy(
+                update={
+                    "uncertainty": _merge_result_uncertainty(
+                        result.uncertainty, self.additional_uncertainty
+                    )
+                }
+            )
         payload = {"question": question, **result.model_dump(mode="json")}
+        if request_key is not None:
+            payload["request_key"] = request_key
+        thread_binding = (
+            {"delegated_user_sha256": delegated_user_sha256}
+            if delegated_user_sha256 is not None
+            else {}
+        )
         try:
             updated = self.thread_store.append(
                 thread.thread_id,
                 principal_subject,
                 requested_scope,
                 payload,
-                expected_revision=thread.revision,
+                expected_revision=(
+                    expected_thread_revision
+                    if expected_thread_revision is not None
+                    else thread.revision
+                ),
+                **thread_binding,
             )
         except ThreadRevisionConflict as conflict:
+            if expected_thread_revision is not None:
+                raise
             reconciliation_warning = (
                 "A concurrent turn superseded this thread revision."
             )
             reconciled = result.model_copy(
                 update={
                     "thread_revision": conflict.current_revision + 1,
-                    "uncertainty": [
-                        *result.uncertainty,
-                        reconciliation_warning,
-                    ],
+                    "uncertainty": _merge_result_uncertainty(
+                        result.uncertainty, (reconciliation_warning,)
+                    ),
                 }
             )
             reconciled_payload = {
@@ -950,6 +1292,7 @@ class OrchestrationService:
                 requested_scope,
                 reconciled_payload,
                 expected_revision=conflict.current_revision,
+                **thread_binding,
             )
             return reconciled.model_copy(
                 update={"thread_revision": updated.revision}
@@ -1103,18 +1446,37 @@ def execute_from_question(
     *,
     scope: Scope,
     context: Any,
-    principal_subject: str,
+    principal: Principal,
     session_id: str = "",
     hint_tool: str = "",
     hint_arguments: Mapping[str, Any] | None = None,
     max_wall_seconds: float | None = None,
+    additional_uncertainty: Sequence[str] = (),
+    delegated_user: DelegatedFabricUserIdentity | None = None,
+    thread_id: str | None = None,
+    expected_thread_revision: int | None = None,
+    request_key: str | None = None,
+    thread_store: InvestigationThreadStore | None = None,
 ) -> OrchestrationResult:
     """Canonical orchestration adapter for question-only legacy routes.
 
     Intent and optional hints select a real manifest page identity before
     deterministic policy validates the candidate. Legacy session IDs map to
     opaque, principal-scoped canonical threads and never become authority.
+    A delegated user, when supplied, must come from a validated request.
     """
+
+    exact_fields = (request_key, thread_id, expected_thread_revision, thread_store)
+    if any(value is not None for value in exact_fields) and any(
+        value is None for value in exact_fields
+    ):
+        raise ValueError("Exact recovery requires a key, thread, revision, and store")
+
+    principal_subject = principal.subject
+    thread_binding = _delegated_thread_binding(delegated_user, principal_subject)
+    identity_kwargs = (
+        {"delegated_user": delegated_user} if delegated_user is not None else {}
+    )
 
     def _safe_executor(
         name: str,
@@ -1124,7 +1486,9 @@ def execute_from_question(
         scope: Scope,
     ) -> ToolResult:
         try:
-            return call_tool(name, arguments, context=context, scope=scope)
+            return call_tool(
+                name, arguments, context=context, scope=scope, principal=principal
+            )
         except (AttributeError, LookupError, RuntimeError, TypeError, ValueError):
             return ToolResult(
                 status=STATUS_UNAVAILABLE,
@@ -1138,10 +1502,15 @@ def execute_from_question(
     request = InvestigationRequest(
         question=question,
         requested_scope=scope.to_dict(),
-        thread_id=_legacy_session_thread_for_execution(
-            session_id,
-            principal_subject,
-            scope,
+        thread_id=(
+            thread_id
+            if thread_id is not None
+            else _legacy_session_thread_for_execution(
+                session_id,
+                principal_subject,
+                scope,
+                **thread_binding,
+            )
         ),
         snapshot=EvidenceSnapshotV2(
             page_kind=page_kind,
@@ -1156,14 +1525,20 @@ def execute_from_question(
     planner: Planner | None = None
     validated_hint_arguments: dict[str, Any] | None = None
     invalid_hint_reason = ""
+    unavailable_plan_reason = ""
     if hint_tool and hinted_specialist is not None:
         specialist_id = hinted_specialist.id
         try:
-            validated_hint_arguments, _ = validate_tool_arguments(
-                hint_tool,
-                dict(hint_arguments or {}),
-            )
-        except ValueError:
+            if hint_tool in AZURE_MCP_TOOLS:
+                validated_hint_arguments = validate_azure_arguments(
+                    hint_tool, dict(hint_arguments or {}), scope
+                )
+            else:
+                validated_hint_arguments, _ = validate_tool_arguments(
+                    hint_tool,
+                    dict(hint_arguments or {}),
+                )
+        except (TypeError, ValueError):
             invalid_hint_reason = (
                 "missing_required_arguments"
                 if not hint_arguments
@@ -1185,13 +1560,117 @@ def execute_from_question(
                     )
                 ],
                 estimated_tokens=0,
-                max_wall_seconds=5,
+                max_wall_seconds=20 if hint_tool in AZURE_MCP_TOOLS else 5,
                 mutation_intent=False,
             )
 
         planner = _hint_planner
+    elif not hint_tool and narration_only_required():
+        from operations.investigation import _plan
 
-    service = OrchestrationService(planner=planner, executor=_safe_executor)
+        calls: list[ToolCallCandidate] = []
+        omitted = False
+        azure_call = (
+            _azure_question_call(question, scope)
+            if os.environ.get("AIOPS_AZURE_MCP_URL", "").strip()
+            else None
+        )
+        selected_specialist = (
+            _azure_question_specialist(azure_call[0], hinted_specialist)
+            if azure_call is not None
+            else hinted_specialist
+        )
+        if azure_call is not None and selected_specialist is not None:
+            page_kind = _preferred_page_kind(selected_specialist)
+            request = request.model_copy(
+                update={
+                    "snapshot": request.snapshot.model_copy(
+                        update={"page_kind": page_kind}
+                    )
+                }
+            )
+        if azure_call is not None and selected_specialist is not None:
+            planned_calls = [azure_call]
+        elif hinted_specialist is not None:
+            planned_calls = _plan(question)
+        else:
+            planned_calls = []
+        for tool, arguments in planned_calls:
+            if tool in AZURE_MCP_TOOLS:
+                if (
+                    selected_specialist is None
+                    or AZURE_MCP_TOOLS[tool] not in selected_specialist.azure_mcp_tools
+                ):
+                    omitted = True
+                    continue
+                try:
+                    validated = validate_azure_arguments(tool, arguments, scope)
+                except (TypeError, ValueError):
+                    omitted = True
+                    continue
+            else:
+                if (
+                    hinted_specialist is None
+                    or tool not in hinted_specialist.operations_mcp_tools
+                ):
+                    omitted = True
+                    continue
+                try:
+                    validated, _ = validate_tool_arguments(tool, arguments)
+                except (TypeError, ValueError):
+                    omitted = True
+                    continue
+            calls.append(
+                ToolCallCandidate(
+                    tool=tool,
+                    arguments=validated,
+                    citation_ids=[COVERAGE_CITATION_ID],
+                )
+            )
+        if calls:
+            assert selected_specialist is not None or hinted_specialist is not None
+            specialist_id = (
+                selected_specialist or hinted_specialist
+            ).id
+
+            def _question_planner(_request: InvestigationRequest) -> CandidatePlan:
+                return CandidatePlan(
+                    steps=[SpecialistStep(specialist_id=specialist_id, tool_calls=calls)],
+                    estimated_tokens=0,
+                    max_wall_seconds=(
+                        20
+                        if any(call.tool in AZURE_MCP_TOOLS for call in calls)
+                        else 5
+                    ),
+                    mutation_intent=False,
+                )
+
+            planner = _question_planner
+        else:
+            unavailable_plan_reason = "no_granted_planned_tool"
+        if omitted:
+            additional_uncertainty = (
+                *additional_uncertainty,
+                (
+                    "Some planned tools were omitted because they were not granted "
+                    "to the selected specialist or lacked valid arguments."
+                ),
+            )
+
+    service = OrchestrationService(
+        planner=planner,
+        executor=_safe_executor,
+        thread_store=thread_store,
+        additional_uncertainty=additional_uncertainty,
+    )
+    exact_kwargs = (
+        {
+            "expected_thread_revision": expected_thread_revision,
+            "request_key": request_key,
+        }
+        if expected_thread_revision is not None
+        else {}
+    )
 
     def _supports_empty_arguments(specialist: SpecialistDefinition) -> bool:
         for tool in specialist.operations_mcp_tools:
@@ -1209,18 +1688,32 @@ def execute_from_question(
                 principal_subject=principal_subject,
                 effective_scope=scope,
                 reason=invalid_hint_reason,
+                **identity_kwargs,
+                **exact_kwargs,
             )
-        if hinted_specialist is None and (not hint_tool or page_kind == "copilot"):
+        if unavailable_plan_reason:
+            return service.unsupported(
+                active_request,
+                principal_subject=principal_subject,
+                effective_scope=scope,
+                reason=unavailable_plan_reason,
+                **identity_kwargs,
+                **exact_kwargs,
+            )
+        if hinted_specialist is None and planner is None:
             reason = "unsupported_tool_hint" if hint_tool else "unsupported_intent"
             return service.unsupported(
                 active_request,
                 principal_subject=principal_subject,
                 effective_scope=scope,
                 reason=reason,
+                **identity_kwargs,
+                **exact_kwargs,
             )
         if (
             not hint_tool
             and hinted_specialist is not None
+            and planner is None
             and not _supports_empty_arguments(hinted_specialist)
         ):
             return service.unsupported(
@@ -1228,13 +1721,18 @@ def execute_from_question(
                 principal_subject=principal_subject,
                 effective_scope=scope,
                 reason="missing_required_arguments",
+                **identity_kwargs,
+                **exact_kwargs,
             )
         return service.execute(
             active_request,
             context=context,
             principal_subject=principal_subject,
             effective_scope=scope,
+            principal=principal,
             max_wall_seconds=max_wall_seconds,
+            **identity_kwargs,
+            **exact_kwargs,
         )
 
     try:
@@ -1242,7 +1740,14 @@ def execute_from_question(
     except ThreadStoreUnavailable:
         raise
     except ThreadNotFound:
-        _forget_legacy_session_thread(session_id, principal_subject)
+        if expected_thread_revision is not None:
+            raise
+        _forget_legacy_session_thread(
+            session_id,
+            principal_subject,
+            expected_thread_id=request.thread_id,
+            **thread_binding,
+        )
         result = _execute(
             request.model_copy(
                 update={
@@ -1250,6 +1755,7 @@ def execute_from_question(
                         session_id,
                         principal_subject,
                         scope,
+                        **thread_binding,
                     )
                 }
             )
@@ -1262,11 +1768,13 @@ def execute_from_question(
                 ]
             }
         )
-    _remember_legacy_session_thread(
-        session_id,
-        principal_subject,
-        result.thread_id,
-    )
+    if expected_thread_revision is None:
+        _remember_legacy_session_thread(
+            session_id,
+            principal_subject,
+            result.thread_id,
+            **thread_binding,
+        )
     return result
 
 
@@ -1275,10 +1783,17 @@ def legacy_session_history(
     *,
     principal_subject: str,
     scope: Scope,
+    delegated_user: DelegatedFabricUserIdentity | None = None,
 ) -> list[dict[str, Any]]:
-    """Read canonical turns associated with a principal-owned legacy session."""
+    """Read canonical turns associated with a principal-owned legacy session.
 
-    thread_id = _legacy_session_thread(session_id, principal_subject)
+    A delegated user, when supplied, must come from a validated request.
+    """
+
+    thread_binding = _delegated_thread_binding(delegated_user, principal_subject)
+    thread_id = _legacy_session_thread(
+        session_id, principal_subject, **thread_binding
+    )
     if thread_id is None:
         return []
     try:
@@ -1286,11 +1801,17 @@ def legacy_session_history(
             thread_id,
             principal_subject,
             scope,
+            **thread_binding,
         )
     except ThreadStoreUnavailable:
         raise
     except ThreadNotFound:
-        _forget_legacy_session_thread(session_id, principal_subject)
+        _forget_legacy_session_thread(
+            session_id,
+            principal_subject,
+            expected_thread_id=thread_id,
+            **thread_binding,
+        )
         return []
 
 

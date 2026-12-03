@@ -14,6 +14,7 @@ import {
 } from "@/components/exposure/RiskExceptionDialog";
 import { AttackPathGraphView } from "@/components/ui/AttackPathGraphView";
 import { CopilotDrawer } from "@/components/ui/CopilotDrawer";
+import { CopilotInsights } from "@/components/ui/CopilotInsights";
 import { CopilotDrawerButton } from "@/components/ui/CopilotDrawerButton";
 import { CvssRadarChart } from "@/components/ui/CvssRadarChart";
 import { EvidenceBar } from "@/components/ui/EvidenceBar";
@@ -200,6 +201,14 @@ function presentSection<T>(
     expected:
       (common.data as ExposureOverview | null)?.contract.completeness
         .expected_connections ?? common.metadata.expected,
+    // `total`/`excluded` must come from this section's own contract, not the
+    // shared CVE-wide target-completeness overview. Otherwise every section
+    // (e.g. Attack path, NVD, EPSS, KEV) would borrow the CVE's affected-target
+    // total (e.g. "101") even though it has nothing to do with that source's
+    // own record count, producing a misleading "0 loaded · 101 total" line.
+    total: section.metadata.total,
+    excluded: section.metadata.excluded,
+    excludedReasons: section.metadata.excludedReasons,
     loaded,
     observedAt:
       source?.source_at ??
@@ -282,19 +291,24 @@ function copilotSectionTrust(
 }
 
 function Section({
+  id,
   label,
   sourceName,
   itemLabel,
   state,
+  emptyMessage,
   children,
 }: {
+  id: string;
   label: string;
   sourceName: string;
   itemLabel: string;
   state: ExposureSectionPresentation;
+  emptyMessage?: string;
   children?: React.ReactNode;
-}) {  return (
-    <section role="region" aria-label={`${label} section`}>
+}) {
+  return (
+    <section id={id} className="exposure-detail-section" role="region" aria-label={`${label} section`}>
       <div className="card-header">
         <h2>{label}</h2>
       </div>
@@ -302,6 +316,7 @@ function Section({
         sourceName={sourceName}
         itemLabel={itemLabel}
         state={state}
+        emptyMessage={emptyMessage}
       >
         {children}
       </SourceSectionState>
@@ -622,12 +637,24 @@ export default function CveDetailPage({ params }: { params: { id: string } }) {
           ) : undefined
         }
       />
+      {data && <p className="exposure-handoff-note">Nothing executes from Exposure. Review targets, evidence, and eligibility in governed remediation.</p>}
       <EvidenceBar
         evidence={common.envelope?.evidence ?? core.envelope?.evidence}
         knowledgeVersion={common.envelope?.knowledge_version ?? core.envelope?.knowledge_version}
         warnings={common.envelope?.warnings ?? core.envelope?.warnings}
         aggregateState={headerState}
       />
+
+      {!(coreState.status === "unavailable" && !data && rows.length === 0) && (
+        <nav className="section-nav" aria-label="CVE detail sections">
+          <a href="#cve-findings">Scoped findings</a>
+          <a href="#cve-attack-path">Attack path</a>
+          <a href="#cve-cvss">NVD and CVSS</a>
+          <a href="#cve-epss">EPSS</a>
+          <a href="#cve-kev">CISA KEV</a>
+          <a href="#cve-kbs">KB mapping</a>
+        </nav>
+      )}
 
       {restartRequired && (
         <div className="callout callout-warning" role="alert">
@@ -661,6 +688,7 @@ export default function CveDetailPage({ params }: { params: { id: string } }) {
       ) : (
         <>
           <Section
+            id="cve-findings"
             label="Scoped findings"
             sourceName="Scoped CVE findings"
             itemLabel="findings"
@@ -770,11 +798,18 @@ export default function CveDetailPage({ params }: { params: { id: string } }) {
             />
           </Section>
 
-          <Section label="Attack path" sourceName="Attack path" itemLabel="reachable paths" state={attackState}>
+          <Section
+            id="cve-attack-path"
+            label="Attack path"
+            sourceName="Attack path"
+            itemLabel="reachable paths"
+            state={attackState}
+            emptyMessage="No reachable attack path was observed for this CVE. This does not mean it is not exploitable: affected resources may not be internet-reachable, or Defender analysis may still be pending (up to 24 hours after onboarding)."
+          >
             {attack.data && <AttackPathGraphView graph={attack.data} />}
           </Section>
 
-          <Section label="NVD and CVSS" sourceName="NVD and CVSS" itemLabel="NVD records" state={nvdState}>
+          <Section id="cve-cvss" label="NVD and CVSS" sourceName="NVD and CVSS" itemLabel="NVD records" state={nvdState}>
             {nvd.data && (
               <div className="card cvss-radar-card">
                 <div className="card-body">
@@ -790,7 +825,7 @@ export default function CveDetailPage({ params }: { params: { id: string } }) {
             )}
           </Section>
 
-          <Section label="EPSS" sourceName="EPSS" itemLabel="EPSS scores" state={epssState}>
+          <Section id="cve-epss" label="EPSS" sourceName="EPSS" itemLabel="EPSS scores" state={epssState}>
             <MetricCard
               label="Exploit probability"
               value={epss.data ? epss.data.cve.epss_score * 100 : null}
@@ -804,7 +839,7 @@ export default function CveDetailPage({ params }: { params: { id: string } }) {
             />
           </Section>
 
-          <Section label="CISA KEV" sourceName="CISA KEV" itemLabel="KEV entries" state={kevState}>
+          <Section id="cve-kev" label="CISA KEV" sourceName="CISA KEV" itemLabel="KEV entries" state={kevState}>
             {kev.data?.cve.is_known_exploited && (
               <div className="card-body">
                 <StatusBadge label="Known exploited" tone="critical" />
@@ -814,7 +849,7 @@ export default function CveDetailPage({ params }: { params: { id: string } }) {
             )}
           </Section>
 
-          <Section label="KB mapping" sourceName="MSRC KB mapping" itemLabel="KB mappings" state={kbState}>
+          <Section id="cve-kbs" label="KB mapping" sourceName="MSRC KB mapping" itemLabel="KB mappings" state={kbState}>
             <div className="card-body">
               {kb.data?.cve.associated_kbs.map((kbId) => (
                 <p key={kbId}>
@@ -824,6 +859,15 @@ export default function CveDetailPage({ params }: { params: { id: string } }) {
             </div>
           </Section>
         </>
+      )}
+
+      {data && (
+        <CopilotInsights
+          snapshot={cveCopilot.snapshot}
+          requestedScope={cveCopilot.requestedScope}
+          contextLabel={data.cve.cve_id}
+          onOpenCopilot={() => setCopilotOpen(true)}
+        />
       )}
 
       {data && (
@@ -883,6 +927,7 @@ export default function CveDetailPage({ params }: { params: { id: string } }) {
       {data && (
         <CopilotDrawer
           open={copilotOpen}
+          showPageInsight={false}
           onClose={() => setCopilotOpen(false)}
           contextLabel={data.cve.cve_id}
           requestedScope={cveCopilot.requestedScope}

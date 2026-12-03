@@ -5,6 +5,7 @@ import { useMemo, useState, type ReactNode } from "react";
 
 import { SourceSectionState } from "@/components/exposure/SourceSectionState";
 import { CopilotDrawer } from "@/components/ui/CopilotDrawer";
+import { CopilotInsights } from "@/components/ui/CopilotInsights";
 import { CopilotDrawerButton } from "@/components/ui/CopilotDrawerButton";
 import { EvidenceBar } from "@/components/ui/EvidenceBar";
 import { MetricCard } from "@/components/ui/MetricCard";
@@ -270,6 +271,7 @@ function countTone(
 }
 
 function OverviewSection<T>({
+  id,
   title,
   description,
   sourceName,
@@ -278,6 +280,7 @@ function OverviewSection<T>({
   action,
   children,
 }: {
+  id: string;
   title: string;
   description: string;
   sourceName: string;
@@ -287,10 +290,10 @@ function OverviewSection<T>({
   children?: ReactNode;
 }) {
   return (
-    <section className="card queue-card">
+    <section className="card queue-card" aria-labelledby={id}>
       <div className="card-header">
         <div>
-          <h2>{title}</h2>
+          <h2 id={id}>{title}</h2>
           <p>{description}</p>
         </div>
         {action}
@@ -498,6 +501,15 @@ export default function ExposurePage() {
         sourceStatus={sourceStatus}
       />
 
+      <nav className="section-nav" aria-label="Exposure overview sections">
+        <a href="#exposure-summary">Exposure summary</a>
+        <a href="#exposure-patch-preview">Patch priority preview</a>
+        <a href="#exposure-assets">Asset counts</a>
+        <a href="#exposure-defender">Defender overview</a>
+        <a href="#exposure-sla">SLA status</a>
+        <a href="#exposure-exceptions">Risk exceptions</a>
+      </nav>
+
       {allUnavailable && (
         <StatePanel
           title="Exposure intelligence is unavailable"
@@ -508,6 +520,7 @@ export default function ExposurePage() {
 
       <div className="exposure-landing-sections">
         <OverviewSection
+          id="exposure-summary"
           title="Exposure summary"
           description="Scoped vulnerability and reachability totals for the authorized environment."
           sourceName="Exposure summary"
@@ -542,35 +555,15 @@ export default function ExposurePage() {
         </OverviewSection>
 
         <OverviewSection
-          title="Asset counts"
-          description="Affected resources grouped from the scoped subscription inventory."
-          sourceName="Exposure asset counts"
-          itemLabel="assets"
-          section={assets}
-        >
-          <div className="metric-grid exposure-metrics">
-            <MetricCard
-              label="Exposed inventory"
-              value={assets.data?.total_count}
-              detail={
-                assetSummary ||
-                "Affected resource type counts are unavailable for this scope"
-              }
-              tone={countTone(summaryValue?.reachable_server_count, "warning")}
-              completeness={sectionCompleteness(assets.status)}
-            />
-          </div>
-        </OverviewSection>
-
-        <OverviewSection
+          id="exposure-patch-preview"
           title="Patch priority preview"
-          description="The highest-value advisory action; the complete queue remains on Patch priorities."
+          description="Review the highest-value advisory action, or open the complete priority queue."
           sourceName="Patch priority preview"
           itemLabel="patch priorities"
           section={patches}
           action={
             <Link className="button" href="/exposure/patch-priorities">
-              Open Patch priorities →
+              Open patch priorities
             </Link>
           }
         >
@@ -605,6 +598,26 @@ export default function ExposurePage() {
         </OverviewSection>
 
         <OverviewSection
+          id="exposure-assets"
+          title="Asset counts"
+          description="Affected resources grouped from the scoped subscription inventory."
+          sourceName="Exposure asset counts"
+          itemLabel="assets"
+          section={assets}
+        >
+          <div className="metric-grid exposure-metrics">
+            <MetricCard
+              label="Exposed inventory"
+              value={assets.data?.total_count}
+              detail={assetSummary || "Affected resource type counts are unavailable for this scope"}
+              tone={countTone(summaryValue?.reachable_server_count, "warning")}
+              completeness={sectionCompleteness(assets.status)}
+            />
+          </div>
+        </OverviewSection>
+
+        <OverviewSection
+          id="exposure-defender"
           title="Defender overview"
           description="Alerts, attack paths, recommendations, and source coverage from Defender for Cloud."
           sourceName="Defender overview"
@@ -612,7 +625,7 @@ export default function ExposurePage() {
           section={defender}
           action={
             <Link className="button" href="/exposure/defender-posture">
-              Open Defender posture →
+              Open Defender posture
             </Link>
           }
         >
@@ -677,6 +690,7 @@ export default function ExposurePage() {
         </OverviewSection>
 
         <OverviewSection
+          id="exposure-sla"
           title="SLA status"
           description="Tracked finding compliance without classifying unknown first detection as overdue."
           sourceName="Exposure SLA"
@@ -684,7 +698,7 @@ export default function ExposurePage() {
           section={sla}
           action={
             <Link className="button" href="/exposure/patch-priorities">
-              Review Patch priorities →
+              Review patch priorities
             </Link>
           }
         >
@@ -726,6 +740,7 @@ export default function ExposurePage() {
         </OverviewSection>
 
         <OverviewSection
+          id="exposure-exceptions"
           title="Risk exceptions"
           description="Active governed exceptions and near-term expirations in the authorized scope."
           sourceName="Risk exceptions"
@@ -733,7 +748,7 @@ export default function ExposurePage() {
           section={riskExceptions}
           action={
             <Link className="button" href="/exposure/patch-priorities">
-              Review risk exceptions →
+              Review risk exceptions
             </Link>
           }
         >
@@ -759,8 +774,16 @@ export default function ExposurePage() {
         </OverviewSection>
       </div>
 
+      <CopilotInsights
+        snapshot={exposureCopilot.snapshot}
+        requestedScope={exposureCopilot.requestedScope}
+        contextLabel="Vulnerability exposure"
+        onOpenCopilot={() => setCopilotOpen(true)}
+      />
+
       <CopilotDrawer
         open={copilotOpen}
+        showPageInsight={false}
         onClose={() => setCopilotOpen(false)}
         contextLabel="Vulnerability exposure"
         requestedScope={exposureCopilot.requestedScope}

@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import dataclasses
 import inspect
+import json
 import threading
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
+from typing import ClassVar
 
 import pytest
 
@@ -23,7 +25,11 @@ from onboarding.credentials import (
     redact_mapping,
 )
 from onboarding.metadata import BusinessMetadata
-from onboarding.registry import ConnectionRegistry, DuplicateConnectionError
+from onboarding.registry import (
+    ConnectionRegistry,
+    DuplicateConnectionError,
+    RegistryConflictError,
+)
 from onboarding.runtime import build_connection_ingestion
 from onboarding.service import OnboardingError, SubscriptionOnboardingService
 from onboarding.sync import ConnectionSyncCoordinator
@@ -32,7 +38,11 @@ from onboarding.validation import (
     ArgConnectionProbe,
     ConnectionValidator,
 )
-from ontology.subscription_connection import ConnectionHealth, SyncState
+from ontology.subscription_connection import (
+    ConnectionHealth,
+    SubscriptionConnection,
+    SyncState,
+)
 
 TENANT = "11111111-1111-1111-1111-111111111111"
 SUBSCRIPTION = "22222222-2222-2222-2222-222222222222"
@@ -199,6 +209,87 @@ def test_add_validates_identifiers(tmp_path: Path) -> None:
         onboard(service, tenant_id="not-a-guid")
     with pytest.raises(OnboardingError):
         onboard(service, connection_id="Bad Id!")
+
+
+@pytest.mark.parametrize("operation", ["update", "metadata", "disable"])
+def test_connection_updates_reject_same_revision_replacement_after_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operation: str
+) -> None:
+    service = build_service(tmp_path)
+    onboard(service)
+    original_save = service.registry.save
+    replacement: dict[str, bytes] = {}
+
+    def replace_before_save(connection, **kwargs):
+        path = service.registry.store.path
+        current = json.loads(path.read_text())
+        current["connections"][0]["metadata"]["external_update"] = "preserve"
+        path.write_text(json.dumps(current))
+        replacement["body"] = path.read_bytes()
+        return original_save(connection, **kwargs)
+
+    monkeypatch.setattr(service.registry, "save", replace_before_save)
+    with pytest.raises(RegistryConflictError):
+        if operation == "update":
+            service.update("prod-core", name="Updated")
+        elif operation == "metadata":
+            service.map_metadata("prod-core", {"business_service": "Payments"})
+        else:
+            service.disable("prod-core")
+
+    assert service.registry.store.path.read_bytes() == replacement["body"]
+
+
+def test_operation_state_retries_after_same_revision_replacement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = build_service(tmp_path)
+    onboard(service)
+    original_save = service.registry.save
+    attempts = 0
+
+    def replace_before_first_save(connection, **kwargs):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            path = service.registry.store.path
+            current = json.loads(path.read_text())
+            current["connections"][0]["metadata"]["external_update"] = "preserve"
+            path.write_text(json.dumps(current))
+        return original_save(connection, **kwargs)
+
+    monkeypatch.setattr(service.registry, "save", replace_before_first_save)
+    result = service._save_operation_state(
+        "prod-core", sync_state=SyncState(status="running")
+    )
+
+    assert attempts == 2
+    assert result.sync_state.status == "running"
+    assert service.registry.get("prod-core").metadata["external_update"] == "preserve"
+
+
+def test_operation_state_retries_a_snapshot_read_conflict(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = build_service(tmp_path)
+    onboard(service)
+    original_get = service.registry.get_with_snapshot
+    attempts = 0
+
+    def conflict_on_first_read(connection_id: str):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise RegistryConflictError("synthetic read conflict")
+        return original_get(connection_id)
+
+    monkeypatch.setattr(service.registry, "get_with_snapshot", conflict_on_first_read)
+    result = service._save_operation_state(
+        "prod-core", sync_state=SyncState(status="running")
+    )
+
+    assert attempts == 2
+    assert result.sync_state.status == "running"
 
 
 def test_add_and_initialize_validates_before_queuing_one_initial_sync(tmp_path: Path) -> None:
@@ -663,6 +754,112 @@ def test_resolver_builds_managed_identity_without_secret() -> None:
     assert resolver.build(reference) == {"client_id": CLIENT}
 
 
+@pytest.mark.parametrize(
+    "factory_name,client_name",
+    [
+        ("build_connection_arg_client", "AzureResourceGraphClient"),
+        ("build_connection_cost_client", "AzureCostManagementClient"),
+        ("build_connection_monitor_metrics_client", "AzureMonitorMetricsClient"),
+        ("build_connection_logs_client", "AzureMonitorLogsClient"),
+        ("build_connection_prometheus_client", "AzureMonitorPrometheusClient"),
+    ],
+)
+def test_connection_clients_use_explicit_managed_identity(
+    factory_name, client_name, monkeypatch, tmp_path,
+) -> None:
+    from onboarding.config import ConnectorConfig
+    from ontology.subscription_connection import CredentialReference
+
+    identity = object()
+    selected = []
+
+    def managed_identity_factory(**kwargs):
+        selected.append(kwargs)
+        return identity
+
+    class NoSecrets:
+        def resolve(self, _reference):
+            pytest.fail("Managed identity must not resolve a secret")
+
+    resolver = CredentialResolver(
+        provider=NoSecrets(), managed_identity_factory=managed_identity_factory,
+        credential_factory=lambda **_: pytest.fail("MI must not fall back to SP"),
+    )
+    connection = SubscriptionConnection(
+        connection_id="explicit-mi", name="explicit-mi",
+        tenant_id=TENANT, subscription_id=SUBSCRIPTION,
+        credential=CredentialReference(
+            credential_id="explicit-mi", kind="managed_identity",
+            client_id=CLIENT, tenant_id=TENANT,
+        ),
+    )
+    monkeypatch.setattr(
+        onboarding_runtime, client_name,
+        lambda credential, **kwargs: (credential, kwargs),
+    )
+    credential, _ = getattr(onboarding_runtime, factory_name)(
+        ConnectorConfig(output_dir=tmp_path), connection, resolver,
+    )
+    assert credential is identity
+    assert selected == [{"client_id": CLIENT}]
+
+
+@pytest.mark.parametrize(
+    "kind,client_id,active",
+    [
+        ("managed_identity", None, True),
+        ("managed_identity", CLIENT, False),
+        ("unsupported", CLIENT, True),
+    ],
+)
+def test_connection_credential_rejects_invalid_identity(kind, client_id, active) -> None:
+    from ontology.subscription_connection import CredentialReference
+
+    resolver = CredentialResolver(
+        managed_identity_factory=lambda **_: pytest.fail("Invalid identity selected"),
+        credential_factory=lambda **_: pytest.fail("Invalid identity fell back"),
+    )
+    connection = SubscriptionConnection(
+        connection_id="invalid-identity", name="invalid-identity",
+        tenant_id=TENANT, subscription_id=SUBSCRIPTION,
+        credential=CredentialReference(
+            credential_id="invalid", kind=kind,
+            client_id=client_id, tenant_id=TENANT, active=active,
+        ),
+    )
+    with pytest.raises(SecretNotFoundError):
+        onboarding_runtime.build_connection_credential(connection, resolver)
+
+
+def test_connection_credential_preserves_service_principal_secret_resolution() -> None:
+    from ontology.subscription_connection import CredentialReference
+
+    selected = []
+    identity = object()
+
+    def service_principal_factory(**kwargs):
+        selected.append(kwargs)
+        return identity
+
+    resolver = CredentialResolver(
+        provider=EnvironmentSecretProvider(env={"SPN_SECRET": "test-only-value"}),
+        credential_factory=service_principal_factory,
+        managed_identity_factory=lambda **_: pytest.fail("SP must not fall back to MI"),
+    )
+    connection = SubscriptionConnection(
+        connection_id="explicit-sp", name="explicit-sp",
+        tenant_id=TENANT, subscription_id=SUBSCRIPTION,
+        credential=CredentialReference(
+            credential_id="explicit-sp", client_id=CLIENT,
+            tenant_id=TENANT, secret_ref="env://SPN_SECRET",
+        ),
+    )
+    assert onboarding_runtime.build_connection_credential(connection, resolver) is identity
+    assert selected == [{
+        "tenant_id": TENANT, "client_id": CLIENT, "client_secret": "test-only-value",
+    }]
+
+
 def test_inactive_credential_cannot_be_resolved() -> None:
     from ontology.subscription_connection import CredentialReference
 
@@ -735,6 +932,7 @@ def test_connection_ingestion_still_uses_live_arg_client(tmp_path, monkeypatch) 
 
     assert ingestion.source.arg.__class__ is FakeArgClient
     assert ingestion.source.mcp is None
+    assert ingestion.source.retirement_safe_partitioning is False
     assert ingestion.cost_source is None
     assert built[0][1] is connection
 
@@ -950,6 +1148,89 @@ def test_sync_async_returns_running_state_immediately(tmp_path: Path) -> None:
     assert service.detail("prod-core")["sync_status"] == "succeeded"
 
 
+@pytest.mark.parametrize("background", [False, True])
+def test_api_connection_sync_respects_shared_source_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, background: bool
+) -> None:
+    from api.runtime import _onboarding_service
+    from storage.locking import RunLock
+
+    source_root = tmp_path / "source"
+    registry_root = tmp_path / "registry"
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text(f"storage:\n  output_dir: {source_root}\n", encoding="utf-8")
+    monkeypatch.setenv("AIOPS_ARG_CONFIG", str(config_path))
+    for name in (
+        "AIOPS_CONNECTOR_OUTPUT_DIR",
+        "AIOPS_HOME",
+        "AIOPS_CONNECTION_KEY_VAULT",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    service = _onboarding_service(output_dir=registry_root)
+    service.registry.add(
+        SubscriptionConnection(
+            connection_id="prod-core",
+            name="Production Core",
+            tenant_id=TENANT,
+            subscription_id=SUBSCRIPTION,
+        )
+    )
+    started = []
+
+    class Ingestion:
+        def run(self, *, assert_source_lock_held):
+            assert_source_lock_held()
+            started.append(True)
+            return {"queryVersion": "1.0.0"}
+
+    class InlineExecutor:
+        def submit(self, fn, *args):
+            fn(*args)
+
+    service.sync_coordinator.ingestion_factory = lambda _connection: Ingestion()
+    monkeypatch.setattr(service, "_shared_executor", lambda: InlineExecutor())
+    with RunLock(source_root):
+        if background:
+            service.sync_async("prod-core", mode="manual")
+        else:
+            with pytest.raises(RuntimeError, match="already running"):
+                service.sync("prod-core", mode="manual")
+
+    assert not started
+    if background:
+        state = service.registry.get("prod-core").sync_state
+        assert state.status == "failed"
+        assert "already running" in state.message
+
+
+def test_ingestion_checks_parent_lease_before_publication(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from onboarding.ingestion_service import IngestionService
+    from storage.locking import LeaseLostError
+
+    service = object.__new__(IngestionService)
+    service.config = SimpleNamespace(output_dir=tmp_path)
+    lost = False
+    published = []
+
+    def assert_source_held() -> None:
+        if lost:
+            raise LeaseLostError("source lease lost")
+
+    def run_locked(*, assert_lock_held):
+        nonlocal lost
+        assert_lock_held()
+        lost = True
+        assert_lock_held()
+        published.append(True)
+
+    monkeypatch.setattr(service, "_run_locked", run_locked)
+    with pytest.raises(LeaseLostError, match="source lease lost"):
+        service.run(assert_source_lock_held=assert_source_held)
+    assert not published
+
+
 def test_enqueue_full_sync_restarts_inventory_and_enqueues_ontology(
     tmp_path: Path,
 ) -> None:
@@ -1154,6 +1435,289 @@ def test_reactive_reconciliation_does_not_fail_a_genuinely_live_sync(tmp_path: P
             break
         time.sleep(0.05)
     assert service.detail("prod-core")["sync_status"] == "succeeded"
+
+
+def test_queued_sync_is_live_across_replicas_until_worker_finishes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class OtherReplica(SubscriptionOnboardingService):
+        _live_run_ids: ClassVar[set[str]] = set()
+        _live_run_ids_lock = threading.Lock()
+
+    class QueuedExecutor:
+        def __init__(self) -> None:
+            self.jobs = []
+
+        def submit(self, fn, *args):
+            self.jobs.append((fn, args))
+
+    class GuardedIngestion:
+        def run(self, *, assert_source_lock_held):
+            assert_source_lock_held()
+            return {"queryVersion": "1.0.0"}
+
+    executor = QueuedExecutor()
+    service = build_service(tmp_path)
+    service.source_lock_root = tmp_path / "source"
+    service.sync_coordinator.ingestion_factory = lambda _connection: GuardedIngestion()
+    monkeypatch.setattr(service, "_shared_executor", lambda: executor)
+    onboard(service)
+
+    try:
+        queued = service.sync_async("prod-core", mode="manual")
+        connection = service.registry.get("prod-core")
+        old_running = dataclasses.replace(
+            connection.sync_state,
+            started_at=(service.clock() - timedelta(minutes=20)).isoformat(),
+        )
+        service._save_operation_state("prod-core", sync_state=old_running)
+        observer = OtherReplica(
+            tmp_path,
+            registry=ConnectionRegistry(tmp_path),
+            validator=service.validator,
+            sync_coordinator=service.sync_coordinator,
+            resolver=service.resolver,
+            clock=service.clock,
+            source_lock_root=service.source_lock_root,
+        )
+
+        assert observer.registry.get("prod-core").sync_state.status == "running"
+        assert observer.detail("prod-core")["sync_status"] == "running"
+        result = observer.enqueue_full_sync("prod-core", mode="manual")
+        assert result["inventory_sync"]["status"] == "already_running"
+        assert result["inventory_sync"]["run_id"] == queued["run_id"]
+    finally:
+        for fn, args in executor.jobs:
+            fn(*args)
+
+    assert service.registry.get("prod-core").sync_state.status == "succeeded"
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_old_sync_worker_cannot_overwrite_a_newer_run(
+    tmp_path: Path, fails: bool
+) -> None:
+    service = build_service(tmp_path)
+    onboard(service)
+    old_state = SyncState(status="running", run_id="old-run", stage="discovering")
+    newer_state = SyncState(status="running", run_id="new-run", stage="queued")
+    service._save_operation_state("prod-core", sync_state=old_state)
+
+    class RacingCoordinator:
+        def run(self, _connection, **_kwargs):
+            service._save_operation_state("prod-core", sync_state=newer_state)
+            _kwargs["progress_callback"]("discovering", "old progress", 10)
+            assert service.registry.get("prod-core").sync_state == newer_state
+            if fails:
+                raise RuntimeError("old worker failed")
+            return object(), dataclasses.replace(old_state, status="succeeded")
+
+    service.sync_coordinator = RacingCoordinator()
+    service._run_sync_job("prod-core", "manual", "old-run")
+
+    assert service.registry.get("prod-core").sync_state == newer_state
+
+
+def test_sync_worker_does_not_record_failure_after_source_lease_loss(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    from storage.locking import LeaseLostError
+
+    service = build_service(tmp_path)
+    service.source_lock_root = tmp_path / "source"
+    onboard(service)
+    running = SyncState(status="running", run_id="run", stage="discovering")
+    service._save_operation_state("prod-core", sync_state=running)
+
+    class LostLeaseCoordinator:
+        def run(self, _connection, **_kwargs):
+            raise LeaseLostError("source lease lost")
+
+    service.sync_coordinator = LostLeaseCoordinator()
+    service._run_sync_job("prod-core", "manual", "run")
+
+    assert service.registry.get("prod-core").sync_state == running
+    assert "Sync lease lost" in caplog.text
+
+
+def test_source_takeover_fences_inflight_registry_state(tmp_path: Path) -> None:
+    from storage.locking import LeaseLostError
+
+    service = build_service(tmp_path)
+    onboard(service)
+    running = SyncState(status="running", run_id="run", stage="discovering")
+    service._save_operation_state("prod-core", sync_state=running)
+    started = threading.Event()
+    resume = threading.Event()
+    errors = []
+    calls = 0
+
+    def old_guard():
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            started.set()
+            if not resume.wait(10):
+                raise AssertionError("guard was not resumed")
+            return
+        raise LeaseLostError("source lease lost")
+
+    def old_save():
+        try:
+            service._save_operation_state(
+                "prod-core",
+                sync_state=dataclasses.replace(running, stage="succeeded", status="succeeded"),
+                expected_run_id="run",
+                assert_source_lock_held=old_guard,
+            )
+        except LeaseLostError as exc:
+            errors.append(exc)
+
+    worker = threading.Thread(target=old_save)
+    worker.start()
+    try:
+        assert started.wait(10)
+        service.registry.fence_source_run(lambda: None)
+    finally:
+        resume.set()
+        worker.join(timeout=10)
+
+    assert not worker.is_alive()
+    assert len(errors) == 1
+    assert service.registry.get("prod-core").sync_state == running
+
+
+def test_late_progress_cannot_restart_a_completed_sync(tmp_path: Path) -> None:
+    service = build_service(tmp_path)
+    onboard(service)
+    running = SyncState(status="running", run_id="run", stage="discovering")
+    completed = dataclasses.replace(running, status="succeeded", stage="succeeded")
+    service._save_operation_state("prod-core", sync_state=running)
+    callbacks = []
+
+    class Coordinator:
+        def run(self, _connection, **kwargs):
+            callbacks.append(kwargs["progress_callback"])
+            return object(), completed
+
+    service.sync_coordinator = Coordinator()
+    service._run_sync_job("prod-core", "manual", "run")
+    callbacks[0]("writing_fabric_tables", "late progress", 90)
+
+    assert service.registry.get("prod-core").sync_state == completed
+
+
+def test_orphan_reconciliation_does_not_overwrite_a_newer_run(tmp_path: Path) -> None:
+    service = build_service(tmp_path)
+    onboard(service)
+    old_state = SyncState(
+        status="running",
+        run_id="old-run",
+        started_at=(service.clock() - timedelta(minutes=20)).isoformat(),
+    )
+    service._save_operation_state("prod-core", sync_state=old_state)
+    stale_connection = service.registry.get("prod-core")
+    newer_state = SyncState(status="running", run_id="new-run", stage="queued")
+    service._save_operation_state("prod-core", sync_state=newer_state)
+
+    observed = service._reconcile_if_orphaned(stale_connection)
+
+    assert observed.sync_state == newer_state
+    assert service.registry.get("prod-core").sync_state == newer_state
+
+
+def test_orphan_reconciliation_waits_for_a_shared_source_writer(tmp_path: Path) -> None:
+    from storage.locking import RunLock
+
+    service = build_service(tmp_path)
+    service.source_lock_root = tmp_path / "source"
+    onboard(service)
+    state = SyncState(
+        status="running",
+        run_id="older-writer",
+        started_at=(service.clock() - timedelta(minutes=20)).isoformat(),
+    )
+    service._save_operation_state("prod-core", sync_state=state)
+
+    with RunLock(service.source_lock_root):
+        assert service.detail("prod-core")["sync_status"] == "running"
+        assert service.registry.get("prod-core").sync_state == state
+
+    assert service.detail("prod-core")["sync_status"] == "failed"
+
+
+def test_orphan_reconciliation_retains_status_when_ownership_check_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    service = build_service(tmp_path)
+    service.source_lock_root = tmp_path / "source"
+    onboard(service)
+    state = SyncState(
+        status="running",
+        run_id="unknown-owner",
+        started_at=(service.clock() - timedelta(minutes=20)).isoformat(),
+    )
+    service._save_operation_state("prod-core", sync_state=state)
+
+    def unavailable(_connection_id):
+        raise OSError("ownership storage unavailable")
+
+    monkeypatch.setattr(service, "_sync_ownership_lock", unavailable)
+    assert service.detail("prod-core")["sync_status"] == "running"
+    assert service.registry.get("prod-core").sync_state == state
+    assert "Unable to reconcile orphaned sync" in caplog.text
+
+
+def test_sync_queue_submission_failure_releases_ownership(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class FailedExecutor:
+        def submit(self, *_args):
+            raise RuntimeError("executor unavailable")
+
+    service = build_service(tmp_path)
+    service.source_lock_root = tmp_path / "source"
+    monkeypatch.setattr(service, "_shared_executor", lambda: FailedExecutor())
+    onboard(service)
+
+    with pytest.raises(RuntimeError, match="executor unavailable"):
+        service.sync_async("prod-core", mode="manual")
+
+    assert service.registry.get("prod-core").sync_state.status == "failed"
+    with service._sync_ownership_lock("prod-core"):
+        pass
+
+
+def test_synchronous_sync_cannot_override_a_queued_worker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class QueuedExecutor:
+        def __init__(self) -> None:
+            self.job = None
+
+        def submit(self, fn, *args):
+            self.job = (fn, args)
+
+    class GuardedIngestion:
+        def run(self, *, assert_source_lock_held):
+            assert_source_lock_held()
+            return {"queryVersion": "1.0.0"}
+
+    executor = QueuedExecutor()
+    service = build_service(tmp_path)
+    service.source_lock_root = tmp_path / "source"
+    service.sync_coordinator.ingestion_factory = lambda _connection: GuardedIngestion()
+    monkeypatch.setattr(service, "_shared_executor", lambda: executor)
+    onboard(service)
+    try:
+        queued = service.sync_async("prod-core", mode="manual")
+        with pytest.raises(RuntimeError, match="already running"):
+            service.sync("prod-core", mode="manual")
+        assert service.registry.get("prod-core").sync_state.run_id == queued["run_id"]
+    finally:
+        if executor.job is not None:
+            fn, args = executor.job
+            fn(*args)
 
 
 def test_sync_async_rejects_disabled_connection_immediately(tmp_path: Path) -> None:
