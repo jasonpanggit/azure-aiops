@@ -701,17 +701,6 @@ variable "apim_subscription_limit" {
   default     = 10
 }
 
-variable "apim_gateway_assertion" {
-  description = "Shared secret asserted by APIM (and the ACA MCP relay) to prove a request was validated by the gateway. Leave empty to auto-generate a strong secret."
-  type        = string
-  default     = ""
-  sensitive   = true
-  validation {
-    condition     = var.apim_gateway_assertion == "" || can(regex("^[A-Za-z0-9]{32,128}$", var.apim_gateway_assertion))
-    error_message = "apim_gateway_assertion must be empty (to auto-generate) or a 32-128 character alphanumeric secret."
-  }
-}
-
 # ---------------------------------------------------------------------------
 # Azure AI Foundry
 # ---------------------------------------------------------------------------

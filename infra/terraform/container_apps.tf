@@ -4,11 +4,6 @@
 
 locals {
   registry_server = azurerm_container_registry.main.login_server
-  gateway_assertion = coalesce(
-    nonsensitive(var.apim_gateway_assertion),
-    random_password.apim_gateway_assertion.result,
-  )
-
   api_image = var.api_image_digest != "" ? "${local.registry_server}/${var.api_image_repository}@${var.api_image_digest}" : "${local.registry_server}/${var.api_image_repository}:${var.image_tag}"
   web_image = var.web_image_digest != "" ? "${local.registry_server}/${var.web_image_repository}@${var.web_image_digest}" : "${local.registry_server}/${var.web_image_repository}:${var.image_tag}"
 
@@ -283,9 +278,18 @@ resource "azurerm_container_app" "api" {
         value = var.enable_fabric ? "production" : "demo"
       }
 
-      env {
-        name  = "AIOPS_GATEWAY_ASSERTION"
-        value = local.gateway_assertion
+      dynamic "env" {
+        for_each = var.enable_apim ? [
+          { name = "AIOPS_WORKLOAD_AUTH_MODE", value = "managed_identity" },
+          { name = "AIOPS_WORKLOAD_TENANT_ID", value = var.tenant_id },
+          { name = "AIOPS_WORKLOAD_AUDIENCE", value = var.entra_api_audience },
+          { name = "AIOPS_WORKLOAD_ALLOWED_CLIENT_ID", value = azurerm_user_assigned_identity.mcp_server.client_id },
+          { name = "AIOPS_WORKLOAD_ALLOWED_OBJECT_ID", value = azurerm_user_assigned_identity.mcp_server.principal_id },
+        ] : []
+        content {
+          name  = env.value.name
+          value = env.value.value
+        }
       }
 
       env {

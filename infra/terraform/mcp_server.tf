@@ -85,9 +85,26 @@ resource "azurerm_container_app" "mcp_server" {
         value = "https://${local.operations_mcp_api_host}/api/v1/mcp"
       }
 
-      env {
-        name  = "AIOPS_GATEWAY_ASSERTION"
-        value = local.gateway_assertion
+      dynamic "env" {
+        for_each = var.enable_apim ? [
+          { name = "AIOPS_WORKLOAD_AUTH_MODE", value = "managed_identity" },
+          { name = "AIOPS_WORKLOAD_TENANT_ID", value = var.tenant_id },
+          { name = "AIOPS_WORKLOAD_AUDIENCE", value = var.entra_api_audience },
+          { name = "AIOPS_WORKLOAD_ALLOWED_CLIENT_ID", value = azurerm_user_assigned_identity.apim[0].client_id },
+          { name = "AIOPS_WORKLOAD_ALLOWED_OBJECT_ID", value = azurerm_user_assigned_identity.apim[0].principal_id },
+        ] : []
+        content {
+          name  = env.value.name
+          value = env.value.value
+        }
+      }
+
+      dynamic "env" {
+        for_each = var.enable_apim ? [azurerm_user_assigned_identity.mcp_server.client_id] : []
+        content {
+          name  = "AIOPS_RELAY_MANAGED_IDENTITY_CLIENT_ID"
+          value = env.value
+        }
       }
 
       startup_probe {

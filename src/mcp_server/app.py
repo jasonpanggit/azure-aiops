@@ -2,23 +2,32 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
-import secrets
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
+from azure.core.exceptions import AzureError
+from azure.identity import ManagedIdentityCredential
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
+from api.errors import ApiError
+from api.workload_identity import (
+    WORKLOAD_HEADER,
+    ManagedIdentityVerifier,
+    _configured_uuid,
+)
 from onboarding.credentials import KeyVaultSecretProvider, SecretNotFoundError
 from onboarding.registry import ConnectionRegistry
 
 logger = logging.getLogger(__name__)
 UPSTREAM_MCP_URL_ENV = "AIOPS_OPERATIONS_MCP_URL"
-GATEWAY_ASSERTION_ENV = "AIOPS_GATEWAY_ASSERTION"
 _RELAY_HEADERS = (
     "x-correlation-id",
     "x-ms-client-principal-name",
@@ -148,6 +157,10 @@ def init_state(config: MpcServerConfig) -> None:
 @app.on_event("startup")
 async def startup() -> None:
     """Initialize server on startup."""
+    mode = os.environ.get("AIOPS_WORKLOAD_AUTH_MODE", "managed_identity").strip().casefold()
+    if mode != "managed_identity":
+        raise RuntimeError("AIOPS_WORKLOAD_AUTH_MODE must be managed_identity")
+    _configured_managed_identity()
     config = MpcServerConfig(
         aiops_home=os.getenv("AIOPS_HOME", "/app/data"),
         akv_name=os.getenv("AIOPS_AKV_NAME", "aiopsdevcpkh"),
@@ -254,9 +267,32 @@ def _upstream_headers(request: Request) -> dict[str, str]:
         for name in _RELAY_HEADERS
         if (value := request.headers.get(name))
     }
-    headers["X-AIOps-Gateway-Assertion"] = os.environ[GATEWAY_ASSERTION_ENV]
-    headers["Content-Type"] = "application/json"
     return headers
+
+
+@lru_cache(maxsize=1)
+def _managed_identity_config(
+    tenant: str, audience: str, client: str, object_id: str, relay_client: str
+) -> tuple[ManagedIdentityVerifier, ManagedIdentityCredential, str]:
+    verifier = ManagedIdentityVerifier(
+        tenant_id=tenant, audience=audience, client_id=client, object_id=object_id
+    )
+    relay_client_id = _configured_uuid(relay_client, "Relay managed identity client ID")
+    credential = ManagedIdentityCredential(client_id=relay_client_id)
+    scope = f"api://{verifier.audiences[0]}/.default"
+    return verifier, credential, scope
+
+
+def _configured_managed_identity() -> tuple[
+    ManagedIdentityVerifier, ManagedIdentityCredential, str
+]:
+    return _managed_identity_config(
+        os.environ.get("AIOPS_WORKLOAD_TENANT_ID", ""),
+        os.environ.get("AIOPS_WORKLOAD_AUDIENCE", ""),
+        os.environ.get("AIOPS_WORKLOAD_ALLOWED_CLIENT_ID", ""),
+        os.environ.get("AIOPS_WORKLOAD_ALLOWED_OBJECT_ID", ""),
+        os.environ.get("AIOPS_RELAY_MANAGED_IDENTITY_CLIENT_ID", ""),
+    )
 
 
 async def _post_upstream(
@@ -269,18 +305,30 @@ async def _post_upstream(
 
 async def _relay_mcp(request: Request) -> Response:
     """Relay APIM-authenticated MCP JSON-RPC to the governed tool executor."""
-    expected_assertion = os.environ.get(GATEWAY_ASSERTION_ENV, "")
-    inbound_assertion = request.headers.get("x-aiops-gateway-assertion", "")
-    if not expected_assertion or not secrets.compare_digest(
-        inbound_assertion, expected_assertion
-    ):
-        logger.warning("Rejected MCP request with invalid gateway assertion")
+    mode = os.environ.get("AIOPS_WORKLOAD_AUTH_MODE", "managed_identity").strip().casefold()
+    try:
+        if mode != "managed_identity":
+            raise ValueError("AIOPS_WORKLOAD_AUTH_MODE must be managed_identity")
+        verifier, credential, scope = _configured_managed_identity()
+        await asyncio.to_thread(verifier.verify, request.headers)
+    except ApiError:
+        logger.warning("Rejected MCP request with invalid gateway authentication")
         return JSONResponse(
             status_code=401,
             content={
                 "jsonrpc": "2.0",
                 "id": None,
-                "error": {"code": -32001, "message": "Invalid gateway assertion"},
+                "error": {"code": -32001, "message": "Invalid gateway authentication"},
+            },
+        )
+    except ValueError:
+        logger.error("MCP workload identity configuration is invalid")
+        return JSONResponse(
+            status_code=503,
+            content={
+                "jsonrpc": "2.0",
+                "id": None,
+                "error": {"code": -32003, "message": "MCP upstream is unavailable"},
             },
         )
 
@@ -297,8 +345,45 @@ async def _relay_mcp(request: Request) -> Response:
         )
 
     try:
+        upstream = urlsplit(upstream_url)
+        valid_upstream = (
+            upstream.scheme == "https"
+            and bool(upstream.hostname)
+            and upstream.username is None
+            and upstream.password is None
+            and not upstream.fragment
+        )
+    except ValueError:
+        valid_upstream = False
+    if not valid_upstream:
+        logger.error("MCP upstream URL must be an HTTPS URL without credentials")
+        return JSONResponse(
+            status_code=503,
+            content={
+                "jsonrpc": "2.0",
+                "id": None,
+                "error": {"code": -32003, "message": "MCP upstream is unavailable"},
+            },
+        )
+    try:
+        token = await asyncio.to_thread(credential.get_token, scope)
+    except AzureError as exc:
+        logger.error("MCP managed identity token acquisition failed: %s", type(exc).__name__)
+        return JSONResponse(
+            status_code=503,
+            content={
+                "jsonrpc": "2.0",
+                "id": None,
+                "error": {"code": -32003, "message": "MCP upstream is unavailable"},
+            },
+        )
+    headers = _upstream_headers(request)
+    headers[WORKLOAD_HEADER] = f"Bearer {token.token}"
+    headers["Content-Type"] = "application/json"
+
+    try:
         upstream_response = await _post_upstream(
-            upstream_url, await request.body(), _upstream_headers(request)
+            upstream_url, await request.body(), headers
         )
     except httpx.RequestError as exc:
         logger.error("MCP upstream request failed: %s", exc)

@@ -16,7 +16,7 @@ from api.app import create_app
 from api.auth import (
     EntraJwtAuthenticator,
     GatewayOrDirectAuthenticator,
-    HeaderPrincipalAuthenticator,
+    ManagedIdentityGatewayAuthenticator,
     StaticTokenAuthenticator,
 )
 from api.exposure_query import ExposureQueryUnavailableError
@@ -1702,12 +1702,15 @@ def test_gateway_mode_builds_a_resolver(monkeypatch):
     )
     monkeypatch.setenv("AIOPS_ENTRA_TENANT_ID", "tenant-id")
     monkeypatch.setenv("AIOPS_ENTRA_AUDIENCE", "api://aiops")
+    monkeypatch.setattr(
+        "api.runtime.ManagedIdentityVerifier.from_environment", lambda _: object()
+    )
 
     # APIM fronts only the MCP route, so gateway mode must still accept the
     # direct Entra tokens the browser sends to every other route.
     authenticator = build_authenticator()
     assert isinstance(authenticator, GatewayOrDirectAuthenticator)
-    assert isinstance(authenticator.gateway, HeaderPrincipalAuthenticator)
+    assert isinstance(authenticator.gateway, ManagedIdentityGatewayAuthenticator)
     assert isinstance(authenticator.direct, EntraJwtAuthenticator)
 
 
@@ -1724,6 +1727,9 @@ def test_gateway_mode_refuses_to_start_without_entra_identity(monkeypatch):
     )
     monkeypatch.delenv("AIOPS_ENTRA_TENANT_ID", raising=False)
     monkeypatch.delenv("AIOPS_ENTRA_AUDIENCE", raising=False)
+    monkeypatch.setattr(
+        "api.runtime.ManagedIdentityVerifier.from_environment", lambda _: object()
+    )
 
     with pytest.raises(RuntimeError, match="AIOPS_ENTRA_TENANT_ID"):
         build_authenticator()

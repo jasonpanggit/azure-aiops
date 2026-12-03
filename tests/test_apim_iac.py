@@ -1,3 +1,4 @@
+import json
 import shutil
 import subprocess
 import xml.etree.ElementTree as ET
@@ -120,3 +121,52 @@ def test_rollback_artifact_is_declared_and_secret_safe():
     assert "terraform.tfstate" in runbook
     assert "AIOPS_APIM_ROLLBACK_SNAPSHOT" in rollback
     assert "Authorization" not in rollback
+
+
+@pytest.mark.parametrize("policy", ["mcp-inbound.xml", "azure-mcp-inbound.xml"])
+def test_gateway_policy_uses_managed_identity_without_forwarding_legacy_headers(
+    policy, tmp_path
+):
+    terraform = shutil.which("terraform")
+    if not terraform:
+        pytest.skip("Terraform is required to render the APIM policy")
+    path = json.dumps(str(TF / "apim-policies" / policy))
+    template_inputs = (
+        'tenant_id="tenant", audience="audience", audience_id="audience", '
+        'backend_url="https://backend.example.test", '
+        'workload_resource="api://application", managed_identity_id="identity"'
+    )
+    expression = f"jsonencode(templatefile({path}, {{{template_inputs}}}))\n"
+    result = subprocess.run(
+        [terraform, "console", "-no-color"],
+        cwd=tmp_path,
+        input=expression,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    rendered = json.loads(json.loads(result.stdout.strip()))
+    inbound = ET.fromstring(rendered).find("inbound")
+    managed = inbound.find("authentication-managed-identity")
+    assert managed is not None
+    assert managed.attrib["resource"] == "api://application"
+    assert managed.attrib["client-id"] == "identity"
+    headers = {entry.attrib["name"]: entry for entry in inbound.findall("set-header")}
+    assert headers["X-AIOps-Workload-Authorization"].attrib["exists-action"] == "override"
+    assert headers["X-AIOps-Gateway-Assertion"].attrib["exists-action"] == "delete"
+    assert headers["Authorization"].attrib["exists-action"] == "delete"
+    assert list(inbound).index(headers["Authorization"]) > list(inbound).index(managed)
+
+
+def test_gateway_trust_uses_workload_identity_not_a_shared_secret():
+    sources = {
+        path.name: path.read_text()
+        for path in [*TF.glob("*.tf"), *(TF / "apim-policies").glob("*.xml")]
+    }
+    assert [
+        name for name, text in sources.items()
+        if "gateway_assertion" in text or "AIOPS_GATEWAY_ASSERTION" in text
+    ] == []
+    for name in ("container_apps.tf", "mcp_server.tf", "azure_mcp_server.tf"):
+        assert "AIOPS_WORKLOAD_ALLOWED_OBJECT_ID" in sources[name]
+        assert "AIOPS_GATEWAY_ASSERTION" not in sources[name]

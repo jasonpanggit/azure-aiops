@@ -88,9 +88,18 @@ resource "azurerm_container_app" "azure_mcp" {
         value = "--read-only --mode namespace --dangerously-disable-elicitation --outgoing-auth-strategy UseHostingEnvironmentIdentity"
       }
 
-      env {
-        name  = "AIOPS_GATEWAY_ASSERTION"
-        value = local.gateway_assertion
+      dynamic "env" {
+        for_each = var.enable_apim ? [
+          { name = "AIOPS_WORKLOAD_AUTH_MODE", value = "managed_identity" },
+          { name = "AIOPS_WORKLOAD_TENANT_ID", value = var.tenant_id },
+          { name = "AIOPS_WORKLOAD_AUDIENCE", value = var.entra_api_audience },
+          { name = "AIOPS_WORKLOAD_ALLOWED_CLIENT_ID", value = azurerm_user_assigned_identity.apim[0].client_id },
+          { name = "AIOPS_WORKLOAD_ALLOWED_OBJECT_ID", value = azurerm_user_assigned_identity.apim[0].principal_id },
+        ] : []
+        content {
+          name  = env.value.name
+          value = env.value.value
+        }
       }
 
       # The stdio bridge is intentionally single-flight because every HTTP
