@@ -26,6 +26,35 @@ class FabricAuthConfig:
         )
 
 
+def validate_setup_fabric_auth(
+    config: FabricAuthConfig,
+    env: Mapping[str, str] | None = None,
+    *,
+    validate_managed_identity: bool = False,
+) -> None:
+    """Reject identity settings that conflict with supplied setup bindings."""
+    if config.mode == "service_principal":
+        bindings = (
+            ("tenant_id", "AZURE_TENANT_ID"),
+            ("tenant_id", "AIOPS_DEPLOYMENT_TENANT_ID"),
+            ("client_id", "AZURE_CLIENT_ID"),
+        )
+    elif config.mode == "managed_identity" and validate_managed_identity:
+        bindings = (
+            ("tenant_id", "AZURE_TENANT_ID"),
+            ("tenant_id", "AIOPS_DEPLOYMENT_TENANT_ID"),
+            ("managed_identity_client_id", "AZURE_CLIENT_ID"),
+        )
+    else:
+        return
+    environment = env if env is not None else os.environ
+    for field, variable in bindings:
+        expected = environment.get(variable, "").strip()
+        configured = getattr(config, field).strip()
+        if expected and configured.casefold() != expected.casefold():
+            raise ValueError(f"fabric.auth.{field} does not match {variable}")
+
+
 def build_credential(
     config: FabricAuthConfig,
     env: Mapping[str, str] | None = None,

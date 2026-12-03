@@ -515,6 +515,7 @@ def test_runtime_builder_passes_only_publisher_identity_to_fabric(
     assert len(captured) == 1
     assert captured[0].auth == FabricAuthConfig(
         mode="managed_identity",
+        tenant_id="tenant",
         managed_identity_client_id="publisher-client-id",
     )
 

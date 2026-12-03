@@ -171,13 +171,14 @@ from .auth import (
 )
 from .dependencies import ApiContext
 from .governance_snapshot import GovernanceSnapshot
+from .grants import grants_resolver
 from .providers import (
     ProviderRuntime,
     ProviderSpec,
     ProviderUnavailableError,
     ProviderValue,
 )
-from .rbac import Authorizer, Grant, Principal
+from .rbac import Authorizer, Principal
 from .scope import Scope, subscription_ids_for_scope
 from .telemetry import ApiTelemetry
 
@@ -919,27 +920,7 @@ def _gateway_grants():
         raise RuntimeError(f"{ENV_GATEWAY_GRANTS} is not valid JSON") from exc
     if not isinstance(payload, dict) or not payload:
         raise RuntimeError(f"{ENV_GATEWAY_GRANTS} must be a non-empty JSON object")
-    principals = {
-        str(subject).casefold(): Principal.from_mapping(
-            {"subject": subject, "grants": grants}
-        )
-        for subject, grants in payload.items()
-    }
-
-    def resolve(subject: str, roles: list[str]) -> tuple[Grant, ...]:
-        principal = principals.get(subject.casefold())
-        if principal is None:
-            return ()
-        # APIM validates the token and forwards only its trusted subject. The
-        # subject-to-grant map is the authorization source; no client header is
-        # allowed to manufacture roles. Direct gateway deployments may still
-        # provide explicit roles as an additional configured constraint.
-        if not roles:
-            return principal.grants
-        asserted = set(roles)
-        return tuple(grant for grant in principal.grants if grant.role in asserted)
-
-    return resolve
+    return grants_resolver(payload)
 
 
 def build_authenticator():
