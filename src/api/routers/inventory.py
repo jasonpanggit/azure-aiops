@@ -473,10 +473,38 @@ def software_inventory(
     source_type: str = Query("", pattern=r"^(|azure_vm|arc|logs|unlinked)$"),
 ) -> dict[str, Any]:
     """Return authorized installation-group facets and filters before paging."""
-    service = _service(context)
-    result = service.software_collection(scope, offset=page.offset, limit=page.limit, query=q, filters={
+    filters = {
         "software_name": software_name, "publisher": publisher, "source_type": source_type,
-    })
+    }
+    from intelligence.inventory.query_adapter import InventoryQueryUnavailableError
+
+    try:
+        reader = context.software_group_reader()
+        result = (
+            reader.collection(scope, offset=page.offset, limit=page.limit, query=q, filters=filters)
+            if reader is not None else None
+        )
+    except InventoryQueryUnavailableError as exc:
+        raise ApiError(
+            ErrorCode.PROVIDER_UNAVAILABLE,
+            "The inventory SQL software groups are unavailable",
+            {"capability": "inventory", "provider_state": "unavailable"},
+        ) from exc
+    if result is not None:
+        data = {**result["data"], "product_generation_id": result["product_generation_id"]}
+        return envelope(
+            data,
+            evidence=Evidence(
+                source_engine=result["source_engine"], source_table=result["source_table"],
+                timestamp=str(data["observed_at"]), confidence="high",
+            ),
+            scope=scope.to_dict(),
+            knowledge_version=data["query_version"],
+            warnings=result["warnings"],
+            pagination=page.to_dict(result["total"]),
+        )
+    service = _service(context)
+    result = service.software_collection(scope, offset=page.offset, limit=page.limit, query=q, filters=filters)
     return envelope(
         result["data"],
         evidence=_software_evidence(service),

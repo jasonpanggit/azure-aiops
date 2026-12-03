@@ -71,6 +71,9 @@ historical checkboxes are not a reconciled completion percentage.
 - [ ] **Phase 7: Unified Resource Inventory** - Establish Fabric/OneLake-backed inventory as the unified data platform for every resource family including PaaS, consumed by the semantic graph and other subsystems rather than owned by them.
 - [x] **Phase 8: Resource Identity Plane** - Extend inventory to own complete resource identity — all types, containment hierarchy, raw properties, and watermarks — so semantic consumers stop querying ARG for resource identity and consume inventory for graph construction, relationship modelling, and semantic traversal.
 - [x] **Phase 9: Consumer Pivot** - Repoint API providers, agent queries, and affected web pages at the inventory read port so the UI is powered by unified inventory.
+- [ ] **Phase 14: Fabric-Native Read Model** - Compute silver/gold and inventory aggregates with Fabric materialized lake views and serve them only through SQL analytics endpoint views.
+- [ ] **Phase 15: Transactional State on Fabric SQL Database** - Move web-driven mutable state from OneLake JSON documents to a Fabric SQL database with real transactions, starting with inventory operator state.
+- [ ] **Phase 16: Legacy Inventory Retirement and Fabric Access Guard** - Remove the in-memory legacy inventory and compatibility code and guarantee the API reads Fabric only through the SQL endpoint.
 
 ## Phase Details
 
@@ -904,3 +907,53 @@ Targeted review artifact (not a numbered executable plan):
 5. API, coordinator, and publisher match one exact connection/command/state/dispatch/publication root-capability matrix; the coordinator has no publication authority, `PublisherDispatchStore` uses only the dispatch root, and the separate least-privilege publisher validates, fences, promotes, checks all five consumers, and rolls back under its own identity. A default-off publisher-only validation drill may deterministically pause pre-CAS or fail one allowlisted post-check only in the isolated non-production validation workspace, with drill ID, expiry, audit, one-shot use, and cleanup.
 6. Pending relationships, proposal decisions, run checkpoints, leases, publication attempts, failures, metrics, and versioned EvaluationSnapshot records are durable across restarts; stale or timed-out runs cannot continue writing over a newer successful generation, and stale evaluation evidence cannot authorize release.
 7. Offline and live evaluations demonstrate no-click refresh, exact batch/token/deadline bounds, idempotent reruns, tenant/subscription isolation, prompt-injection resistance, publisher separation, explicit dispatch deployment-address coverage, three isolated least-privilege live service-principal contexts with no credential bleed, exact production alerts, relationship precision/recall thresholds, safe degradation, guarded stale-writer/rollback drills, consumer cutover, and complete sanitized operator-visible audit history.
+
+### Phase 14: Fabric-Native Read Model (PLANNED ENHANCEMENT)
+
+**Goal:** Replace Python-computed silver/gold derivations and API-time aggregation with Fabric-computed materialized lake views (MLV) and a SQL analytics endpoint view contract, so the web reads only through the SQL endpoint. Design, evidence and spike results: `docs/FABRIC_NATIVE_READ_MODEL_PLAN.md`.
+**Requirements**: TBD (assign at planning)
+**Depends on:** Phase 7, Phase 10, Phase 13
+**Plans:** Not yet planned (slice 1, SQL-native software groups reader, exists on branch `feat/inventory-fabric-readmodel-software`)
+
+**Success Criteria** (what must be TRUE):
+
+1. A new schema-enabled read-model lakehouse exists (the current lakehouse is not schema-enabled and cannot be converted), with versioned MLV and endpoint-view DDL in the repository, deployed idempotently and verified on a scratch item before production.
+2. Inventory software groups are served by one SQL query over an MLV-backed endpoint view with row-for-row parity against the existing projection on fixtures and live data, and a measured in-region latency objective at a representative scale (100k observations) that beats today's 8 to 25 s.
+3. MLV refresh is tied to generation promotion: the active pointer flips only after the refresh for that generation is verified, consumers pin a compatible generation vector, and rollback restores the previous generation.
+4. At least one silver-to-gold derivation currently computed in Python (exposure gold or temporal projection) runs as an MLV chain with row-for-row parity and a measured reduction in publisher Job memory.
+5. Incremental refresh viability is established (change data feed on sources, unique-key hints for updates and deletes) and refresh cost and latency on the F8 capacity are measured, with the full-refresh fallback documented.
+6. MLV definitions are executed against fixtures in CI by a Spark SQL harness, replacing untestable inline code with reviewable, tested SQL.
+7. The capacity-paused and refresh-lagging cases return an explicit 503 or freshness indicator and raise an alert; no stale or empty data is served as current.
+
+Backlog candidates: evaluate Fabric-native ingestion (data pipelines, dataflows, eventstreams) for ARG and Log Analytics bronze landing; Direct Lake semantic model measures for BI and Copilot facts; Data Agent narrative enrichment on the SQL facts; upgrade or avoid `deltalake` for deletion-vector tables.
+
+### Phase 15: Transactional State on Fabric SQL Database (PLANNED ENHANCEMENT)
+
+**Goal:** Move web-driven mutable state from OneLake JSON documents (ETag and lease concurrency across 40+ modules) to a SQL database in Fabric with real transactions, constraints and indexes, building on the existing ontology publication control design (`ontology_discovery/sql_publication_control.py`). Its data replicates to OneLake for analytics.
+**Requirements**: TBD (assign at planning)
+**Depends on:** Phase 13, Phase 14
+**Plans:** Not yet planned
+
+**Success Criteria** (what must be TRUE):
+
+1. A `TransactionalStore` port provides rowversion optimistic concurrency and atomic multi-row writes behind the existing repository interfaces (software mappings, EOL confirmations, exports, dispatch state).
+2. The apps managed identity connects with least-privilege database roles per workload (verified in the spike: no new grants were needed for connectivity, but per-workload roles must be defined), and credentials are never shared across workloads.
+3. Inventory operator state is migrated first with dual-write verification, an audited cutover and rollback, then remaining domains in order of write rate and risk (saved views, situations, investigation workspaces, governance campaigns, history stores).
+4. Mirrored tables are read through the SQL endpoint or Spark, never with the installed delta-rs reader (deletion vectors), and replication lag (about 24 s in the spike) is exposed where read-after-write matters.
+5. GA status, capacity consumption, backup and point-in-time restore, and the paused-capacity behavior are verified and documented before any production state moves.
+6. `OneLakeDocumentStore` remains only for immutable evidence blobs and generation artifacts, not mutable state.
+
+### Phase 16: Legacy Inventory Retirement and Fabric Access Guard (PLANNED ENHANCEMENT)
+
+**Goal:** Remove the in-memory legacy inventory and its compatibility machinery and guarantee that API code reads Fabric only through the SQL analytics endpoint (and the transactional database for writes).
+**Requirements**: TBD (assign at planning)
+**Depends on:** Phase 14, Phase 15
+**Plans:** Not yet planned
+
+**Success Criteria** (what must be TRUE):
+
+1. Every inventory route and consumer (OS, software, PaaS, resources, asset, narrative, lifecycle, mappings, exports, copilot, service reliability, onboarding scans) is answered from the SQL read model with no legacy fallback and a clear 503 when SQL is unavailable.
+2. A published per-generation scope-membership table, derived from ontology-bound data, answers business-service and connection scopes in SQL, replacing the subscription-only limitation.
+3. `InventoryService`, `InventorySnapshot`, the runtime Delta loader, the SQL qualification layer, the staged selector, the compatibility gate and aliases are deleted, and the roughly six legacy-dependent test files are migrated, with API memory and cold-start improvement measured.
+4. A CI guard blocks direct imports of the Delta and OneLake modules in API code, with an explicit allow-list (publisher and CLI code and the documented Delta time-travel admin route), and the remaining direct-read providers (generation datasets, temporal exposure) are migrated or formally excepted.
+5. Rollback relies on retained revisions, and `STATE.md`, `ROADMAP.md` and the runbook are reconciled with the delivered behavior.
