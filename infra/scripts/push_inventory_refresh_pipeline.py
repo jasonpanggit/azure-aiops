@@ -7,13 +7,10 @@ https://learn.microsoft.com/en-us/rest/api/fabric/datapipeline/items/create-data
 so this script can run non-interactively as part of the SPN-driven deploy
 flow -- it does not require `az login` as a user.
 
-The pipeline has a single Web activity that POSTs to the deployed API's
-`/api/v1/inventory/refresh` trigger endpoint (see
-`src/api/routers/inventory.py`), authenticated via the same shared-secret
-header the endpoint itself validates (`x-aiops-trigger-secret`). Fabric
-owns *scheduling* only; all acquisition/normalization/publication logic
-stays in Python (`run_inventory_refresh`) so there is exactly one
-implementation of that logic to maintain.
+The pipeline POSTs to the deployed API's `/api/v1/inventory/refresh` trigger
+and polls the returned run until it succeeds or fails. Both calls use the
+shared `x-aiops-trigger-secret` header. The API starts the separately
+configured publication Job, which owns acquisition and publication.
 
 Usage:
     python3 infra/scripts/push_inventory_refresh_pipeline.py \\
@@ -21,7 +18,7 @@ Usage:
         --api-url https://aiops-dev-api.<region>.azurecontainerapps.io \\
         --trigger-secret <secret> \\
         [--display-name "Inventory Refresh"] \\
-        [--schedule-interval Hour --schedule-frequency 1]
+        [--schedule-interval-minutes 60]
 
 Auth: uses DefaultAzureCredential (same chain as the rest of the codebase),
 so it picks up `az login`, a service principal via AZURE_CLIENT_ID/
@@ -42,6 +39,7 @@ from azure.identity import DefaultAzureCredential
 
 _API_BASE = "https://api.fabric.microsoft.com/v1"
 _SCOPE = "https://api.fabric.microsoft.com/.default"
+_DEFAULT_POLL_TIMEOUT_SECONDS = 4 * 60 * 60 + 10 * 60
 
 
 def _b64(payload: dict[str, Any]) -> str:
@@ -157,31 +155,39 @@ def build_pipeline_content(
     trigger_secret: str,
     connection_id: str,
     *,
-    timeout_seconds: int = 3 * 60 * 60,
+    timeout_seconds: int = _DEFAULT_POLL_TIMEOUT_SECONDS,
 ) -> dict[str, Any]:
-    if timeout_seconds <= 0:
-        raise ValueError("timeout_seconds must be positive")
-    request_timeout_seconds = min(timeout_seconds, 10 * 60)
-    request_timeout = (
-        f"{request_timeout_seconds // 3600:02d}:"
-        f"{(request_timeout_seconds % 3600) // 60:02d}:"
-        f"{request_timeout_seconds % 60:02d}"
-    )
+    """Build a trigger and bounded terminal-status polling pipeline."""
+    if not 0 < timeout_seconds <= 90 * 24 * 60 * 60:
+        raise ValueError("Pipeline polling timeout must be between 1 second and 90 days")
+    days, seconds = divmod(timeout_seconds, 24 * 60 * 60)
+    hours, seconds = divmod(seconds, 60 * 60)
+    minutes, seconds = divmod(seconds, 60)
+    timeout = f"{days}.{hours:02d}:{minutes:02d}:{seconds:02d}"
+    headers = {
+        "Content-Type": "application/json",
+        "x-aiops-trigger-secret": trigger_secret,
+    }
     return {
         "properties": {
             "description": (
-                "Triggers the unified inventory refresh (ARG acquisition + "
-                "normalization + OneLake publication) via the deployed API's "
-                "POST /api/v1/inventory/refresh endpoint. All refresh logic "
-                "lives in Python -- this pipeline only schedules the call."
+                "Starts the inventory publication Job through the API and "
+                "waits for its terminal status."
             ),
+            "variables": {
+                "InventoryRefreshRunId": {"type": "String", "defaultValue": ""},
+                "InventoryRefreshStatus": {
+                    "type": "String",
+                    "defaultValue": "running",
+                }
+            },
             "activities": [
                 {
                     "name": "TriggerInventoryRefresh",
                     "type": "WebActivity",
                     "dependsOn": [],
                     "policy": {
-                        "timeout": f"0.{timeout_seconds // 3600:02d}:{(timeout_seconds % 3600) // 60:02d}:{timeout_seconds % 60:02d}",
+                        "timeout": "0.00:01:00",
                         "retry": 0,
                         "retryIntervalInSeconds": 30,
                         "secureOutput": False,
@@ -191,19 +197,156 @@ def build_pipeline_content(
                     "typeProperties": {
                         "relativeUrl": "/api/v1/inventory/refresh",
                         "method": "POST",
-                        "httpRequestTimeout": request_timeout,
-                        # The endpoint answers 202 + Location and the activity
-                        # polls it until the refresh finishes, so the activity
-                        # outcome is the refresh outcome. The activity policy
-                        # timeout therefore bounds the whole refresh.
-                        "disableAsyncPattern": False,
-                        "headers": {
-                            "Content-Type": "application/json",
-                            "x-aiops-trigger-secret": trigger_secret,
-                        },
+                        "headers": headers,
                         "body": "{}",
+                        "turnOffAsync": True,
                     },
-                }
+                },
+                {
+                    "name": "CaptureInventoryRefreshRun",
+                    "type": "SetVariable",
+                    "dependsOn": [
+                        {
+                            "activity": "TriggerInventoryRefresh",
+                            "dependencyConditions": ["Succeeded"],
+                        }
+                    ],
+                    "typeProperties": {
+                        "variableName": "InventoryRefreshRunId",
+                        "value": {
+                            "type": "Expression",
+                            "value": "@activity('TriggerInventoryRefresh').output.run_id",
+                        },
+                    },
+                },
+                {
+                    "name": "WaitForInventoryRefresh",
+                    "type": "Until",
+                    "dependsOn": [
+                        {
+                            "activity": "CaptureInventoryRefreshRun",
+                            "dependencyConditions": ["Succeeded"],
+                        }
+                    ],
+                    "typeProperties": {
+                        "expression": {
+                            "type": "Expression",
+                            "value": "@not(equals(variables('InventoryRefreshStatus'), 'running'))",
+                        },
+                        "timeout": timeout,
+                        "activities": [
+                            {
+                                "name": "WaitBeforePoll",
+                                "type": "Wait",
+                                "typeProperties": {"waitTimeInSeconds": 30},
+                            },
+                            {
+                                "name": "PollInventoryRefresh",
+                                "type": "WebActivity",
+                                "dependsOn": [
+                                    {
+                                        "activity": "WaitBeforePoll",
+                                        "dependencyConditions": ["Succeeded"],
+                                    }
+                                ],
+                                "policy": {
+                                    "timeout": "0.00:01:00",
+                                    "retry": 1,
+                                    "retryIntervalInSeconds": 5,
+                                    "secureOutput": False,
+                                    "secureInput": True,
+                                },
+                                "externalReferences": {"connection": connection_id},
+                                "typeProperties": {
+                                    "relativeUrl": {
+                                        "type": "Expression",
+                                        "value": (
+                                            "@concat('/api/v1/inventory/refresh/', "
+                                            "variables('InventoryRefreshRunId'))"
+                                        ),
+                                    },
+                                    "method": "GET",
+                                    "headers": headers,
+                                },
+                            },
+                            {
+                                "name": "SetInventoryRefreshStatus",
+                                "type": "SetVariable",
+                                "dependsOn": [
+                                    {
+                                        "activity": "PollInventoryRefresh",
+                                        "dependencyConditions": ["Succeeded"],
+                                    }
+                                ],
+                                "typeProperties": {
+                                    "variableName": "InventoryRefreshStatus",
+                                    "value": {
+                                        "type": "Expression",
+                                        "value": "@activity('PollInventoryRefresh').output.status",
+                                    },
+                                },
+                            },
+                            {
+                                "name": "MarkInventoryPollFailed",
+                                "type": "SetVariable",
+                                "dependsOn": [
+                                    {
+                                        "activity": "PollInventoryRefresh",
+                                        "dependencyConditions": ["Failed"],
+                                    }
+                                ],
+                                "typeProperties": {
+                                    "variableName": "InventoryRefreshStatus",
+                                    "value": "poll_failed",
+                                },
+                            },
+                            {
+                                "name": "MarkInventoryStatusInvalid",
+                                "type": "SetVariable",
+                                "dependsOn": [
+                                    {
+                                        "activity": "SetInventoryRefreshStatus",
+                                        "dependencyConditions": ["Failed"],
+                                    }
+                                ],
+                                "typeProperties": {
+                                    "variableName": "InventoryRefreshStatus",
+                                    "value": "invalid",
+                                },
+                            },
+                        ],
+                    },
+                },
+                {
+                    "name": "CheckInventoryRefresh",
+                    "type": "IfCondition",
+                    "dependsOn": [
+                        {
+                            "activity": "WaitForInventoryRefresh",
+                            "dependencyConditions": ["Succeeded"],
+                        }
+                    ],
+                    "typeProperties": {
+                        "expression": {
+                            "type": "Expression",
+                            "value": "@not(equals(variables('InventoryRefreshStatus'), 'succeeded'))",
+                        },
+                        "ifTrueActivities": [
+                            {
+                                "name": "FailInventoryRefresh",
+                                "type": "Fail",
+                                "typeProperties": {
+                                    "errorCode": "InventoryRefreshFailed",
+                                    "message": (
+                                        "Inventory publication failed or its status "
+                                        "could not be verified."
+                                    ),
+                                },
+                            }
+                        ],
+                        "ifFalseActivities": [],
+                    },
+                },
             ],
         }
     }
@@ -335,7 +478,7 @@ def main() -> int:
     parser.add_argument("--api-url", required=True, help="Base URL of the deployed API (e.g. https://aiops-dev-api.<region>.azurecontainerapps.io)")
     parser.add_argument("--trigger-secret", required=True, help="Value of AIOPS_REFRESH_TRIGGER_SECRET on the API")
     parser.add_argument("--display-name", default="Inventory Refresh")
-    parser.add_argument("--timeout-seconds", type=int, default=3 * 60 * 60)
+    parser.add_argument("--timeout-seconds", type=int, default=_DEFAULT_POLL_TIMEOUT_SECONDS)
     parser.add_argument(
         "--schedule-interval-minutes",
         type=int,

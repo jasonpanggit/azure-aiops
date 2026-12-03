@@ -19,7 +19,11 @@ from types import SimpleNamespace
 import pytest
 
 from storage.datasets import DatasetStore, GenerationPointerConditions
-from storage.onelake_documents import DocumentConflictError, OneLakeDocumentStore
+from storage.onelake_documents import (
+    DocumentConflictError,
+    DocumentTooLargeError,
+    OneLakeDocumentStore,
+)
 
 
 def test_read_missing_document_returns_empty(tmp_path):
@@ -618,3 +622,43 @@ def test_pointer_transition_checks_owner_fence_source_active_and_etag(tmp_path):
             )
 
     assert adapter.read_pointer().pointer == winner.pointer
+
+
+def test_read_snapshot_rejects_a_document_over_the_byte_limit(tmp_path) -> None:
+    store = OneLakeDocumentStore(tmp_path)
+    store.create_only("state/large.json", {"value": "x" * 64})
+
+    assert store.read_snapshot("state/large.json", max_bytes=1024).payload["value"]
+    with pytest.raises(DocumentTooLargeError):
+        store.read_snapshot("state/large.json", max_bytes=16)
+    with pytest.raises(ValueError, match="positive integer"):
+        store.read_snapshot("state/large.json", max_bytes=0)
+
+
+def test_before_commit_runs_before_the_write_and_can_abort_it(tmp_path) -> None:
+    store = OneLakeDocumentStore(tmp_path)
+    existed_at_guard: list[bool] = []
+
+    def guard() -> None:
+        existed_at_guard.append((tmp_path / "state" / "a.json").exists())
+
+    created = store.create_only("state/a.json", {"v": 1}, before_commit=guard)
+    store.replace_if_match(
+        "state/a.json", {"v": 2}, expected_etag=created.etag, before_commit=guard
+    )
+    # The guard ran before the create (absent) and before the replace (present).
+    assert existed_at_guard == [False, True]
+    assert store.read_snapshot("state/a.json").payload == {"v": 2}
+
+    def deny() -> None:
+        raise RuntimeError("lease lost")
+
+    snapshot = store.read_snapshot("state/a.json")
+    with pytest.raises(RuntimeError, match="lease lost"):
+        store.replace_if_match(
+            "state/a.json", {"v": 3}, expected_etag=snapshot.etag, before_commit=deny
+        )
+    with pytest.raises(RuntimeError, match="lease lost"):
+        store.create_only("state/b.json", {"v": 1}, before_commit=deny)
+    assert store.read_snapshot("state/a.json").payload == {"v": 2}
+    assert store.read_snapshot("state/b.json").etag is None

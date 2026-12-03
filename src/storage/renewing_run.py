@@ -13,15 +13,18 @@ RENEW_INTERVAL_SECONDS = LEASE_DURATION_SECONDS / 3
 
 
 class _RunLeaseGuard:
-    def __init__(self, lock: RunLock, acquired_at: float) -> None:
+    def __init__(
+        self, lock: RunLock, acquired_at: float, *, lease_name: str = "source run lease"
+    ) -> None:
         self._lock = lock
+        self._lease_name = lease_name
         self._deadline = acquired_at + LEASE_DURATION_SECONDS
         self._mutex = Lock()
         self._lost: LeaseLostError | None = None
 
     def _assert_valid(self) -> None:
         if self._lost is None and monotonic() >= self._deadline:
-            self._lost = LeaseLostError("source run lease validity expired")
+            self._lost = LeaseLostError(f"{self._lease_name} validity expired")
         if self._lost is not None:
             raise self._lost
         self._lock.assert_held()
@@ -47,7 +50,9 @@ class _RunLeaseGuard:
 
 
 @contextmanager
-def renewing_run_lock(lock: RunLock) -> Iterator[RunLock | _RunLeaseGuard]:
+def renewing_run_lock(
+    lock: RunLock, *, lease_name: str = "source run lease"
+) -> Iterator[RunLock | _RunLeaseGuard]:
     """Renew a remote run lease until work stops, and propagate loss to its owner.
 
     Callers must also check ``assert_held`` immediately before consequential
@@ -60,7 +65,7 @@ def renewing_run_lock(lock: RunLock) -> Iterator[RunLock | _RunLeaseGuard]:
         if not lock.is_remote:
             yield lock
             return
-        guard = _RunLeaseGuard(lock, acquired_at)
+        guard = _RunLeaseGuard(lock, acquired_at, lease_name=lease_name)
         guard.assert_held()
         stop = Event()
         def renew() -> None:

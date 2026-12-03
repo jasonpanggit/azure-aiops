@@ -80,3 +80,29 @@ def test_dev_overlay_preserves_reviewed_live_release_not_generic_defaults():
     assert 'graph_model_id = "e4aa8669-82d3-4ef4-9241-47252fca23fd"' in profile
     assert "enable_fabric_ontology_item" not in profile
     assert "enable_fabric_publisher_ontology_item" not in profile
+
+
+def test_job_start_is_scoped_to_the_job_and_not_the_shared_apps_identity():
+    assert "Microsoft.App/jobs/start/action" in SOURCE
+    assert (
+        "scope                            = azurerm_container_app_job.inventory_publication[0].id"
+        in SOURCE
+    )
+    assert (
+        "principal_id                     = azurerm_user_assigned_identity.inventory_job_trigger[0].principal_id"
+        in SOURCE
+    )
+    assert "apps.principal_id" not in SOURCE.split(
+        'resource "azurerm_role_definition" "inventory_job_trigger"', 1
+    )[1].split('resource "azurerm_role_assignment" "inventory_publisher_key_vault"', 1)[0]
+
+
+def test_api_dispatches_with_the_trigger_identity_only_when_the_job_exists():
+    apps = (INFRA / "container_apps.tf").read_text(encoding="utf-8")
+    api = apps.split('resource "azurerm_container_app" "api"', 1)[1].split(
+        'resource "azurerm_container_app" "web"', 1
+    )[0]
+    assert "inventory_job_trigger[0].id" in api
+    assert "AIOPS_INVENTORY_PUBLICATION_JOB_ID" in api
+    assert "AIOPS_INVENTORY_JOB_IDENTITY_CLIENT_ID" in api
+    assert "local.inventory_job_dispatch_enabled" in api

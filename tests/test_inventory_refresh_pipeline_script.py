@@ -4,8 +4,6 @@ import importlib.util
 from pathlib import Path
 from typing import Any
 
-import pytest
-
 
 def _load_script():
     path = (
@@ -38,56 +36,10 @@ class _Response:
         assert 200 <= self.status_code < 300
 
 
-def test_pipeline_content_sets_ten_minute_http_request_timeout() -> None:
-    script = _load_script()
-
-    content = script.build_pipeline_content(
-        "https://api.example",
-        "secret",
-        "connection-id",
-        timeout_seconds=1800,
-    )
-
-    activity = content["properties"]["activities"][0]
-    assert activity["policy"]["timeout"] == "0.00:30:00"
-    assert activity["typeProperties"]["httpRequestTimeout"] == "00:10:00"
 
 
-@pytest.mark.parametrize(
-    ("timeout_seconds", "expected"),
-    [
-        (599, "00:09:59"),
-        (600, "00:10:00"),
-        (601, "00:10:00"),
-    ],
-)
-def test_pipeline_content_bounds_http_request_timeout(
-    timeout_seconds: int,
-    expected: str,
-) -> None:
-    script = _load_script()
-
-    content = script.build_pipeline_content(
-        "https://api.example",
-        "secret",
-        "connection-id",
-        timeout_seconds=timeout_seconds,
-    )
-
-    activity = content["properties"]["activities"][0]
-    assert activity["typeProperties"]["httpRequestTimeout"] == expected
 
 
-def test_pipeline_content_rejects_nonpositive_timeout() -> None:
-    script = _load_script()
-
-    with pytest.raises(ValueError, match="timeout_seconds must be positive"):
-        script.build_pipeline_content(
-            "https://api.example",
-            "secret",
-            "connection-id",
-            timeout_seconds=0,
-        )
 
 
 def test_create_schedule_reuses_one_and_disables_duplicates() -> None:
@@ -188,11 +140,3 @@ def test_create_schedule_posts_once_when_no_schedule_exists() -> None:
     assert client.posts[0][1]["configuration"]["interval"] == 60
 
 
-def test_pipeline_content_polls_the_async_refresh_by_default() -> None:
-    script = _load_script()
-
-    content = script.build_pipeline_content("https://api", "secret", "conn")
-
-    activity = content["properties"]["activities"][0]
-    assert activity["typeProperties"]["disableAsyncPattern"] is False
-    assert activity["policy"]["timeout"] == "0.03:00:00"
