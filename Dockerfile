@@ -7,7 +7,7 @@
 # `az graph query` for Resource Graph extraction — without it every connection
 # sync fails at runtime.
 
-FROM python:3.12-slim AS builder
+FROM python:3.13-slim AS builder
 
 COPY --from=ghcr.io/astral-sh/uv:0.9.7 /uv /usr/local/bin/uv
 
@@ -27,7 +27,7 @@ RUN uv venv /app/.venv \
     && uv sync --frozen --no-install-project --extra api --extra fabric-sql
 
 
-FROM python:3.12-slim AS runtime
+FROM python:3.13-slim AS runtime
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \

@@ -12,7 +12,7 @@ from scripts import exposure_mi_collector as collector
 
 def test_fixed_job_entrypoint_is_packaged_in_runtime_image():
     dockerfile = (Path(__file__).parents[1] / "Dockerfile").read_text()
-    runtime = dockerfile.split("FROM python:3.12-slim AS runtime", 1)[1]
+    runtime = dockerfile.split("FROM python:3.13-slim AS runtime", 1)[1]
     assert (
         "COPY scripts/exposure_mi_collector.py /app/scripts/exposure_mi_collector.py"
         in runtime

@@ -143,7 +143,7 @@ See the [scenario contract and offline acceptance boundaries](docs/network-desig
 
 ## Prerequisites
 
-- Python **3.11+** and [`uv`](https://docs.astral.sh/uv/).
+- Python **3.13** (3.11+ is still accepted by `requires-python`) and [`uv`](https://docs.astral.sh/uv/).
 - Node.js **20** (the CI version) and npm.
 - For live Azure acquisition: Azure CLI with the Resource Graph extension, the
   configured Azure MCP executable, and approved scoped credentials.
