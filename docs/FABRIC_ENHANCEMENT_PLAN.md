@@ -402,6 +402,13 @@ must explicitly verify successful terminal CI on the exact head before merge;
 `--auto` is not sufficient. Source merge, image build, staged rollout and
 acceptance remain separate recorded events.
 
+## Follow-on enhancements (planned, not started)
+
+Roadmap Phases 14 to 16 extend this plan with Fabric-native computation and serving: materialized lake views for silver/gold derivations and
+inventory aggregates, SQL analytics endpoint views as the only API read interface, a SQL database in Fabric for web-driven transactional
+state, and retirement of the in-memory legacy inventory. Findings, spike results and the MLV-versus-endpoint guide are in
+[FABRIC_NATIVE_READ_MODEL_PLAN.md](FABRIC_NATIVE_READ_MODEL_PLAN.md).
+
 ## References
 
 - [Fabric persistence architecture](fabric-architecture.md)

@@ -33,6 +33,11 @@ claims that Phase 4 or the pilot is complete.
 | Inventory SQL read path | Staged integration `82b6f441f` has green full CI `46692499134`; documentation receipt `73eae4214` has green CI `46713869765`. Main SQL matches all 132 observations and page/filter metadata; main default remains off. Serving-compatible candidate `invsql-20261201-02` is healthy at 100% ingress and passes the fresh seven-path serving probe. Subscription resource pages select Fabric SQL and return the expected 131 IDs/pinned generation. Unsupported connection/business scopes and other inventory operations remain legacy; connection-only `demo` returns zero and is not a parity oracle. F8 is active after the explicitly approved resume. | Migrate and qualify remaining inventory operations/scopes, then complete scale/rollback qualification before compatibility retirement. |
 | Compatibility retirement | Not complete. | Migrate remaining consumers before disabling mapping or retiring aliases; preserve domain outputs. |
 
+**Planned follow-on phases (2026-12-03, not started):** Phase 14 Fabric-native read model (materialized lake views plus SQL endpoint
+views), Phase 15 transactional state on a SQL database in Fabric, Phase 16 legacy inventory retirement and an API Fabric-access guard.
+See `ROADMAP.md` and `docs/FABRIC_NATIVE_READ_MODEL_PLAN.md`. The software-groups SQL-native reader (branch
+`feat/inventory-fabric-readmodel-software`, default-off setting `AIOPS_INVENTORY_SOFTWARE_READER`) is the first slice of Phase 14.
+
 The user-owned working checkout was 998 commits behind and 66 commits
 divergent from current `main` before this repair. Completed fixes are being
 ported narrowly onto current `main`, not delivered by merging that checkout
