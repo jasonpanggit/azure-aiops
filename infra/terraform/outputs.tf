@@ -126,6 +126,24 @@ output "fabric_lakehouse_id" {
   value       = var.enable_fabric ? fabric_lakehouse.context_graph[0].id : null
 }
 
+output "fabric_gold_grounding_agent_id" {
+  description = "Fabric Data Agent item ID; definition and publication are managed separately."
+  value       = var.enable_fabric ? fabric_data_agent.ai_ops[0].id : null
+}
+
+output "fabric_capacity_name" {
+  description = "Fabric capacity for this deployment, or null when Fabric is disabled."
+  value       = var.enable_fabric ? azurerm_fabric_capacity.main[0].name : null
+}
+
+output "fabric_lakehouse_sql_endpoint" {
+  description = "Lakehouse SQL endpoint metadata, when available; this is not a readiness check."
+  value = var.enable_fabric ? {
+    server   = try(fabric_lakehouse.context_graph[0].properties.sql_endpoint_properties.connection_string, null)
+    database = try(fabric_lakehouse.context_graph[0].properties.sql_endpoint_properties.id, null)
+  } : null
+}
+
 output "fabric_ontology_name" {
   description = "Ontology name used by the deployed runtime and setup tooling."
   value       = var.enable_fabric ? var.fabric_ontology_name : null

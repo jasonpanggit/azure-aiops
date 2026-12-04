@@ -19,6 +19,11 @@ from uuid import UUID
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT / "src") not in sys.path:
+    sys.path.insert(0, str(ROOT / "src"))
+
+from fabric.sql_endpoint_identity import sql_endpoint_value_matches
+
 MANUAL_STEPS = """Manual gates (see SETUP.md):
   Before provisioning: grant Azure RBAC; configure Entra SPA/API v2 tokens,
   scopes and user app roles; enable scoped Fabric SPN/workspace tenant settings;
@@ -133,6 +138,76 @@ def configure_fabric(
                 f"{path}: {key} belongs to a different deployment; use a new config"
             )
         mapping[key] = target
+    gold_output = outputs.get("fabric_gold_grounding_agent_id")
+    gold = config.get("gold_grounding_agent")
+    if "gold_grounding_agent" in config and not isinstance(gold, dict):
+        raise SetupError("fabric.gold_grounding_agent must be a mapping")
+    if gold is None and gold_output is not None and not verify_only:
+        gold = config["gold_grounding_agent"] = {}
+    if gold is not None:
+        current = gold.get("item_id", "")
+        if not isinstance(current, str):
+            raise SetupError("fabric.gold_grounding_agent.item_id must be a string")
+        if gold_output is None:
+            if current.strip() and current != str(UUID(int=0)):
+                raise SetupError(
+                    "Cannot verify the existing Gold Data Agent ID from Terraform outputs"
+                )
+        else:
+            target = identifier(gold_output, "fabric_gold_grounding_agent_id")
+            if (
+                current.strip()
+                and current != str(UUID(int=0))
+                and identifier(current, "fabric.gold_grounding_agent.item_id") != target
+            ):
+                raise SetupError(
+                    f"{path}: Gold Data Agent ID belongs to a different deployment; "
+                    "use a new config"
+                )
+            gold["item_id"] = target
+    capacity = config.setdefault("capacity", {})
+    if not isinstance(capacity, dict):
+        raise SetupError("fabric.capacity must be a mapping")
+    capacity_bindings = {
+        "subscription_id": identifier(
+            environment["AZURE_SUBSCRIPTION_ID"], "AZURE_SUBSCRIPTION_ID"
+        ),
+        "resource_group": outputs.get("resource_group_name"),
+        "capacity_name": outputs.get("fabric_capacity_name"),
+    }
+    for key, target in capacity_bindings.items():
+        current = capacity.get(key)
+        if not isinstance(target, str) or not target.strip():
+            raise SetupError(f"Cannot verify Fabric capacity {key} from Terraform outputs")
+        if current and (
+            not isinstance(current, str) or current.casefold() != target.casefold()
+        ):
+            raise SetupError(
+                f"{path}: capacity {key} belongs to a different deployment; use a new config"
+            )
+        capacity[key] = target
+    endpoint = config.setdefault("sql_endpoint", {})
+    if not isinstance(endpoint, dict):
+        raise SetupError("fabric.sql_endpoint must be a mapping")
+    endpoint_outputs = outputs.get("fabric_lakehouse_sql_endpoint")
+    if endpoint_outputs is not None and not isinstance(endpoint_outputs, dict):
+        raise SetupError("Fabric SQL endpoint output must be a mapping")
+    for key in ("server", "database"):
+        target = endpoint_outputs.get(key) if endpoint_outputs else None
+        current = endpoint.get(key)
+        if target is not None and not isinstance(target, str):
+            raise SetupError(f"Fabric SQL endpoint {key} output must be a string")
+        if current is not None and not isinstance(current, str):
+            raise SetupError(f"fabric.sql_endpoint.{key} must be a string")
+        if not target:
+            if current:
+                raise SetupError(f"Cannot verify existing Fabric SQL endpoint {key} from Terraform outputs")
+            continue
+        if current and not sql_endpoint_value_matches(key, current, target):
+            raise SetupError(
+                f"{path}: SQL endpoint {key} belongs to a different deployment; use a new config"
+            )
+        endpoint[key] = target
     secret_env = auth.setdefault("client_secret_env", "AZURE_CLIENT_SECRET")
     if (
         not isinstance(secret_env, str)

@@ -21,6 +21,7 @@ TENANT = "11111111-1111-1111-1111-111111111111"
 CLIENT = "22222222-2222-2222-2222-222222222222"
 WORKSPACE = "33333333-3333-3333-3333-333333333333"
 LAKEHOUSE = "44444444-4444-4444-4444-444444444444"
+GOLD_AGENT = "88888888-8888-4888-8888-888888888888"
 ENVIRONMENT = {
     "AZURE_SUBSCRIPTION_ID": "55555555-5555-5555-5555-555555555555",
     "AZURE_TENANT_ID": TENANT,
@@ -36,6 +37,13 @@ OUTPUTS = {
     "fabric_workspace_id": WORKSPACE,
     "fabric_lakehouse_id": LAKEHOUSE,
     "fabric_ontology_name": "Test_Operational_Ontology",
+    "fabric_gold_grounding_agent_id": GOLD_AGENT,
+    "resource_group_name": "test-rg",
+    "fabric_capacity_name": "test-capacity",
+    "fabric_lakehouse_sql_endpoint": {
+        "server": "test.datawarehouse.fabric.microsoft.com",
+        "database": "test-database",
+    },
     "ontology_evidence_role_contract": None,
     "web_url": "https://test.example.test",
 }
@@ -125,6 +133,13 @@ def test_all_orders_fresh_setup_and_passes_exact_image_flags(invocation):
     assert ENVIRONMENT["AZURE_CLIENT_SECRET"] not in config_file.read_text()
     config = yaml.safe_load(config_file.read_text())["fabric"]
     assert config["workspace_id"] == WORKSPACE
+    assert config["capacity"] == {
+        "subscription_id": ENVIRONMENT["AZURE_SUBSCRIPTION_ID"],
+        "resource_group": OUTPUTS["resource_group_name"],
+        "capacity_name": OUTPUTS["fabric_capacity_name"],
+    }
+    assert config["sql_endpoint"] == OUTPUTS["fabric_lakehouse_sql_endpoint"]
+    assert config["gold_grounding_agent"]["item_id"] == GOLD_AGENT
     assert config["ontology"]["ontology_name"] == OUTPUTS["fabric_ontology_name"]
     assert config["ontology"]["ontology_id"] == ""
     assert config["ontology"]["enabled"] is False
@@ -433,3 +448,197 @@ def test_main_manages_ai_ops_agent_not_the_old_pilot_semantic_model():
     assert 'resource "fabric_semantic_model" "aiops"' not in source
     assert 'resource "fabric_data_agent" "ai_ops"' in source
     assert 'resource "fabric_workspace_role_assignment" "terraform_deployer"' in source
+
+
+def test_release_verification_accepts_legacy_config_without_gold_section(tmp_path):
+    path = tmp_path / "fabric.yaml"
+    setup.configure_fabric(path, OUTPUTS, ENVIRONMENT.copy(), None)
+    data = yaml.safe_load(path.read_text())
+    del data["fabric"]["gold_grounding_agent"]
+    path.write_text(yaml.safe_dump(data))
+    original = path.read_bytes()
+
+    setup.configure_fabric(path, OUTPUTS, ENVIRONMENT.copy(), None, verify_only=True)
+    assert path.read_bytes() == original
+
+
+def test_gold_binding_preserves_other_config_and_rejects_stale_id(tmp_path):
+    path = tmp_path / "fabric.yaml"
+    setup.configure_fabric(path, OUTPUTS, ENVIRONMENT.copy(), None)
+    data = yaml.safe_load(path.read_text())
+    data["fabric"]["gold_grounding_agent"]["display_name"] = "AI Ops Data Agent"
+    data["fabric"]["gold_grounding_agent"]["item_id"] = LAKEHOUSE
+    path.write_text(yaml.safe_dump(data))
+    original = path.read_bytes()
+
+    with pytest.raises(setup.SetupError, match="different deployment"):
+        setup.configure_fabric(path, OUTPUTS, ENVIRONMENT.copy(), None)
+    assert path.read_bytes() == original
+
+
+def test_gold_binding_without_output_cannot_be_reused(tmp_path):
+    path = tmp_path / "fabric.yaml"
+    setup.configure_fabric(path, OUTPUTS, ENVIRONMENT.copy(), None)
+    original = path.read_bytes()
+
+    with pytest.raises(setup.SetupError, match="Cannot verify the existing Gold"):
+        setup.configure_fabric(
+            path, {**OUTPUTS, "fabric_gold_grounding_agent_id": None}, ENVIRONMENT.copy(), None
+        )
+    assert path.read_bytes() == original
+
+
+@pytest.mark.parametrize("value", [False, [], "invalid"])
+def test_gold_binding_requires_a_mapping(tmp_path, value):
+    path = tmp_path / "fabric.yaml"
+    path.write_text(
+        yaml.safe_dump(
+            {"fabric": {"auth": {"mode": "service_principal"}, "gold_grounding_agent": value}}
+        )
+    )
+    original = path.read_bytes()
+    with pytest.raises(setup.SetupError, match="gold_grounding_agent must be a mapping"):
+        setup.configure_fabric(path, OUTPUTS, ENVIRONMENT.copy(), None)
+    assert path.read_bytes() == original
+
+
+def test_fabric_capacity_must_be_verified_from_outputs(tmp_path):
+    path = tmp_path / "fabric.yaml"
+    with pytest.raises(setup.SetupError, match="Cannot verify Fabric capacity"):
+        setup.configure_fabric(
+            path, {**OUTPUTS, "fabric_capacity_name": None}, ENVIRONMENT.copy(), None
+        )
+    assert not path.exists()
+
+
+@pytest.mark.parametrize(
+    ("section", "key"),
+    [
+        ("capacity", "subscription_id"),
+        ("capacity", "resource_group"),
+        ("capacity", "capacity_name"),
+        ("sql_endpoint", "server"),
+        ("sql_endpoint", "database"),
+    ],
+)
+def test_stale_capacity_and_sql_targets_are_not_overwritten(tmp_path, section, key):
+    path = tmp_path / "fabric.yaml"
+    original = yaml.safe_dump(
+        {"fabric": {"auth": {"mode": "service_principal"}, section: {key: "old-target"}}}
+    )
+    path.write_text(original)
+    with pytest.raises(setup.SetupError, match="different deployment"):
+        setup.configure_fabric(path, OUTPUTS, ENVIRONMENT.copy(), None)
+    assert path.read_text() == original
+
+
+def test_case_distinct_sql_database_name_is_not_overwritten(tmp_path):
+    path = tmp_path / "fabric.yaml"
+    original = yaml.safe_dump(
+        {
+            "fabric": {
+                "auth": {"mode": "service_principal"},
+                "sql_endpoint": {"database": "Warehouse"},
+            }
+        }
+    )
+    path.write_text(original)
+    outputs = {
+        **OUTPUTS,
+        "fabric_lakehouse_sql_endpoint": {
+            **OUTPUTS["fabric_lakehouse_sql_endpoint"],
+            "database": "warehouse",
+        },
+    }
+
+    with pytest.raises(setup.SetupError, match="SQL endpoint database.*different deployment"):
+        setup.configure_fabric(path, outputs, ENVIRONMENT.copy(), None)
+
+    assert path.read_text() == original
+
+
+def test_equivalent_sql_hostname_and_database_uuid_bind_to_outputs(tmp_path):
+    path = tmp_path / "fabric.yaml"
+    database_id = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+    path.write_text(
+        yaml.safe_dump(
+            {
+                "fabric": {
+                    "auth": {"mode": "service_principal"},
+                    "sql_endpoint": {
+                        "server": OUTPUTS["fabric_lakehouse_sql_endpoint"]["server"].upper(),
+                        "database": database_id.upper(),
+                    },
+                }
+            }
+        )
+    )
+    outputs = {
+        **OUTPUTS,
+        "fabric_lakehouse_sql_endpoint": {
+            **OUTPUTS["fabric_lakehouse_sql_endpoint"],
+            "database": database_id,
+        },
+    }
+
+    setup.configure_fabric(path, outputs, ENVIRONMENT.copy(), None)
+
+    assert yaml.safe_load(path.read_text())["fabric"]["sql_endpoint"] == (
+        outputs["fabric_lakehouse_sql_endpoint"]
+    )
+
+
+@pytest.mark.parametrize("field", ["server", "database"])
+@pytest.mark.parametrize("invalid", [False, 0, [], {}])
+def test_malformed_existing_sql_metadata_is_not_overwritten(tmp_path, field, invalid):
+    path = tmp_path / "fabric.yaml"
+    original = yaml.safe_dump(
+        {
+            "fabric": {
+                "auth": {"mode": "service_principal"},
+                "sql_endpoint": {field: invalid},
+            }
+        }
+    )
+    path.write_text(original)
+
+    with pytest.raises(setup.SetupError, match=rf"fabric\.sql_endpoint\.{field} must be a string"):
+        setup.configure_fabric(path, OUTPUTS, ENVIRONMENT.copy(), None)
+
+    assert path.read_text() == original
+
+
+@pytest.mark.parametrize("field", ["server", "database"])
+@pytest.mark.parametrize("invalid", [False, 0, [], {}])
+def test_malformed_sql_output_is_not_used_to_write_config(tmp_path, field, invalid):
+    path = tmp_path / "fabric.yaml"
+    outputs = {
+        **OUTPUTS,
+        "fabric_lakehouse_sql_endpoint": {
+            **OUTPUTS["fabric_lakehouse_sql_endpoint"],
+            field: invalid,
+        },
+    }
+
+    with pytest.raises(setup.SetupError, match=rf"Fabric SQL endpoint {field} output"):
+        setup.configure_fabric(path, outputs, ENVIRONMENT.copy(), None)
+
+    assert not path.exists()
+
+
+def test_existing_sql_target_is_rejected_when_metadata_is_unavailable(tmp_path):
+    path = tmp_path / "fabric.yaml"
+    original = yaml.safe_dump(
+        {
+            "fabric": {
+                "auth": {"mode": "service_principal"},
+                "sql_endpoint": {"server": "unverified"},
+            }
+        }
+    )
+    path.write_text(original)
+    with pytest.raises(setup.SetupError, match="Cannot verify existing Fabric SQL"):
+        setup.configure_fabric(
+            path, {**OUTPUTS, "fabric_lakehouse_sql_endpoint": None}, ENVIRONMENT.copy(), None
+        )
+    assert path.read_text() == original
