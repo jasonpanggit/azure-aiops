@@ -36,6 +36,12 @@ resource "random_string" "suffix" {
   upper   = false
   numeric = true
   special = false
+
+  lifecycle {
+    # Importing a generated string cannot recover its creation flags. Preserve
+    # the existing suffix instead of rotating every resource that uses it.
+    ignore_changes = [upper, special]
+  }
 }
 
 # APIM validates the Foundry-issued token, then supplies this high-entropy
