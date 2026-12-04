@@ -58,6 +58,8 @@ def _deploy_workspace(
                 "AZURE_CLIENT_ID=client",
                 "AZURE_CLIENT_SECRET=secret",
                 "NEXT_PUBLIC_ENTRA_CLIENT_ID=web-client",
+                "NEXT_PUBLIC_ENTRA_TENANT_ID=tenant",
+                "NEXT_PUBLIC_ENTRA_API_SCOPE=api://audience/access_as_user",
                 "AIOPS_ENTRA_API_AUDIENCE=audience",
                 'AIOPS_ENTRA_GRANTS_JSON={"principal":[]}',
                 "",

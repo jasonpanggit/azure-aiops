@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import os
 import re
@@ -83,9 +84,18 @@ def identifier(value: object, label: str) -> str:
 
 
 def configure_fabric(
-    path: Path, outputs: dict, environment: dict[str, str], source_root: Path | None
+    path: Path,
+    outputs: dict,
+    environment: dict[str, str],
+    source_root: Path | None,
+    *,
+    verify_only: bool = False,
 ) -> str:
-    """Create or merge a config bound to this deployment, never another tenant."""
+    """Create, merge, or verify a config bound to this deployment."""
+    if path.is_symlink():
+        raise SetupError(f"Refusing to use symlink: {path}")
+    if verify_only and not path.is_file():
+        raise SetupError(f"Fabric config not found: {path}")
     try:
         raw = (
             yaml.safe_load(path.read_text())
@@ -98,6 +108,7 @@ def configure_fabric(
         raise SetupError(f"Invalid YAML in {path}") from exc
     if not isinstance(raw, dict) or not isinstance(raw.get("fabric"), dict):
         raise SetupError(f"{path} must contain a fabric mapping")
+    original = copy.deepcopy(raw) if verify_only else None
     config = raw["fabric"]
     auth = config.setdefault("auth", {})
     if not isinstance(auth, dict) or auth.get("mode") != "service_principal":
@@ -137,7 +148,7 @@ def configure_fabric(
     ontology = config.setdefault("ontology", {})
     if not isinstance(ontology, dict):
         raise SetupError("fabric.ontology must be a mapping")
-    if not path.exists():
+    if not path.exists() and not verify_only:
         # Current main keeps native item publication off until separately approved.
         ontology["enabled"] = False
     deployed_name = outputs.get("fabric_ontology_name")
@@ -152,7 +163,14 @@ def configure_fabric(
         ontology["ontology_name"] = deployed_name
     if source_root is not None:
         config["source_data_root"] = str(source_root)
-    private_write(path, yaml.safe_dump(raw, sort_keys=False))
+    if verify_only:
+        if raw != original:
+            raise SetupError(
+                f"{path}: Fabric config is not fully bound to this deployment; "
+                "run setup-platform.py --stage fabric --apply"
+            )
+    else:
+        private_write(path, yaml.safe_dump(raw, sort_keys=False))
     return secret_env
 
 
@@ -339,6 +357,10 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument(
         "--fabric-config", type=Path, default=ROOT / "fabric.config.yaml"
     )
+    # Internal: deploy.sh checks an existing config against Terraform outputs on stdin.
+    result.add_argument(
+        "--verify-fabric-config", action="store_true", help=argparse.SUPPRESS
+    )
     result.add_argument("--artifact-dir", type=Path, default=ROOT / ".azure/setup")
     result.add_argument("--image-tag", default="")
     result.add_argument(
@@ -362,6 +384,18 @@ def parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     """Preview setup or execute selected stages without using ambient Azure login."""
     args = parser().parse_args(argv)
+    if args.verify_fabric_config:
+        raw_outputs = json.load(sys.stdin)
+        if not isinstance(raw_outputs, dict) or any(
+            not isinstance(item, dict) or "value" not in item
+            for item in raw_outputs.values()
+        ):
+            raise SetupError("Invalid Terraform outputs")
+        outputs = {key: item["value"] for key, item in raw_outputs.items()}
+        configure_fabric(
+            args.fabric_config, outputs, read_env(args.env_file), None, verify_only=True
+        )
+        return 0
     if (args.sync_inventory or args.publish_data_agent) and args.stage not in {
         "all",
         "fabric",

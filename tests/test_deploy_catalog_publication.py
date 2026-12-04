@@ -5,7 +5,7 @@ from pathlib import Path
 
 def test_apply_publishes_catalog_before_revision_verification() -> None:
     source = Path("infra/scripts/deploy.sh").read_text()
-    apply_block = source.split("  apply)", 1)[1].split("    ;;", 1)[0]
+    apply_block = source.split("\n  apply)\n", 1)[1].split("\n    ;;\n", 1)[0]
 
     terraform = apply_block.index("terraform apply")
     publication = apply_block.index("publish_governed_remediation_catalog")
