@@ -788,7 +788,7 @@ requires-dist = [
     { name = "agent-framework", marker = "extra == 'api'", specifier = ">=1.0,<2" },
     { name = "arize-phoenix", marker = "extra == 'eval'", specifier = "==20.4.0" },
     { name = "azure-ai-projects", marker = "extra == 'api'", specifier = ">=2.0,<3" },
-    { name = "azure-identity", specifier = ">=1.19,<2" },
+    { name = "azure-identity", specifier = "==1.25.3" },
     { name = "azure-keyvault-secrets", specifier = ">=4.9,<5" },
     { name = "azure-storage-file-datalake", specifier = ">=12.18,<13" },
     { name = "deltalake", specifier = ">=1.0,<2" },
