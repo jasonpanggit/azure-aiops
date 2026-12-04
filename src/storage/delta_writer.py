@@ -67,6 +67,7 @@ class DeltaWriteMode(StrEnum):
     OVERWRITE = "overwrite"
     APPEND = "append"
     MERGE = "merge"
+    CREATE_IF_ABSENT = "create_if_absent"
     # Upsert matched keys and delete target rows absent from this run's
     # source, i.e. a full-snapshot semantics like OVERWRITE but expressed as
     # a merge so unchanged rows are never rewritten. Use for full-state
@@ -83,6 +84,17 @@ class DeltaWriteResult:
     rows_removed: int = 0
     skipped: bool = False
     version: int | None = None
+
+
+def _commit_properties(
+    custom_metadata: Mapping[str, str], fenced_snapshot: bool
+) -> CommitProperties | None:
+    if not custom_metadata and not fenced_snapshot:
+        return None
+    return CommitProperties(
+        custom_metadata=dict(custom_metadata) or None,
+        max_commit_retries=0 if fenced_snapshot else None,
+    )
 
 
 class DeltaWriter:
@@ -137,10 +149,20 @@ class DeltaWriter:
         transaction_id: str = "",
         transaction_digest: str = "",
         expected_version: int | None | object = _NO_EXPECTED_VERSION,
+        before_commit: Callable[[], None] | None = None,
+        fenced_snapshot: bool = False,
     ) -> DeltaWriteResult:
-        """Write rows with optional durable publication transaction evidence."""
+        """Write rows with optional durable publication transaction evidence.
+
+        ``before_commit`` runs immediately before each Delta commit so a caller
+        can re-assert a lease it owns. ``fenced_snapshot`` also forbids Delta's
+        automatic commit retry, so a concurrent writer fails the commit instead
+        of being silently rebased after the lease check.
+        """
 
         _validate_expected_version(expected_version)
+        if fenced_snapshot and before_commit is None:
+            raise ValueError("fenced_snapshot requires before_commit")
         commit_metadata = _publication_commit_metadata(
             transaction_id,
             transaction_digest,
@@ -168,6 +190,8 @@ class DeltaWriter:
                 transaction_id=transaction_id,
                 transaction_digest=transaction_digest,
                 publication_expected_version=expected_version,
+                before_commit=before_commit,
+                fenced_snapshot=fenced_snapshot,
             )
 
         normalized = [dict(row) for row in rows]
@@ -187,6 +211,8 @@ class DeltaWriter:
                 schema=schema,
                 commit_metadata=commit_metadata,
                 expected_version=expected_version,
+                before_commit=before_commit,
+                fenced_snapshot=fenced_snapshot,
             )
         )
 
@@ -204,6 +230,8 @@ class DeltaWriter:
         transaction_id: str,
         transaction_digest: str,
         publication_expected_version: int | None | object,
+        before_commit: Callable[[], None] | None = None,
+        fenced_snapshot: bool = False,
     ) -> DeltaWriteResult:
         batch_size = self.append_batch_size
         if (
@@ -304,6 +332,8 @@ class DeltaWriter:
                 scan_partition_values=scan_partition_values,
                 transaction_digest=transaction_digest,
                 publication_expected_version=publication_expected_version,
+                before_commit=before_commit,
+                fenced_snapshot=fenced_snapshot,
             )
 
         result = self._retry(append_once)
@@ -398,6 +428,8 @@ class DeltaWriter:
         scan_partition_values: Mapping[str, frozenset[str]],
         transaction_digest: str,
         publication_expected_version: int | None | object,
+        before_commit: Callable[[], None] | None = None,
+        fenced_snapshot: bool = False,
     ) -> DeltaWriteResult:
         if recover_committed:
             committed = self._committed_append_result(uri, invocation_id)
@@ -499,6 +531,8 @@ class DeltaWriter:
                 rows_processed=len(incoming_indices),
             )
         )
+        if before_commit is not None:
+            before_commit()
         write_deltalake(
             table if table is not None else uri,
             source,
@@ -506,7 +540,7 @@ class DeltaWriter:
             partition_by=list(partition_by) or None,
             schema_mode="merge",
             storage_options=self.storage_options,
-            commit_properties=CommitProperties(custom_metadata=custom_metadata),
+            commit_properties=_commit_properties(custom_metadata, fenced_snapshot),
         )
         table = DeltaTable(uri, storage_options=self.storage_options)
         return DeltaWriteResult(
@@ -848,6 +882,8 @@ class DeltaWriter:
         transaction_id: str = "",
         transaction_digest: str = "",
         expected_version: int | None | object = _NO_EXPECTED_VERSION,
+        before_commit: Callable[[], None] | None = None,
+        fenced_snapshot: bool = False,
     ) -> int:
         """Restore a version and return the new version with optional evidence."""
 
@@ -855,6 +891,8 @@ class DeltaWriter:
         self._refresh_storage_options()
         table = DeltaTable(str(table_uri), storage_options=self.storage_options)
         self._assert_table_version(table, expected_version)
+        if before_commit is not None:
+            before_commit()
         table.restore(
             version,
             commit_properties=CommitProperties(
@@ -881,6 +919,8 @@ class DeltaWriter:
         schema: pa.Schema | None,
         commit_metadata: Mapping[str, str],
         expected_version: int | None | object,
+        before_commit: Callable[[], None] | None = None,
+        fenced_snapshot: bool = False,
     ) -> DeltaWriteResult:
         if mode is DeltaWriteMode.APPEND:
             raise AssertionError("APPEND must use the bounded append path")
@@ -890,6 +930,12 @@ class DeltaWriter:
             DeltaTable(uri, storage_options=self.storage_options) if exists else None
         )
         self._assert_table_version(table, expected_version)
+        if mode is DeltaWriteMode.CREATE_IF_ABSENT and table is not None:
+            return DeltaWriteResult(
+                rows_processed=processed_count,
+                skipped=True,
+                version=table.version(),
+            )
         supports_version_compare = bool(rows) and {
             "resource_id",
             "change_version",
@@ -936,11 +982,9 @@ class DeltaWriter:
                     source_alias="source",
                     target_alias="target",
                     merge_schema=True,
-                    commit_properties=CommitProperties(
-                        custom_metadata=dict(commit_metadata)
-                    )
-                    if commit_metadata
-                    else None,
+                    commit_properties=_commit_properties(
+                        dict(commit_metadata), fenced_snapshot
+                    ),
                 )
                 .when_matched_update_all(
                     predicate="target.change_version <> source.change_version"
@@ -954,6 +998,8 @@ class DeltaWriter:
                 # this write didn't touch, matching OVERWRITE's full-replace
                 # semantics without rewriting rows that did not change.
                 builder = builder.when_not_matched_by_source_delete()
+            if before_commit is not None:
+                before_commit()
             metrics = builder.execute()
             added = int(metrics.get("num_target_rows_inserted", 0))
             changed = int(metrics.get("num_target_rows_updated", 0))
@@ -978,16 +1024,16 @@ class DeltaWriter:
                 # Honor the explicit replacement contract without dropping any
                 # existing columns when the caller supplied only a partial schema.
                 schema_mode = "overwrite"
+        if before_commit is not None:
+            before_commit()
         write_deltalake(
             table if table is not None else uri,
             source,
-            mode="overwrite",
+            mode="error" if mode is DeltaWriteMode.CREATE_IF_ABSENT else "overwrite",
             partition_by=list(partition_by) or None,
             schema_mode=schema_mode,
             storage_options=self.storage_options,
-            commit_properties=CommitProperties(custom_metadata=dict(commit_metadata))
-            if commit_metadata
-            else None,
+            commit_properties=_commit_properties(dict(commit_metadata), fenced_snapshot),
         )
         table = DeltaTable(uri, storage_options=self.storage_options)
         return DeltaWriteResult(

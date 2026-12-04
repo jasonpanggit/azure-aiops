@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -368,3 +368,45 @@ class FabricSqlInventoryQueryAdapter:
                 "Inventory SQL software page does not match captured count"
             )
         return InventorySoftwarePage(rows[:limit], total, self.generation)
+
+
+@dataclass(frozen=True)
+class InventoryScanBatch:
+    """A bounded portion of a single immutable inventory product generation."""
+
+    resources: list[dict[str, Any]]
+    generation_id: str
+    total: int
+    complete: bool
+
+
+def _containment_rows(rows: Iterator[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    containment: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        subscription_id = str(row.get("subscription_id") or "").strip()
+        resource_group = str(row.get("resource_group") or "").strip()
+        if not subscription_id:
+            continue
+        subscription_key = f"/subscriptions/{subscription_id}".casefold()
+        containment.setdefault(
+            subscription_key,
+            {
+                "id": subscription_key,
+                "kind": "subscription",
+                "parent_id": None,
+                "subscription_id": subscription_id,
+            },
+        )
+        if resource_group:
+            group_key = f"{subscription_key}/resourcegroups/{resource_group}".casefold()
+            containment.setdefault(
+                group_key,
+                {
+                    "id": group_key,
+                    "kind": "resource_group",
+                    "parent_id": subscription_key,
+                    "subscription_id": subscription_id,
+                    "resource_group": resource_group,
+                },
+            )
+    return sorted(containment.values(), key=lambda item: item["id"])

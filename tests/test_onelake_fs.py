@@ -10,16 +10,35 @@ attempt to reach for a Blob-flavoured API raises.
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
+from types import SimpleNamespace
 
 import pyarrow.parquet as pq
 import pytest
-from azure.core.exceptions import ResourceExistsError, ResourceNotFoundError
+from azure.core.exceptions import (
+    ResourceExistsError,
+    ResourceModifiedError,
+    ResourceNotFoundError,
+)
+from azure.core.pipeline.transport import HttpResponse, HttpTransport
+from azure.storage.filedatalake import DataLakeDirectoryClient
 
-from storage.datasets import DatasetStore
+from storage.datasets import (
+    COMBINED_ACTIVATION_QUERY_VERSION,
+    SOURCE_PROVENANCE_CONTRACT,
+    DatasetStore,
+)
 from storage.onelake_fs import OneLakeFileSystem
 
 WORKSPACE = "workspace-id"
+
+
+def _not_found_error(code, *, status=404):
+    error = ResourceNotFoundError("OneLake request failed")
+    error.status_code = status
+    error.error_code = code
+    return error
 
 
 class FakePathEntry:
@@ -38,6 +57,11 @@ class FakeFileClient:
 
     def exists(self) -> bool:
         return self._path in self._store
+
+    def get_file_properties(self):
+        if self._path not in self._store:
+            raise _not_found_error("BlobNotFound")
+        return SimpleNamespace()
 
     def create_file(self) -> None:
         self._store[self._path] = b""
@@ -62,7 +86,7 @@ class FakeFileClient:
 
     def download_file(self):
         if self._path not in self._store:
-            raise ResourceNotFoundError(self._path)
+            raise _not_found_error("BlobNotFound")
         payload = self._store[self._path]
         return type("_Download", (), {"readall": lambda _self: payload})()
 
@@ -86,9 +110,13 @@ class FakeDirectoryClient:
         self._directories = directories
         self._path = path
 
-    def create_directory(self) -> None:
+    def create_directory(self, *, if_none_match: str) -> None:
+        assert if_none_match == "*"
         if self._path in self._directories:
-            raise ResourceExistsError(self._path)
+            error = ResourceModifiedError(self._path)
+            error.status_code = 412
+            error.error_code = "ConditionNotMet"
+            raise error
         self._directories.add(self._path)
 
     def delete_directory(self) -> None:
@@ -118,7 +146,7 @@ class FakeFileSystemClient:
             for index in range(1, len(parts) + 1):
                 known.add("/".join(parts[:index]))
         if path and path not in known:
-            raise ResourceNotFoundError(path)
+            raise _not_found_error("PathNotFound")
         seen: set[str] = set()
         for name in sorted({*self.files, *self.directories}):
             if not name.startswith(prefix) or name == path:
@@ -227,6 +255,7 @@ def test_remote_dataset_store_retains_all_immutable_generations(
     store = DatasetStore.__new__(DatasetStore)
     store.retain_raw_queries = False
     store._document_root = root
+    store._guarded_publication = None
     store.is_remote = True
     store.uri_root = root
     store.fs = filesystem
@@ -255,6 +284,87 @@ def test_remote_dataset_store_retains_all_immutable_generations(
         store.generation_path(f"remote-run-{index}") is not None
         for index in range(5)
     )
+    manifest, datasets = store.read_verified_generation(
+        "remote-run-4", required_datasets={"entities/Resource"}
+    )
+    assert manifest["runId"] == "remote-run-4"
+    assert datasets["entities/Resource"] == [{"id": "resource-4"}]
+    with filesystem.open(f"{store.generations}/remote-run-4/entities/Resource.jsonl", "wt") as handle:
+        handle.write('{"id":"tampered"}\n')
+    with pytest.raises(ValueError, match="integrity hash mismatch"):
+        store.read_verified_generation(
+            "remote-run-4", required_datasets={"entities/Resource"}
+        )
+
+
+def test_verified_generation_can_read_all_rows_from_a_bound_alias(tmp_path) -> None:
+    store = DatasetStore(tmp_path)
+    store.publish(
+        {"entities/Resource": [{"id": "resource"}]},
+        {},
+        {"runId": "source-run", "status": "completed"},
+        ontology={"version": 1},
+    )
+    (store.generations / "source-run").rename(store.generations / "retained-alias")
+
+    manifest, datasets = store.read_verified_generation(
+        "retained-alias", expected_run_id="source-run"
+    )
+    assert manifest["runId"] == "source-run"
+    assert datasets["entities/Resource"] == [{"id": "resource"}]
+    assert datasets["ontology/ontology"] == [{"version": 1}]
+    with pytest.raises(ValueError, match="manifest does not match"):
+        store.read_verified_generation("retained-alias", expected_run_id="another-run")
+
+
+@pytest.mark.parametrize("max_total_bytes", [None, 1_000_000])
+def test_verified_generation_rejects_directory_outside_root(tmp_path, max_total_bytes) -> None:
+    source = DatasetStore(tmp_path / "source")
+    source.publish(
+        {"entities/Resource": []},
+        {},
+        {"runId": "external", "status": "completed"},
+        ontology={},
+    )
+    store = DatasetStore(tmp_path / "target")
+    (store.generations / "external").symlink_to(
+        source.generations / "external", target_is_directory=True
+    )
+    with pytest.raises(ValueError):
+        store.read_verified_generation("external", max_total_bytes=max_total_bytes)
+
+
+def test_combined_generation_preserves_source_provenance_validation(tmp_path) -> None:
+    store = DatasetStore(tmp_path)
+    metadata = {
+        "runId": "combined",
+        "status": "completed",
+        "queryVersion": COMBINED_ACTIVATION_QUERY_VERSION,
+        "sourceConnectionIds": ["connection"],
+        "sourceRunIds": ["source-run"],
+        "sourceProvenance": {
+            "contract": SOURCE_PROVENANCE_CONTRACT,
+            "sources": [{
+                "connectionId": "connection",
+                "runId": "source-run",
+                "manifestIntegrityHash": "a" * 64,
+                "startedAt": "2026-01-01T00:00:00+00:00",
+                "completedAt": "2026-01-01T00:01:00+00:00",
+                "subscriptions": ["subscription"],
+                "queryVersion": "discovery-v1",
+                "representation": "normalized_snapshot",
+            }],
+        },
+    }
+    store.publish({"entities/Resource": []}, {}, metadata, ontology={})
+    assert store.verify_combined_activation_generation("combined")["runId"] == "combined"
+
+    manifest_path = store.generations / "combined" / "manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    manifest["sourceProvenance"]["sources"][0]["connectionId"] = "other"
+    manifest_path.write_text(json.dumps(manifest))
+    with pytest.raises(ValueError, match="provenance identities mismatch"):
+        store.verify_combined_activation_generation("combined")
 
 
 def test_exists_distinguishes_present_and_missing(filesystem: OneLakeFileSystem) -> None:
@@ -268,6 +378,134 @@ def test_exists_distinguishes_present_and_missing(filesystem: OneLakeFileSystem)
 def test_reading_a_missing_file_raises_file_not_found(filesystem: OneLakeFileSystem) -> None:
     with pytest.raises(FileNotFoundError):
         filesystem.open(_path("lakehouse/Files/missing.json"), "rt")
+
+
+@pytest.mark.parametrize("code", ["CapacityNotActive", "NotFound", None])
+@pytest.mark.parametrize("operation", ["exists", "isdir", "info", "open", "ls", "rm"])
+def test_unavailable_paths_are_not_treated_as_missing(
+    filesystem: OneLakeFileSystem, monkeypatch, code, operation,
+) -> None:
+    error = _not_found_error(code)
+
+    class _FileClient:
+        def exists(self):
+            return False
+
+        def get_file_properties(self):
+            raise error
+
+        def download_file(self):
+            raise error
+
+        def delete_file(self):
+            raise error
+
+    def fail_listing(*_args, **_kwargs):
+        raise error
+
+    monkeypatch.setattr(filesystem.backend, "get_file_client", lambda _path: _FileClient())
+    monkeypatch.setattr(filesystem.backend, "get_paths", fail_listing)
+    with pytest.raises(ResourceNotFoundError) as raised:
+        getattr(filesystem, operation)(_path("lakehouse/Files/missing.json"))
+    assert raised.value is error
+
+
+@pytest.mark.parametrize("operation", ["exists", "isdir", "info", "ls", "rm"])
+def test_non_not_found_http_errors_are_not_treated_as_missing(
+    filesystem: OneLakeFileSystem, monkeypatch, operation,
+) -> None:
+    from azure.core.exceptions import HttpResponseError
+
+    error = HttpResponseError("service unavailable")
+    error.status_code = 503
+
+    class _FileClient:
+        def exists(self):
+            raise error
+
+        def get_file_properties(self):
+            raise error
+
+    def fail_listing(*_args, **_kwargs):
+        raise error
+
+    monkeypatch.setattr(filesystem.backend, "get_file_client", lambda _path: _FileClient())
+    monkeypatch.setattr(filesystem.backend, "get_paths", fail_listing)
+    with pytest.raises(HttpResponseError) as raised:
+        getattr(filesystem, operation)(_path("lakehouse/Files/file.json"))
+    assert raised.value is error
+
+
+@pytest.mark.parametrize("is_directory", [False, True])
+def test_delete_surfaces_capacity_failure_after_path_lookup(
+    filesystem: OneLakeFileSystem, monkeypatch, is_directory,
+) -> None:
+    error = _not_found_error("CapacityNotActive")
+    path = _path("lakehouse/Files/target")
+    monkeypatch.setattr(filesystem, "isdir", lambda _path: is_directory)
+
+    class _PathClient:
+        def delete_file(self):
+            raise error
+
+        def delete_directory(self):
+            raise error
+
+    monkeypatch.setattr(filesystem.backend, "get_file_client", lambda _path: _PathClient())
+    monkeypatch.setattr(filesystem.backend, "get_directory_client", lambda _path: _PathClient())
+    with pytest.raises(ResourceNotFoundError) as raised:
+        filesystem.rm(path)
+    assert raised.value is error
+
+
+def test_exists_does_not_lose_the_sdk_404_error_code(
+    filesystem: OneLakeFileSystem, monkeypatch,
+) -> None:
+    error = _not_found_error("CapacityNotActive")
+
+    class _FileClient:
+        def exists(self):
+            return False
+
+        def get_file_properties(self):
+            raise error
+
+    monkeypatch.setattr(filesystem.backend, "get_file_client", lambda _path: _FileClient())
+    monkeypatch.setattr(filesystem.backend, "get_paths", lambda **_kwargs: [])
+    with pytest.raises(ResourceNotFoundError) as raised:
+        filesystem.exists(_path("lakehouse/Files/missing.json"))
+    assert raised.value is error
+
+
+@pytest.mark.parametrize("consumer", ["ingestion_state", "dataset_mapper", "current_generation"])
+def test_unavailable_filesystem_does_not_create_empty_source_state(
+    filesystem: OneLakeFileSystem, monkeypatch, consumer,
+) -> None:
+    from fabric.dataset_mapper import _read_jsonl
+    from onboarding.ingestion_state import StateStore
+
+    error = _not_found_error("CapacityNotActive")
+
+    class _FileClient:
+        def get_file_properties(self):
+            raise error
+
+    monkeypatch.setattr(filesystem.backend, "get_file_client", lambda _path: _FileClient())
+    with pytest.raises(ResourceNotFoundError) as raised:
+        if consumer == "ingestion_state":
+            state = StateStore.__new__(StateStore)
+            state.fs = filesystem
+            state.path = _path("lakehouse/Files/state/state.json")
+            state.load()
+        elif consumer == "dataset_mapper":
+            _read_jsonl(filesystem, _path("lakehouse/Files/entities.jsonl"))
+        else:
+            store = DatasetStore.__new__(DatasetStore)
+            store.is_remote = True
+            store.fs = filesystem
+            store.pointer_path = _path("lakehouse/Files/current.json")
+            store.current_generation()
+    assert raised.value is error
 
 
 def test_makedirs_is_idempotent_when_exist_ok(filesystem: OneLakeFileSystem) -> None:
@@ -284,6 +522,83 @@ def test_makedirs_propagates_conflict_when_not_exist_ok(
 
     with pytest.raises(ResourceExistsError):
         filesystem.makedirs(_path("lakehouse/Files/generations"), exist_ok=False)
+
+
+def test_makedirs_sends_conditional_sdk_request(
+    filesystem: OneLakeFileSystem, monkeypatch,
+) -> None:
+    class Response(HttpResponse):
+        def __init__(self, request):
+            super().__init__(request, None)
+            self.status_code = 201
+            self.headers = {"etag": '"created"', "x-ms-request-id": "test"}
+
+        def body(self):
+            return b""
+
+        def close(self):
+            pass
+
+    class Transport(HttpTransport):
+        def __init__(self):
+            self.request = None
+
+        def send(self, request, **_kwargs):
+            self.request = request
+            return Response(request)
+
+        def open(self):
+            pass
+
+        def close(self):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            pass
+
+    transport = Transport()
+    directory = DataLakeDirectoryClient(
+        "https://example.dfs.core.windows.net",
+        "workspace",
+        "lakehouse/Files/generations",
+        credential=None,
+        transport=transport,
+    )
+    monkeypatch.setattr(
+        filesystem.backend,  # type: ignore[attr-defined]
+        "get_directory_client",
+        lambda _path: directory,
+    )
+
+    filesystem.makedirs(_path("lakehouse/Files/generations"), exist_ok=True)
+
+    assert transport.request.method == "PUT"
+    assert transport.request.headers["If-None-Match"] == "*"
+    assert "resource=directory" in transport.request.url
+
+
+def test_makedirs_does_not_hide_unrelated_path_conflicts(
+    filesystem: OneLakeFileSystem, monkeypatch,
+) -> None:
+    error = ResourceExistsError("conflicting path")
+    error.status_code = 409
+    error.error_code = "PathConflict"
+
+    class ConflictingDirectory:
+        def create_directory(self, **_kwargs):
+            raise error
+
+    monkeypatch.setattr(
+        filesystem.backend,  # type: ignore[attr-defined]
+        "get_directory_client",
+        lambda _path: ConflictingDirectory(),
+    )
+    with pytest.raises(ResourceExistsError) as raised:
+        filesystem.makedirs(_path("lakehouse/Files/generations"), exist_ok=True)
+    assert raised.value is error
 
 
 def test_ls_returns_workspace_qualified_paths(filesystem: OneLakeFileSystem) -> None:

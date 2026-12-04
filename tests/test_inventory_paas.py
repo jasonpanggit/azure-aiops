@@ -49,6 +49,7 @@ class _ResourceSource:
                 "subscriptionId": "sub-b",
                 "resourceGroup": "rg-data",
                 "location": "australiaeast",
+                "tags": {},
                 "sku": {"name": "GP_Gen5_2"},
                 "properties": {"status": "Online", "currentSku": {"tier": "GeneralPurpose"}},
             },
@@ -56,9 +57,12 @@ class _ResourceSource:
                 "id": "/subscriptions/sub-a/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/vm-1",
                 "name": "vm-1",
                 "type": "microsoft.compute/virtualmachines",
+                "tenantId": "tenant-a",
                 "subscriptionId": "sub-a",
                 "resourceGroup": "rg",
+                "location": "australiaeast",
                 "tags": {},
+                "properties": {},
                 "osType": "Windows",
             },
             {
@@ -114,7 +118,9 @@ def _client(service: InventoryService, tmp_path: Path) -> TestClient:
 
 def test_paas_refresh_writes_fabric_table_and_excludes_vm_arc(tmp_path: Path) -> None:
     service = _service(tmp_path)
-    rows = [row.to_api_dict() for row in service.snapshot.resource_observations]
+    stored = service.snapshot.resource_observations
+    assert {row.family for row in stored} == {"os", "paas"}
+    rows = [row.to_api_dict() for row in stored if row.family == "paas"]
 
     assert {row["resource_type"] for row in rows} == {
         "microsoft.web/sites",

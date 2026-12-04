@@ -6,7 +6,8 @@ import os
 import shutil
 import sys
 import uuid
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path, PurePosixPath
@@ -15,11 +16,19 @@ from typing import Any
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+from .bounded_reads import (
+    BoundedReadConflictError,
+    BoundedReadLimitError,
+    BoundedReadUnsupportedError,
+)
 from .fs import is_onelake_uri
+from .locking import RunLock
 from .onelake_documents import (
     DocumentConflictError,
+    DocumentSnapshot,
     OneLakeDocumentStore,
 )
+from .renewing_run import RenewableLeaseGuard, renewing_run_lock
 
 _VOLATILE_KEYS = {
     "createdTimestamp",
@@ -44,6 +53,55 @@ _MANIFEST_DERIVED_FIELDS = frozenset(
 
 def _is_remote_root(root: object) -> bool:
     return is_onelake_uri(root)
+
+
+def validate_source_run_bindings(
+    connection_ids: Iterable[str],
+    source_run_ids: Mapping[str, str] | None,
+    source_manifest_hashes: Mapping[str, str] | None = None,
+) -> None:
+    """Validate connection-scoped source run and optional manifest bindings."""
+    if source_run_ids is None:
+        if source_manifest_hashes is not None:
+            raise ValueError("source run manifest hashes require source run bindings")
+        return
+    selected = tuple(connection_ids)
+    if (
+        len(set(selected)) != len(selected)
+        or set(source_run_ids) != set(selected)
+        or any(
+            not isinstance(run_id, str)
+            or not run_id.strip()
+            or run_id != run_id.strip()
+            for run_id in source_run_ids.values()
+        )
+    ):
+        raise ValueError("source run bindings must match the selected connections")
+    if source_manifest_hashes is not None and (
+        set(source_manifest_hashes) != set(selected)
+        or any(
+            not isinstance(value, str)
+            or len(value) != 64
+            or any(character not in "0123456789abcdef" for character in value)
+            for value in source_manifest_hashes.values()
+        )
+    ):
+        raise ValueError("source run manifest hashes must match the selected connections")
+
+
+def source_run_binding(manifest: object) -> tuple[str, str]:
+    """Extract a canonical run ID and manifest integrity hash from a source result."""
+    if not isinstance(manifest, Mapping):
+        raise TypeError("source generation manifest is invalid")
+    run_id = manifest.get("runId")
+    if not isinstance(run_id, str) or not run_id or run_id != run_id.strip():
+        raise ValueError("source generation identity is invalid")
+    _safe_generation_id(run_id)
+    integrity = _required_sha256(
+        manifest.get("integrityHash"),
+        field="source generation manifest integrity hash",
+    )
+    return run_id, integrity
 
 
 @dataclass(frozen=True)
@@ -110,6 +168,15 @@ class GenerationPointer:
 class GenerationPointerSnapshot:
     pointer: GenerationPointer | None
     etag: str | None
+
+
+@dataclass
+class _GuardedPublication:
+    documents: OneLakeDocumentStore
+    snapshots: dict[str, DocumentSnapshot]
+    leases: dict[str, RunLock]
+    assert_held: Callable[[], None]
+    pointer_existed: bool
 
 
 @dataclass(frozen=True)
@@ -204,7 +271,7 @@ class StagedGenerationReader:
         }
 
 
-class AuthoritativeDatasetPublisher(StagedGenerationReader):
+class AuthoritativeDatasetPublisher:
     """Publisher-identity-only access to consequential generation primitives."""
 
     def __init__(
@@ -218,8 +285,18 @@ class AuthoritativeDatasetPublisher(StagedGenerationReader):
         self._documents = documents
         self.publisher_identity = publisher_identity
 
-    def read_pointer(self) -> GenerationPointerSnapshot:
-        snapshot = self._documents.read_snapshot(_POINTER_NAME)
+    @property
+    def document_root(self) -> Path | str:
+        """Return the dataset root owning the publication controls."""
+        return self._store.document_root
+
+    def read_pointer(self, *, max_bytes: int | None = None) -> GenerationPointerSnapshot:
+        """Read the active pointer, optionally bounding its raw JSON bytes."""
+        snapshot = (
+            self._documents.read_snapshot(_POINTER_NAME)
+            if max_bytes is None
+            else self._documents.read_snapshot(_POINTER_NAME, max_bytes=max_bytes)
+        )
         pointer = (
             GenerationPointer.from_payload(snapshot.payload)
             if snapshot.etag is not None
@@ -325,6 +402,22 @@ class AuthoritativeDatasetPublisher(StagedGenerationReader):
             audit,
         )
 
+    def read_stage_authorization(
+        self,
+        *,
+        target_generation_id: str,
+        owner_id: str,
+        fence: int,
+    ) -> dict[str, Any]:
+        """Read the exact immutable authorization for one fenced stage attempt."""
+        generation = _safe_generation_id(target_generation_id)
+        owner_hash = hashlib.sha256(owner_id.encode()).hexdigest()[:16]
+        snapshot = self._documents.read_snapshot(
+            f"generations/{generation}/stage-authorization-{fence}-{owner_hash}.json"
+        )
+        if not snapshot.exists:
+            raise FileNotFoundError(f"generation {generation} has no stage authorization")
+        return snapshot.payload
 
     def persist_rollback_audit(
         self,
@@ -341,6 +434,46 @@ class AuthoritativeDatasetPublisher(StagedGenerationReader):
             audit,
         )
 
+    def read_generation(
+        self, generation_id: str, *, max_artifact_bytes: int | None = None
+    ) -> dict[str, Any]:
+        """Read a staged generation, optionally bounding each JSON artifact."""
+        generation = _safe_generation_id(generation_id)
+        base = f"generations/{generation}"
+
+        def snapshot(name: str):
+            path = f"{base}/{name}.json"
+            if max_artifact_bytes is None:
+                return self._documents.read_snapshot(path)
+            return self._documents.read_snapshot(path, max_bytes=max_artifact_bytes)
+
+        def required(name: str) -> dict[str, Any]:
+            result = snapshot(name)
+            if not result.exists:
+                raise FileNotFoundError(
+                    f"generation {generation} missing {name}.json"
+                )
+            return result.payload
+
+        entities = required("entities").get("records")
+        relationships = required("relationships").get("records")
+        if not isinstance(entities, list) or not isinstance(relationships, list):
+            raise TypeError(f"generation {generation} record artifacts are invalid")
+        receipt = snapshot("audit-result")
+        intent = snapshot("audit-intent")
+        return {
+            "manifest": required("manifest"),
+            "entities": entities,
+            "relationships": relationships,
+            "lineage": required("lineage"),
+            "validation": required("validation"),
+            "compatibility": required("compatibility"),
+            "audit": (
+                receipt.payload
+                if receipt.exists
+                else intent.payload if intent.exists else None
+            ),
+        }
 
     def conditional_promote(
         self,
@@ -350,7 +483,9 @@ class AuthoritativeDatasetPublisher(StagedGenerationReader):
         owner_id: str,
         fence: int,
         conditions: GenerationPointerConditions,
+        destination_lease_id: str | None = None,
     ) -> GenerationPointerSnapshot:
+        """Promote using the observed pointer ETag and, when supplied, its lease."""
         generation = _safe_generation_id(generation_id)
         source = str(source_generation).strip()
         owner = str(owner_id).strip()
@@ -371,14 +506,25 @@ class AuthoritativeDatasetPublisher(StagedGenerationReader):
             fence=fence,
         )
         if current.etag is None:
+            if destination_lease_id is not None:
+                raise DocumentConflictError("cannot lease a pointer that does not exist")
             written = self._documents.create_only(_POINTER_NAME, pointer.to_payload())
         else:
             written = self._documents.replace_if_match(
                 _POINTER_NAME,
                 pointer.to_payload(),
                 expected_etag=current.etag,
+                **(
+                    {"destination_lease_id": destination_lease_id}
+                    if destination_lease_id is not None else {}
+                ),
             )
         return GenerationPointerSnapshot(pointer=pointer, etag=written.etag)
+
+
+@dataclass
+class _SourceReadBudget:
+    remaining: int
 
 
 class DatasetStore:
@@ -395,6 +541,7 @@ class DatasetStore:
     def __init__(self, root: Path | str, retain_raw_queries: bool = False) -> None:
         self.retain_raw_queries = retain_raw_queries
         self._document_root = root
+        self._guarded_publication: _GuardedPublication | None = None
         self.is_remote = _is_remote_root(root)
         if self.is_remote:
             from .fs import resolve_fs
@@ -420,6 +567,11 @@ class DatasetStore:
         self.current = self.root / "current"
         self.pointer_path = self.root / _POINTER_NAME
         self.hash_path = self.root / "state" / "dataset_hashes.json"
+
+    @property
+    def document_root(self) -> Path | str:
+        """Return the configured root used to open this dataset store."""
+        return self._document_root
 
     def authoritative_publisher(
         self,
@@ -448,9 +600,106 @@ class DatasetStore:
         ontology: dict[str, Any] | None = None,
         assert_lock_held: Callable[[], None] | None = None,
     ) -> dict[str, Any]:
-        """Stage a source generation, checking any caller lease before active writes."""
+        """Publish a generation, checking any caller lease before active writes."""
+        guarded = self._guarded_publication
+        if guarded is not None:
+            def assert_all_held() -> None:
+                guarded.assert_held()
+                if assert_lock_held is not None:
+                    assert_lock_held()
+
+            return self._publish(
+                datasets, query_results, run_metadata,
+                ontology=ontology,
+                assert_lock_held=assert_all_held,
+                guarded_documents=guarded.documents,
+                guarded_snapshots=guarded.snapshots,
+                guarded_leases=guarded.leases,
+            )
+        if self.is_remote and assert_lock_held is not None:
+            with self.fenced(assert_lock_held):
+                return self.publish(
+                    datasets, query_results, run_metadata,
+                    ontology=ontology, assert_lock_held=assert_lock_held,
+                )
+        return self._publish(
+            datasets, query_results, run_metadata,
+            ontology=ontology, assert_lock_held=assert_lock_held,
+        )
+
+    @contextmanager
+    def fenced(self, assert_lock_held: Callable[[], None]) -> Iterator[None]:
+        """Fence remote source pointers across a read-modify-write run."""
+        if not self.is_remote:
+            yield
+            return
+        if self._guarded_publication is not None:
+            raise RuntimeError("Dataset store already has a guarded publication")
+        documents = OneLakeDocumentStore(self._document_root)
+        names = (_POINTER_NAME, "state/dataset_hashes.json")
+        leases: dict[str, RunLock] = {}
+        guards: list[RunLock | RenewableLeaseGuard] = []
+        snapshots: dict[str, DocumentSnapshot] = {}
+        pointer_existed = True
+        with ExitStack() as stack:
+            for name in names:
+                assert_lock_held()
+                snapshot = documents.read_snapshot(name)
+                if not snapshot.exists:
+                    self.fs.makedirs(f"{self.root}/{name}".rsplit("/", 1)[0], exist_ok=True)
+                    try:
+                        documents.create_only(name, {}, before_commit=assert_lock_held)
+                        if name == _POINTER_NAME:
+                            pointer_existed = False
+                    except DocumentConflictError:
+                        if not documents.read_snapshot(name).exists:
+                            raise
+                lock = RunLock(self._document_root, lock_document=name, create_if_missing=False)
+                guards.append(stack.enter_context(renewing_run_lock(lock)))
+                leases[name] = lock
+                assert_lock_held()
+                snapshots[name] = documents.read_snapshot(name)
+
+            def assert_all_held() -> None:
+                assert_lock_held()
+                for guard in guards:
+                    guard.assert_held()
+                assert_lock_held()
+
+            self._guarded_publication = _GuardedPublication(
+                documents, snapshots, leases, assert_all_held, pointer_existed,
+            )
+            try:
+                yield
+            finally:
+                self._guarded_publication = None
+
+    def pointer_existed_before_run(self) -> bool:
+        """Report whether a remote pointer existed before lease initialization."""
+        if self._guarded_publication is not None:
+            return self._guarded_publication.pointer_existed
+        if not self.is_remote:
+            raise RuntimeError("Remote pointer state requested for a local store")
+        return self.fs.exists(self.pointer_path)
+
+    def _publish(
+        self,
+        datasets: dict[str, list[dict]],
+        query_results: dict[str, list[dict]],
+        run_metadata: dict[str, Any],
+        *,
+        ontology: dict[str, Any] | None,
+        assert_lock_held: Callable[[], None] | None,
+        guarded_documents: OneLakeDocumentStore | None = None,
+        guarded_snapshots: dict[str, DocumentSnapshot] | None = None,
+        guarded_leases: dict[str, RunLock] | None = None,
+    ) -> dict[str, Any]:
         if assert_lock_held is not None:
             assert_lock_held()
+        if guarded_documents is not None and (
+            guarded_snapshots is None or guarded_leases is None
+        ):
+            raise RuntimeError("Guarded publication requires snapshots and destination leases")
         datasets = dict(datasets)
         if self.retain_raw_queries:
             datasets.update(
@@ -465,7 +714,7 @@ class DatasetStore:
                 _required_nonempty_strings(run_metadata, "sourceRunIds"),
             )
 
-        old_hashes = self._load_hashes()
+        old_hashes = self._publication_hashes()
         new_hashes: dict[str, str] = dict(old_hashes)
         changed: list[str] = []
         details: dict[str, dict[str, Any]] = {}
@@ -520,10 +769,32 @@ class DatasetStore:
         generation = self._write_generation(prepared, ontology, manifest, str(run_metadata.get("runId") or uuid.uuid4()))
         if assert_lock_held is not None:
             assert_lock_held()
-        self._activate_generation(generation)
+        if guarded_documents is not None:
+            if guarded_snapshots is None or guarded_leases is None:
+                raise RuntimeError("Guarded publication state is unavailable")
+            guarded_snapshots[_POINTER_NAME] = guarded_documents.replace_if_match(
+                _POINTER_NAME,
+                {"generation": str(generation).rsplit("/", 1)[-1]},
+                expected_etag=guarded_snapshots[_POINTER_NAME].etag,
+                destination_lease_id=guarded_leases[_POINTER_NAME].lease_id,
+                before_commit=assert_lock_held,
+            )
+        else:
+            self._activate_generation(generation)
         if assert_lock_held is not None:
             assert_lock_held()
-        if self.is_remote:
+        if guarded_documents is not None:
+            if guarded_snapshots is None or guarded_leases is None:
+                raise RuntimeError("Guarded publication state is unavailable")
+            name = "state/dataset_hashes.json"
+            guarded_snapshots[name] = guarded_documents.replace_if_match(
+                name,
+                new_hashes,
+                expected_etag=guarded_snapshots[name].etag,
+                destination_lease_id=guarded_leases[name].lease_id,
+                before_commit=assert_lock_held,
+            )
+        elif self.is_remote:
             self._write_atomic_remote(self.hash_path, json.dumps(new_hashes, indent=2, sort_keys=True) + "\n")
         else:
             _atomic_text(self.hash_path, json.dumps(new_hashes, indent=2, sort_keys=True) + "\n")
@@ -531,6 +802,32 @@ class DatasetStore:
             assert_lock_held()
         self._cleanup_generations(keep=3)
         return manifest
+
+    def _publication_hashes(self) -> dict[str, str]:
+        generation = self.current_generation()
+        if generation is None:
+            guarded = self._guarded_publication
+            if guarded is not None and guarded.snapshots[_POINTER_NAME].payload.get("generation"):
+                raise FileNotFoundError("Active dataset generation is unavailable")
+            return {}
+        manifest = self._read_required_json_object(generation, "manifest.json")
+        datasets = manifest.get("datasets")
+        if not isinstance(datasets, Mapping) or not datasets:
+            raise ValueError("Active dataset generation has an invalid manifest")
+        if any(
+            not isinstance(name, str) or not isinstance(details, Mapping)
+            for name, details in datasets.items()
+        ):
+            raise ValueError("Active dataset generation has invalid dataset declarations")
+        _validate_dataset_names({name: [] for name in datasets})
+        hashes = {
+            name: _required_sha256(details.get("contentHash"), field=f"Dataset hash: {name}")
+            for name, details in datasets.items()
+        }
+        overall = hashlib.sha256(json.dumps(hashes, sort_keys=True).encode()).hexdigest()
+        if manifest.get("contentHash") != overall:
+            raise ValueError("Active dataset generation has an invalid content hash")
+        return hashes
 
     def _current_datasets(self, names: Iterable[str]) -> dict[str, list[dict]]:
         return self.read_datasets(names)
@@ -634,6 +931,124 @@ class DatasetStore:
                 return path
         return None
 
+    def verify_generation(self, generation_id: str) -> dict[str, Any]:
+        """Verify all artifacts in a retained generation and return its manifest."""
+        return self.read_verified_generation(generation_id)[0]
+
+    def read_verified_generation(
+        self,
+        generation_id: str,
+        *,
+        required_datasets: Iterable[str] | None = None,
+        optional_datasets: Iterable[str] = (),
+        max_total_bytes: int | None = None,
+        expected_run_id: str | None = None,
+    ) -> tuple[dict[str, Any], dict[str, list[dict[str, Any]]]]:
+        """Verify a generation, optionally bounding total raw source bytes.
+
+        Bounded reads use the canonical path or Windows' active ``current``
+        alias; they never enumerate legacy aliases as an unbounded fallback.
+        """
+        name = _safe_generation_id(generation_id)
+        budget = None
+        if max_total_bytes is None:
+            generation = self.generation_path(name)
+            if generation is None:
+                raise FileNotFoundError(f"Requested dataset generation does not exist: {name}")
+        else:
+            if type(max_total_bytes) is not int or not 0 < max_total_bytes < sys.maxsize:
+                raise ValueError("Source byte limit must be a positive integer")
+            budget = _SourceReadBudget(max_total_bytes)
+            if self.is_remote:
+                if not callable(getattr(self.fs, "read_bounded_bytes", None)):
+                    raise BoundedReadUnsupportedError(
+                        "Dataset filesystem does not support bounded reads"
+                    )
+                generation = f"{self.generations}/{name}"
+            else:
+                generation = Path(self.generations) / name
+                if sys.platform == "win32" and not generation.is_dir():
+                    generation = Path(self.current)
+        if not self.is_remote:
+            Path(generation).resolve(strict=True).relative_to(
+                Path(self.root).resolve(strict=True)
+            )
+        manifest = self._read_required_json_object(
+            generation, "manifest.json", budget=budget
+        )
+        if manifest.get("status") != "completed":
+            raise ValueError("Dataset generation is not completed")
+        if manifest.get("runId") != (name if expected_run_id is None else expected_run_id):
+            raise ValueError("Dataset generation manifest does not match requested ID")
+        declared = manifest.get("datasets")
+        if not isinstance(declared, Mapping) or not declared:
+            raise TypeError("Dataset generation manifest datasets are invalid")
+        _validate_dataset_names({str(key): [] for key in declared})
+        if required_datasets is None and "ontology/ontology" not in declared:
+            raise ValueError("Dataset generation ontology declaration is missing")
+        required = set(declared) if required_datasets is None else set(required_datasets)
+        _validate_dataset_names({key: [] for key in required})
+        optional = set(optional_datasets)
+        _validate_dataset_names({key: [] for key in optional})
+        if not required.issubset(declared):
+            raise ValueError(
+                "Dataset generation required declarations are missing: "
+                + ",".join(sorted(required - set(declared)))
+            )
+        required.update(optional.intersection(declared))
+
+        declared_hashes: dict[str, str] = {}
+        for dataset_name, details in declared.items():
+            if not isinstance(dataset_name, str) or not isinstance(details, Mapping):
+                raise TypeError("Dataset generation declaration is invalid")
+            _, content_hash, _ = _declared_artifact_integrity(
+                details, artifact_name=dataset_name
+            )
+            declared_hashes[dataset_name] = content_hash
+        expected_overall = hashlib.sha256(
+            json.dumps(declared_hashes, sort_keys=True).encode()
+        ).hexdigest()
+        if manifest.get("contentHash") != expected_overall:
+            raise ValueError("Dataset generation overall hash mismatch")
+        expected_integrity = _required_sha256(
+            manifest.get("integrityHash"),
+            field="Dataset generation overall integrity hash",
+        )
+        if _manifest_integrity_hash(manifest) != expected_integrity:
+            raise ValueError("Dataset generation overall integrity hash mismatch")
+
+        rows_by_dataset: dict[str, list[dict[str, Any]]] = {}
+        for dataset_name in sorted(required):
+            expected_count, expected_hash, expected_integrity = (
+                _declared_artifact_integrity(
+                    declared[dataset_name], artifact_name=dataset_name
+                )
+            )
+            if dataset_name == "ontology/ontology":
+                rows = [
+                    self._read_required_json_object(
+                        generation, "ontology/ontology.json", budget=budget
+                    )
+                ]
+            else:
+                rows = self._read_required_jsonl(
+                    generation, f"{dataset_name}.jsonl", budget=budget
+                )
+            if len(rows) != expected_count:
+                raise ValueError(
+                    f"Dataset generation artifact row count mismatch: {dataset_name}"
+                )
+            if _canonical_hash(rows) != expected_integrity:
+                raise ValueError(
+                    f"Dataset generation artifact integrity hash mismatch: {dataset_name}"
+                )
+            if _semantic_hash(_sorted_rows(rows)) != expected_hash:
+                raise ValueError(
+                    f"Dataset generation artifact hash mismatch: {dataset_name}"
+                )
+            rows_by_dataset[dataset_name] = rows
+        return manifest, rows_by_dataset
+
     def verify_combined_activation_generation(
         self,
         generation_id: str,
@@ -645,40 +1060,6 @@ class DatasetStore:
         generations from inheriting the combined-snapshot provenance contract.
         Resolution is pinned to ``generations/<generation_id>`` and never
         consults the mutable current pointer.
-        """
-        manifest = self.verify_generation(generation_id)
-        if manifest.get("queryVersion") != COMBINED_ACTIVATION_QUERY_VERSION:
-            raise ValueError("Dataset generation query version is invalid")
-        source_ids = _required_unique_nonempty_strings(
-            manifest, "sourceConnectionIds"
-        )
-        source_run_ids = _required_nonempty_strings(
-            manifest, "sourceRunIds"
-        )
-        if len(source_run_ids) != len(source_ids):
-            raise ValueError(
-                "Dataset generation source provenance cardinality is invalid"
-            )
-        _validate_source_provenance(manifest, source_ids, source_run_ids)
-        return manifest
-
-    def verify_generation(self, generation_id: str) -> dict[str, Any]:
-        """Verify retained snapshot bytes and metadata without changing current.
-
-        Integrity hashes detect inconsistency, not an authenticated provider
-        signature. Verification does not qualify source acquisition completeness.
-        """
-        return self.read_verified_generation(generation_id)[0]
-
-    def read_verified_generation(
-        self, generation_id: str, *, expected_run_id: str | None = None,
-    ) -> tuple[dict[str, Any], dict[str, list[dict[str, Any]]]]:
-        """Return the exact rows verified against one retained generation.
-
-        Callers consume these rows rather than resolving current again or
-        reopening artifacts after their integrity check. A selected writer-generated
-        directory may have a sanitized/suffixed name; expected_run_id then binds its
-        unchanged manifest identity without resolving a different generation.
         """
         name = _safe_generation_id(generation_id)
         generation = self.generation_path(name)
@@ -697,8 +1078,24 @@ class DatasetStore:
         )
         if manifest.get("status") != "completed":
             raise ValueError("Dataset generation is not completed")
-        if manifest.get("runId") != (name if expected_run_id is None else expected_run_id):
+        if manifest.get("runId") != name:
             raise ValueError("Dataset generation manifest does not match requested ID")
+
+        if manifest.get("queryVersion") != COMBINED_ACTIVATION_QUERY_VERSION:
+            raise ValueError("Dataset generation query version is invalid")
+        source_ids = _required_unique_nonempty_strings(
+            manifest,
+            "sourceConnectionIds",
+        )
+        source_run_ids = _required_nonempty_strings(
+            manifest,
+            "sourceRunIds",
+        )
+        if len(source_run_ids) != len(source_ids):
+            raise ValueError(
+                "Dataset generation source provenance cardinality is invalid"
+            )
+        _validate_source_provenance(manifest, source_ids, source_run_ids)
 
         declared = manifest.get("datasets")
         if not isinstance(declared, Mapping) or not declared:
@@ -708,7 +1105,6 @@ class DatasetStore:
             raise ValueError("Dataset generation ontology declaration is missing")
 
         declared_hashes: dict[str, str] = {}
-        verified_rows: dict[str, list[dict[str, Any]]] = {}
         for dataset_name, details in sorted(declared.items()):
             if not isinstance(dataset_name, str) or not isinstance(details, Mapping):
                 raise TypeError("Dataset generation declaration is invalid")
@@ -745,7 +1141,6 @@ class DatasetStore:
                     f"Dataset generation artifact hash mismatch: {dataset_name}"
                 )
             declared_hashes[dataset_name] = expected_hash
-            verified_rows[dataset_name] = rows
 
         expected_overall = hashlib.sha256(
             json.dumps(declared_hashes, sort_keys=True).encode()
@@ -758,13 +1153,45 @@ class DatasetStore:
         )
         if _manifest_integrity_hash(manifest) != expected_integrity_hash:
             raise ValueError("Dataset generation overall integrity hash mismatch")
-        return manifest, verified_rows
+        return manifest
 
     def _read_required_text(
         self,
         generation: Path | str,
         relative_path: str,
+        *,
+        budget: _SourceReadBudget | None = None,
     ) -> str:
+        if budget is not None:
+            if self.is_remote:
+                path = f"{generation}/{relative_path}"
+                read_bounded = getattr(self.fs, "read_bounded_bytes", None)
+                if not callable(read_bounded):
+                    raise BoundedReadUnsupportedError(
+                        "Dataset filesystem does not support bounded reads"
+                    )
+                try:
+                    body = read_bounded(path, max_bytes=budget.remaining)
+                except FileNotFoundError as exc:
+                    raise FileNotFoundError(
+                        f"Dataset generation artifact is missing: {relative_path}"
+                    ) from exc
+            else:
+                path = Path(generation) / relative_path
+                try:
+                    with path.open("rb") as handle:
+                        body = handle.read(budget.remaining + 1)
+                except FileNotFoundError as exc:
+                    raise FileNotFoundError(
+                        f"Dataset generation artifact is missing: {relative_path}"
+                    ) from exc
+            if not isinstance(body, bytes):
+                raise BoundedReadConflictError("Bounded source read returned invalid content")
+            if len(body) > budget.remaining:
+                raise BoundedReadLimitError("Source exceeds total byte limit")
+            budget.remaining -= len(body)
+            return body.decode("utf-8")
+
         if self.is_remote:
             path = f"{generation}/{relative_path}"
             if not self.fs.exists(path):
@@ -785,10 +1212,12 @@ class DatasetStore:
         self,
         generation: Path | str,
         relative_path: str,
+        *,
+        budget: _SourceReadBudget | None = None,
     ) -> dict[str, Any]:
         try:
             payload = json.loads(
-                self._read_required_text(generation, relative_path)
+                self._read_required_text(generation, relative_path, budget=budget)
             )
         except json.JSONDecodeError as exc:
             raise ValueError(
@@ -804,10 +1233,14 @@ class DatasetStore:
         self,
         generation: Path | str,
         relative_path: str,
+        *,
+        budget: _SourceReadBudget | None = None,
     ) -> list[dict[str, Any]]:
         rows: list[dict[str, Any]] = []
         for line_number, line in enumerate(
-            self._read_required_text(generation, relative_path).splitlines(),
+            self._read_required_text(
+                generation, relative_path, budget=budget
+            ).splitlines(),
             start=1,
         ):
             if not line.strip():
@@ -1210,16 +1643,6 @@ def _required_sha256(value: Any, *, field: str) -> str:
     return value
 
 
-def _required_unique_nonempty_strings(
-    manifest: Mapping[str, Any],
-    field: str,
-) -> list[str]:
-    values = _required_nonempty_strings(manifest, field)
-    if len(values) != len(set(values)):
-        raise ValueError(f"Dataset generation {field} contain duplicates")
-    return values
-
-
 def _required_nonempty_strings(
     manifest: Mapping[str, Any],
     field: str,
@@ -1232,6 +1655,83 @@ def _required_nonempty_strings(
     ):
         raise TypeError(f"Dataset generation {field} are invalid")
     return values
+
+
+def _required_unique_nonempty_strings(
+    manifest: Mapping[str, Any],
+    field: str,
+) -> list[str]:
+    values = _required_nonempty_strings(manifest, field)
+    if len(values) != len(set(values)):
+        raise ValueError(f"Dataset generation {field} contain duplicates")
+    return values
+
+
+def _validate_source_provenance(
+    manifest: Mapping[str, Any], connection_ids: list[str], run_ids: list[str]
+) -> None:
+    if "sourceProvenance" not in manifest:
+        return
+    provenance = manifest["sourceProvenance"]
+    if (
+        not isinstance(provenance, dict)
+        or set(provenance) != {"contract", "sources"}
+        or provenance["contract"] != SOURCE_PROVENANCE_CONTRACT
+    ):
+        raise ValueError("Dataset generation source provenance contract is invalid")
+    sources = provenance["sources"]
+    if not isinstance(sources, list) or len(sources) != len(connection_ids):
+        raise ValueError("Dataset generation source provenance cardinality is invalid")
+    observed_connections: list[str] = []
+    observed_runs: list[str] = []
+    for source in sources:
+        if not isinstance(source, dict) or set(source) != {
+            "connectionId", "runId", "manifestIntegrityHash", "startedAt",
+            "completedAt", "subscriptions", "queryVersion", "representation",
+        }:
+            raise ValueError("Dataset generation source provenance fields are invalid")
+        connection, run = source["connectionId"], source["runId"]
+        if (
+            not isinstance(connection, str) or not connection.strip()
+            or not isinstance(run, str) or not run.strip()
+            or source["representation"] != "normalized_snapshot"
+        ):
+            raise ValueError("Dataset generation source provenance identity is invalid")
+        _required_sha256(source["manifestIntegrityHash"], field="Source manifest integrity hash")
+        subscriptions = source["subscriptions"]
+        if subscriptions is not None and (
+            not isinstance(subscriptions, list)
+            or any(not isinstance(value, str) or not value.strip() for value in subscriptions)
+            or len(set(subscriptions)) != len(subscriptions)
+        ):
+            raise ValueError("Source provenance subscription scope is invalid")
+        version = source["queryVersion"]
+        if version is not None and (not isinstance(version, str) or not version.strip()):
+            raise ValueError("Source provenance query version is invalid")
+        timestamps = []
+        for field in ("startedAt", "completedAt"):
+            value = source[field]
+            if value is None:
+                timestamps.append(None)
+                continue
+            try:
+                stamp = datetime.fromisoformat(value)
+            except (ValueError, TypeError) as exc:
+                raise ValueError("Source provenance timestamps are invalid") from exc
+            if stamp.tzinfo is None:
+                raise ValueError("Source provenance timestamps require timezone")
+            timestamps.append(stamp)
+        started, completed = timestamps
+        if started is not None and completed is not None and completed < started:
+            raise ValueError("Source provenance timestamp ordering is invalid")
+        observed_connections.append(connection)
+        observed_runs.append(run)
+    if (
+        sorted(observed_connections) != sorted(connection_ids)
+        or sorted(observed_runs) != sorted(run_ids)
+        or len(set(observed_connections)) != len(observed_connections)
+    ):
+        raise ValueError("Dataset generation source provenance identities mismatch")
 
 
 def _validate_source_partitions(datasets: dict[str, list[dict]]) -> None:
@@ -1378,92 +1878,6 @@ def _canonical_hash(value: Any) -> str:
     for chunk in encoder.iterencode(value):
         digest.update(chunk.encode())
     return digest.hexdigest()
-
-
-def _validate_source_provenance(
-    manifest: Mapping[str, Any],
-    connection_ids: list[str],
-    run_ids: list[str],
-) -> None:
-    if "sourceProvenance" not in manifest:
-        return
-    provenance = manifest["sourceProvenance"]
-    if (
-        not isinstance(provenance, dict)
-        or set(provenance) != {"contract", "sources"}
-        or provenance["contract"] != SOURCE_PROVENANCE_CONTRACT
-    ):
-        raise ValueError("Dataset generation source provenance contract is invalid")
-    sources = provenance["sources"]
-    if not isinstance(sources, list) or len(sources) != len(connection_ids):
-        raise ValueError("Dataset generation source provenance cardinality is invalid")
-    observed_connections: list[str] = []
-    observed_runs: list[str] = []
-    for source in sources:
-        if not isinstance(source, dict) or set(source) != {
-            "connectionId",
-            "runId",
-            "manifestIntegrityHash",
-            "startedAt",
-            "completedAt",
-            "subscriptions",
-            "queryVersion",
-            "representation",
-        }:
-            raise ValueError("Dataset generation source provenance fields are invalid")
-        connection = source["connectionId"]
-        run = source["runId"]
-        if (
-            not isinstance(connection, str)
-            or not connection.strip()
-            or not isinstance(run, str)
-            or not run.strip()
-            or source["representation"] != "normalized_snapshot"
-        ):
-            raise ValueError("Dataset generation source provenance identity is invalid")
-        _required_sha256(
-            source["manifestIntegrityHash"],
-            field="Source manifest integrity hash",
-        )
-        subscriptions = source["subscriptions"]
-        if subscriptions is not None and (
-            not isinstance(subscriptions, list)
-            or any(
-                not isinstance(value, str) or not value.strip()
-                for value in subscriptions
-            )
-            or len(set(subscriptions)) != len(subscriptions)
-        ):
-            raise ValueError("Source provenance subscription scope is invalid")
-        version = source["queryVersion"]
-        if version is not None and (
-            not isinstance(version, str) or not version.strip()
-        ):
-            raise ValueError("Source provenance query version is invalid")
-        timestamps = []
-        for field in ("startedAt", "completedAt"):
-            value = source[field]
-            if value is None:
-                timestamps.append(None)
-                continue
-            try:
-                stamp = datetime.fromisoformat(value)
-            except (ValueError, TypeError) as exc:
-                raise ValueError("Source provenance timestamps are invalid") from exc
-            if stamp.tzinfo is None:
-                raise ValueError("Source provenance timestamps require timezone")
-            timestamps.append(stamp)
-        started, completed = timestamps
-        if started is not None and completed is not None and completed < started:
-            raise ValueError("Source provenance timestamp ordering is invalid")
-        observed_connections.append(connection)
-        observed_runs.append(run)
-    if (
-        sorted(observed_connections) != sorted(connection_ids)
-        or sorted(observed_runs) != sorted(run_ids)
-        or len(set(observed_connections)) != len(observed_connections)
-    ):
-        raise ValueError("Dataset generation source provenance identities mismatch")
 
 
 def _manifest_integrity_hash(manifest: Mapping[str, Any]) -> str:

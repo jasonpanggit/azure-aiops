@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import threading
 from collections import OrderedDict
+from typing import Any
 
 import pyarrow as pa
 
 from fabric.product_manifest import DomainProductManifest
+from fabric.product_publisher import ProductPublicationSafetyError
 from storage.product_reads import ProductReadError
 
 from .fabric_contracts import generation_qualified_inventory_contracts
@@ -29,10 +31,16 @@ class FabricSqlInventoryGenerationVerifier:
     """Require independent Delta integrity plus all five SQL schemas and row counts."""
 
     def __init__(
-        self, *, reader: InventorySqlReader, authority: InventoryProductAuthority
+        self,
+        *,
+        reader: InventorySqlReader,
+        authority: InventoryProductAuthority | None = None,
+        publisher: Any = None,
     ) -> None:
+        if (authority is None) == (publisher is None):
+            raise ValueError("Exactly one manifest authority is required")
         self._reader = reader
-        self._authority = authority
+        self._authority = authority if authority is not None else publisher
         self._verified: OrderedDict[str, DomainProductManifest] = OrderedDict()
         self._lock = threading.RLock()
         self.last_failure: str | None = None
@@ -49,8 +57,8 @@ class FabricSqlInventoryGenerationVerifier:
             try:
                 manifest = self._authority.read_manifest(generation)
                 validate_inventory_manifest(manifest)
-            except ProductReadError as exc:
-                raise InventoryQueryUnavailableError("Inventory product is not verified") from exc
+            except (ProductReadError, ProductPublicationSafetyError) as exc:
+                raise InventoryQueryUnavailableError("Inventory product manifest is not verified") from exc
             if manifest.product_generation_id != generation:
                 raise InventoryQueryUnavailableError("Inventory product generation mismatch")
             schema = _identifier(self._reader.endpoint.schema or "dbo")

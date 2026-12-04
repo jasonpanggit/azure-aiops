@@ -838,7 +838,8 @@ class InventoryService:
             }
             for row in self._scoped(scope)
         ]
-        rows.extend(row.to_api_dict() for row in self._scoped_resources(scope))
+        # OS-family resource rows are retained losslessly but already listed above.
+        rows.extend(row.to_api_dict() for row in self._scoped_resources(scope, family="paas"))
         rows.sort(key=lambda row: (row["family"], row["resource_id"]))
         return {
             "data": {
@@ -849,7 +850,7 @@ class InventoryService:
                 "query_version": self.query_version,
             },
             "total": len(rows),
-            "evidence": self._resource_evidence(self._scoped_resources(scope)),
+            "evidence": self._resource_evidence(self._scoped_resources(scope, family="paas")),
             "warnings": [*_status_warnings(self.family_availability()), *self._scope_warnings(scope)],
         }
 

@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from azure.core import MatchConditions
 from azure.core.exceptions import (
     ClientAuthenticationError,
     ResourceExistsError,
@@ -30,6 +31,13 @@ OWNER = "33333333-3333-3333-3333-333333333333"
 JOURNAL_OWNER = "44444444-4444-4444-4444-444444444444"
 
 
+def missing_path():
+    error = ResourceNotFoundError("missing")
+    error.status_code = 404
+    error.error_code = "PathNotFound"
+    return error
+
+
 @pytest.fixture
 def sdk(monkeypatch):
     calls = []
@@ -46,6 +54,7 @@ def sdk(monkeypatch):
     class Client:
         def __init__(self, *, account_url, file_system_name, credential):
             self.credential = credential
+            self.file_system_name = file_system_name
             self.closed = 0
             calls.append(("client", account_url, file_system_name, credential))
             clients.append(self)
@@ -58,7 +67,7 @@ def sdk(monkeypatch):
                     credential.get_token("offline")
                     calls.append(("read", path, credential))
                     if path not in bodies:
-                        raise ResourceNotFoundError("missing")
+                        raise missing_path()
                     return SimpleNamespace(etag=etags.get(path, "version-one"))
 
                 def download_file(self, **kwargs):
@@ -81,6 +90,32 @@ def sdk(monkeypatch):
                 def flush_data(self, _length):
                     etags[path] = "version-one"
                     return {"etag": "version-one"}
+
+                def rename_file(self, new_name, **kwargs):
+                    destination = new_name.split("/", 1)[1]
+                    if kwargs.get("match_condition") is MatchConditions.IfMissing:
+                        if destination in bodies:
+                            raise ResourceExistsError("already created")
+                        kind, etag = "create", "version-one"
+                    else:
+                        if kwargs["etag"] != etags.get(destination, "version-one"):
+                            raise ResourceModifiedError("stale write")
+                        kind, etag = "replace", "version-two"
+                    calls.append((kind, destination, credential))
+                    bodies[destination] = bodies.pop(path)
+                    etags[destination] = etag
+                    etags.pop(path, None)
+                    kwargs["raw_response_hook"](
+                        SimpleNamespace(
+                            http_response=SimpleNamespace(
+                                status_code=201, headers={"etag": etag}
+                            )
+                        )
+                    )
+
+                def delete_file(self, **_kwargs):
+                    bodies.pop(path, None)
+                    etags.pop(path, None)
 
                 def upload_data(self, body, **kwargs):
                     assert credential.allow_write

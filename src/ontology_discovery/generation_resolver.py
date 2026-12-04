@@ -70,6 +70,8 @@ def _entry(
     owner: str,
     read_path: str,
     disposition: str,
+    *,
+    rollback_assertion: str = "Rollback re-resolves the prior immutable generation without mixed rows.",
 ) -> ConsumerInventoryEntry:
     return ConsumerInventoryEntry(
         consumer_id=consumer_id,
@@ -79,7 +81,7 @@ def _entry(
         owner=owner,
         read_path=read_path,
         disposition=disposition,
-        rollback_assertion="Rollback re-resolves the prior immutable generation without mixed rows.",
+        rollback_assertion=rollback_assertion,
     )
 
 
@@ -104,6 +106,7 @@ CONSUMER_INVENTORY: tuple[ConsumerInventoryEntry, ...] = (
     _entry("fabric-maintenance-output-policy", "fabric", "src/fabric/maintenance_output.py", "GenerationOutputPolicy.__post_init__", "Fabric maintenance output", "frozen schema/type closure validates local output manifests without reading an active generation", "indirect"),
     _entry("fabric-exposure-scalar-migration", "fabric", "src/fabric/exposure_scalar_migration.py", "one-table exposure scalar migration", "Fabric exposure migration", "version-pinned canonical Delta heads; guarded single-table write", "indirect"),
     _entry("fabric-exposure-scalar-migration-cli", "fabric", "src/fabric/exposure_scalar_migration_cli.py", "read-only authority observer and caller", "Fabric exposure migration", "read-only observation of pinned Delta heads and source pointer", "indirect"),
+    _entry("fabric-product-publisher", "fabric", "src/fabric/product_publisher.py", "_acquire_pointer_lease", "Fabric product publisher", "product pointer lock document, not an ontology read", "indirect", rollback_assertion="Rollback is controlled by the product pointer; this lock is not an ontology reader."),
     _entry("operations-tools", "agent", "src/operations/tools.py", "_semantic_result and network tools", "Operations agent", "request provider and evidence alias", "indirect"),
     _entry("twin-export", "export", "src/api/routers/twin.py", "_composer and export", "Operational twin", "one request-selected semantic generation", "resolver"),
     _entry("semantic-registry", "semantic", "src/semantic/semantic_registry.py", "SemanticRegistry.default", "Semantic knowledge layer", "versioned logical source aliases", "compatibility-alias"),

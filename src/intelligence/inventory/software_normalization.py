@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from .mapping_repository import SoftwareMapping, SoftwareMappingRepository
-from .models import MachineObservation, SoftwareObservation
+from .models import MachineObservation, SoftwareObservation, _subscription_from_id
 
 _SPACE = re.compile(r"\s+")
 _VERSION_PREFIX = re.compile(r"^[vV]\s*")
@@ -248,7 +248,10 @@ def _software_row(
         source_type: str | None = machine.source_type
         join_status = "linked"
     else:
-        subscription_id = _clean(row.get("_SubscriptionId") or row.get("subscription_id"))
+        subscription_id = _clean(
+            row.get("_SubscriptionId") or row.get("subscription_id")
+            or _subscription_from_id(resource_id)
+        )
         resource_group = "Unknown"
         environment = "Unknown"
         machine_name = _clean(row.get("Computer") or row.get("computer"))
