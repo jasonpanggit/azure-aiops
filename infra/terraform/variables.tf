@@ -1455,3 +1455,19 @@ variable "entra_data_agent_obo_user_scope" {
   type        = string
   default     = ""
 }
+
+variable "fabric_workspace_owner_object_id" {
+  description = "Entra object ID of the Fabric workspace owner user whose existing Admin assignments are managed."
+  type        = string
+  default     = ""
+
+  validation {
+    condition = !var.enable_fabric || (
+      can(regex(
+        "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+        var.fabric_workspace_owner_object_id,
+      )) && var.fabric_workspace_owner_object_id != "00000000-0000-0000-0000-000000000000"
+    )
+    error_message = "fabric_workspace_owner_object_id must be a nonzero GUID when enable_fabric is true."
+  }
+}
