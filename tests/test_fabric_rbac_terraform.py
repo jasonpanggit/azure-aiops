@@ -30,3 +30,16 @@ def test_azure_mcp_is_read_only_and_never_in_the_shared_ops_workspace():
     block = _resource("azure_mcp_viewer")
     assert 'role         = "Viewer"' in block
     assert "local.fabric_workspace_ids_without_ops" in block
+
+
+def test_production_data_agent_state_moves_to_the_current_address():
+    assert "from = fabric_data_agent.gold_grounding" in FABRIC
+    assert "to   = fabric_data_agent.ai_ops" in FABRIC
+    assert 'resource "fabric_data_agent" "gold_grounding"' not in FABRIC
+
+
+def test_retired_semantic_model_is_forgotten_not_destroyed():
+    block = FABRIC.split("removed {", 1)[1].split("\n}\n", 1)[0]
+    assert "from = fabric_semantic_model.aiops" in block
+    assert "destroy = false" in block
+    assert 'resource "fabric_semantic_model"' not in FABRIC

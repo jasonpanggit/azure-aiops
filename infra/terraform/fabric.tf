@@ -83,6 +83,13 @@ resource "fabric_lakehouse" "context_graph" {
   # instead (bronze_/silver_/ontology_).
 }
 
+# Production state tracks this Data Agent as gold_grounding; it is the same
+# Fabric item, so hand the state entry to its current address (no recreate).
+moved {
+  from = fabric_data_agent.gold_grounding
+  to   = fabric_data_agent.ai_ops
+}
+
 resource "fabric_data_agent" "ai_ops" {
   count = var.enable_fabric ? 1 : 0
 
@@ -96,6 +103,16 @@ resource "fabric_data_agent" "ai_ops" {
 
   lifecycle {
     prevent_destroy = true
+  }
+}
+
+# main deliberately no longer manages the old pilot semantic model. Production
+# state still tracks it, so forget it without destroying the Fabric item.
+removed {
+  from = fabric_semantic_model.aiops
+
+  lifecycle {
+    destroy = false
   }
 }
 
