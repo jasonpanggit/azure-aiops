@@ -108,6 +108,7 @@ resource "azurerm_container_app" "api" {
     identity_ids = concat(
       [azurerm_user_assigned_identity.apps.id],
       local.inventory_job_dispatch_enabled ? [azurerm_user_assigned_identity.inventory_job_trigger[0].id] : [],
+      local.api_data_agent_obo_identity_attached ? [azurerm_user_assigned_identity.data_agent_obo[0].id] : [],
     )
   }
 
@@ -622,6 +623,32 @@ resource "azurerm_container_app" "api" {
       }
 
       dynamic "env" {
+        for_each = local.api_data_agent_obo_identity_attached ? merge(
+          {
+            AIOPS_DATA_AGENT_OBO_IDENTITY_CLIENT_ID = azurerm_user_assigned_identity.data_agent_obo[0].client_id
+            AIOPS_ENTRA_REQUIRED_USER_SCOPE         = var.entra_api_user_scope
+          },
+          local.api_data_agent_obo_dedicated_requested ? {
+            AIOPS_DATA_AGENT_OBO_AUDIENCE           = var.entra_data_agent_obo_audience
+            AIOPS_DATA_AGENT_OBO_SCOPE              = var.entra_data_agent_obo_user_scope
+            AIOPS_DATA_AGENT_OBO_ALLOWED_CLIENT_IDS = jsonencode([local.api_data_agent_obo_web_id])
+          } : {},
+        ) : {}
+        content {
+          name  = env.key
+          value = env.value
+        }
+      }
+
+      dynamic "env" {
+        for_each = var.enable_fabric_data_agent_delegation_check ? { AIOPS_ENABLE_DATA_AGENT_DELEGATION_CHECK = "true" } : {}
+        content {
+          name  = env.key
+          value = env.value
+        }
+      }
+
+      dynamic "env" {
         for_each = local.inventory_job_dispatch_enabled ? {
           AIOPS_INVENTORY_PUBLICATION_JOB_ID     = azurerm_container_app_job.inventory_publication[0].id
           AIOPS_INVENTORY_JOB_IDENTITY_CLIENT_ID = azurerm_user_assigned_identity.inventory_job_trigger[0].client_id
@@ -827,6 +854,15 @@ resource "azurerm_container_app" "api" {
       error_message = "API SRE Agent execution requires bootstrapped RBAC and the complete canonical trigger, secret, endpoint, and managed target configuration."
     }
 
+    precondition {
+      condition     = local.api_data_agent_obo_attachment_supported
+      error_message = "Attaching the Data Agent OBO identity requires enable_fabric_data_agent_obo_identity."
+    }
+
+    precondition {
+      condition     = local.api_data_agent_delegation_check_supported
+      error_message = "The Data Agent delegation check requires the attached OBO identity and a valid dedicated audience and scope."
+    }
   }
 }
 

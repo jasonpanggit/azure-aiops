@@ -1419,3 +1419,39 @@ variable "onboarded_subscriptions" {
   type        = list(string)
   default     = []
 }
+
+variable "enable_fabric_data_agent_obo_identity" {
+  description = "Provision a confidential-client identity for future delegated Data Agent OBO. The OBO application must be distinct from the deployment service principal. Provisioning does not attach the identity, grant access, configure federation or consent, or enable enrichment."
+  type        = bool
+  default     = false
+}
+
+variable "enable_fabric_data_agent_obo_identity_attachment" {
+  description = "Attach the provisioned Data Agent OBO identity to the API after reviewing every active revision and rollback path. Does not grant Fabric access or enable the diagnostic or enrichment."
+  type        = bool
+  default     = false
+}
+
+variable "enable_fabric_data_agent_delegation_check" {
+  description = "Enable the dedicated-user OBO token-exchange diagnostic. Requires the dedicated OBO identity to be attached and its audience configured; does not enable Data Agent queries or enrichment."
+  type        = bool
+  default     = false
+}
+
+variable "entra_api_user_scope" {
+  description = "Setup-selected delegated Operations API scope URI. Required for the opt-in Data Agent OBO credential identity."
+  type        = string
+  default     = ""
+}
+
+variable "entra_data_agent_obo_audience" {
+  description = "Optional separate Data Agent OBO API audience, supplied with entra_data_agent_obo_user_scope. Does not create or grant access to the application."
+  type        = string
+  default     = ""
+}
+
+variable "entra_data_agent_obo_user_scope" {
+  description = "Delegated scope URI exposed by the optional separate Data Agent OBO API audience."
+  type        = string
+  default     = ""
+}
