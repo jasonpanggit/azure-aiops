@@ -618,7 +618,9 @@ class DatasetStore:
             )
         if self.is_remote and assert_lock_held is not None:
             with self.fenced(assert_lock_held):
-                return self.publish(
+                # Bypass subclass overrides that reshape publish() arguments.
+                return DatasetStore.publish(
+                    self,
                     datasets, query_results, run_metadata,
                     ontology=ontology, assert_lock_held=assert_lock_held,
                 )

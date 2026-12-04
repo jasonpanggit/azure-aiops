@@ -680,3 +680,40 @@ def test_resolve_fs_selects_the_dfs_native_backend(monkeypatch) -> None:
 
     assert isinstance(filesystem, OneLakeFileSystem)
     assert root == "workspace-id/lakehouse-id/Files/aiops"
+
+
+def test_fenced_remote_publish_bypasses_subclass_publish_overrides(monkeypatch) -> None:
+    from contextlib import contextmanager
+
+    class GraphStore(DatasetStore):
+        def publish(self, graph, query_results, run_metadata):
+            raise AssertionError("fenced publication must not re-enter the subclass")
+
+    store = GraphStore.__new__(GraphStore)
+    store._guarded_publication = None
+    store.is_remote = True
+    seen = {}
+
+    @contextmanager
+    def fenced(self, assert_lock_held):
+        self._guarded_publication = SimpleNamespace(
+            assert_held=lambda: None, documents="docs", snapshots={}, leases={}
+        )
+        try:
+            yield
+        finally:
+            self._guarded_publication = None
+
+    def publish_locked(self, datasets, query_results, run_metadata, **kwargs):
+        seen.update(kwargs)
+        return {"published": True}
+
+    monkeypatch.setattr(DatasetStore, "fenced", fenced)
+    monkeypatch.setattr(DatasetStore, "_publish", publish_locked)
+
+    held = lambda: None
+    result = DatasetStore.publish(store, {}, {}, {}, ontology={}, assert_lock_held=held)
+
+    assert result == {"published": True}
+    assert seen["guarded_documents"] == "docs"
+    assert seen["ontology"] == {}
