@@ -15,12 +15,18 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
+from fabric.deployment_bindings import (
+    FabricDeploymentBindingError,
+    validate_setup_fabric_runtime,
+)
 from onboarding.ontology_metadata import generate_ontology_metadata
 from onboarding.service import SubscriptionOnboardingService
 from storage.datasets import (
     COMBINED_ACTIVATION_QUERY_VERSION,
     SOURCE_PROVENANCE_CONTRACT,
     DatasetStore,
+    source_run_binding,
+    validate_source_run_bindings,
 )
 from storage.onelake_documents import OneLakeDocumentStore
 
@@ -150,7 +156,7 @@ _COUNT_FIELDS = frozenset(
         "succeeded_count",
     }
 )
-_SAFE_ERROR_CODES = frozenset({"ACTIVATION_FAILED"})
+_SAFE_ERROR_CODES = frozenset({"ACTIVATION_FAILED", "FABRIC_BINDING_INVALID"})
 _TABLE_NAME_PATTERN = re.compile(r"^[a-z][a-z0-9_]{0,127}$")
 _EXPOSURE_PASSTHROUGH_KEYS = {
     "exposure/source_partition_rows": "row_key",
@@ -489,6 +495,9 @@ def publish_combined_snapshot(
     *,
     reuse_unchanged: bool = False,
     pinned_datasets: Mapping[str, list[dict[str, Any]]] | None = None,
+    pinned_inventory_manifest: Mapping[str, Any] | None = None,
+    source_run_ids: Mapping[str, str] | None = None,
+    source_manifest_hashes: Mapping[str, str] | None = None,
     assert_lock_held: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
     """Publish one isolated, deduplicated snapshot from synced connections.
@@ -498,12 +507,19 @@ def publish_combined_snapshot(
     Dedicated readers may opt into source-run reuse when downstream work is
     independently generation-aware. ``pinned_datasets`` are written verbatim
     so callers can bind them to one exact generation instead of relying on
-    carry-forward from whatever generation is current at publish time.
+    carry-forward from whatever generation is current at publish time; the
+    caller must verify pinned inventory rows against
+    ``pinned_inventory_manifest``.
     """
     if not connection_ids:
         raise ValueError("At least one subscription connection is required")
     if len(set(connection_ids)) != len(connection_ids):
         raise ValueError("Duplicate subscription connections are not supported")
+    validate_source_run_bindings(connection_ids, source_run_ids, source_manifest_hashes)
+    if pinned_inventory_manifest is not None:
+        if not pinned_datasets or source_run_ids is None or source_manifest_hashes is None:
+            raise ValueError("Pinned inventory requires datasets and bound discovery generations")
+        inventory_run, inventory_hash = source_run_binding(pinned_inventory_manifest)
     entities: dict[str, dict[str, dict[str, Any]]] = {name: {} for name in ENTITY_TYPES}
     relationships: dict[str, dict[str, Any]] = {}
     changes: dict[str, dict[str, Any]] = {}
@@ -518,7 +534,11 @@ def publish_combined_snapshot(
         connection = service.registry.get(connection_id)
         root = service.sync_coordinator.connection_output_dir(connection)
         store = DatasetStore(root)
-        generation = store.current_generation()
+        generation = (
+            store.generation_path(source_run_ids[connection_id])
+            if source_run_ids is not None
+            else store.current_generation()
+        )
         if generation is None:
             raise ValueError(
                 f"Connection '{connection_id}' has no successful discovery snapshot"
@@ -527,6 +547,14 @@ def publish_combined_snapshot(
         source_run = selected_manifest.get("runId")
         if not isinstance(source_run, str) or not source_run:
             raise ValueError("Source snapshot generation identity is missing")
+        if source_run_ids is not None and source_run != source_run_ids[connection_id]:
+            raise ValueError("Selected discovery source run does not match its manifest")
+        if (
+            source_manifest_hashes is not None
+            and selected_manifest.get("integrityHash")
+            != source_manifest_hashes[connection_id]
+        ):
+            raise ValueError("Selected discovery source run manifest does not match acquisition")
         manifest, source_datasets = store.read_verified_generation(
             Path(str(generation)).name, expected_run_id=source_run,
         )
@@ -659,8 +687,15 @@ def publish_combined_snapshot(
             name: [rows[key] for key in sorted(rows)]
             for name, rows in exposure_rows.items()
         },
-        **dict(pinned_datasets or {}),
     }
+    if pinned_datasets:
+        overlapping = datasets.keys() & pinned_datasets.keys()
+        if overlapping:
+            raise ValueError(
+                "pinned datasets overlap discovery datasets: "
+                + ", ".join(sorted(overlapping))
+            )
+        datasets.update(pinned_datasets)
     return target_store.publish(
         datasets,
         {},
@@ -673,6 +708,16 @@ def publish_combined_snapshot(
             "sourceConnectionIds": sorted(connection_ids),
             "sourceRunIds": sorted(source_runs),
             "sourceProvenance": source_provenance,
+            **(
+                {
+                    "pinnedInventorySource": {
+                        "runId": inventory_run,
+                        "manifestIntegrityHash": inventory_hash,
+                    }
+                }
+                if pinned_inventory_manifest is not None
+                else {}
+            ),
         },
         ontology=generate_ontology_metadata(graph.entities),
         **({"assert_lock_held": assert_lock_held} if assert_lock_held is not None else {}),
@@ -715,6 +760,8 @@ def activate_runtime(
         source_store: DatasetStore | None = None
         if exact_generation:
             config = FabricRuntimeConfig.load(fabric_config)
+            if config.local_onelake_root is None:
+                validate_setup_fabric_runtime(config)
             source_store = DatasetStore(config.source_data_root)
             combined = source_store.verify_combined_activation_generation(
                 exact_generation
@@ -732,6 +779,8 @@ def activate_runtime(
 
             validations = {}
             syncs = {}
+            source_run_ids: dict[str, str] = {}
+            source_manifest_hashes: dict[str, str] = {}
             total_connections = len(selected)
             for position, connection_id in enumerate(selected, start=1):
                 reporter.start("connection_validation")
@@ -750,6 +799,14 @@ def activate_runtime(
                 syncs[connection_id] = sync
                 if sync.get("status") != "succeeded":
                     raise RuntimeError("Connection discovery failed")
+                try:
+                    source_run, manifest_hash = source_run_binding(sync.get("manifest"))
+                except (TypeError, ValueError) as exc:
+                    raise RuntimeError(
+                        "Connection discovery did not provide a valid source generation"
+                    ) from exc
+                source_run_ids[connection_id] = source_run
+                source_manifest_hashes[connection_id] = manifest_hash
                 reporter.complete(
                     "connection_discovery",
                     completed=position,
@@ -758,10 +815,14 @@ def activate_runtime(
 
             reporter.start("combined_snapshot")
             config = FabricRuntimeConfig.load(fabric_config)
+            if config.local_onelake_root is None:
+                validate_setup_fabric_runtime(config)
             combined = publish_combined_snapshot(
                 service,
                 selected,
                 config.source_data_root,
+                source_run_ids=source_run_ids,
+                source_manifest_hashes=source_manifest_hashes,
             )
             reporter.complete(
                 "combined_snapshot",
@@ -825,10 +886,15 @@ def activate_runtime(
         return result
     except Exception as exc:
         stage = reporter.current_stage
-        elapsed_seconds = reporter.fail(stage)
+        error_code = (
+            "FABRIC_BINDING_INVALID"
+            if isinstance(exc, FabricDeploymentBindingError)
+            else "ACTIVATION_FAILED"
+        )
+        elapsed_seconds = reporter.fail(stage, error_code=error_code)
         raise ActivationFailure(
             stage=stage,
-            error_code="ACTIVATION_FAILED",
+            error_code=error_code,
             elapsed_seconds=elapsed_seconds,
         ) from exc
     finally:

@@ -600,6 +600,14 @@ class FabricSyncService:
                 "ingested_at",
             }
         ),
+        "silver_workload_observations": frozenset(
+            {
+                "timestamp",
+                "change_version",
+                "attempted_generation",
+                "effective_generation",
+            }
+        ),
     }
     _APPEND_REPLAY_JSON_FIELDS: Mapping[
         str,
@@ -729,6 +737,7 @@ class FabricSyncService:
         progress_callback: Callable[[FabricTableWriteProgress], None] | None = None,
         stage_progress_callback: Callable[[FabricStageProgress], None] | None = None,
         exposure_pointer_store: OneLakeDocumentStore | None = None,
+        assert_source_lock_held: Callable[[], None] | None = None,
     ) -> FabricSyncResult:
         """Publish one snapshot and optionally report best-effort progress.
 
@@ -739,6 +748,12 @@ class FabricSyncService:
         exception data.
         """
         with self.onelake.sync_lock() as sync_lock:
+
+            def assert_publication_locks_held() -> None:
+                if assert_source_lock_held is not None:
+                    assert_source_lock_held()
+                sync_lock.assert_held()
+
             return self._sync_locked(
                 replay_source_run_id=replay_source_run_id,
                 raise_on_quality_failure=raise_on_quality_failure,
@@ -746,7 +761,7 @@ class FabricSyncService:
                 progress_callback=progress_callback,
                 stage_progress_callback=stage_progress_callback,
                 exposure_pointer_store=exposure_pointer_store,
-                assert_lock_held=sync_lock.assert_held,
+                assert_lock_held=assert_publication_locks_held,
             )
 
     def sync_patch_tables(

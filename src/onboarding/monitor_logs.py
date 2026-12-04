@@ -43,7 +43,6 @@ AppDependencies
 | take 5000
 """.strip()
 
-
 # Virtual network flow logs processed through Traffic Analytics land in
 # ``NTANetAnalytics``: one row per observed flow bucket, already
 # deduplicated/aggregated by Traffic Analytics's own pipeline (unlike raw
@@ -88,35 +87,55 @@ Perf
 | project _ResourceId, CounterName, CounterValue
 """.strip()
 
-KUBE_POD_INVENTORY_QUERY = """
+CONTAINER_INSIGHTS_ROW_CAP = 25_000
+KUBE_POD_INVENTORY_QUERY = f"""
 KubePodInventory
 | where TimeGenerated > ago(15m)
 | project TimeGenerated, ClusterId, Namespace, ControllerKind, ControllerName,
           Name, PodUid, ContainerID, ContainerName, _SubscriptionId
 | order by TimeGenerated desc
-| take 25000
+| take {CONTAINER_INSIGHTS_ROW_CAP}
 """.strip()
 
-CONTAINER_INVENTORY_QUERY = """
+CONTAINER_INVENTORY_QUERY = f"""
 ContainerInventory
 | where TimeGenerated > ago(15m)
 | project TimeGenerated, ContainerID, Image, ImageID, Repository, Name, _SubscriptionId
 | order by TimeGenerated desc
-| take 25000
+| take {CONTAINER_INSIGHTS_ROW_CAP}
 """.strip()
 
-CONTAINER_IMAGE_INVENTORY_QUERY = """
+CONTAINER_IMAGE_INVENTORY_QUERY = f"""
 ContainerImageInventory
 | where TimeGenerated > ago(15m)
 | project TimeGenerated, ImageID, Repository, Tag=ImageTag, _SubscriptionId
 | order by TimeGenerated desc
-| take 25000
+| take {CONTAINER_INSIGHTS_ROW_CAP}
 """.strip()
 
 CONTAINER_INSIGHTS_QUERIES = {
     "kube_pod_inventory": KUBE_POD_INVENTORY_QUERY,
     "container_inventory": CONTAINER_INVENTORY_QUERY,
     "container_image_inventory": CONTAINER_IMAGE_INVENTORY_QUERY,
+}
+CONFIGURATION_DATA_RESULT_COLUMNS = frozenset({
+    "ConfigDataType", "TimeGenerated", "Computer", "SourceComputerId",
+    "_ResourceId", "_SubscriptionId", "SoftwareName", "CurrentVersion",
+    "Publisher", "SoftwareType",
+})
+CONTAINER_INSIGHTS_RESULT_COLUMNS = {
+    "kube_pod_inventory": frozenset({
+        "TimeGenerated", "ClusterId", "Namespace", "ControllerKind",
+        "ControllerName", "Name", "PodUid", "ContainerID", "ContainerName",
+        "_SubscriptionId",
+    }),
+    "container_inventory": frozenset({
+        "TimeGenerated", "ContainerID", "Image", "ImageID", "Repository",
+        "Name", "_SubscriptionId",
+    }),
+    "container_image_inventory": frozenset({
+        "TimeGenerated", "ImageID", "Repository", "Tag", "_SubscriptionId",
+    }),
 }
 _WORKSPACE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 
@@ -160,7 +179,14 @@ class AzureMonitorLogsClient:
         self.requester = requester or httpx.request
 
     def query_configuration_data(self, workspace_id: str) -> list[dict[str, Any]]:
-        return self._execute(workspace_id, CONFIGURATION_DATA_QUERY, "ConfigurationData")
+        """Return ConfigurationData only when the workspace query completed."""
+        return self._execute(
+            workspace_id,
+            CONFIGURATION_DATA_QUERY,
+            "ConfigurationData",
+            require_complete=True,
+            required_columns=CONFIGURATION_DATA_RESULT_COLUMNS,
+        )
 
     query = query_configuration_data
 
@@ -170,8 +196,8 @@ class AzureMonitorLogsClient:
             workspace_id,
             APP_DEPENDENCIES_QUERY,
             "AppDependencies",
+            require_complete=True,
         )
-
 
     def query_nsg_flow_logs(self, workspace_id: str) -> list[dict[str, Any]]:
         """Latest observed NSG flow records from Traffic Analytics, one per
@@ -208,6 +234,9 @@ class AzureMonitorLogsClient:
             workspace_id,
             KUBE_POD_INVENTORY_QUERY,
             "KubePodInventory",
+            require_complete=True,
+            result_cap=CONTAINER_INSIGHTS_ROW_CAP,
+            required_columns=CONTAINER_INSIGHTS_RESULT_COLUMNS["kube_pod_inventory"],
         )
 
     def query_container_inventory(self, workspace_id: str) -> list[dict[str, Any]]:
@@ -215,6 +244,9 @@ class AzureMonitorLogsClient:
             workspace_id,
             CONTAINER_INVENTORY_QUERY,
             "ContainerInventory",
+            require_complete=True,
+            result_cap=CONTAINER_INSIGHTS_ROW_CAP,
+            required_columns=CONTAINER_INSIGHTS_RESULT_COLUMNS["container_inventory"],
         )
 
     def query_container_image_inventory(
@@ -224,6 +256,9 @@ class AzureMonitorLogsClient:
             workspace_id,
             CONTAINER_IMAGE_INVENTORY_QUERY,
             "ContainerImageInventory",
+            require_complete=True,
+            result_cap=CONTAINER_INSIGHTS_ROW_CAP,
+            required_columns=CONTAINER_INSIGHTS_RESULT_COLUMNS["container_image_inventory"],
         )
 
     def query_request_telemetry(self, resource_id: str, window_hours: int) -> dict[str, Any]:
@@ -269,13 +304,34 @@ AppRequests
         }
 
     def _execute(
-        self, workspace_id: str, query: str, label: str
+        self,
+        workspace_id: str,
+        query: str,
+        label: str,
+        *,
+        require_complete: bool = False,
+        result_cap: int | None = None,
+        required_columns: frozenset[str] = frozenset(),
     ) -> list[dict[str, Any]]:
         workspace = _validated_workspace_id(workspace_id)
-        return self._request(self.endpoint_template.format(workspace_id=workspace), query, label)
+        return self._request(
+            self.endpoint_template.format(workspace_id=workspace),
+            query,
+            label,
+            require_complete=require_complete,
+            result_cap=result_cap,
+            required_columns=required_columns,
+        )
 
     def _request(
-        self, endpoint: str, query: str, label: str, *, require_complete: bool = False,
+        self,
+        endpoint: str,
+        query: str,
+        label: str,
+        *,
+        require_complete: bool = False,
+        result_cap: int | None = None,
+        required_columns: frozenset[str] = frozenset(),
     ) -> list[dict[str, Any]]:
         token = self.credential.get_token(LOGS_QUERY_SCOPE)
         access_token = getattr(token, "token", "")
@@ -293,7 +349,10 @@ AppRequests
             timeout=self.limits.timeout_seconds,
         )
         if require_complete and response.status_code != 200:
-            raise RuntimeError("Request telemetry query was incomplete or unavailable")
+            raise RuntimeError(
+                f"Logs {label} query was incomplete or unavailable "
+                f"(HTTP {response.status_code})"
+            )
         if response.status_code >= 400:
             detail = response.text.strip()[:512] or f"HTTP {response.status_code}"
             raise RuntimeError(f"Logs {label} query failed: {detail}")
@@ -305,11 +364,18 @@ AppRequests
         except ValueError as exc:
             raise RuntimeError(f"Logs {label} response was not valid JSON") from exc
         if require_complete and (not isinstance(payload, dict) or "error" in payload):
-            raise RuntimeError("Request telemetry query was incomplete or unavailable")
-        return parse_logs_tables(payload, max_rows=self.limits.max_rows)
+            raise RuntimeError(f"Logs {label} query was incomplete or unavailable")
+        rows = parse_logs_tables(
+            payload, max_rows=self.limits.max_rows, required_columns=required_columns
+        )
+        if result_cap is not None and len(rows) >= result_cap:
+            raise RuntimeError(f"Logs {label} query may be incomplete at its result cap")
+        return rows
 
 
-def parse_logs_tables(payload: Any, *, max_rows: int = 25_000) -> list[dict[str, Any]]:
+def parse_logs_tables(
+    payload: Any, *, max_rows: int = 25_000, required_columns: frozenset[str] = frozenset()
+) -> list[dict[str, Any]]:
     """Parse one typed Logs API table, rejecting schema drift and row overflow."""
 
     if not isinstance(payload, dict) or not isinstance(payload.get("tables"), list):
@@ -335,6 +401,8 @@ def parse_logs_tables(payload: Any, *, max_rows: int = 25_000) -> list[dict[str,
         names.append(name)
     if not names:
         raise ValueError("Logs result must contain at least one column")
+    if not required_columns.issubset(names):
+        raise ValueError("Logs result is missing required columns")
 
     parsed: list[dict[str, Any]] = []
     for row in rows:

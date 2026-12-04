@@ -1,3 +1,4 @@
+import json
 from types import SimpleNamespace
 
 import httpx
@@ -10,6 +11,13 @@ from fabric.graph_refresh import (
 )
 from intelligence.inventory import publication_cli
 from storage.onelake_documents import OneLakeDocumentStore
+
+
+@pytest.fixture(autouse=True)
+def _legacy_publication_mode(monkeypatch):
+    """Existing cases exercise the discovery-first legacy path explicitly."""
+    monkeypatch.setenv("AIOPS_INVENTORY_PUBLICATION_MODE", "legacy_full_sync_rollback")
+    monkeypatch.delenv("AIOPS_DOMAIN_BOOTSTRAP_SOURCE_GENERATION", raising=False)
 
 
 def test_inventory_job_requires_explicit_roots(monkeypatch):
@@ -385,4 +393,123 @@ def test_partial_graph_configuration_stops_before_discovery(monkeypatch, tmp_pat
 
     monkeypatch.setattr(publication_cli, "build_onboarding_service", unexpected)
     with pytest.raises(ValueError, match="requires both"):
+        publication_cli.main()
+
+
+def _product_environment(monkeypatch, tmp_path):
+    monkeypatch.setenv("AIOPS_CONFIG_PATH", "/app/config.yaml")
+    monkeypatch.setenv("AIOPS_FABRIC_CONFIG", "/app/fabric.yaml")
+    monkeypatch.setenv("AIOPS_CONNECTION_HOME", "abfss://workspace/root")
+    monkeypatch.delenv("AIOPS_GRAPH_REFRESH_WORKSPACE_ID", raising=False)
+    monkeypatch.delenv("AIOPS_GRAPH_REFRESH_GRAPH_MODEL_ID", raising=False)
+    monkeypatch.delenv("AIOPS_INVENTORY_PUBLICATION_MODE", raising=False)
+    monkeypatch.setattr(
+        publication_cli.ConnectorConfig,
+        "load",
+        lambda _path: publication_cli.ConnectorConfig(
+            output_dir=tmp_path, identity_source="inventory"
+        ),
+    )
+
+
+def _product_result(run_id="activation-1"):
+    from intelligence.inventory.fabric_publication import (
+        inventory_product_table_contracts,
+    )
+
+    return {
+        "status": "completed",
+        "connections": {"test": {"status": "completed"}},
+        "combined_manifest": {"runId": run_id},
+        "fabric_publication": {
+            "status": "completed",
+            "sourceRunId": run_id,
+            "fabricTables": [item.physical_name for item in inventory_product_table_contracts()],
+            "inventoryProduct": {"status": "completed", "generationId": run_id},
+        },
+    }
+
+
+def test_product_job_defaults_to_product_then_refreshes_domain(monkeypatch, capsys, tmp_path):
+    _product_environment(monkeypatch, tmp_path)
+    monkeypatch.setenv("AIOPS_DOMAIN_BOOTSTRAP_SOURCE_GENERATION", "activation-history_1")
+    events = []
+
+    def refresh(path, **kwargs):
+        assert kwargs["publication_mode"] == "product"
+        assert "discovery_output_dirs" not in kwargs
+        events.append("publication")
+        return _product_result()
+
+    def refresh_domain(config, **kwargs):
+        assert kwargs["fabric_config_path"] == "/app/fabric.yaml"
+        assert kwargs["registry_root"] == "abfss://workspace/root"
+        assert kwargs["combined_bootstrap_generation"] == "activation-history_1"
+        kwargs["assert_lock_held"]()
+        events.append("domain_refresh")
+        return {"status": "completed", "source_generation": "domain-1"}
+
+    monkeypatch.setattr(publication_cli, "run_inventory_refresh_all_connections", refresh)
+    monkeypatch.setattr(publication_cli, "run_domain_refresh_locked", refresh_domain)
+
+    assert publication_cli.main() == 0
+    summary = json.loads(capsys.readouterr().out)
+    assert events == ["publication", "domain_refresh"]
+    assert summary["source_generation"] == "activation-1"
+    assert summary["domain_refresh"]["source_generation"] == "domain-1"
+
+
+def test_product_job_fails_when_domain_refresh_fails(monkeypatch, tmp_path):
+    _product_environment(monkeypatch, tmp_path)
+    monkeypatch.setattr(
+        publication_cli, "run_inventory_refresh_all_connections", lambda *_a, **_k: _product_result()
+    )
+    monkeypatch.setattr(
+        publication_cli, "run_domain_refresh_locked", lambda *_a, **_k: {"status": "failed"}
+    )
+    assert publication_cli.main() == 1
+
+
+def test_product_job_rejects_an_incomplete_receipt(monkeypatch, tmp_path):
+    _product_environment(monkeypatch, tmp_path)
+    result = _product_result()
+    result["fabric_publication"]["fabricTables"] = ["inventory"]
+    monkeypatch.setattr(
+        publication_cli, "run_inventory_refresh_all_connections", lambda *_a, **_k: result
+    )
+    monkeypatch.setattr(
+        publication_cli,
+        "run_domain_refresh_locked",
+        lambda *_a, **_k: pytest.fail("domain refresh must follow a verified receipt"),
+    )
+    with pytest.raises(RuntimeError, match="invalid receipt"):
+        publication_cli.main()
+
+
+def test_product_bootstrap_rejects_arg_identity_before_publication(monkeypatch, tmp_path):
+    _product_environment(monkeypatch, tmp_path)
+    monkeypatch.setattr(
+        publication_cli.ConnectorConfig,
+        "load",
+        lambda _path: publication_cli.ConnectorConfig(output_dir=tmp_path),
+    )
+    monkeypatch.setenv("AIOPS_DOMAIN_BOOTSTRAP_SOURCE_GENERATION", "activation-history_1")
+    monkeypatch.setattr(
+        publication_cli,
+        "run_inventory_refresh_all_connections",
+        lambda *_a, **_k: pytest.fail("unexpected publication"),
+    )
+    with pytest.raises(ValueError, match="set AIOPS_IDENTITY_SOURCE=inventory"):
+        publication_cli.main()
+
+
+def test_invalid_publication_mode_fails_before_acquisition(monkeypatch, tmp_path):
+    _product_environment(monkeypatch, tmp_path)
+    monkeypatch.setenv("AIOPS_INVENTORY_PUBLICATION_MODE", "invalid")
+    monkeypatch.setattr(
+        publication_cli,
+        "run_inventory_refresh_all_connections",
+        lambda *_a, **_k: pytest.fail("unexpected acquisition"),
+    )
+    with pytest.raises(ValueError, match="Unknown inventory publication mode"):
         publication_cli.main()

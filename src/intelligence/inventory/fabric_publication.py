@@ -196,7 +196,7 @@ def build_inventory_domain_product(
         source_rows = datasets[logical_name]
         quality = validate_inventory_dataset(logical_name, source_rows)
         if not quality.passed:
-            raise ValueError(f"inventory product quality validation failed for {logical_name}")
+            raise ValueError(f"inventory product quality validation failed for {logical_name} {quality.failures[:2]}")
         table = ProductTable.from_rows(
             logical_name=logical_name,
             physical_name=contract.table_name,

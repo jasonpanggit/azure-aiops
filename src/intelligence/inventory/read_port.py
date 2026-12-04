@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from .local_query_adapter import BoundedLocalInventoryQueryAdapter
-from .query_adapter import InventoryQueryAdapter, InventoryScanBatch
+from .query_adapter import InventoryScanBatch
 from .service import InventoryService
 
 _LOCAL_SCAN_MAX_ROWS = 50_000
@@ -28,7 +28,7 @@ class InventoryAssetRead:
 class InventoryReadPort:
     """Scope-required internal read port for Fabric-backed inventory consumers."""
 
-    service: InventoryService
+    service: InventoryService | Any
 
     def list_resources(
         self,
@@ -176,9 +176,15 @@ class InventoryReadPort:
     def scan_resources(self, scope: Any, *, batch_size: int = 500) -> Iterator[InventoryScanBatch]:
         """Yield one bounded, complete scoped snapshot for identity consumers."""
         _require_scope(scope)
+        return self._scan_adapter().scan_resources(scope, batch_size=batch_size)
+
+    def _scan_adapter(self) -> Any:
+        """Use a supplied query adapter directly; bound a local service scan."""
+        if callable(getattr(self.service, "scan_resources", None)):
+            return self.service
         return BoundedLocalInventoryQueryAdapter(
             service=self.service, max_rows=_LOCAL_SCAN_MAX_ROWS
-        ).scan_resources(scope, batch_size=batch_size)
+        )
 
     def list_containment(self, scope: Any) -> list[dict[str, Any]]:
         """Return management-group/subscription/resource-group rows derived
@@ -236,19 +242,4 @@ def _require_scope(scope: Any) -> None:
         raise TypeError("InventoryReadPort requires a server-derived effective scope")
 
 
-@dataclass(frozen=True)
-class InventoryScanPort:
-    """Complete-generation scans and containment over an inventory query adapter."""
-
-    adapter: InventoryQueryAdapter
-
-    def scan_resources(self, scope: Any, *, batch_size: int = 500) -> Iterator[InventoryScanBatch]:
-        _require_scope(scope)
-        return self.adapter.scan_resources(scope, batch_size=batch_size)
-
-    def list_containment(self, scope: Any) -> list[dict[str, Any]]:
-        _require_scope(scope)
-        return self.adapter.list_containment(scope)
-
-
-__all__ = ["InventoryAssetRead", "InventoryReadPort", "InventoryScanPort"]
+__all__ = ["InventoryAssetRead", "InventoryReadPort"]

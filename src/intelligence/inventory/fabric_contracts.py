@@ -267,7 +267,7 @@ INVENTORY_FABRIC_CONTRACTS: dict[str, InventoryFabricContract] = {
             "workspace_count",
             "requested_scope",
         ),
-        identity_fields=("source_type",),
+        identity_fields=("source_type", "requested_scope"),
     ),
     "inventory/resource_observations": InventoryFabricContract(
         logical_name="inventory/resource_observations",

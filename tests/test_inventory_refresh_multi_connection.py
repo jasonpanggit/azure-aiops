@@ -72,6 +72,7 @@ class FakePipeline:
         fail: bool = False,
         resource_rows: list[dict[str, Any]] | None = None,
         entity_rows: list[dict[str, Any]] | None = None,
+        subscriptions: list[str] | None = None,
     ) -> None:
         from storage.datasets import DatasetStore
 
@@ -80,6 +81,7 @@ class FakePipeline:
         self._fail = fail
         self._resource_rows = resource_rows or []
         self._entity_rows = entity_rows
+        self._subscriptions = subscriptions
 
     def refresh(self):
         if self._fail:
@@ -107,6 +109,7 @@ class FakePipeline:
                 "runId": "run-1",
                 "status": "completed",
                 "startedAt": "2026-01-01T00:00:00Z",
+                **({"subscriptions": self._subscriptions} if self._subscriptions else {}),
             },
             ontology={},
         )
@@ -532,3 +535,64 @@ def test_refresh_all_connections_publishes_fabric_from_resolved_generation(
             and row["carried_forward"] is False
             for row in checkpoints
         )
+
+
+def test_product_mode_publishes_only_the_inventory_product(tmp_path: Path, monkeypatch) -> None:
+    from api.inventory_orchestration import run_inventory_refresh_all_connections
+
+    _build_registry(tmp_path)
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text(f"storage:\n  output_dir: {tmp_path / 'compat'}\n", encoding="utf-8")
+    pipelines = {
+        connection_id: FakePipeline(
+            tmp_path / "connections" / connection_id,
+            [{"resource_id": f"/subscriptions/{connection_id}/vm", "connection_id": connection_id}],
+            subscriptions=[subscription],
+        )
+        for connection_id, subscription in (("conn-a", SUB_A), ("conn-b", SUB_B))
+    }
+    monkeypatch.setattr(
+        "onboarding.runtime.build_connection_inventory_pipeline",
+        lambda config, connection, resolver=None: pipelines[connection.connection_id],
+    )
+    published: dict[str, Any] = {}
+
+    def publish_product(root, fabric_config, **kwargs):
+        published.update(kwargs)
+        return {
+            "status": "completed",
+            "sourceRunId": kwargs["source_run_id"],
+            "inventoryProduct": {"status": "completed", "generationId": kwargs["source_run_id"]},
+            "fabricTables": [],
+        }
+
+    monkeypatch.setattr(
+        "intelligence.inventory.combine.publish_combined_inventory_product", publish_product
+    )
+    monkeypatch.setattr(
+        "intelligence.inventory.combine.republish_combined_snapshot_to_fabric",
+        lambda *_a, **_k: pytest.fail("product mode must not publish compatibility tables"),
+    )
+    monkeypatch.setattr(
+        "fabric.runtime.build_runtime",
+        lambda *_a, **_k: pytest.fail("product mode must not run the full Fabric sync"),
+    )
+
+    with pytest.raises(RuntimeError, match="invalid receipt"):
+        run_inventory_refresh_all_connections(
+            str(config_path),
+            fabric_config_path="fabric.yaml",
+            registry_root=str(tmp_path),
+            publication_mode="product",
+        )
+    assert published["source_run_id"].startswith("inventory-activation-")
+    assert published["expected_manifest_hash"]
+
+
+def test_unknown_publication_mode_is_rejected(tmp_path: Path) -> None:
+    from api.inventory_orchestration import run_inventory_refresh_all_connections
+
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text(f"storage:\n  output_dir: {tmp_path}\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="Unknown inventory publication mode"):
+        run_inventory_refresh_all_connections(str(config_path), publication_mode="other")

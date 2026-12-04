@@ -1086,6 +1086,7 @@ def _workload_outcomes(
                 "PodUid": "pod-a",
                 "ContainerID": "containerd://container-a",
                 "ContainerName": "api",
+                "_SubscriptionId": "sub-a",
             },
         ),
         "container_inventory": (
@@ -1096,6 +1097,7 @@ def _workload_outcomes(
                 "ImageID": f"acr.example/api@{digest}",
                 "Repository": "acr.example/api",
                 "Name": "api",
+                "_SubscriptionId": "sub-a",
             },
         ),
         "container_image_inventory": (
@@ -1104,6 +1106,7 @@ def _workload_outcomes(
                 "ImageID": f"acr.example/api@{digest}",
                 "Repository": "acr.example/api",
                 "Tag": "v1",
+                "_SubscriptionId": "sub-a",
             },
         ),
     }
@@ -1731,3 +1734,79 @@ def test_fabric_sync_validates_workload_references_before_activation(
         service.sync()
 
     assert DeltaTable(str(deployments_path)).to_pyarrow_table().to_pylist() == before
+
+
+def test_fabric_sync_replays_unchanged_workload_observations_across_generations(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fabric.data_quality import DataQualityValidator
+    from fabric.sync_service import FabricSyncService
+    from intelligence.vulnerability.workload_inventory import (
+        activate_workload_partitions,
+    )
+    from storage.datasets import DatasetStore
+    from storage.delta_writer import DeltaWriteMode, DeltaWriter
+    from storage.onelake_writer import OneLakeWriter
+
+    source = tmp_path / "source"
+    lakehouse = tmp_path / "lakehouse"
+    store = DatasetStore(source)
+    service = FabricSyncService(
+        source_root=source,
+        onelake=OneLakeWriter("workspace", "lakehouse", local_root=lakehouse),
+        delta_writer=DeltaWriter(),
+        validator=DataQualityValidator(),
+    )
+    write_mode_for_table = service._write_mode_for_table
+    monkeypatch.setattr(
+        service,
+        "_write_mode_for_table",
+        lambda name: (
+            DeltaWriteMode.OVERWRITE
+            if name == "metadata_audit_events"
+            else write_mode_for_table(name)
+        ),
+    )
+
+    projections = []
+    for generation in ("generation-1", "generation-2"):
+        outcomes, _, digest = _workload_outcomes(generation=generation)
+        projection = activate_workload_partitions(
+            outcomes=outcomes,
+            defender_rows=[_defender_workload_row(digest)],
+            attempted_generation=generation,
+            completed_at="2026-09-05T00:00:01Z",
+        )
+        projections.append(projection)
+        store.publish(
+            {
+                "exposure/workload_observations": list(projection.observations),
+                "exposure/workload_deployments": list(projection.deployments),
+                "exposure/workload_source_checkpoints": list(projection.checkpoints),
+            },
+            {},
+            {
+                "runId": generation,
+                "startedAt": "2026-09-05T00:00:01Z",
+                "status": "completed",
+            },
+        )
+        assert service.sync().status == "completed"
+
+    observations_path = lakehouse / "Tables/silver_workload_observations"
+    observations = service.delta.read(observations_path)
+    assert len(observations) == len(projections[0].observations)
+    assert {row["effective_generation"] for row in observations} == {"generation-1"}
+    deployments = service.delta.read(lakehouse / "Tables/silver_workload_deployments")
+    assert {row["effective_generation"] for row in deployments} == {"generation-2"}
+
+    tampered = dict(projections[1].observations[0], namespace="forged")
+    with pytest.raises(ValueError, match="Append row mutation"):
+        service.delta.write(
+            observations_path,
+            [tampered],
+            mode=DeltaWriteMode.APPEND,
+            append_replay_columns=service._APPEND_REPLAY_COLUMNS[
+                "silver_workload_observations"
+            ],
+        )

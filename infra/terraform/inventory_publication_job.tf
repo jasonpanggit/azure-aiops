@@ -29,6 +29,30 @@ variable "inventory_publication_native_registry_mapping" {
   nullable    = false
 }
 
+variable "inventory_publication_mode" {
+  description = "Publication path: product publishes the five-table inventory product then refreshes the broad domain; legacy_full_sync_rollback restores the discovery-first full sync."
+  type        = string
+  default     = "product"
+  nullable    = false
+
+  validation {
+    condition     = contains(["product", "legacy_full_sync_rollback"], var.inventory_publication_mode)
+    error_message = "inventory_publication_mode must be product or legacy_full_sync_rollback."
+  }
+}
+
+variable "inventory_publication_domain_bootstrap_source_generation" {
+  description = "Optional verified combined generation used once to bootstrap an empty broad-domain history (product mode only)."
+  type        = string
+  default     = ""
+  nullable    = false
+
+  validation {
+    condition     = var.inventory_publication_domain_bootstrap_source_generation == "" || can(regex("^[A-Za-z0-9_-]+$", var.inventory_publication_domain_bootstrap_source_generation))
+    error_message = "inventory_publication_domain_bootstrap_source_generation must be one safe generation ID."
+  }
+}
+
 variable "inventory_publication_graph_refresh_target" {
   description = "Optional reviewed workspace and GraphModel UUIDs for the bounded post-publication refresh chain; null disables it."
   type = object({
@@ -56,6 +80,13 @@ locals {
       native_registry_mapping = var.inventory_publication_native_registry_mapping
     })
   }) : null
+  inventory_publication_mode_env = merge(
+    { AIOPS_INVENTORY_PUBLICATION_MODE = var.inventory_publication_mode },
+    var.inventory_publication_mode == "product" ? { AIOPS_IDENTITY_SOURCE = "inventory" } : {},
+    var.inventory_publication_mode == "product" && var.inventory_publication_domain_bootstrap_source_generation != "" ? {
+      AIOPS_DOMAIN_BOOTSTRAP_SOURCE_GENERATION = var.inventory_publication_domain_bootstrap_source_generation
+    } : {},
+  )
   inventory_publication_graph_refresh_env = var.inventory_publication_graph_refresh_target == null ? {} : {
     AIOPS_GRAPH_REFRESH_WORKSPACE_ID   = var.inventory_publication_graph_refresh_target.workspace_id
     AIOPS_GRAPH_REFRESH_GRAPH_MODEL_ID = var.inventory_publication_graph_refresh_target.graph_model_id
@@ -196,6 +227,13 @@ resource "azurerm_container_app_job" "inventory_publication" {
       env {
         name  = "AIOPS_IDENTITY_CLASS"
         value = "publisher"
+      }
+      dynamic "env" {
+        for_each = local.inventory_publication_mode_env
+        content {
+          name  = env.key
+          value = env.value
+        }
       }
       dynamic "env" {
         for_each = local.inventory_publication_graph_refresh_env

@@ -13,13 +13,50 @@ import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from functools import partial
-from typing import Any
+from typing import Any, Literal
 
 from onboarding.config import ConnectorConfig
+from storage.datasets import source_run_binding
 from storage.locking import RunLock
 from storage.renewing_run import renewing_run_lock
 
 logger = logging.getLogger(__name__)
+
+InventoryPublicationMode = Literal["product", "legacy_full_sync_rollback"]
+
+
+def select_inventory_publication_path(value: str) -> InventoryPublicationMode:
+    """Validate the explicitly selected inventory publication path."""
+    if value == "product":
+        return "product"
+    if value == "legacy_full_sync_rollback":
+        return "legacy_full_sync_rollback"
+    raise ValueError(f"Unknown inventory publication mode: {value!r}")
+
+
+def validate_inventory_product_receipt(publication: Any, source_run: str) -> None:
+    """Require a complete receipt for the exact five-table inventory generation."""
+    from intelligence.inventory.fabric_publication import (
+        inventory_product_table_contracts,
+    )
+
+    product = publication.get("inventoryProduct") if isinstance(publication, dict) else None
+    tables = publication.get("fabricTables") if isinstance(publication, dict) else None
+    expected_tables = {contract.physical_name for contract in inventory_product_table_contracts()}
+    if (
+        not source_run
+        or not isinstance(publication, dict)
+        or publication.get("status") != "completed"
+        or publication.get("sourceRunId") != source_run
+        or not isinstance(product, dict)
+        or product.get("status") != "completed"
+        or product.get("generationId") != source_run
+        or not isinstance(tables, list)
+        or any(not isinstance(table, str) for table in tables)
+        or len(tables) != len(expected_tables)
+        or set(tables) != expected_tables
+    ):
+        raise RuntimeError("Fabric inventory product publication returned an invalid receipt")
 
 
 class _RefreshedConnectionRoots:
@@ -47,6 +84,7 @@ def run_inventory_refresh_all_connections(
     discovery_output_dirs: dict[str, str] | None = None,
     require_all_connections: bool = False,
     assert_lock_held: Callable[[], None] | None = None,
+    publication_mode: InventoryPublicationMode = "legacy_full_sync_rollback",
 ) -> dict[str, Any]:
     """Refresh, merge, and optionally publish registered connections.
 
@@ -64,6 +102,7 @@ def run_inventory_refresh_all_connections(
         connection_id=connection_id,
         discovery_output_dirs=discovery_output_dirs,
         require_all_connections=require_all_connections,
+        publication_mode=publication_mode,
     )
     if assert_lock_held is not None:
         return refresh(assert_lock_held=assert_lock_held)
@@ -80,7 +119,11 @@ def _run_inventory_refresh_locked(
     discovery_output_dirs: dict[str, str] | None,
     require_all_connections: bool,
     assert_lock_held: Callable[[], None],
+    publication_mode: InventoryPublicationMode = "legacy_full_sync_rollback",
 ) -> dict[str, Any]:
+    publication_mode = select_inventory_publication_path(publication_mode)
+    if publication_mode == "product" and not fabric_config_path:
+        raise ValueError("Product publication requires a Fabric configuration")
     from onboarding.credentials import CredentialResolver, default_secret_provider
     from onboarding.registry import ConnectionRegistry
     from onboarding.runtime import build_connection_inventory_pipeline
@@ -116,7 +159,29 @@ def _run_inventory_refresh_locked(
             outcome = {"status": "failed", "error": str(exc)}
             output_dir = ""
         else:
-            outcome = {"status": "completed", "manifest": result.manifest}
+            try:
+                inventory_run, inventory_hash = source_run_binding(result.manifest)
+            except (TypeError, ValueError) as exc:
+                return (
+                    connection.connection_id,
+                    "",
+                    {
+                        "status": "failed",
+                        "error": "Inventory acquisition did not provide a valid source generation",
+                        "_duration_seconds": round(time.monotonic() - connection_started, 3),
+                        "_cause": str(exc),
+                    },
+                )
+            outcome = {
+                "status": "completed",
+                "manifest": result.manifest,
+                "_inventory_source_run": inventory_run,
+                "_inventory_manifest_hash": inventory_hash,
+                "_inventory_source_identity": {
+                    "tenantId": connection.tenant_id,
+                    "subscriptionId": connection.subscription_id,
+                },
+            }
             # DatasetStore.root is fsspec's scheme-less internal path for
             # remote stores. Preserve the configured URI so the merge opens
             # OneLake rather than treating that path as a local directory.
@@ -144,7 +209,20 @@ def _run_inventory_refresh_locked(
             connection_output_dirs[connection_id] = output_dir
             connection_results[connection_id] = outcome
 
-    for outcome in connection_results.values():
+    inventory_source_runs: dict[str, str] = {}
+    inventory_manifest_hashes: dict[str, str] = {}
+    inventory_source_identities: dict[str, dict[str, str]] = {}
+    for result_id, outcome in connection_results.items():
+        outcome.pop("_cause", None)
+        run = outcome.pop("_inventory_source_run", None)
+        manifest_hash = outcome.pop("_inventory_manifest_hash", None)
+        identity = outcome.pop("_inventory_source_identity", None)
+        if isinstance(run, str):
+            inventory_source_runs[result_id] = run
+        if isinstance(manifest_hash, str):
+            inventory_manifest_hashes[result_id] = manifest_hash
+        if isinstance(identity, dict):
+            inventory_source_identities[result_id] = identity
         duration = outcome.pop("_duration_seconds", None)
         if duration is not None:
             logger.info("inventory_connection_refresh duration_seconds=%s", duration)
@@ -169,20 +247,54 @@ def _run_inventory_refresh_locked(
     from fabric.runtime import FabricRuntimeMode, build_runtime
     from intelligence.inventory.combine import (
         INVENTORY_DATASETS,
+        publish_combined_inventory_product,
         publish_combined_inventory_snapshot,
         republish_combined_snapshot_to_fabric,
     )
 
     assert_lock_held()
+    bound_sources = (
+        {
+            "source_run_ids": {name: inventory_source_runs[name] for name in succeeded},
+            "source_manifest_hashes": {
+                name: inventory_manifest_hashes[name] for name in succeeded
+            },
+            "source_connection_identities": {
+                name: inventory_source_identities[name] for name in succeeded
+            },
+        }
+        if publication_mode == "product"
+        else {}
+    )
     combined_manifest = publish_combined_inventory_snapshot(
         connection_output_dirs,
         config.output_dir,
         connection_ids=succeeded,
+        **bound_sources,
         assert_lock_held=assert_lock_held,
     )
     inventory_publication: dict[str, Any] | None = None
     fabric_publication: dict[str, Any] | None = None
     entities_manifest: dict[str, Any] | None = None
+    if fabric_config_path and publication_mode == "product":
+        combined_run, combined_hash = source_run_binding(combined_manifest)
+        inventory_publication = publish_combined_inventory_product(
+            config.output_dir,
+            fabric_config_path,
+            source_run_id=combined_run,
+            expected_manifest_hash=combined_hash,
+            assert_lock_held=assert_lock_held,
+        )
+        validate_inventory_product_receipt(inventory_publication, combined_run)
+        assert_lock_held()
+        return {
+            "status": "completed" if len(succeeded) == len(connections) else "partial",
+            "connections": connection_results,
+            "combined_manifest": combined_manifest,
+            "entities_manifest": None,
+            "inventory_publication": inventory_publication,
+            "fabric_publication": inventory_publication,
+        }
     if fabric_config_path:
         # Two distinct table families are produced from the same combined
         # snapshot and both are required for a complete lakehouse:

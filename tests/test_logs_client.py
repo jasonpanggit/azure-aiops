@@ -23,8 +23,41 @@ class Credential:
         return type("Token", (), {"token": "logs-token"})()
 
 
+_INVENTORY_COLUMNS = {
+    "query_configuration_data": (
+        "ConfigDataType", "TimeGenerated", "Computer", "SourceComputerId",
+        "_ResourceId", "_SubscriptionId", "SoftwareName", "CurrentVersion",
+        "Publisher", "SoftwareType",
+    ),
+    "query_kube_pod_inventory": (
+        "TimeGenerated", "ClusterId", "Namespace", "ControllerKind",
+        "ControllerName", "Name", "PodUid", "ContainerID", "ContainerName",
+        "_SubscriptionId",
+    ),
+    "query_container_inventory": (
+        "TimeGenerated", "ContainerID", "Image", "ImageID", "Repository",
+        "Name", "_SubscriptionId",
+    ),
+    "query_container_image_inventory": (
+        "TimeGenerated", "ImageID", "Repository", "Tag", "_SubscriptionId",
+    ),
+}
+
+
 def test_configuration_data_client_uses_logs_query_api_and_fixed_kql() -> None:
     requests: list[dict] = []
+    record = {
+        "ConfigDataType": "Software",
+        "TimeGenerated": "2026-09-02T00:00:00Z",
+        "Computer": "host",
+        "SourceComputerId": "source",
+        "_ResourceId": "/subscriptions/sub1/resources/vm",
+        "_SubscriptionId": "sub1",
+        "SoftwareName": "7-Zip",
+        "CurrentVersion": "1.0",
+        "Publisher": "Example",
+        "SoftwareType": "Application",
+    }
 
     def requester(method: str, url: str, **kwargs):
         requests.append({"method": method, "url": url, **kwargs})
@@ -34,11 +67,8 @@ def test_configuration_data_client_uses_logs_query_api_and_fixed_kql() -> None:
                 "tables": [
                     {
                         "name": "PrimaryResult",
-                        "columns": [
-                            {"name": "ConfigDataType", "type": "string"},
-                            {"name": "SoftwareName", "type": "string"},
-                        ],
-                        "rows": [["Software", "7-Zip"]],
+                        "columns": [{"name": name, "type": "string"} for name in record],
+                        "rows": [list(record.values())],
                     }
                 ]
             },
@@ -47,7 +77,7 @@ def test_configuration_data_client_uses_logs_query_api_and_fixed_kql() -> None:
     credential = Credential()
     rows = AzureMonitorLogsClient(credential, requester=requester).query("workspace-1")
 
-    assert rows == [{"ConfigDataType": "Software", "SoftwareName": "7-Zip"}]
+    assert rows == [record]
     assert LOGS_QUERY_SCOPE == "https://api.loganalytics.io/.default"
     assert credential.scopes == [LOGS_QUERY_SCOPE]
     assert requests[0]["method"] == "POST"
@@ -85,11 +115,51 @@ def test_logs_parser_rejects_missing_or_malformed_schema(payload: dict) -> None:
         parse_logs_tables(payload)
 
 
+@pytest.mark.parametrize("method", list(_INVENTORY_COLUMNS))
+def test_fixed_inventory_queries_reject_incomplete_result_columns(method: str) -> None:
+    for missing in _INVENTORY_COLUMNS[method]:
+        columns = [name for name in _INVENTORY_COLUMNS[method] if name != missing]
+
+        def requester(_method: str, _url: str, *, columns=columns, **kwargs):
+            return httpx.Response(
+                200,
+                json={
+                    "tables": [{
+                        "columns": [{"name": name} for name in columns],
+                        "rows": [],
+                    }]
+                },
+            )
+
+        with pytest.raises(ValueError, match="required columns"):
+            getattr(AzureMonitorLogsClient(Credential(), requester=requester), method)(
+                "workspace-1"
+            )
+
+
+@pytest.mark.parametrize("method", list(_INVENTORY_COLUMNS))
+def test_fixed_inventory_queries_accept_a_complete_empty_result(method: str) -> None:
+    def requester(_method: str, _url: str, **kwargs):
+        return httpx.Response(
+            200,
+            json={
+                "tables": [{
+                    "columns": [{"name": name} for name in _INVENTORY_COLUMNS[method]],
+                    "rows": [],
+                }]
+            },
+        )
+
+    assert getattr(AzureMonitorLogsClient(Credential(), requester=requester), method)(
+        "workspace-1"
+    ) == []
+
+
 def test_logs_client_rejects_http_failure_and_response_limits() -> None:
     def failed_requester(method: str, url: str, **kwargs):
         return httpx.Response(503, text="workspace unavailable")
 
-    with pytest.raises(RuntimeError, match="workspace unavailable"):
+    with pytest.raises(RuntimeError, match="ConfigurationData.*HTTP 503"):
         AzureMonitorLogsClient(Credential(), requester=failed_requester).query("workspace-1")
 
     def oversized_requester(method: str, url: str, **kwargs):
@@ -101,6 +171,133 @@ def test_logs_client_rejects_http_failure_and_response_limits() -> None:
             requester=oversized_requester,
             limits=LogsQueryLimits(max_response_bytes=1),
         ).query("workspace-1")
+
+
+@pytest.mark.parametrize(
+    ("status", "error"),
+    [(200, {"code": "PartialError", "details": ["private detail"]}), (202, None), (206, None)],
+)
+def test_configuration_data_query_rejects_partial_responses(status: int, error: object) -> None:
+    payload = {
+        "tables": [
+            {
+                "columns": [{"name": "SoftwareName", "type": "string"}],
+                "rows": [["7-Zip"]],
+            }
+        ]
+    }
+    if error is not None:
+        payload["error"] = error
+
+    def requester(method: str, url: str, **kwargs):
+        return httpx.Response(status, json=payload)
+
+    with pytest.raises(RuntimeError, match="ConfigurationData.*incomplete") as failure:
+        AzureMonitorLogsClient(Credential(), requester=requester).query_configuration_data(
+            "workspace-1"
+        )
+    assert "private detail" not in str(failure.value)
+
+
+@pytest.mark.parametrize("error", [{"code": "PartialError", "details": ["private detail"]}, {}, None])
+def test_app_dependency_query_rejects_partial_results(error: object) -> None:
+    def requester(method: str, url: str, **kwargs):
+        return httpx.Response(
+            200,
+            json={
+                "error": error,
+                "tables": [
+                    {
+                        "columns": [{"name": "Target", "type": "string"}],
+                        "rows": [["backend"]],
+                    }
+                ],
+            },
+        )
+
+    with pytest.raises(RuntimeError, match="AppDependencies.*incomplete") as failure:
+        AzureMonitorLogsClient(Credential(), requester=requester).query_application_dependencies(
+            "workspace-1"
+        )
+    assert "private detail" not in str(failure.value)
+
+
+@pytest.mark.parametrize("status", [202, 206])
+def test_app_dependency_query_rejects_nonterminal_success_status(status: int) -> None:
+    def requester(method: str, url: str, **kwargs):
+        return httpx.Response(
+            status,
+            json={"tables": [{"columns": [{"name": "Target"}], "rows": []}]},
+        )
+
+    with pytest.raises(RuntimeError, match="AppDependencies.*incomplete"):
+        AzureMonitorLogsClient(Credential(), requester=requester).query_application_dependencies(
+            "workspace-1"
+        )
+
+
+@pytest.mark.parametrize(
+    "method",
+    [
+        "query_kube_pod_inventory",
+        "query_container_inventory",
+        "query_container_image_inventory",
+    ],
+)
+@pytest.mark.parametrize(
+    ("status", "error"),
+    [(200, {"code": "PartialError", "details": ["private detail"]}), (202, None), (206, None)],
+)
+def test_container_insights_rejects_partial_responses(
+    method: str, status: int, error: object
+) -> None:
+    payload = {"tables": [{"columns": [{"name": "Name"}], "rows": [["partial"]]}]}
+    if error is not None:
+        payload["error"] = error
+
+    def requester(method: str, url: str, **kwargs):
+        return httpx.Response(status, json=payload)
+
+    with pytest.raises(RuntimeError, match="incomplete") as failure:
+        getattr(AzureMonitorLogsClient(Credential(), requester=requester), method)(
+            "workspace-1"
+        )
+    assert "private detail" not in str(failure.value)
+
+
+@pytest.mark.parametrize(
+    "method",
+    [
+        "query_kube_pod_inventory",
+        "query_container_inventory",
+        "query_container_image_inventory",
+    ],
+)
+def test_container_insights_rejects_a_potentially_truncated_result(method: str) -> None:
+    from onboarding.monitor_logs import (
+        CONTAINER_INSIGHTS_RESULT_COLUMNS,
+        CONTAINER_INSIGHTS_ROW_CAP,
+    )
+
+    columns = CONTAINER_INSIGHTS_RESULT_COLUMNS[method.removeprefix("query_")]
+
+    def requester(method: str, url: str, **kwargs):
+        return httpx.Response(
+            200,
+            json={
+                "tables": [
+                    {
+                        "columns": [{"name": name} for name in columns],
+                        "rows": [[None] * len(columns)] * CONTAINER_INSIGHTS_ROW_CAP,
+                    }
+                ]
+            },
+        )
+
+    with pytest.raises(RuntimeError, match="incomplete.*result cap"):
+        getattr(AzureMonitorLogsClient(Credential(), requester=requester), method)(
+            "workspace-1"
+        )
 
 
 def test_logs_client_rejects_invalid_workspace_and_row_limit() -> None:
