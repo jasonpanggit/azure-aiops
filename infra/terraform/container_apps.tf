@@ -375,6 +375,18 @@ resource "azurerm_container_app" "api" {
         value = var.enable_fabric ? fabric_lakehouse.context_graph[0].id : ""
       }
 
+      # The delegated Data Agent route resolves its target from these; the item
+      # is the Terraform-managed AI Ops Data Agent (formerly gold_grounding).
+      env {
+        name  = "FABRIC_GOLD_GROUNDING_AGENT_ID"
+        value = var.enable_fabric ? fabric_data_agent.ai_ops[0].id : ""
+      }
+
+      env {
+        name  = "FABRIC_GOLD_GROUNDING_TOOL_NAME"
+        value = "DataAgent_AI_Ops_Data_Agent"
+      }
+
       env {
         name  = "FABRIC_ONTOLOGY_NAME"
         value = var.fabric_ontology_name

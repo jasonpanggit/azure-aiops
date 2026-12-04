@@ -43,3 +43,12 @@ def test_azure_mcp_catalog_fails_loudly_without_manifest_tools() -> None:
     source = (TERRAFORM / "azure_mcp_server.tf").read_text(encoding="utf-8")
     assert "try(specialist.azure_mcp_tools, [])" in source
     assert "!var.azure_mcp_operation_catalog_enabled || local.azure_mcp_operation_tools_valid" in source
+
+
+def test_api_gets_the_data_agent_target_and_capacity_keeps_existing_admins() -> None:
+    apps = (TERRAFORM / "container_apps.tf").read_text(encoding="utf-8")
+    assert 'name  = "FABRIC_GOLD_GROUNDING_AGENT_ID"' in apps
+    assert "fabric_data_agent.ai_ops[0].id" in apps
+    fabric = (TERRAFORM / "fabric.tf").read_text(encoding="utf-8")
+    capacity = fabric.split('resource "azurerm_fabric_capacity" "main"', 1)[1].split("\n}", 1)[0]
+    assert "ignore_changes = [administration_members]" in capacity
