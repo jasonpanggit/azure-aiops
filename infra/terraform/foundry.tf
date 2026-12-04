@@ -463,8 +463,21 @@ locals {
     local.foundry_rollback_coordinator_validated
   )
 
+  foundry_preserve_selected = lower(var.foundry_specialist_activation_target) == "preserve"
+  foundry_preserve_valid = !local.foundry_preserve_selected || var.foundry_preserved_activation == null ? false : (
+    toset(keys(var.foundry_preserved_activation.specialists)) == toset(keys(local.specialists_by_id)) &&
+    alltrue([
+      for entry in values(var.foundry_preserved_activation.specialists) :
+      entry.name != "" && entry.version != "" && contains(["validated_promotion", "validated_rollback"], entry.source)
+    ]) &&
+    var.foundry_preserved_activation.coordinator.name != "" &&
+    var.foundry_preserved_activation.coordinator.version != "" &&
+    contains(["validated_promotion", "validated_rollback"], var.foundry_preserved_activation.activation_source)
+  )
+
   foundry_activation_selection_valid = (
     lower(var.foundry_specialist_activation_target) == "legacy" ||
+    local.foundry_preserve_valid ||
     (lower(var.foundry_specialist_activation_target) == "active" && local.foundry_promotion_validated) ||
     (lower(var.foundry_specialist_activation_target) == "rollback" && local.foundry_rollback_validated)
   )
@@ -472,7 +485,7 @@ locals {
   # Active and rollback select exact provider IDs from validated mappings.
   # Legacy migration uses names only: runtime pinning disables unversioned
   # Foundry calls until a reviewed provider-ID mapping is selected.
-  foundry_specialist_activation = lower(var.foundry_specialist_activation_target) == "active" && local.foundry_promotion_validated ? {
+  foundry_specialist_activation = local.foundry_preserve_valid ? var.foundry_preserved_activation.specialists : lower(var.foundry_specialist_activation_target) == "active" && local.foundry_promotion_validated ? {
     for id, entry in local.foundry_promoted_agents : id => {
       name    = entry.agent_name
       version = entry.provider_version_id
@@ -493,14 +506,16 @@ locals {
   }
 
   foundry_specialist_activation_source = (
-    lower(var.foundry_specialist_activation_target) == "active" && local.foundry_promotion_validated
+    local.foundry_preserve_valid
+    ? var.foundry_preserved_activation.activation_source
+    : lower(var.foundry_specialist_activation_target) == "active" && local.foundry_promotion_validated
     ? "validated_promotion"
     : lower(var.foundry_specialist_activation_target) == "rollback" && local.foundry_rollback_validated
     ? "validated_rollback"
     : "legacy_unversioned"
   )
 
-  foundry_coordinator_activation = lower(var.foundry_specialist_activation_target) == "active" && local.foundry_promotion_validated ? {
+  foundry_coordinator_activation = local.foundry_preserve_valid ? var.foundry_preserved_activation.coordinator : lower(var.foundry_specialist_activation_target) == "active" && local.foundry_promotion_validated ? {
     name    = local.foundry_promoted_coordinator.agent_name
     version = local.foundry_promoted_coordinator.provider_version_id
     source  = "validated_promotion"
@@ -1450,6 +1465,11 @@ resource "terraform_data" "foundry_specialist_promotion_gate" {
     precondition {
       condition     = lower(var.foundry_specialist_activation_target) != "rollback" || local.foundry_rollback_ids_complete
       error_message = "Every rollback specialist must carry a non-empty agent_name and provider_version_id."
+    }
+
+    precondition {
+      condition     = !local.foundry_preserve_selected || local.foundry_preserve_valid
+      error_message = "Preserve activation requires foundry_preserved_activation with every manifest specialist, nonempty provider versions, a pinned coordinator version, and a validated_promotion or validated_rollback source."
     }
 
     precondition {

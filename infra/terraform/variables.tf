@@ -897,14 +897,40 @@ variable "deployment_source_revision" {
 }
 
 variable "foundry_specialist_activation_target" {
-  description = "Specialist provider-ID mapping to activate: legacy, active, or rollback."
+  description = "Specialist provider-ID mapping to activate: legacy, active, rollback, or preserve (migration only: carry forward foundry_preserved_activation)."
   type        = string
   default     = "legacy"
 
   validation {
-    condition     = contains(["legacy", "active", "rollback"], lower(var.foundry_specialist_activation_target))
-    error_message = "foundry_specialist_activation_target must be legacy, active, or rollback."
+    condition     = contains(["legacy", "active", "rollback", "preserve"], lower(var.foundry_specialist_activation_target))
+    error_message = "foundry_specialist_activation_target must be legacy, active, rollback, or preserve."
   }
+}
+
+variable "foundry_preserved_activation" {
+  description = <<-EOT
+    Migration-only exact activation mapping carried forward from the running API
+    revision, used solely when foundry_specialist_activation_target is
+    "preserve". Generate it with infra/scripts/export_foundry_activation.py so
+    pinned specialist and coordinator provider versions published before this
+    release keep serving. Every manifest specialist must be present with a
+    provider version; it never supplies candidate versions. Prefer active with
+    a validated promotion artifact once the manifest is republished.
+  EOT
+  type = object({
+    activation_source = string
+    coordinator = object({
+      name    = string
+      version = string
+      source  = string
+    })
+    specialists = map(object({
+      name    = string
+      version = string
+      source  = string
+    }))
+  })
+  default = null
 }
 
 variable "enable_foundry_specialist_candidate_publish" {
