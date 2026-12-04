@@ -1471,3 +1471,80 @@ variable "fabric_workspace_owner_object_id" {
     error_message = "fabric_workspace_owner_object_id must be a nonzero GUID when enable_fabric is true."
   }
 }
+
+variable "ontology_source_credential_secret_names" {
+  type        = set(string)
+  default     = []
+  nullable    = false
+  description = "Explicit existing source credential secrets in the managed vault that the ontology coordinator may read. Grants are secret-scoped; empty by default."
+
+  validation {
+    condition = alltrue([
+      for name in var.ontology_source_credential_secret_names :
+      can(regex("^[0-9A-Za-z-]{1,127}$", name))
+    ])
+    error_message = "Source credential secret names must be 1-127 alphanumeric or hyphen characters, without paths or versions."
+  }
+}
+
+variable "fabric_workspace_provisioning_group_object_id" {
+  description = "Entra object ID of the security group allowed to provision the isolated Fabric RBAC validation workspace."
+  type        = string
+  default     = ""
+
+  validation {
+    condition = !var.enable_fabric || (
+      can(regex(
+        "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+        var.fabric_workspace_provisioning_group_object_id,
+      )) && var.fabric_workspace_provisioning_group_object_id != "00000000-0000-0000-0000-000000000000"
+    )
+    error_message = "fabric_workspace_provisioning_group_object_id must be a nonzero GUID when enable_fabric is true."
+  }
+}
+
+variable "ontology_curator_mcp_identity" {
+  description = "Reviewed curator default-instance principal and immutable source definition for its isolated MCP candidate. Null preserves legacy deployment behavior."
+  type = object({
+    principal_id      = string
+    source_version    = string
+    definition_sha256 = string
+  })
+  default = null
+
+  validation {
+    condition = var.ontology_curator_mcp_identity == null ? true : (
+      can(regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$", var.ontology_curator_mcp_identity.principal_id)) &&
+      lower(var.ontology_curator_mcp_identity.principal_id) != "00000000-0000-0000-0000-000000000000" &&
+      can(regex("^[A-Za-z0-9][A-Za-z0-9._:-]*$", var.ontology_curator_mcp_identity.source_version)) &&
+      lower(var.ontology_curator_mcp_identity.source_version) != "latest" &&
+      can(regex("^[0-9a-f]{64}$", var.ontology_curator_mcp_identity.definition_sha256))
+    )
+    error_message = "Curator MCP identity requires an exact principal UUID, immutable provider version and reviewed SHA256 definition digest."
+  }
+}
+
+variable "ontology_maintenance_principal_id" {
+  description = "Explicit maintenance service-principal object ID. Empty disables maintenance grants; Entra reader and ontology_maintainer assignments are independently required."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.ontology_maintenance_principal_id == "" || can(regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$", var.ontology_maintenance_principal_id))
+    error_message = "Maintenance principal must be an exact service-principal object UUID or empty."
+  }
+}
+
+variable "ontology_curator_provider_version" {
+  description = "Reviewed immutable Foundry provider version ID for coordinator invocation, not the logical release stamp. Read the exact version and verify its prompt/model/tools before setting."
+  type        = string
+  default     = ""
+
+  validation {
+    condition = var.ontology_curator_provider_version == "" || (
+      can(regex("^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$", var.ontology_curator_provider_version)) &&
+      lower(var.ontology_curator_provider_version) != "latest"
+    )
+    error_message = "ontology_curator_provider_version must be an exact provider version ID, never latest."
+  }
+}

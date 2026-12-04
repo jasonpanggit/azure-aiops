@@ -99,7 +99,7 @@ def test_sre_principals_receive_no_premature_gateway_grants() -> None:
     )[1].split("\n}", 1)[0]
     assert "default     = false" in gateway_grant_toggle
     assert (
-        "value = jsonencode(merge(jsondecode(var.entra_grants_json), "
+        "value = jsonencode(merge(jsondecode(local.ontology_effective_entra_grants_json), "
         "local.foundry_mcp_gateway_grants, "
         "local.foundry_specialist_identity_grants, "
         "local.ontology_evidence_gateway_grants))"

@@ -212,7 +212,7 @@ resource "azurerm_container_app" "api" {
 
       env {
         name  = "AIOPS_API_GATEWAY_GRANTS"
-        value = jsonencode(merge(jsondecode(var.entra_grants_json), local.foundry_mcp_gateway_grants, local.foundry_specialist_identity_grants, local.ontology_evidence_gateway_grants))
+        value = jsonencode(merge(jsondecode(local.ontology_effective_entra_grants_json), local.foundry_mcp_gateway_grants, local.foundry_specialist_identity_grants, local.ontology_evidence_gateway_grants))
       }
 
       # The browser calls the API cross-origin from the web app's own domain.
@@ -852,6 +852,18 @@ resource "azurerm_container_app" "api" {
     precondition {
       condition     = !var.enable_sre_agent_patch_execution || local.sre_agent_patch_execution_config_valid
       error_message = "API SRE Agent execution requires bootstrapped RBAC and the complete canonical trigger, secret, endpoint, and managed target configuration."
+    }
+
+    precondition {
+      condition = var.ontology_curator_mcp_identity == null || !local.ontology_maintenance_enabled || (
+        lower(var.ontology_curator_mcp_identity.principal_id) != local.ontology_maintenance_subject
+      )
+      error_message = "The proposal-only curator cannot also be the maintenance principal."
+    }
+
+    precondition {
+      condition     = !local.ontology_maintenance_enabled || var.api_image_digest != ""
+      error_message = "Maintenance authorization requires a separately reviewed immutable API image."
     }
 
     precondition {

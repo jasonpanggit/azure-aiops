@@ -250,3 +250,29 @@ resource "fabric_workspace_role_assignment" "ontology_publication_publisher" {
 # preconditions, calls the REST dry-run endpoint first, and verifies the exact
 # server representation.
 # ---------------------------------------------------------------------------
+
+# RBAC-validation workspace: read-only evidence for the Azure MCP identity and
+# the provisioning group that operates it.
+resource "fabric_workspace_role_assignment" "ontology_rbac_validation_evidence_viewer" {
+  count = var.enable_fabric ? 1 : 0
+
+  workspace_id = fabric_workspace.ontology_rbac_validation[0].id
+  role         = "Viewer"
+
+  principal = {
+    id   = azurerm_user_assigned_identity.azure_mcp.principal_id
+    type = "ServicePrincipal"
+  }
+}
+
+resource "fabric_workspace_role_assignment" "ontology_rbac_validation_provisioning_group" {
+  count = var.enable_fabric ? 1 : 0
+
+  workspace_id = fabric_workspace.ontology_rbac_validation[0].id
+  role         = "Member"
+
+  principal = {
+    id   = var.fabric_workspace_provisioning_group_object_id
+    type = "Group"
+  }
+}

@@ -280,6 +280,29 @@ locals {
       allowed_tools = local.ontology_curator_tools
     })
   ]
+  ontology_curator_isolated_mcp        = var.enable_ontology_curator_agent && var.enable_apim && var.ontology_curator_mcp_identity != null
+  ontology_curator_mcp_connection_name = "${local.base}-ontology-curator-mcp"
+  ontology_curator_api_grant = [{
+    role              = "reader"
+    scope             = { subscription = [var.subscription_id] }
+    mcp_specialist_id = "ontology_curator"
+  }]
+  ontology_curator_entra_grants_json = local.ontology_curator_isolated_mcp ? jsonencode(merge(
+    jsondecode(var.entra_grants_json),
+    { (var.ontology_curator_mcp_identity.principal_id) = local.ontology_curator_api_grant }
+  )) : var.entra_grants_json
+  ontology_maintenance_enabled = var.enable_ontology_curator_agent && var.ontology_maintenance_principal_id != ""
+  ontology_maintenance_subject = lower(var.ontology_maintenance_principal_id)
+  ontology_maintenance_api_grants = [
+    for role in ["reader", "ontology_maintainer"] : {
+      role  = role
+      scope = { subscription = [var.subscription_id] }
+    }
+  ]
+  ontology_effective_entra_grants_json = local.ontology_maintenance_enabled ? jsonencode(merge(
+    jsondecode(local.ontology_curator_entra_grants_json),
+    { (local.ontology_maintenance_subject) = local.ontology_maintenance_api_grants }
+  )) : local.ontology_curator_entra_grants_json
 
   # ---------------------------------------------------------------------------
   # Promotion boundary: create -> validate -> promote
@@ -1287,6 +1310,75 @@ resource "terraform_data" "foundry_ontology_curator_agent" {
   ]
 }
 
+resource "azapi_resource" "ontology_curator_mcp_connection" {
+  count                     = local.ontology_curator_isolated_mcp ? 1 : 0
+  type                      = "Microsoft.CognitiveServices/accounts/projects/connections@2025-04-01-preview"
+  name                      = local.ontology_curator_mcp_connection_name
+  parent_id                 = azurerm_cognitive_account_project.ops.id
+  schema_validation_enabled = false
+  body = {
+    properties = {
+      authType      = "AgenticIdentityToken"
+      category      = "RemoteTool"
+      target        = local.foundry_mcp_server_url
+      audience      = local.apim_audience
+      isSharedToAll = false
+      metadata      = { ApiType = "Azure" }
+    }
+  }
+}
+
+resource "terraform_data" "ontology_curator_mcp_candidate" {
+  count = local.ontology_curator_isolated_mcp ? 1 : 0
+
+  triggers_replace = {
+    endpoint          = local.foundry_project_endpoint
+    name              = local.ontology_curator_agent_name
+    source_version    = var.ontology_curator_mcp_identity.source_version
+    definition_sha256 = var.ontology_curator_mcp_identity.definition_sha256
+    connection        = local.ontology_curator_mcp_connection_name
+    script            = filesha256("${path.module}/../../scripts/publish_foundry_curator_version.py")
+  }
+
+  provisioner "local-exec" {
+    command = "cd ${path.module}/../.. && python3 -m scripts.publish_foundry_curator_version"
+    environment = {
+      FOUNDRY_PROJECT_ENDPOINT       = local.foundry_project_endpoint
+      FOUNDRY_ONTOLOGY_AGENT_NAME    = local.ontology_curator_agent_name
+      FOUNDRY_CURATOR_SOURCE_VERSION = var.ontology_curator_mcp_identity.source_version
+      FOUNDRY_CURATOR_DEFINITION_SHA = var.ontology_curator_mcp_identity.definition_sha256
+      FOUNDRY_CURATOR_MCP_CONNECTION = local.ontology_curator_mcp_connection_name
+    }
+  }
+
+  depends_on = [
+    terraform_data.foundry_ontology_curator_agent,
+    azapi_resource.ontology_curator_mcp_connection,
+  ]
+}
+
+resource "terraform_data" "ontology_curator_endpoint_pin" {
+  count = var.enable_ontology_curator_agent && var.ontology_curator_provider_version != "" ? 1 : 0
+
+  triggers_replace = {
+    endpoint = local.foundry_project_endpoint
+    name     = local.ontology_curator_agent_name
+    version  = var.ontology_curator_provider_version
+    script   = filesha256("${path.module}/../../scripts/configure_foundry_curator_endpoint.py")
+  }
+
+  provisioner "local-exec" {
+    command = "python3 ${path.module}/../../scripts/configure_foundry_curator_endpoint.py"
+    environment = {
+      FOUNDRY_PROJECT_ENDPOINT       = local.foundry_project_endpoint
+      FOUNDRY_ONTOLOGY_AGENT_NAME    = local.ontology_curator_agent_name
+      FOUNDRY_ONTOLOGY_AGENT_VERSION = var.ontology_curator_provider_version
+    }
+  }
+
+  depends_on = [terraform_data.foundry_ontology_curator_agent]
+}
+
 # ---------------------------------------------------------------------------
 # Stage 2 of the promotion boundary: the parity gate resource.
 #
@@ -1407,5 +1499,33 @@ resource "terraform_data" "foundry_specialist_promotion_gate" {
       )
       error_message = "Candidate catalog prompt digests must map exactly the twelve manifest specialist IDs."
     }
+  }
+}
+
+# Grants for the curator and maintenance principals are part of the API's own
+# AIOPS_API_GATEWAY_GRANTS (container_apps.tf), so the live line's PATCH actions
+# against the running app are retired. They are forgotten from state; the
+# actions never owned a resource, so nothing is destroyed.
+removed {
+  from = azapi_resource_action.ontology_curator_api_grant
+
+  lifecycle {
+    destroy = false
+  }
+}
+
+removed {
+  from = azapi_resource_action.ontology_curator_api_registry
+
+  lifecycle {
+    destroy = false
+  }
+}
+
+removed {
+  from = azapi_resource_action.ontology_maintenance_api_grant
+
+  lifecycle {
+    destroy = false
   }
 }
