@@ -1,10 +1,15 @@
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any
 
+from .local_query_adapter import BoundedLocalInventoryQueryAdapter
+from .query_adapter import InventoryQueryAdapter, InventoryScanBatch
 from .service import InventoryService
+
+_LOCAL_SCAN_MAX_ROWS = 50_000
 
 
 @dataclass(frozen=True)
@@ -168,6 +173,13 @@ class InventoryReadPort:
         """Return the existing scoped PaaS group detail."""
         return self.service.paas_detail(key, scope, offset=offset, limit=limit)
 
+    def scan_resources(self, scope: Any, *, batch_size: int = 500) -> Iterator[InventoryScanBatch]:
+        """Yield one bounded, complete scoped snapshot for identity consumers."""
+        _require_scope(scope)
+        return BoundedLocalInventoryQueryAdapter(
+            service=self.service, max_rows=_LOCAL_SCAN_MAX_ROWS
+        ).scan_resources(scope, batch_size=batch_size)
+
     def list_containment(self, scope: Any) -> list[dict[str, Any]]:
         """Return management-group/subscription/resource-group rows derived
         in-process from existing observation data (no separate ResourceContainers
@@ -224,4 +236,19 @@ def _require_scope(scope: Any) -> None:
         raise TypeError("InventoryReadPort requires a server-derived effective scope")
 
 
-__all__ = ["InventoryAssetRead", "InventoryReadPort"]
+@dataclass(frozen=True)
+class InventoryScanPort:
+    """Complete-generation scans and containment over an inventory query adapter."""
+
+    adapter: InventoryQueryAdapter
+
+    def scan_resources(self, scope: Any, *, batch_size: int = 500) -> Iterator[InventoryScanBatch]:
+        _require_scope(scope)
+        return self.adapter.scan_resources(scope, batch_size=batch_size)
+
+    def list_containment(self, scope: Any) -> list[dict[str, Any]]:
+        _require_scope(scope)
+        return self.adapter.list_containment(scope)
+
+
+__all__ = ["InventoryAssetRead", "InventoryReadPort", "InventoryScanPort"]

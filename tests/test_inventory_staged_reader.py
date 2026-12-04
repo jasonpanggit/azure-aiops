@@ -81,6 +81,7 @@ class SqliteInventoryReader:
         if self.failure:
             raise self.failure
         translated = sql.replace("COUNT_BIG(", "COUNT(")
+        translated = translated.replace("DATALENGTH(", "LENGTH(")
         translated = translated.replace("COLLATE Latin1_General_100_BIN2_UTF8", "COLLATE BINARY")
         if "OFFSET ? ROWS FETCH NEXT ? ROWS ONLY" in translated:
             translated = translated.replace("OFFSET ? ROWS FETCH NEXT ? ROWS ONLY", "LIMIT ? OFFSET ?")

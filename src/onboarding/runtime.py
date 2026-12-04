@@ -7,11 +7,11 @@ same object graph through :func:`build_onboarding_service`.
 from __future__ import annotations
 
 import dataclasses
+from pathlib import Path
 from typing import Any
 
 from onboarding.config import ConnectorConfig
 from ontology.subscription_connection import SubscriptionConnection
-from storage.fs import join_root
 
 from .azure_clients import (
     AzureCostManagementClient,
@@ -29,6 +29,7 @@ from .ingestion_service import IngestionService
 from .metadata import BusinessMetadata
 from .monitor_logs import AzureMonitorLogsClient, LogsQueryLimits
 from .monitor_prometheus import AzureMonitorPrometheusClient
+from .paths import connection_dataset_root
 from .registry import ConnectionRegistry
 from .service import SubscriptionOnboardingService
 from .sync import ConnectionSyncCoordinator
@@ -43,6 +44,7 @@ def build_onboarding_service(
     arg_client: Any = None,
     config_path: str = "",
     fabric_config_path: str = "",
+    source_lock_root: str | Path | None = None,
 ) -> SubscriptionOnboardingService:
     """Build the onboarding service, wired for connection-scoped sync.
 
@@ -51,6 +53,8 @@ def build_onboarding_service(
     publisher. Manual ontology refresh is durable intake only; the scheduled
     coordinator dispatches through the separately authorized publisher.
     Connection ingestion remains available through ``sync``/``sync_async``.
+    When supplied, ``source_lock_root`` coordinates those syncs with shared
+    inventory publication even if the registry uses a different root.
     """
     credential_resolver = resolver or CredentialResolver(provider=default_secret_provider())
     arg_factory = (
@@ -95,6 +99,7 @@ def build_onboarding_service(
         resolver=credential_resolver,
         secret_writer=secret_writer,
         preflight_validator_factory=preflight_validator,
+        source_lock_root=source_lock_root,
     )
     return service
 
@@ -103,11 +108,14 @@ def build_connection_ingestion(
     config: ConnectorConfig,
     connection: SubscriptionConnection,
     resolver: CredentialResolver | None = None,
+    *,
+    retirement_safe_partitioning: bool = False,
+    inventory_read_port: Any = None,
 ) -> IngestionService:
     """Ingestion scoped to exactly one connection's subscription and dataset root."""
     scoped = dataclasses.replace(
         config,
-        output_dir=join_root(str(config.output_dir), "connections", _slug(connection.connection_id)),
+        output_dir=connection_dataset_root(config.output_dir, connection.connection_id),
         subscriptions=(connection.subscription_id,),
         management_groups=(),
         tenant_id=connection.tenant_id,
@@ -120,6 +128,7 @@ def build_connection_ingestion(
         connection_id=connection.connection_id,
         max_workers=scoped.max_query_workers,
         management_group_ids=(),
+        retirement_safe_partitioning=retirement_safe_partitioning,
     )
     # The connection-scoped factory is the sole Logs authority. It supplies
     # the credential and hard query limits; IngestionService supplies only
@@ -135,6 +144,7 @@ def build_connection_ingestion(
         source=source,
         cost_source=cost_source,
         logs_client=logs_client,
+        inventory_read_port=inventory_read_port,
     )
 
 
@@ -155,7 +165,7 @@ def build_connection_inventory_pipeline(
 
     scoped = dataclasses.replace(
         config,
-        output_dir=join_root(str(config.output_dir), "connections", _slug(connection.connection_id)),
+        output_dir=connection_dataset_root(config.output_dir, connection.connection_id),
         subscriptions=(connection.subscription_id,),
         management_groups=(),
         tenant_id=connection.tenant_id,
@@ -217,7 +227,7 @@ def build_connection_logs_client(
     connection: SubscriptionConnection,
     resolver: CredentialResolver | None = None,
 ) -> AzureMonitorLogsClient:
-    """Build a Logs Query client authenticated with one connection SPN.
+    """Build a Logs Query client using the connection's selected identity.
 
     Mirrors :func:`build_connection_monitor_metrics_client` but targets the
     Azure Monitor Logs Query API (KQL), used for classic guest performance
@@ -234,7 +244,7 @@ def build_connection_prometheus_client(
     connection: SubscriptionConnection,
     resolver: CredentialResolver | None = None,
 ) -> AzureMonitorPrometheusClient:
-    """Build an Azure Monitor Prometheus client authenticated with one connection SPN.
+    """Build a Prometheus client using the connection's selected identity.
 
     Mirrors :func:`build_connection_logs_client` but targets the managed-
     Prometheus PromQL API, used for OpenTelemetry-based guest metrics
@@ -304,10 +314,6 @@ def connection_context(connection: SubscriptionConnection) -> dict[str, str]:
     }
     context.update({key: str(value) for key, value in optional.items() if value})
     return context
-
-
-def _slug(value: str) -> str:
-    return "".join(char if char.isalnum() or char in "-_" else "-" for char in str(value)).strip("-")
 
 
 __all__ = [

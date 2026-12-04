@@ -1,23 +1,23 @@
-"""Generation-pinned, scope-first SQL resource pages, adapted to main's projection."""
+"""Generation-pinned, scope-first SQL reads of the inventory product."""
 
 from __future__ import annotations
 
-import json
 import re
+import time
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any, Literal, Protocol
 
-from azure.core.exceptions import AzureError
-
-from api.scope import Scope
+from api.scope import Scope, scope_attributes
 
 from .fabric_contracts import generation_qualified_inventory_contracts
-from .models import resource_payload_hash
-from .payload_store import InventoryPayloadUnavailableError
+
+if TYPE_CHECKING:
+    from fabric.telemetry import FabricMetrics
 
 _IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _COLLATION = "Latin1_General_100_BIN2_UTF8"
+_MAX_SOFTWARE_ROWS = 50_000
 _OS_FIELDS = (
     "family", "resource_id", "resource_name", "resource_type", "subscription_id",
     "resource_group", "environment", "observed_at", "os_name", "os_version",
@@ -28,9 +28,14 @@ _RESOURCE_FIELDS = (
     "provisioning_state", "os_name", "os_version", "observed_at", "query_version",
 )
 _SQL_FIELDS = (
-    *_RESOURCE_FIELDS, "environment", "tags_json", "provider_payload_json",
-    "ordering_source_type", "row_origin", "resource_payload_hash",
+    "family", "resource_id", "resource_name", "resource_type", "tenant_id",
+    "subscription_id", "resource_group", "environment", "location", "sku", "tier",
+    "runtime", "provisioning_state", "os_name", "os_version", "observed_at",
+    "query_version", "tags_json", "provider_payload_json", "ordering_source_type",
+    "row_origin", "resource_payload_hash",
 )
+
+
 SOFTWARE_SQL_FIELDS = (
     "software_name", "software_version", "raw_software_name", "raw_software_version",
     "canonical_identity", "resource_id", "machine_name", "source_computer_id",
@@ -41,13 +46,15 @@ SOFTWARE_SQL_FIELDS = (
 
 
 class InventoryQueryUnavailableError(RuntimeError):
-    """The selected inventory SQL page cannot be safely served."""
+    """The inventory query cannot be safely served."""
 
 
 class InventorySqlReader:
-    """Translate transport failures without hiding programming or scope errors."""
+    """Translate SQL transport failures into the inventory availability contract."""
 
     def __init__(self, reader: Any) -> None:
+        from azure.core.exceptions import AzureError
+
         from fabric.sql_endpoint import FabricSqlQueryLimitError
 
         try:
@@ -63,14 +70,14 @@ class InventorySqlReader:
     def query(
         self, sql: str, parameters: tuple[Any, ...] = (), *, max_rows: int | None = None
     ) -> list[dict[str, Any]]:
-        """Run one bounded SQL query; upstream errors remain explicit unavailability."""
+        """Run one bounded SQL query, hiding upstream failure details."""
         try:
             return self._reader.query(sql, parameters, max_rows=max_rows)
         except self._errors as exc:
             raise InventoryQueryUnavailableError("Inventory SQL query is unavailable") from exc
 
     def column_names(self, table: str) -> set[str]:
-        """Read a relation schema or fail closed."""
+        """Read a relation schema or report the SQL endpoint unavailable."""
         try:
             return self._reader.column_names(table)
         except self._errors as exc:
@@ -79,7 +86,11 @@ class InventorySqlReader:
 
 @dataclass(frozen=True)
 class InventoryResourcePage:
-    """An exact count and bounded page from one verified product generation."""
+    """A bounded page and exact total for a captured inventory generation.
+
+    Availability is ``None`` unless supplied by an authoritative status reader;
+    row counts alone cannot determine source availability.
+    """
 
     resources: list[dict[str, Any]]
     total: int
@@ -90,12 +101,345 @@ class InventoryResourcePage:
 
 
 @dataclass(frozen=True)
-class InventorySoftwarePage:
-    """A bounded page of SQL software observations from one product generation."""
+class InventorySoftwareGroupPage:
+    """A bounded page of canonical software groups from one product generation."""
 
-    observations: list[dict[str, Any]]
+    groups: list[dict[str, Any]]
     total: int
     generation_id: str
+    observation_count: int
+
+
+@dataclass(frozen=True)
+class InventoryScanBatch:
+    """A bounded portion of a single immutable inventory product generation."""
+
+    resources: list[dict[str, Any]]
+    generation_id: str
+    total: int
+    complete: bool
+
+
+class InventoryQueryAdapter(Protocol):
+    """Scope-required inventory query interface."""
+
+    def list_resources(
+        self, scope: Scope, *, family: str | None = None,
+        resource_type: str | None = None, offset: int = 0, limit: int = 100,
+    ) -> InventoryResourcePage:
+        """Return a page within an already-authorized scope."""
+        ...
+
+    def get_resource(self, scope: Scope, resource_id: str) -> dict[str, Any] | None:
+        """Find a resource only within the authorized scope."""
+        ...
+
+    def list_containment(self, scope: Scope) -> list[dict[str, Any]]:
+        """Return the containment identities within the authorized scope."""
+        ...
+
+    def scan_resources(
+        self, scope: Scope, *, batch_size: int = 500,
+    ) -> Iterator[InventoryScanBatch]:
+        """Scan one generation, preferring provider rows over matching OS rows.
+
+        A bare OS row remains when its provider observation is missing. Consumers
+        requiring full identity payloads must reject that incomplete row.
+        """
+        ...
+
+
+class PinnableInventoryQueryAdapter(InventoryQueryAdapter, Protocol):
+    """Inventory reader capable of binding all reads to one generation."""
+
+    def pin_generation(self) -> PinnableInventoryQueryAdapter:
+        """Return a reader bound to the captured generation."""
+        ...
+
+    def source_generation(self) -> str:
+        """Return the verified source identity for the pinned generation."""
+        ...
+
+
+InventoryShadowReason = Literal[
+    "availability", "containment", "count", "duplicate", "generation",
+    "identity", "incomplete", "limit", "lookup", "order", "page",
+    "projection", "scope", "unavailable", "warnings",
+]
+
+
+@dataclass(frozen=True)
+class InventoryShadowReport:
+    """Closed, non-identifying drift reasons for one bounded comparison."""
+
+    reasons: tuple[InventoryShadowReason, ...]
+
+    @property
+    def blocks_cutover(self) -> bool:
+        """Return whether this comparison detected drift or could not complete."""
+        return bool(self.reasons)
+
+
+def _shadow_scan(
+    adapter: InventoryQueryAdapter, scope: Scope, generation: str, total: int
+) -> list[dict[str, Any]] | None:
+    rows: list[dict[str, Any]] = []
+    batches = iter(adapter.scan_resources(scope, batch_size=512))
+    for batch in batches:
+        if (
+            batch.generation_id != generation
+            or type(batch.total) is not int
+            or batch.total != total
+            or type(batch.complete) is not bool
+            or len(batch.resources) != min(512, total - len(rows))
+        ):
+            return None
+        rows.extend(batch.resources)
+        if batch.complete != (len(rows) == total):
+            return None
+        if batch.complete:
+            return rows if next(batches, None) is None else None
+    return None
+
+
+def _shadow_projection_matches(
+    actual: Mapping[str, Any] | None, scanned: Mapping[str, Any] | None
+) -> bool:
+    if actual is None or scanned is None:
+        return actual is None and scanned is None
+    if (
+        set(actual) == set(_OS_FIELDS)
+        and scanned.get("resource_type") in {
+            "microsoft.compute/virtualmachines", "microsoft.hybridcompute/machines",
+        }
+        and "properties" in scanned
+    ):
+        # OS-specific names and environment originate from a different source.
+        return all(
+            actual.get(field) == scanned.get(field)
+            for field in ("family", "resource_id", "resource_type", "subscription_id", "resource_group")
+        )
+    expected = dict(scanned)
+    for field in ("tags", "properties"):
+        if field in expected and expected[field] is None:
+            expected[field] = {}
+    return actual == expected
+
+
+def compare_inventory_readers(
+    old: PinnableInventoryQueryAdapter,
+    new: PinnableInventoryQueryAdapter,
+    scope: Scope,
+    *,
+    max_rows: int = 50_000,
+    lookup_ids: tuple[str, ...] = (),
+    metrics: FabricMetrics | None = None,
+) -> InventoryShadowReport:
+    """Compare one authorized scope across complete, generation-pinned readers.
+
+    Coverage is capped and lookup checks are sampled. A matching report is not
+    by itself authorization to change the serving reader or evidence of live
+    performance and domain preservation.
+    """
+    report = _compare_inventory_readers(old, new, scope, max_rows=max_rows, lookup_ids=lookup_ids)
+    if metrics is not None:
+        metrics.record_inventory_shadow(reasons=report.reasons)
+    return report
+
+
+def _compare_inventory_readers(
+    old: PinnableInventoryQueryAdapter,
+    new: PinnableInventoryQueryAdapter,
+    scope: Scope,
+    *,
+    max_rows: int,
+    lookup_ids: tuple[str, ...],
+) -> InventoryShadowReport:
+    _require_scope(scope)
+    if type(max_rows) is not int or not 1 <= max_rows <= 50_000:
+        raise ValueError("shadow comparison limit must be between 1 and 50000")
+    if (
+        not isinstance(lookup_ids, tuple)
+        or len(lookup_ids) > 16
+        or any(not isinstance(value, str) or not value.strip() for value in lookup_ids)
+    ):
+        raise ValueError("shadow lookup IDs must be a tuple of at most 16 nonempty strings")
+    captured_scope = Scope.from_mapping(scope.to_dict())
+    reasons: set[InventoryShadowReason] = set()
+    try:
+        if not callable(getattr(old, "pin_generation", None)) or not callable(
+            getattr(new, "pin_generation", None)
+        ):
+            return InventoryShadowReport(("generation",))
+        old_reader, new_reader = old.pin_generation(), new.pin_generation()
+        if not callable(getattr(old_reader, "source_generation", None)) or not callable(
+            getattr(new_reader, "source_generation", None)
+        ):
+            return InventoryShadowReport(("generation",))
+        old_source = old_reader.source_generation()
+        new_source = new_reader.source_generation()
+        old_page = old_reader.list_resources(captured_scope, limit=5)
+        new_page = new_reader.list_resources(captured_scope, limit=5)
+        if (
+            not isinstance(old_source, str)
+            or not old_source.strip()
+            or old_source != new_source
+            or not isinstance(old_page.generation_id, str)
+            or not old_page.generation_id.strip()
+            or not isinstance(new_page.generation_id, str)
+            or not new_page.generation_id.strip()
+        ):
+            return InventoryShadowReport(("generation",))
+        if (
+            type(old_page.total) is not int
+            or old_page.total < 0
+            or type(new_page.total) is not int
+            or new_page.total < 0
+            or old_page.total != new_page.total
+        ):
+            return InventoryShadowReport(("count",))
+        total = old_page.total
+        if total > max_rows:
+            return InventoryShadowReport(("limit",))
+        if (
+            old_page.family_availability is None
+            or new_page.family_availability is None
+            or old_page.family_availability != new_page.family_availability
+        ):
+            reasons.add("availability")
+        if old_page.warnings != new_page.warnings:
+            reasons.add("warnings")
+        old_rows = _shadow_scan(old_reader, captured_scope, old_page.generation_id, total)
+        new_rows = _shadow_scan(new_reader, captured_scope, new_page.generation_id, total)
+        if old_rows is None or new_rows is None:
+            reasons.add("incomplete")
+            return InventoryShadowReport(tuple(sorted(reasons)))
+        if old_page.resources != new_page.resources:
+            reasons.add("page")
+        for page, rows in ((old_page, old_rows), (new_page, new_rows)):
+            if (
+                len(page.resources) != min(5, total)
+                or any(
+                    not _shadow_projection_matches(actual, expected)
+                    for actual, expected in zip(page.resources, rows[:5], strict=False)
+                )
+                or page.has_more != (total > 5)
+            ):
+                reasons.add("page")
+
+        def identities(rows: list[dict[str, Any]]) -> list[tuple[str, str]]:
+            result = []
+            for row in rows:
+                family, resource_id = row.get("family"), row.get("resource_id")
+                if (
+                    not isinstance(family, str)
+                    or not family.strip()
+                    or not isinstance(resource_id, str)
+                    or not resource_id.strip()
+                ):
+                    reasons.add("identity")
+                    continue
+                if not captured_scope.matches(scope_attributes(row)):
+                    reasons.add("scope")
+                result.append((family.casefold(), resource_id.casefold()))
+            if len(result) != len(set(result)):
+                reasons.add("duplicate")
+            return result
+
+        old_ids, new_ids = identities(old_rows), identities(new_rows)
+        if set(old_ids) != set(new_ids):
+            reasons.add("identity")
+        elif old_ids != new_ids:
+            reasons.add("order")
+        if (
+            len(old_ids) == len(old_rows) == len(set(old_ids))
+            and len(new_ids) == len(new_rows) == len(set(new_ids))
+        ):
+            old_by_id = dict(zip(old_ids, old_rows, strict=True))
+            new_by_id = dict(zip(new_ids, new_rows, strict=True))
+            if any(old_by_id[key] != new_by_id[key] for key in old_by_id.keys() & new_by_id.keys()):
+                reasons.add("projection")
+
+        old_containment = old_reader.list_containment(captured_scope)
+        new_containment = new_reader.list_containment(captured_scope)
+        if (
+            old_containment != new_containment
+            or old_containment != _containment_rows(iter(old_rows))
+            or new_containment != _containment_rows(iter(new_rows))
+        ):
+            reasons.add("containment")
+        if any(
+            not captured_scope.matches(scope_attributes(row))
+            for row in (*old_containment, *new_containment)
+        ):
+            reasons.add("scope")
+
+        from .read_port import InventoryReadPort
+
+        old_port, new_port = InventoryReadPort(old_reader), InventoryReadPort(new_reader)
+        probes = tuple(dict.fromkeys(
+            [
+                row["resource_id"]
+                for row in old_page.resources
+                if isinstance(row.get("resource_id"), str) and row["resource_id"].strip()
+            ]
+            + list(lookup_ids)
+        ))
+        for resource_id in probes:
+            old_result = old_port.get_resource(captured_scope, resource_id)
+            new_result = new_port.get_resource(captured_scope, resource_id)
+            if old_result != new_result:
+                reasons.add("lookup")
+            for result, rows, page, reader in (
+                (old_result, old_rows, old_page, old_reader),
+                (new_result, new_rows, new_page, new_reader),
+            ):
+                position = next(
+                    (
+                        index for index, row in enumerate(rows)
+                        if isinstance(row.get("resource_id"), str)
+                        and row["resource_id"].casefold() == resource_id.casefold()
+                    ),
+                    None,
+                )
+                expected = rows[position] if position is not None else None
+                actual = (
+                    {key: value for key, value in result.items() if key != "containment"}
+                    if result is not None else None
+                )
+                page_row = next(
+                    (
+                        row for row in page.resources
+                        if isinstance(row.get("resource_id"), str)
+                        and row["resource_id"].casefold() == resource_id.casefold()
+                    ),
+                    None,
+                )
+                if page_row is None and position is not None:
+                    sampled = reader.list_resources(captured_scope, offset=position, limit=1)
+                    if (
+                        sampled.generation_id != page.generation_id
+                        or sampled.total != total
+                        or sampled.has_more != (position + 1 < total)
+                        or len(sampled.resources) != 1
+                        or not _shadow_projection_matches(sampled.resources[0], expected)
+                    ):
+                        reasons.add("page")
+                    else:
+                        page_row = sampled.resources[0]
+                if (
+                    not _shadow_projection_matches(actual, expected)
+                    or (page_row is not None and actual != page_row)
+                ):
+                    reasons.add("lookup")
+            if any(
+                result is not None and not captured_scope.matches(scope_attributes(result))
+                for result in (old_result, new_result)
+            ):
+                reasons.add("scope")
+    except (InventoryFallbackIncompleteError, InventoryQueryUnavailableError):
+        reasons.add("unavailable")
+    return InventoryShadowReport(tuple(sorted(reasons)))
 
 
 def _identifier(value: str) -> str:
@@ -107,82 +451,266 @@ def _identifier(value: str) -> str:
 def _require_scope(scope: Scope) -> None:
     if not isinstance(scope, Scope):
         raise TypeError("Inventory queries require a server-derived Scope")
-    if set(scope.dimensions) - {"subscription"}:
+    unsupported = set(scope.dimensions) - {"subscription"}
+    if unsupported:
         raise InventoryQueryUnavailableError(
             "Inventory SQL cannot represent all requested scope dimensions"
         )
 
 
 def _validate_page(offset: int, limit: int) -> None:
-    if type(offset) is not int or offset < 0:
+    if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
         raise ValueError("offset must be a nonnegative integer")
-    if type(limit) is not int or not 1 <= limit <= 10_000:
+    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 10_000:
         raise ValueError("limit must be between 1 and 10000")
 
 
+def _capture_generation(provider: Callable[[], str]) -> str:
+    generation = provider()
+    if not isinstance(generation, str) or not generation.strip():
+        raise InventoryQueryUnavailableError("No active inventory product generation")
+    return generation
+
+
 def _project(
-    row: Mapping[str, Any], payload_provider: Callable[[str], tuple[str, str]]
+    row: Mapping[str, Any],
+    payload_provider: Callable[[str], tuple[str, str]] | None,
+    *,
+    scan: bool = False,
 ) -> dict[str, Any]:
-    if row["row_origin"] == "os":
-        return {**{key: row.get(key) for key in _OS_FIELDS},
-                "environment": str(row.get("environment") or "").strip() or "Unknown",
-                "source_type": row["ordering_source_type"]}
+    # The OS and resource relations have deliberately different API projections.
+    if row.get("row_origin", row.get("family")) == "os":
+        projected = {key: row.get(key) for key in _OS_FIELDS}
+        if scan:
+            return projected
+        return {
+            **projected,
+            "environment": str(row.get("environment") or "").strip() or "Unknown",
+            "source_type": row.get("ordering_source_type"),
+        }
+    from .models import decode_nullable_provider_payload, resource_payload_hash
+
     result = {key: row.get(key) for key in _RESOURCE_FIELDS}
-    tags, payload, expected = (
-        row.get("tags_json"), row.get("provider_payload_json"), row.get("resource_payload_hash")
-    )
+    tags_json = row.get("tags_json")
+    payload_json = row.get("provider_payload_json")
+    expected = row.get("resource_payload_hash")
     if not isinstance(expected, str) or re.fullmatch(r"[0-9a-f]{64}", expected) is None:
         raise InventoryQueryUnavailableError("Inventory SQL resource payload digest is invalid")
     try:
-        actual = resource_payload_hash(tags, payload)
+        digest = resource_payload_hash(tags_json, payload_json)
     except TypeError:
-        actual = None
-    if actual != expected:
+        digest = None
+    if digest != expected:
+        if payload_provider is None:
+            raise InventoryQueryUnavailableError("Inventory SQL resource payload integrity mismatch")
+        from .payload_store import InventoryPayloadUnavailableError
+
         try:
-            tags, payload = payload_provider(expected)
+            tags_json, payload_json = payload_provider(expected)
+            digest = resource_payload_hash(tags_json, payload_json)
         except (InventoryPayloadUnavailableError, TypeError, ValueError) as exc:
-            raise InventoryQueryUnavailableError("Inventory SQL payload recovery failed") from exc
-        if resource_payload_hash(tags, payload) != expected:
-            raise InventoryQueryUnavailableError("Inventory SQL payload integrity mismatch")
+            raise InventoryQueryUnavailableError(
+                "Inventory SQL resource payload recovery failed"
+            ) from exc
+        if digest != expected:
+            raise InventoryQueryUnavailableError("Inventory SQL resource payload integrity mismatch")
     try:
-        for key, value in (("tags", tags), ("properties", payload)):
-            decoded = json.loads(value)
-            if decoded is not None and not isinstance(decoded, dict):
-                raise ValueError("Resource payload must be an object")
-            result[key] = decoded or {}
+        tags = decode_nullable_provider_payload(tags_json)
+        properties = decode_nullable_provider_payload(payload_json)
     except (TypeError, ValueError) as exc:
-        raise InventoryQueryUnavailableError("Inventory SQL payload is invalid") from exc
+        raise InventoryQueryUnavailableError("Inventory SQL resource payload is invalid") from exc
+    result["tags"] = tags if scan else tags or {}
+    result["properties"] = properties if scan else properties or {}
     return result
 
 
+def _containment_rows(rows: Iterator[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    containment: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        subscription_id = str(row.get("subscription_id") or "").strip()
+        resource_group = str(row.get("resource_group") or "").strip()
+        if not subscription_id:
+            continue
+        subscription_key = f"/subscriptions/{subscription_id}".casefold()
+        containment.setdefault(
+            subscription_key,
+            {
+                "id": subscription_key,
+                "kind": "subscription",
+                "parent_id": None,
+                "subscription_id": subscription_id,
+            },
+        )
+        if resource_group:
+            group_key = f"{subscription_key}/resourcegroups/{resource_group}".casefold()
+            containment.setdefault(
+                group_key,
+                {
+                    "id": group_key,
+                    "kind": "resource_group",
+                    "parent_id": subscription_key,
+                    "subscription_id": subscription_id,
+                    "resource_group": resource_group,
+                },
+            )
+    return sorted(containment.values(), key=lambda item: item["id"])
+
+
+@dataclass(frozen=True)
+class InventorySoftwarePage:
+    """A bounded page of SQL software observations from one product generation."""
+
+    observations: list[dict[str, Any]]
+    total: int
+    generation_id: str
+
+
 class FabricSqlInventoryQueryAdapter:
-    """Read the existing product with main's non-deduplicating observation semantics."""
+    """Read inventory shadow relations using one captured product generation.
+
+    The optional availability provider must itself use the supplied generation
+    and scope and return the full existing family-availability contract.
+    The optional payload provider recovers oversized resource JSON by digest
+    after the resource row has been selected within the authorized scope.
+
+    Scans require an independent verifier that confirms the entire named
+    generation is visible in SQL, including all expected rows. It must use
+    authoritative generation evidence, not the pointer or scan query results.
+    No real verifier is implemented here; runtime integration must provide one.
+    """
 
     def __init__(
-        self, *, reader: InventorySqlReader, generation: str,
-        family_availability_provider: Callable[[Scope, str], Mapping[str, Any]],
-        resource_payload_provider: Callable[[str], tuple[str, str]],
+        self,
+        *,
+        reader: Any,
+        active_generation_provider: Callable[[], str] | None = None,
+        generation: str | None = None,
+        family_availability_provider: Callable[[Scope, str], Mapping[str, Any]] | None = None,
+        sql_generation_visibility_verifier: Callable[[str], bool] | None = None,
+        resource_payload_provider: Callable[[str], tuple[str, str]] | None = None,
+        software_status_provider: (
+            Callable[[Scope, str, int], Mapping[str, Any]] | None
+        ) = None,
+        metrics: FabricMetrics | None = None,
     ) -> None:
-        if not isinstance(generation, str) or not generation.strip():
-            raise InventoryQueryUnavailableError("No active inventory product generation")
-        self._reader = reader
+        if (active_generation_provider is None) == (generation is None):
+            raise ValueError("Provide exactly one of active_generation_provider or generation")
+        if generation is not None:
+            if not isinstance(generation, str) or not generation.strip():
+                raise InventoryQueryUnavailableError("No active inventory product generation")
+            fixed_generation = generation
+            active_generation_provider = lambda: fixed_generation
         self.generation = generation
-        self._availability = family_availability_provider
-        self._payload = resource_payload_provider
+        self._reader = reader
+        self._active_generation_provider = active_generation_provider
+        self._family_availability_provider = family_availability_provider
+        self._sql_generation_visibility_verifier = sql_generation_visibility_verifier
+        self._resource_payload_provider = resource_payload_provider
+        self._software_status_provider = software_status_provider
+        self._metrics = metrics
 
-    def _base(self, scope: Scope) -> tuple[str, tuple[Any, ...]]:
+    def pin_generation(self) -> FabricSqlInventoryQueryAdapter:
+        """Capture a generation for subsequent list and lookup requests."""
+        generation = _capture_generation(self._active_generation_provider)
+        return FabricSqlInventoryQueryAdapter(
+            reader=self._reader,
+            active_generation_provider=lambda: generation,
+            family_availability_provider=self._family_availability_provider,
+            sql_generation_visibility_verifier=self._sql_generation_visibility_verifier,
+            resource_payload_provider=self._resource_payload_provider,
+            software_status_provider=self._software_status_provider,
+            metrics=self._metrics,
+        )
+
+    def _query(
+        self, operation: str, sql: str, parameters: tuple[Any, ...], *, max_rows: int
+    ) -> list[dict[str, Any]]:
+        if self._metrics is None:
+            return self._reader.query(sql, parameters, max_rows=max_rows)
+        started = time.perf_counter()
+        rows: list[dict[str, Any]] | None = None
+        try:
+            rows = self._reader.query(sql, parameters, max_rows=max_rows)
+            return rows
+        finally:
+            self._metrics.record_inventory_query(
+                operation=operation,
+                duration_seconds=time.perf_counter() - started,
+                rows_materialized=len(rows) if rows is not None else 0,
+                outcome="success" if rows is not None else "failure",
+            )
+
+    def source_generation(self) -> str:
+        """Resolve the pinned product's source through its verified manifest."""
+        generation = _capture_generation(self._active_generation_provider)
+        manifest_for = getattr(self._sql_generation_visibility_verifier, "manifest_for", None)
+        if not callable(manifest_for):
+            raise InventoryQueryUnavailableError(
+                "Inventory SQL source generation is not independently verified"
+            )
+        manifest = manifest_for(generation)
+        source = getattr(manifest, "source_generation", None)
+        if (
+            getattr(manifest, "product_generation_id", None) != generation
+            or not isinstance(source, str)
+            or not source.strip()
+        ):
+            raise InventoryQueryUnavailableError(
+                "Inventory SQL source generation is invalid"
+            )
+        return source
+
+    def software_source_status(
+        self, scope: Scope, generation: str, observation_count: int
+    ) -> Mapping[str, Any]:
+        """Return the manifest-backed software source status for a scoped read."""
+        provider = self._software_status_provider
+        if provider is None:
+            raise InventoryQueryUnavailableError(
+                "Inventory SQL software source status is unavailable"
+            )
+        if (
+            not isinstance(generation, str)
+            or generation != _capture_generation(self._active_generation_provider)
+            or type(observation_count) is not int
+            or observation_count < 0
+        ):
+            raise InventoryQueryUnavailableError(
+                "Inventory SQL software source status does not match the read"
+            )
+        status = provider(scope, generation, observation_count)
+        if not isinstance(status, Mapping) or not status:
+            raise InventoryQueryUnavailableError(
+                "Inventory SQL software source status is invalid"
+            )
+        return status
+
+    def _require_visible_generation(self, generation: str) -> None:
+        verifier = self._sql_generation_visibility_verifier
+        if verifier is None or verifier(generation) is not True:
+            raise InventoryQueryUnavailableError(
+                "Inventory SQL generation visibility is not confirmed"
+            )
+
+    def _base(
+        self, scope: Scope, generation: str, *, scan: bool = False
+    ) -> tuple[str, tuple[Any, ...]]:
+        from .fabric_contracts import generation_qualified_inventory_contracts
+
         contracts = generation_qualified_inventory_contracts()
-        schema = _identifier(self._reader.endpoint.schema or "dbo")
+        schema = _identifier(getattr(getattr(self._reader, "endpoint", None), "schema", "dbo"))
         os_table = _identifier(contracts["inventory/os_observations"].table_name)
         resource_table = _identifier(contracts["inventory/resource_observations"].table_name)
         parameters: list[Any] = []
 
         def predicates() -> str:
             parts = [f"[product_generation_id] COLLATE {_COLLATION} = ?"]
-            parameters.append(self.generation)
+            parameters.append(generation)
             if not scope.is_satisfiable():
                 parts.append("1 = 0")
-            elif values := sorted(scope.values("subscription")):
+                return " AND ".join(parts)
+            values = sorted(scope.values("subscription"))
+            if values:
                 placeholders = ", ".join("?" for _ in values)
                 parts.append(
                     f"[subscription_scope_key] COLLATE {_COLLATION} IN ({placeholders})"
@@ -190,12 +718,13 @@ class FabricSqlInventoryQueryAdapter:
                 parameters.extend(values)
             return " AND ".join(parts)
 
-        os_where, resource_where = predicates(), predicates()
+        os_where = predicates()
+        resource_where = predicates()
         os_select = (
             "'os' AS [family], [resource_id], [machine_name] AS [resource_name], "
             "CASE WHEN [source_type] = 'arc' THEN 'microsoft.hybridcompute/machines' "
             "ELSE 'microsoft.compute/virtualmachines' END AS [resource_type], "
-            "CAST(NULL AS VARCHAR(1)) AS [tenant_id], [subscription_id], "
+            "CAST(NULL AS VARCHAR(1)) AS [tenant_id], [subscription_id], [subscription_scope_key], "
             "[resource_group], [environment], CAST(NULL AS VARCHAR(1)) AS [location], "
             "CAST(NULL AS VARCHAR(1)) AS [sku], CAST(NULL AS VARCHAR(1)) AS [tier], "
             "CAST(NULL AS VARCHAR(1)) AS [runtime], "
@@ -208,19 +737,51 @@ class FabricSqlInventoryQueryAdapter:
         )
         resource_select = (
             "[family], [resource_id], [resource_name], [resource_type], [tenant_id], "
-            "[subscription_id], [resource_group], CAST(NULL AS VARCHAR(1)) AS [environment], "
+            "[subscription_id], [subscription_scope_key], [resource_group], "
+            "CAST(NULL AS VARCHAR(1)) AS [environment], "
             "[location], [sku], [tier], [runtime], [provisioning_state], [os_name], "
             "[os_version], [observed_at], [query_version], [tags_json], "
             "[provider_payload_json], [source_type] AS [ordering_source_type], "
             "'resource' AS [row_origin], [resource_payload_hash]"
         )
-        # Main intentionally exposes both OS and provider observations. Do not
-        # import the older reader's VM deduplication semantics into this API.
+        def same_identity(column: str) -> str:
+            left = f"[os].[{column}]"
+            right = f"[resource].[{column}]"
+            return (
+                f"(DATALENGTH({left}) = DATALENGTH({right}) AND ("
+                f"{left} COLLATE {_COLLATION} = {right} COLLATE {_COLLATION} OR ("
+                f"{left} COLLATE {_COLLATION} NOT LIKE '%[^ -~]%' AND "
+                f"{right} COLLATE {_COLLATION} NOT LIKE '%[^ -~]%' AND "
+                f"LOWER({left} COLLATE {_COLLATION}) = "
+                f"LOWER({right} COLLATE {_COLLATION}))))"
+            )
+
+        # Non-scan listings keep both OS machines and PaaS provider observations;
+        # OS-family resource rows exist for lossless scans and are never listed twice.
+        if scan:
+            missing_resource = (
+                "NOT EXISTS (SELECT 1 FROM [scoped_resource] AS [resource] WHERE "
+                f"{same_identity('resource_id')} AND "
+                f"[os].[subscription_scope_key] COLLATE {_COLLATION} = "
+                f"[resource].[subscription_scope_key] COLLATE {_COLLATION})"
+            )
+            return (
+                (
+                    f"WITH [scoped_os] AS (SELECT {os_select} FROM {schema}.{os_table} "
+                    f"WHERE {os_where}), [scoped_resource] AS (SELECT {resource_select} "
+                    f"FROM {schema}.{resource_table} AS [resource] WHERE {resource_where}), "
+                    f"[scoped] AS (SELECT * FROM [scoped_resource] UNION ALL SELECT * "
+                    f"FROM [scoped_os] AS [os] WHERE {missing_resource})"
+                ),
+                tuple(parameters),
+            )
         return (
             (
-                f"WITH [scoped] AS (SELECT {os_select} FROM {schema}.{os_table} WHERE {os_where} "
+                f"WITH [scoped_os] AS (SELECT {os_select} FROM {schema}.{os_table} "
+                f"WHERE {os_where}), [scoped] AS (SELECT * FROM [scoped_os] "
                 f"UNION ALL SELECT {resource_select} FROM {schema}.{resource_table} "
-                f"WHERE {resource_where})"
+                f"AS [resource] WHERE {resource_where} "
+                f"AND [family] COLLATE {_COLLATION} <> 'os')"
             ),
             tuple(parameters),
         )
@@ -232,7 +793,7 @@ class FabricSqlInventoryQueryAdapter:
         os_name_exact: str | None = None, os_version_exact: str | None = None,
         offset: int = 0, limit: int = 100,
     ) -> InventoryResourcePage:
-        """Execute parameterized generation/scope-first count and bounded page queries."""
+        """Return a scoped exact count and at most ``limit`` projected rows."""
         _require_scope(scope)
         _validate_page(offset, limit)
         for value in (
@@ -241,8 +802,6 @@ class FabricSqlInventoryQueryAdapter:
         ):
             if value is not None and not isinstance(value, str):
                 raise TypeError("Inventory filters must be strings")
-        if resource_type and (not resource_type.isascii() or not resource_type.isprintable()):
-            raise InventoryQueryUnavailableError("SQL cannot represent this resource type filter")
         for value in (resource_type_exact, sku, tier):
             if value is not None and (
                 not value or not value.isascii() or not value.isprintable()
@@ -257,7 +816,12 @@ class FabricSqlInventoryQueryAdapter:
             not resource_id or not resource_id.isascii() or not resource_id.isprintable()
         ):
             raise InventoryQueryUnavailableError("SQL cannot represent this resource identity")
-        base, bound = self._base(scope)
+        if resource_type and (not resource_type.isascii() or not resource_type.isprintable()):
+            raise InventoryQueryUnavailableError(
+                "Inventory SQL resource type cannot represent non-ASCII case folding"
+            )
+        generation = _capture_generation(self._active_generation_provider)
+        base, bound = self._base(scope, generation)
         conditions: list[str] = []
         parameters = list(bound)
         if family:
@@ -289,32 +853,315 @@ class FabricSqlInventoryQueryAdapter:
             conditions.append(f"[os_version] COLLATE {_COLLATION} = ?")
             parameters.append(os_version_exact)
         where = " WHERE " + " AND ".join(conditions) if conditions else ""
-        count = self._reader.query(
-            f"{base} SELECT COUNT_BIG(*) AS [total_count] FROM [scoped]{where}",
+        count_expression = (
+            f"CASE WHEN EXISTS (SELECT 1 FROM [scoped] WHERE [resource_type] "
+            f"COLLATE {_COLLATION} LIKE '%[^ -~]%') THEN CAST(-1 AS BIGINT) "
+            "ELSE COUNT_BIG(*) END"
+            if resource_type else "COUNT_BIG(*)"
+        )
+        count = self._query(
+            "count",
+            f"{base} SELECT {count_expression} AS [total_count] FROM [scoped]{where}",
             tuple(parameters), max_rows=1,
         )
-        total = count[0].get("total_count") if len(count) == 1 else None
-        if type(total) is not int or total < 0:
+        if len(count) != 1 or "total_count" not in count[0]:
+            raise InventoryQueryUnavailableError("Inventory SQL count is unavailable")
+        total = count[0]["total_count"]
+        if total == -1 and resource_type:
+            raise InventoryQueryUnavailableError(
+                "Inventory SQL resource type cannot represent non-ASCII case folding"
+            )
+        if isinstance(total, bool) or not isinstance(total, int) or total < 0:
             raise InventoryQueryUnavailableError("Inventory SQL count is invalid")
         projection = ", ".join(f"[{field}]" for field in _SQL_FIELDS)
-        rows = self._reader.query(
+        rows = self._query(
+            "page",
             f"{base} SELECT {projection} FROM [scoped]{where} "
             f"ORDER BY [family] COLLATE {_COLLATION}, [resource_id] COLLATE {_COLLATION}, "
             f"[row_origin] COLLATE {_COLLATION}, [ordering_source_type] COLLATE {_COLLATION} "
             "OFFSET ? ROWS FETCH NEXT ? ROWS ONLY",
             (*parameters, offset, limit + 1), max_rows=limit + 1,
         )
-        if len(rows) != min(limit + 1, max(0, total - offset)):
-            raise InventoryQueryUnavailableError("Inventory SQL page does not match captured count")
-        availability = self._availability(scope, self.generation)
-        from .service import _status_warnings
-
-        return InventoryResourcePage(
-            resources=[_project(row, self._payload) for row in rows[:limit]],
-            total=total, generation_id=self.generation, has_more=len(rows) > limit,
-            family_availability=availability,
-            warnings=tuple(_status_warnings(dict(availability))),
+        expected = min(limit + 1, max(0, total - offset))
+        if len(rows) != expected:
+            raise InventoryQueryUnavailableError(
+                "Inventory SQL page does not match the captured count"
+            )
+        availability = (
+            self._family_availability_provider(scope, generation)
+            if self._family_availability_provider is not None else None
         )
+        warnings: tuple[str, ...] = ()
+        if availability is not None:
+            from .registry import default_inventory_registry
+
+            families = default_inventory_registry().families
+            if not isinstance(availability, Mapping) or set(availability) != {
+                family.family for family in families
+            }:
+                raise InventoryQueryUnavailableError("Inventory family availability is invalid")
+            for spec in families:
+                status = availability[spec.family]
+                if (
+                    not isinstance(status, Mapping)
+                    or status.get("family") != spec.family
+                    or status.get("logical_dataset") != spec.logical_dataset
+                    or type(status.get("row_count")) is not int
+                    or status["row_count"] < 0
+                    or not isinstance(status.get("state"), str)
+                    or not status["state"].strip()
+                ):
+                    raise InventoryQueryUnavailableError(
+                        "Inventory family availability is invalid"
+                    )
+            from .service import _status_warnings
+
+            warnings = tuple(_status_warnings(dict(availability)))
+        return InventoryResourcePage(
+            resources=[_project(row, self._resource_payload_provider) for row in rows[:limit]],
+            total=total,
+            generation_id=generation,
+            has_more=len(rows) > limit,
+            family_availability=availability,
+            warnings=warnings,
+        )
+
+    def list_software_groups(
+        self, scope: Scope, *, offset: int = 0, limit: int = 100
+    ) -> InventorySoftwareGroupPage:
+        """Group bounded, scoped software rows with the legacy collection semantics."""
+        from .fabric_contracts import generation_qualified_inventory_contracts
+        from .models import SoftwareObservation
+        from .service import _make_software_group
+
+        _require_scope(scope)
+        _validate_page(offset, limit)
+        generation = _capture_generation(self._active_generation_provider)
+        self._require_visible_generation(generation)
+        contracts = generation_qualified_inventory_contracts()
+        schema = _identifier(
+            getattr(getattr(self._reader, "endpoint", None), "schema", "dbo")
+        )
+        table = _identifier(contracts["inventory/software_observations"].table_name)
+        conditions = [f"[product_generation_id] COLLATE {_COLLATION} = ?"]
+        parameters: list[Any] = [generation]
+        if not scope.is_satisfiable():
+            conditions.append("1 = 0")
+        elif subscriptions := sorted(scope.values("subscription")):
+            placeholders = ", ".join("?" for _ in subscriptions)
+            conditions.append(
+                f"[subscription_scope_key] COLLATE {_COLLATION} IN ({placeholders})"
+            )
+            parameters.extend(subscriptions)
+        where = " AND ".join(conditions)
+        count = self._query(
+            "count",
+            f"SELECT COUNT_BIG(*) AS [total_count] FROM {schema}.{table} "
+            f"WHERE {where}",
+            tuple(parameters),
+            max_rows=1,
+        )
+        if len(count) != 1 or type(count[0].get("total_count")) is not int:
+            raise InventoryQueryUnavailableError("Inventory SQL software count is invalid")
+        total_rows = count[0]["total_count"]
+        if total_rows < 0 or total_rows > _MAX_SOFTWARE_ROWS:
+            raise InventoryQueryUnavailableError(
+                "Inventory SQL software collection exceeds its complete-read bound"
+            )
+        projection = ", ".join(
+            f"[{field}]"
+            for field in (
+                "software_name",
+                "software_version",
+                "source_type",
+                "join_status",
+                "publisher",
+            )
+        )
+        rows = self._query(
+            "page",
+            f"SELECT {projection} FROM {schema}.{table} WHERE {where} "
+            "ORDER BY [resource_id] COLLATE "
+            f"{_COLLATION}, [source_computer_id] COLLATE {_COLLATION} "
+            "OFFSET ? ROWS FETCH NEXT ? ROWS ONLY",
+            (*parameters, 0, _MAX_SOFTWARE_ROWS + 1),
+            max_rows=_MAX_SOFTWARE_ROWS + 1,
+        )
+        if len(rows) != total_rows:
+            raise InventoryQueryUnavailableError(
+                "Inventory SQL software rows do not match the captured count"
+            )
+        if _capture_generation(self._active_generation_provider) != generation:
+            raise InventoryQueryUnavailableError(
+                "Inventory SQL generation changed during software collection"
+            )
+        self._require_visible_generation(generation)
+        try:
+            observations = [
+                SoftwareObservation.from_mapping(row)
+                for row in rows
+            ]
+        except (TypeError, ValueError) as exc:
+            raise InventoryQueryUnavailableError(
+                "Inventory SQL software observation is invalid"
+            ) from exc
+        grouped: dict[str, list[SoftwareObservation]] = {}
+        for observation in observations:
+            key = f"{observation.software_name}|{observation.software_version}"
+            grouped.setdefault(key, []).append(observation)
+        groups = [
+            _make_software_group(key, items).to_dict()
+            for key, items in sorted(
+                grouped.items(), key=lambda pair: pair[0].casefold()
+            )
+        ]
+        return InventorySoftwareGroupPage(
+            groups=groups[offset : offset + limit],
+            total=len(groups),
+            generation_id=generation,
+            observation_count=total_rows,
+        )
+
+    def scan_resources(
+        self, scope: Scope, *, batch_size: int = 500,
+    ) -> Iterator[InventoryScanBatch]:
+        """Scan the complete scoped generation in deterministic bounded batches.
+
+        The provider is read once before returning the iterator. The independent
+        verifier must confirm complete SQL visibility before scanning and again
+        before emitting the completion marker. Retention is required throughout.
+        Provider rows take precedence; unmatched OS rows remain visibly incomplete.
+        """
+        _require_scope(scope)
+        if isinstance(batch_size, bool) or not isinstance(batch_size, int) or not 1 <= batch_size <= 512:
+            raise ValueError("batch_size must be between 1 and 512")
+        captured_scope = Scope.from_mapping(scope.to_dict())
+        generation = _capture_generation(self._active_generation_provider)
+        self._require_visible_generation(generation)
+        base, parameters = self._base(captured_scope, generation, scan=True)
+        projection = ", ".join(f"[{field}]" for field in _SQL_FIELDS)
+        sql = (
+            f"{base} SELECT {projection} FROM [scoped] "
+            f"ORDER BY [family] COLLATE {_COLLATION}, [resource_id] COLLATE {_COLLATION}, "
+            f"[ordering_source_type] COLLATE {_COLLATION}, [row_origin] COLLATE {_COLLATION} "
+            "OFFSET ? ROWS FETCH NEXT ? ROWS ONLY"
+        )
+
+        def batches() -> Iterator[InventoryScanBatch]:
+            count = self._query(
+                "count",
+                f"{base} SELECT COUNT_BIG(*) AS [total_count] FROM [scoped]",
+                parameters, max_rows=1,
+            )
+            if len(count) != 1 or "total_count" not in count[0]:
+                raise InventoryQueryUnavailableError("Inventory SQL count is unavailable")
+            total = count[0]["total_count"]
+            if isinstance(total, bool) or not isinstance(total, int) or total < 0:
+                raise InventoryQueryUnavailableError("Inventory SQL count is invalid")
+            offset = 0
+            while True:
+                rows = self._query(
+                    "scan",
+                    sql, (*parameters, offset, batch_size + 1), max_rows=batch_size + 1,
+                )
+                expected = min(batch_size + 1, total - offset)
+                if len(rows) != expected:
+                    raise InventoryQueryUnavailableError(
+                        "Inventory SQL scan does not match the captured count"
+                    )
+                page = rows[:batch_size]
+                complete = offset + len(page) == total
+                if complete:
+                    self._require_visible_generation(generation)
+                yield InventoryScanBatch(
+                    resources=[
+                        _project(row, self._resource_payload_provider, scan=True) for row in page
+                    ],
+                    generation_id=generation,
+                    total=total,
+                    complete=complete,
+                )
+                if complete:
+                    return
+                offset += len(page)
+
+        return batches()
+
+    def list_containment(self, scope: Scope) -> list[dict[str, Any]]:
+        """Read distinct, scoped containment keys from one visible generation."""
+        _require_scope(scope)
+        generation = _capture_generation(self._active_generation_provider)
+        self._require_visible_generation(generation)
+        base, parameters = self._base(scope, generation)
+        sql = (
+            f"{base}, [containers] AS (SELECT DISTINCT "
+            f"[subscription_id] COLLATE {_COLLATION} AS [subscription_id], "
+            f"[resource_group] COLLATE {_COLLATION} AS [resource_group] FROM [scoped]) "
+            "SELECT [subscription_id], [resource_group] FROM [containers] "
+            f"ORDER BY [subscription_id] COLLATE {_COLLATION}, "
+            f"[resource_group] COLLATE {_COLLATION} "
+            "OFFSET ? ROWS FETCH NEXT ? ROWS ONLY"
+        )
+
+        def keys() -> Iterator[Mapping[str, Any]]:
+            offset = 0
+            batch_size = 500
+            while True:
+                page = self._query(
+                    "containment",
+                    sql, (*parameters, offset, batch_size + 1), max_rows=batch_size + 1
+                )
+                yield from page[:batch_size]
+                if len(page) <= batch_size:
+                    return
+                offset += batch_size
+
+        result = _containment_rows(keys())
+        self._require_visible_generation(generation)
+        return result
+
+    def get_resource(self, scope: Scope, resource_id: str) -> dict[str, Any] | None:
+        """Return a scoped resource and containment, or ``None`` if not found."""
+        _require_scope(scope)
+        if not isinstance(resource_id, str):
+            raise TypeError("resource_id must be a string")
+        if not resource_id:
+            return None
+        if not resource_id.isascii() or not resource_id.isprintable():
+            raise InventoryQueryUnavailableError(
+                "Inventory SQL lookup cannot represent non-ASCII case folding"
+            )
+        generation = _capture_generation(self._active_generation_provider)
+        base, parameters = self._base(scope, generation)
+        projection = ", ".join(f"[{field}]" for field in _SQL_FIELDS)
+        rows = self._query(
+            "lookup",
+            f"{base} SELECT TOP (1) {projection} FROM [scoped] "
+            f"WHERE [resource_id] COLLATE {_COLLATION} NOT LIKE '%[^ -~]%' "
+            f"AND LOWER([resource_id] COLLATE {_COLLATION}) "
+            f"= LOWER(? COLLATE {_COLLATION}) "
+            f"ORDER BY [family] COLLATE {_COLLATION}, [resource_id] COLLATE {_COLLATION}, "
+            f"[ordering_source_type] COLLATE {_COLLATION}, [row_origin] COLLATE {_COLLATION}",
+            (*parameters, resource_id), max_rows=1,
+        )
+        if not rows:
+            return None
+        if str(rows[0].get("resource_id") or "").casefold() != resource_id.casefold():
+            return None
+        resource = _project(rows[0], self._resource_payload_provider)
+        subscription = str(resource.get("subscription_id") or "").strip()
+        group = str(resource.get("resource_group") or "").strip()
+        subscription_key = f"/subscriptions/{subscription}".casefold() if subscription else ""
+        group_key = (
+            f"{subscription_key}/resourcegroups/{group}".casefold()
+            if subscription_key and group else ""
+        )
+        resource["containment"] = {
+            "management_group_id": None,
+            "subscription_id": subscription_key or None,
+            "resource_group_id": group_key or None,
+        }
+        return resource
 
     def list_software(
         self, scope: Scope, *, name: str, version: str, offset: int = 0, limit: int = 100
@@ -370,43 +1217,19 @@ class FabricSqlInventoryQueryAdapter:
         return InventorySoftwarePage(rows[:limit], total, self.generation)
 
 
-@dataclass(frozen=True)
-class InventoryScanBatch:
-    """A bounded portion of a single immutable inventory product generation."""
+from .local_query_adapter import (
+    BoundedLocalInventoryQueryAdapter,
+    InventoryFallbackIncompleteError,
+)
 
-    resources: list[dict[str, Any]]
-    generation_id: str
-    total: int
-    complete: bool
-
-
-def _containment_rows(rows: Iterator[Mapping[str, Any]]) -> list[dict[str, Any]]:
-    containment: dict[str, dict[str, Any]] = {}
-    for row in rows:
-        subscription_id = str(row.get("subscription_id") or "").strip()
-        resource_group = str(row.get("resource_group") or "").strip()
-        if not subscription_id:
-            continue
-        subscription_key = f"/subscriptions/{subscription_id}".casefold()
-        containment.setdefault(
-            subscription_key,
-            {
-                "id": subscription_key,
-                "kind": "subscription",
-                "parent_id": None,
-                "subscription_id": subscription_id,
-            },
-        )
-        if resource_group:
-            group_key = f"{subscription_key}/resourcegroups/{resource_group}".casefold()
-            containment.setdefault(
-                group_key,
-                {
-                    "id": group_key,
-                    "kind": "resource_group",
-                    "parent_id": subscription_key,
-                    "subscription_id": subscription_id,
-                    "resource_group": resource_group,
-                },
-            )
-    return sorted(containment.values(), key=lambda item: item["id"])
+__all__ = [
+    "BoundedLocalInventoryQueryAdapter",
+    "FabricSqlInventoryQueryAdapter",
+    "InventoryFallbackIncompleteError",
+    "InventoryQueryAdapter",
+    "InventoryQueryUnavailableError",
+    "InventoryResourcePage",
+    "InventoryScanBatch",
+    "InventoryShadowReport",
+    "compare_inventory_readers",
+]
