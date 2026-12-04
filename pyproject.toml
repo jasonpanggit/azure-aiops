@@ -4,7 +4,8 @@ version = "0.1.0"
 description = "AIOps plugin and connector for Azure Resource Graph to Fabric-aligned ontology datasets"
 requires-python = ">=3.11"
 dependencies = [
-  "azure-identity>=1.19,<2",
+  # fabric_iq_auth overrides a private SDK method and refuses any other version.
+  "azure-identity==1.25.3",
   "azure-keyvault-secrets>=4.9,<5",
   "azure-storage-file-datalake>=12.18,<13",
   "deltalake>=1.0,<2",
