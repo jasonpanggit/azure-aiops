@@ -39,7 +39,7 @@ def test_ontology_job_is_finite_and_validation_is_manual_only() -> None:
     assert "replica_timeout_in_seconds = 900" in job
     assert "replica_retry_limit        = 2" in job
     assert (
-        "image  = var.deploy_images ? local.ontology_discovery_image : "
+        "image  = var.deploy_images ? local.ontology_job_images.coordinator : "
         "local.placeholder_image"
     ) in job
     assert '"python"' in job
@@ -76,8 +76,9 @@ def test_ontology_jobs_have_an_independent_optional_immutable_image_tag() -> Non
     assert "var.api_image_digest != \"\" ? local.api_image" in terraform
     assert 'variable "ontology_discovery_image_digest"' in variables
     for job in (scheduled, validator):
-        assert "local.ontology_discovery_image" in job
+        assert "local.ontology_job_images." in job
         assert "var.image_tag" not in job
+    assert "ontology_job_default_images" in terraform
 
 
 def test_ontology_jobs_keep_sizing_independent_from_shared_api() -> None:
@@ -86,8 +87,10 @@ def test_ontology_jobs_keep_sizing_independent_from_shared_api() -> None:
 
     assert 'variable "ontology_discovery_job_cpu"' in variables
     assert 'variable "ontology_discovery_job_memory"' in variables
-    assert terraform.count("var.ontology_discovery_job_cpu") == 6
-    assert terraform.count("var.ontology_discovery_job_memory") == 6
+    assert terraform.count("local.ontology_job_cpu") == 6
+    assert terraform.count("local.ontology_job_memory") == 6
+    assert "var.ontology_job_resources == null ? var.ontology_discovery_job_cpu" in terraform
+    assert "var.ontology_job_resources == null ? var.ontology_discovery_job_memory" in terraform
     assert "var.api_cpu" not in terraform
     assert "var.api_memory" not in terraform
 
@@ -281,9 +284,10 @@ def test_native_publisher_image_pin_does_not_roll_other_jobs() -> None:
     terraform = JOB_TF.read_text()
     publisher = _resource(terraform, "azurerm_container_app_job", "ontology_publisher")
     coordinator = _resource(terraform, "azurerm_container_app_job", "ontology_discovery")
-    assert "local.ontology_publisher_image" in publisher
-    assert "local.ontology_publisher_image" not in coordinator
-    assert "local.ontology_discovery_image" in coordinator
+    assert "local.ontology_job_images.publisher" in publisher
+    assert "local.ontology_job_images.publisher" not in coordinator
+    assert "local.ontology_job_images.coordinator" in coordinator
+    assert "publisher      = local.ontology_publisher_image" in terraform
     assert 'var.ontology_publisher_image_digest != ""' in terraform
     assert 'variable "ontology_publisher_image_digest"' in VARIABLES_TF.read_text()
 

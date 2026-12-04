@@ -568,6 +568,10 @@ locals {
     }]
   } : {}
   foundry_azure_mcp_connection_name = "${local.base}-azure-mcp"
+  foundry_azure_mcp_connection_audience = coalesce(
+    var.foundry_azure_mcp_connection_audience,
+    local.apim_audience,
+  )
 
   # Knowledge base: Azure AI Search service/index name and the Foundry
   # project connection name that points at it (see azapi_resource.foundry_ai_search_connection
@@ -720,7 +724,7 @@ resource "azapi_resource" "foundry_azure_mcp_connection" {
       category      = "RemoteTool"
       target        = local.foundry_azure_mcp_server_url
       isSharedToAll = false
-      audience      = local.apim_audience
+      audience      = local.foundry_azure_mcp_connection_audience
       metadata = {
         ApiType = "Azure"
       }

@@ -12,7 +12,33 @@
  * assertion so callers cannot bypass the authenticated gateway.
  */
 
+locals {
+  # Keep the bridge's API-mediated catalog independent from the direct Foundry
+  # grants, which are intentionally empty when request mediation is enabled.
+  # This release's specialist manifest declares no azure_mcp_tools, so enabling
+  # the catalog fails the precondition below instead of silently exposing nothing.
+  azure_mcp_operation_tools = sort(distinct(flatten([
+    for specialist in values(local.specialists_by_id) : try(specialist.azure_mcp_tools, [])
+  ])))
+  azure_mcp_operation_tools_valid = length(local.azure_mcp_operation_tools) > 0 && alltrue([
+    for tool in local.azure_mcp_operation_tools : can(regex("^[a-z][a-z0-9_-]*$", tool))
+  ])
+  azure_mcp_catalog_args = var.azure_mcp_operation_catalog_enabled ? join(" ", [
+    for tool in local.azure_mcp_operation_tools : "--tool ${tool}"
+  ]) : "--mode namespace"
+}
+
 resource "azurerm_container_app" "azure_mcp" {
+  lifecycle {
+    # Preserve live registry secrets because ARM does not return their values.
+    ignore_changes = [secret]
+
+    precondition {
+      condition     = !var.azure_mcp_operation_catalog_enabled || local.azure_mcp_operation_tools_valid
+      error_message = "The Azure MCP operation catalog requires nonempty, valid manifest tool names."
+    }
+  }
+
   name                         = "${local.base}-azure-mcp"
   container_app_environment_id = azurerm_container_app_environment.main.id
   resource_group_name          = azurerm_resource_group.main.name
@@ -42,7 +68,7 @@ resource "azurerm_container_app" "azure_mcp" {
   template {
     container {
       name   = "azure-mcp"
-      image  = var.deploy_images ? "${azurerm_container_registry.main.login_server}/azure-mcp:${var.image_tag}" : local.placeholder_image
+      image  = var.deploy_images ? (var.azure_mcp_image_digest != "" ? "${local.registry_server}/azure-mcp@${var.azure_mcp_image_digest}" : "${local.registry_server}/azure-mcp:${var.image_tag}") : local.placeholder_image
       cpu    = "0.5"
       memory = "1Gi"
 
@@ -85,7 +111,7 @@ resource "azurerm_container_app" "azure_mcp" {
       # network-agent's allowed_tools list already names.
       env {
         name  = "AZMCP_ARGS"
-        value = "--read-only --mode namespace --dangerously-disable-elicitation --outgoing-auth-strategy UseHostingEnvironmentIdentity"
+        value = "--read-only ${local.azure_mcp_catalog_args} --dangerously-disable-elicitation --outgoing-auth-strategy UseHostingEnvironmentIdentity"
       }
 
       dynamic "env" {

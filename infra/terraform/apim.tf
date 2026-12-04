@@ -45,6 +45,14 @@ resource "azurerm_user_assigned_identity" "apim" {
   tags                = local.tags
 }
 
+import {
+  for_each = var.apim_workload_identity_import_id == "" ? {} : {
+    existing = var.apim_workload_identity_import_id
+  }
+  to = azurerm_user_assigned_identity.apim[0]
+  id = each.value
+}
+
 resource "azurerm_api_management" "main" {
   count                = var.enable_apim ? 1 : 0
   name                 = local.apim_name
