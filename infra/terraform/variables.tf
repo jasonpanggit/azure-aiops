@@ -575,8 +575,11 @@ variable "exposure_prefetch_schedule" {
   default     = "*/10 * * * *"
 
   validation {
-    condition     = can(regex("^\\*/([5-9]|1[0-5]) \\* \\* \\* \\*$", trimspace(var.exposure_prefetch_schedule)))
-    error_message = "exposure_prefetch_schedule must run every 5 to 15 minutes (for example, */10 * * * *)."
+    condition = (
+      can(regex("^\\*/([5-9]|1[0-5]) \\* \\* \\* \\*$", trimspace(var.exposure_prefetch_schedule))) ||
+      trimspace(var.exposure_prefetch_schedule) == "0 0 30 2 *"
+    )
+    error_message = "exposure_prefetch_schedule must run every 5 to 15 minutes (for example, */10 * * * *) or be the never-firing \"0 0 30 2 *\" that keeps the job manual."
   }
 }
 
@@ -1761,5 +1764,17 @@ variable "api_inventory_canary_scopes" {
   validation {
     condition     = alltrue([for id in var.api_inventory_canary_scopes : trimspace(id) != "" && trimspace(id) != "*"])
     error_message = "api_inventory_canary_scopes must contain explicit subscription IDs, never empty or \"*\"."
+  }
+}
+
+variable "ontology_discovery_replica_timeout_seconds" {
+  description = "Replica timeout for the ontology discovery Job. The default is the reviewed bounded pass; raise it only for a deployment whose pass is known to run longer."
+  type        = number
+  default     = 900
+  nullable    = false
+
+  validation {
+    condition     = var.ontology_discovery_replica_timeout_seconds >= 60 && var.ontology_discovery_replica_timeout_seconds <= 7200
+    error_message = "ontology_discovery_replica_timeout_seconds must be between 60 and 7200."
   }
 }

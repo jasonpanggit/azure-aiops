@@ -69,8 +69,10 @@ resource "azurerm_user_assigned_identity" "ontology_coordinator" {
 }
 
 resource "azurerm_role_assignment" "ontology_coordinator_acr_pull" {
-  count                            = var.enable_role_assignments ? 1 : 0
-  scope                            = azurerm_container_registry.main.id
+  count = var.enable_role_assignments ? 1 : 0
+  # Azure reports a registry's scope with a lowercase "resourcegroups"
+  # segment; normalize so the stored value does not force a replacement.
+  scope                            = replace(azurerm_container_registry.main.id, "/resourceGroups/", "/resourcegroups/")
   role_definition_name             = "AcrPull"
   principal_id                     = azurerm_user_assigned_identity.ontology_coordinator.principal_id
   skip_service_principal_aad_check = true
@@ -118,7 +120,7 @@ resource "azurerm_container_app_job" "ontology_discovery" {
   # One bounded pass must terminate before the next ordinary cadence.  The
   # retry budget is intentionally finite so a poisoned run cannot produce an
   # unbounded job storm.
-  replica_timeout_in_seconds = 900
+  replica_timeout_in_seconds = var.ontology_discovery_replica_timeout_seconds
   replica_retry_limit        = 2
 
   identity {
