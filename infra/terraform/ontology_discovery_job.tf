@@ -18,6 +18,22 @@ variable "ontology_discovery_schedule" {
 }
 
 locals {
+  ontology_job_default_images = {
+    coordinator    = local.ontology_discovery_image
+    publisher      = local.ontology_publisher_image
+    rbac_validator = local.ontology_discovery_image
+    evidence       = local.ontology_discovery_image
+    prepare        = local.ontology_discovery_image
+    cleanup        = local.ontology_discovery_image
+  }
+  # A per-job digest pins that job independently; unset jobs keep their
+  # existing per-image selection.
+  ontology_job_images = {
+    for name, image in local.ontology_job_default_images :
+    name => contains(keys(var.ontology_job_image_digests), name) ? "${local.registry_server}/${var.api_image_repository}@${var.ontology_job_image_digests[name]}" : image
+  }
+  ontology_job_cpu    = var.ontology_job_resources == null ? var.ontology_discovery_job_cpu : var.ontology_job_resources.cpu
+  ontology_job_memory = var.ontology_job_resources == null ? var.ontology_discovery_job_memory : var.ontology_job_resources.memory
   ontology_evidence_gateway_grants = var.enable_fabric && var.ontology_discovery_environment == "validation" ? {
     (azurerm_user_assigned_identity.azure_mcp.principal_id) = [{
       role  = "reader"
@@ -144,9 +160,9 @@ resource "azurerm_container_app_job" "ontology_discovery" {
   template {
     container {
       name   = "ontology-discovery"
-      image  = var.deploy_images ? local.ontology_discovery_image : local.placeholder_image
-      cpu    = var.ontology_discovery_job_cpu
-      memory = var.ontology_discovery_job_memory
+      image  = var.deploy_images ? local.ontology_job_images.coordinator : local.placeholder_image
+      cpu    = local.ontology_job_cpu
+      memory = local.ontology_job_memory
 
       command = [
         "python",
@@ -312,9 +328,9 @@ resource "azurerm_container_app_job" "ontology_publisher" {
   template {
     container {
       name    = "ontology-publisher"
-      image   = var.deploy_images ? local.ontology_publisher_image : local.placeholder_image
-      cpu     = var.ontology_discovery_job_cpu
-      memory  = var.ontology_discovery_job_memory
+      image   = var.deploy_images ? local.ontology_job_images.publisher : local.placeholder_image
+      cpu     = local.ontology_job_cpu
+      memory  = local.ontology_job_memory
       command = ["python", "-m", "ontology_discovery.publisher_cli"]
       args    = var.enable_fabric_publisher_ontology_item && !local.ontology_publisher_scheduled ? ["native-preview"] : ["run-once"]
 
@@ -450,9 +466,9 @@ resource "azurerm_container_app_job" "ontology_rbac_validation" {
   template {
     container {
       name   = "ontology-rbac-validation"
-      image  = var.deploy_images ? local.ontology_discovery_image : local.placeholder_image
-      cpu    = var.ontology_discovery_job_cpu
-      memory = var.ontology_discovery_job_memory
+      image  = var.deploy_images ? local.ontology_job_images.rbac_validator : local.placeholder_image
+      cpu    = local.ontology_job_cpu
+      memory = local.ontology_job_memory
 
       command = [
         "python",
@@ -547,9 +563,9 @@ resource "azurerm_container_app_job" "ontology_evidence_read" {
   template {
     container {
       name    = "ontology-evidence-read"
-      image   = var.deploy_images ? local.ontology_discovery_image : local.placeholder_image
-      cpu     = var.ontology_discovery_job_cpu
-      memory  = var.ontology_discovery_job_memory
+      image   = var.deploy_images ? local.ontology_job_images.evidence : local.placeholder_image
+      cpu     = local.ontology_job_cpu
+      memory  = local.ontology_job_memory
       command = ["python", "/app/scripts/collect_ontology_evidence.py"]
       args    = ["--emit-console-record"]
 
@@ -571,11 +587,11 @@ resource "azurerm_container_app_job" "ontology_evidence_read" {
       }
       env {
         name  = "AIOPS_EVIDENCE_API_URL"
-        value = "https://${azurerm_container_app.api.ingress[0].fqdn}"
+        value = var.ontology_evidence_api_url != "" ? var.ontology_evidence_api_url : "https://${azurerm_container_app.api.ingress[0].fqdn}"
       }
       env {
         name  = "AIOPS_EVIDENCE_API_SCOPE"
-        value = "${var.entra_api_audience}/.default"
+        value = var.ontology_evidence_api_scope != "" ? var.ontology_evidence_api_scope : "${var.entra_api_audience}/.default"
       }
       env {
         name  = "AIOPS_EVIDENCE_STATE_WORKSPACE_ID"
@@ -652,9 +668,9 @@ resource "azurerm_container_app_job" "ontology_fixture_prepare" {
   template {
     container {
       name    = "ontology-fixture-prepare"
-      image   = var.deploy_images ? local.ontology_discovery_image : local.placeholder_image
-      cpu     = var.ontology_discovery_job_cpu
-      memory  = var.ontology_discovery_job_memory
+      image   = var.deploy_images ? local.ontology_job_images.prepare : local.placeholder_image
+      cpu     = local.ontology_job_cpu
+      memory  = local.ontology_job_memory
       command = ["python", "-m", "ontology_discovery.runtime"]
       args    = ["fixture-prepare"]
       env {
@@ -724,9 +740,9 @@ resource "azurerm_container_app_job" "ontology_fixture_cleanup" {
   template {
     container {
       name    = "ontology-fixture-cleanup"
-      image   = var.deploy_images ? local.ontology_discovery_image : local.placeholder_image
-      cpu     = var.ontology_discovery_job_cpu
-      memory  = var.ontology_discovery_job_memory
+      image   = var.deploy_images ? local.ontology_job_images.cleanup : local.placeholder_image
+      cpu     = local.ontology_job_cpu
+      memory  = local.ontology_job_memory
       command = ["python", "-m", "ontology_discovery.runtime"]
       args    = ["fixture-cleanup"]
       env {

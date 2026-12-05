@@ -27,6 +27,12 @@ resource "azurerm_fabric_capacity" "main" {
 
   administration_members = local.fabric_admins
 
+  lifecycle {
+    # Preserve pre-existing admins; this resource does not manage Fabric's
+    # separate capacity Contributor permission list.
+    ignore_changes = [administration_members]
+  }
+
   sku {
     name = var.fabric_capacity_sku
     tier = "Fabric"

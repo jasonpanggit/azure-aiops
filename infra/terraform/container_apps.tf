@@ -4,6 +4,12 @@
 
 locals {
   registry_server = azurerm_container_registry.main.login_server
+  # The existing revision that keeps receiving API traffic, as a suffix. The
+  # suffix form and the full revision name select the same Container Apps field.
+  api_traffic_revision_suffix = (
+    var.api_revision_suffix != "" ? var.api_revision_suffix :
+    var.api_traffic_revision == "" ? "" : trimprefix(var.api_traffic_revision, "${local.base}-api--")
+  )
   api_image = var.api_image_digest != "" ? "${local.registry_server}/${var.api_image_repository}@${var.api_image_digest}" : "${local.registry_server}/${var.api_image_repository}:${var.image_tag}"
   web_image = var.web_image_digest != "" ? "${local.registry_server}/${var.web_image_repository}@${var.web_image_digest}" : "${local.registry_server}/${var.web_image_repository}:${var.image_tag}"
 
@@ -83,11 +89,14 @@ resource "azurerm_container_app_environment" "main" {
     maximum_count         = 0
   }
 
-  workload_profile {
-    name                  = "api-d4"
-    workload_profile_type = "D4"
-    minimum_count         = 0
-    maximum_count         = 3
+  dynamic "workload_profile" {
+    for_each = var.container_app_additional_workload_profiles
+    content {
+      name                  = workload_profile.key
+      workload_profile_type = workload_profile.value.workload_profile_type
+      minimum_count         = workload_profile.value.minimum_count
+      maximum_count         = workload_profile.value.maximum_count
+    }
   }
 
   tags = local.tags
@@ -174,8 +183,8 @@ resource "azurerm_container_app" "api" {
     transport        = "auto"
 
     traffic_weight {
-      latest_revision = var.api_traffic_revision == ""
-      revision_suffix = var.api_traffic_revision == "" ? null : trimprefix(var.api_traffic_revision, "${local.base}-api--")
+      latest_revision = local.api_traffic_revision_suffix == ""
+      revision_suffix = local.api_traffic_revision_suffix == "" ? null : local.api_traffic_revision_suffix
       percentage      = 100
     }
   }
@@ -364,6 +373,18 @@ resource "azurerm_container_app" "api" {
       env {
         name  = "FABRIC_LAKEHOUSE_ID"
         value = var.enable_fabric ? fabric_lakehouse.context_graph[0].id : ""
+      }
+
+      # The delegated Data Agent route resolves its target from these; the item
+      # is the Terraform-managed AI Ops Data Agent (formerly gold_grounding).
+      env {
+        name  = "FABRIC_GOLD_GROUNDING_AGENT_ID"
+        value = var.enable_fabric ? fabric_data_agent.ai_ops[0].id : ""
+      }
+
+      env {
+        name  = "FABRIC_GOLD_GROUNDING_TOOL_NAME"
+        value = "DataAgent_AI_Ops_Data_Agent"
       }
 
       env {
@@ -847,6 +868,11 @@ resource "azurerm_container_app" "api" {
     precondition {
       condition     = var.api_traffic_revision == "" || startswith(var.api_traffic_revision, "${local.base}-api--")
       error_message = "api_traffic_revision must belong to this API container app."
+    }
+
+    precondition {
+      condition     = var.api_revision_suffix == "" || var.api_traffic_revision == ""
+      error_message = "Set either api_revision_suffix or api_traffic_revision, not both."
     }
 
     precondition {

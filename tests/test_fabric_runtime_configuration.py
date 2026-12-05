@@ -20,11 +20,13 @@ def test_api_staging_pins_traffic_without_changing_default():
         'resource "azurerm_container_app" "web"', 1
     )[0]
     assert 'default     = ""' in variable
-    assert 'latest_revision = var.api_traffic_revision == ""' in api
+    assert 'latest_revision = local.api_traffic_revision_suffix == ""' in api
     assert (
-        'revision_suffix = var.api_traffic_revision == "" ? null : '
-        'trimprefix(var.api_traffic_revision, "${local.base}-api--")'
+        'revision_suffix = local.api_traffic_revision_suffix == "" ? null : '
+        "local.api_traffic_revision_suffix"
     ) in api
+    # The full revision name stays supported: it is trimmed to the suffix local.
+    assert 'trimprefix(var.api_traffic_revision, "${local.base}-api--")' in apps
     assert 'percentage      = 100' in api
     assert 'startswith(var.api_traffic_revision, "${local.base}-api--")' in api
 

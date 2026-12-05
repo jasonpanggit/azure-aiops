@@ -897,14 +897,40 @@ variable "deployment_source_revision" {
 }
 
 variable "foundry_specialist_activation_target" {
-  description = "Specialist provider-ID mapping to activate: legacy, active, or rollback."
+  description = "Specialist provider-ID mapping to activate: legacy, active, rollback, or preserve (migration only: carry forward foundry_preserved_activation)."
   type        = string
   default     = "legacy"
 
   validation {
-    condition     = contains(["legacy", "active", "rollback"], lower(var.foundry_specialist_activation_target))
-    error_message = "foundry_specialist_activation_target must be legacy, active, or rollback."
+    condition     = contains(["legacy", "active", "rollback", "preserve"], lower(var.foundry_specialist_activation_target))
+    error_message = "foundry_specialist_activation_target must be legacy, active, rollback, or preserve."
   }
+}
+
+variable "foundry_preserved_activation" {
+  description = <<-EOT
+    Migration-only exact activation mapping carried forward from the running API
+    revision, used solely when foundry_specialist_activation_target is
+    "preserve". Generate it with infra/scripts/export_foundry_activation.py so
+    pinned specialist and coordinator provider versions published before this
+    release keep serving. Every manifest specialist must be present with a
+    provider version; it never supplies candidate versions. Prefer active with
+    a validated promotion artifact once the manifest is republished.
+  EOT
+  type = object({
+    activation_source = string
+    coordinator = object({
+      name    = string
+      version = string
+      source  = string
+    })
+    specialists = map(object({
+      name    = string
+      version = string
+      source  = string
+    }))
+  })
+  default = null
 }
 
 variable "enable_foundry_specialist_candidate_publish" {
@@ -1546,5 +1572,146 @@ variable "ontology_curator_provider_version" {
       lower(var.ontology_curator_provider_version) != "latest"
     )
     error_message = "ontology_curator_provider_version must be an exact provider version ID, never latest."
+  }
+}
+
+# Production-parity inputs ported from the live line.
+variable "api_revision_suffix" {
+  description = "Optional existing API revision suffix to keep receiving traffic; leave empty to route to the latest revision."
+  type        = string
+  default     = ""
+}
+
+variable "mcp_server_image_digest" {
+  description = "Optional immutable sha256 digest for the Operations MCP relay image."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.mcp_server_image_digest == "" || can(regex("^sha256:[0-9a-f]{64}$", var.mcp_server_image_digest))
+    error_message = "mcp_server_image_digest must be empty or an exact lowercase sha256 digest."
+  }
+}
+
+variable "azure_mcp_image_digest" {
+  description = "Optional immutable sha256 digest for the Azure MCP bridge image."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.azure_mcp_image_digest == "" || can(regex("^sha256:[0-9a-f]{64}$", var.azure_mcp_image_digest))
+    error_message = "azure_mcp_image_digest must be empty or an exact lowercase sha256 digest."
+  }
+}
+
+variable "azure_mcp_operation_catalog_enabled" {
+  description = "Opt in to the manifest-derived Azure MCP operation catalog instead of namespace tools."
+  type        = bool
+  default     = false
+}
+
+variable "container_app_additional_workload_profiles" {
+  description = "Additional managed environment profiles retained alongside Consumption; the default keeps the historical api-d4 profile. Does not change any application's selected profile."
+  type = map(object({
+    workload_profile_type = string
+    minimum_count         = number
+    maximum_count         = number
+  }))
+  default = {
+    api-d4 = {
+      workload_profile_type = "D4"
+      minimum_count         = 0
+      maximum_count         = 3
+    }
+  }
+
+  validation {
+    condition = alltrue([
+      for name, profile in var.container_app_additional_workload_profiles :
+      name != "Consumption"
+      && profile.workload_profile_type != "Consumption"
+      && profile.minimum_count >= 0
+      && profile.maximum_count >= profile.minimum_count
+      && profile.minimum_count == floor(profile.minimum_count)
+      && profile.maximum_count == floor(profile.maximum_count)
+    ])
+    error_message = "Additional profiles must be dedicated profiles with nonnegative integral minimum and maximum counts."
+  }
+}
+
+variable "apim_workload_identity_import_id" {
+  description = "Optional resource ID of the existing APIM workload identity to import into Terraform state."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.apim_workload_identity_import_id == "" || var.enable_apim
+    error_message = "Importing an APIM workload identity requires APIM and its workload identity to be enabled."
+  }
+}
+
+variable "enable_apim_workload_identity" {
+  description = "Deprecated compatibility input; APIM always uses a workload identity when enabled."
+  type        = bool
+  default     = false
+}
+
+variable "foundry_azure_mcp_connection_audience" {
+  description = "Optional token audience requested by the Foundry Azure MCP connection; empty inherits the APIM policy audience."
+  type        = string
+  default     = ""
+}
+
+variable "ontology_evidence_api_url" {
+  description = "Optional fixed HTTPS API endpoint for the evidence reader, including an independently qualified revision endpoint."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.ontology_evidence_api_url == "" || can(regex("^https://[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?(:[0-9]{1,5})?/?$", var.ontology_evidence_api_url))
+    error_message = "The evidence API endpoint must be empty or an HTTPS origin."
+  }
+}
+
+variable "ontology_evidence_api_scope" {
+  description = "Optional independently qualified application scope for the evidence reader; empty inherits the shared API audience."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.ontology_evidence_api_scope == "" || can(regex("^api://[^/[:space:]]+/\\.default$", var.ontology_evidence_api_scope))
+    error_message = "The evidence API scope must be empty or an api:// application .default scope."
+  }
+}
+
+variable "ontology_job_image_digests" {
+  description = "Per-Job immutable image pins for independently qualified ontology releases; omitted Jobs inherit ontology_discovery_image_digest."
+  type        = map(string)
+  default     = {}
+
+  validation {
+    condition = alltrue([
+      for name, digest in var.ontology_job_image_digests :
+      contains(["coordinator", "publisher", "rbac_validator", "evidence", "prepare", "cleanup"], name)
+      && can(regex("^sha256:[0-9a-f]{64}$", digest))
+    ])
+    error_message = "Ontology image pins must name a supported Job and contain an exact lowercase sha256 digest."
+  }
+}
+
+variable "ontology_job_resources" {
+  description = "Optional ontology Job sizing independent of API replica sizing. Null preserves the existing API-sizing fallback."
+  type = object({
+    cpu    = number
+    memory = string
+  })
+  default = null
+
+  validation {
+    condition = var.ontology_job_resources == null ? true : (
+      var.ontology_job_resources.cpu > 0
+      && can(regex("^[0-9]+(\\.[0-9]+)?Gi$", var.ontology_job_resources.memory))
+    )
+    error_message = "Ontology Job CPU must be positive and memory must be expressed in Gi."
   }
 }

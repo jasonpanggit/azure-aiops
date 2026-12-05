@@ -24,6 +24,12 @@ locals {
 }
 
 resource "azurerm_container_app" "mcp_server" {
+  lifecycle {
+    # Container App secret values are not readable back from ARM. Preserve
+    # live registry secrets rather than deleting values Terraform cannot read.
+    ignore_changes = [secret]
+  }
+
   name                         = "${local.base}-mcp-server"
   container_app_environment_id = azurerm_container_app_environment.main.id
   resource_group_name          = azurerm_resource_group.main.name
@@ -53,7 +59,7 @@ resource "azurerm_container_app" "mcp_server" {
   template {
     container {
       name   = "mcp-server"
-      image  = var.deploy_images ? "${azurerm_container_registry.main.login_server}/mcp-server:${var.image_tag}" : local.placeholder_image
+      image  = var.deploy_images ? (var.mcp_server_image_digest != "" ? "${local.registry_server}/mcp-server@${var.mcp_server_image_digest}" : "${local.registry_server}/mcp-server:${var.image_tag}") : local.placeholder_image
       cpu    = "0.5"
       memory = "1Gi"
 
