@@ -1715,3 +1715,15 @@ variable "ontology_job_resources" {
     error_message = "Ontology Job CPU must be positive and memory must be expressed in Gi."
   }
 }
+
+variable "api_scheduled_deferred_providers" {
+  description = "Fabric-backed API providers that are deferred by default (never loaded) but should be scheduled so their routes work, e.g. [\"semantic\", \"semantic_graph\"]. Empty keeps every deferred provider unavailable."
+  type        = list(string)
+  default     = []
+  nullable    = false
+
+  validation {
+    condition     = alltrue([for name in var.api_scheduled_deferred_providers : contains(["incidents", "network", "remediation", "remediation_catalog", "semantic", "semantic_graph"], name)])
+    error_message = "api_scheduled_deferred_providers may only contain incidents, network, remediation, remediation_catalog, semantic, semantic_graph."
+  }
+}

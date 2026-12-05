@@ -252,6 +252,14 @@ resource "azurerm_container_app" "api" {
         }
       }
 
+      dynamic "env" {
+        for_each = length(var.api_scheduled_deferred_providers) > 0 ? [1] : []
+        content {
+          name  = "AIOPS_SCHEDULED_DEFERRED_PROVIDERS"
+          value = join(",", var.api_scheduled_deferred_providers)
+        }
+      }
+
       # The API receives exactly four ontology roots. It may read connection,
       # state, and publication data and create immutable command intake, but
       # it receives neither dispatch nor publisher credentials.

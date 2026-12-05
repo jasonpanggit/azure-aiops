@@ -937,6 +937,40 @@ def test_fabric_providers_keep_exposure_optional_without_snapshot_preflight(
     )
 
 
+def _fabric_provider_runtime(monkeypatch):
+    import api.runtime as runtime_module
+
+    class _Runtime:
+        service = type("_Service", (), {"semantic_version": lambda self: "g-1"})()
+
+    monkeypatch.setattr(runtime_module, "_fabric_is_configured", lambda: True)
+    monkeypatch.setattr(
+        runtime_module, "_fabric_runtime_from_environment", lambda: _Runtime()
+    )
+    return runtime_module._build_provider_runtime(object())
+
+
+def test_operator_can_schedule_selected_deferred_providers(monkeypatch) -> None:
+    monkeypatch.delenv("AIOPS_SCHEDULED_DEFERRED_PROVIDERS", raising=False)
+    default = _fabric_provider_runtime(monkeypatch)
+    assert default.specs["semantic"].scheduled is False
+
+    monkeypatch.setenv(
+        "AIOPS_SCHEDULED_DEFERRED_PROVIDERS", " semantic , semantic_graph "
+    )
+    opted_in = _fabric_provider_runtime(monkeypatch)
+    assert opted_in.specs["semantic"].scheduled is True
+    assert opted_in.specs["semantic_graph"].scheduled is True
+    assert opted_in.specs["network"].scheduled is False
+    assert opted_in.health(refresh=False)["providers"]["semantic"]["state"] == LOADING
+
+
+def test_unknown_scheduled_deferred_provider_fails_startup(monkeypatch) -> None:
+    monkeypatch.setenv("AIOPS_SCHEDULED_DEFERRED_PROVIDERS", "semantic,typo")
+    with pytest.raises(ValueError, match="unknown providers: typo"):
+        _fabric_provider_runtime(monkeypatch)
+
+
 def test_fabric_inventory_runtime_reuses_one_generation_for_the_read_port(
     monkeypatch,
 ) -> None:
