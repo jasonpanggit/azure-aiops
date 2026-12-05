@@ -7,6 +7,14 @@ from dataclasses import dataclass
 from typing import Any
 
 
+def is_model_derived_relationship(row: Mapping[str, Any]) -> bool:
+    """Classify model-derived relationships consistently at every boundary."""
+
+    return row.get("model_derived") is True or str(
+        row.get("source") or ""
+    ).strip().casefold() in {"model", "ai", "llm"}
+
+
 @dataclass(frozen=True)
 class OntologyValidationReport:
     passed: bool
@@ -321,9 +329,7 @@ class OntologyValidator:
         model_rows = [
             row
             for row in relationship_rows
-            if str(row.get("source") or "").strip().casefold()
-            in {"model", "ai", "llm"}
-            or row.get("model_derived") is True
+            if is_model_derived_relationship(row)
         ]
         model_derived = len(model_rows)
         model_authorized = model_derived == 0

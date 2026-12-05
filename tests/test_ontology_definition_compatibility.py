@@ -117,6 +117,68 @@ def test_oversized_or_unsafe_parts_fail_closed() -> None:
     assert spy.updates == []
 
 
+@pytest.mark.parametrize(
+    "capture",
+    [
+        {},
+        {"parts": None},
+        {"parts": False},
+        {"parts": 0},
+        {"parts": ""},
+        {"parts": {}},
+        {"parts": ()},
+        {"definition": {"parts": []}},
+        {"parts": [], "definition": {"parts": []}},
+        {"parts": [], "definition": None},
+        None,
+        [],
+    ],
+)
+def test_malformed_capture_cannot_be_treated_as_empty(capture) -> None:
+    for inspect in (
+        decode_parts,
+        classify_definition,
+        definition_fingerprint,
+        stable_ids,
+    ):
+        with pytest.raises(DefinitionBoundsError):
+            inspect(capture)
+    for base, candidate in ((capture, {"parts": []}), ({"parts": []}, capture)):
+        with pytest.raises(DefinitionBoundsError):
+            compare_definitions(base, candidate)
+    spy = _Spy(capture)
+    with pytest.raises(DefinitionFormatMismatch) as error:
+        _publish(spy)
+    assert error.value.detected == "unknown"
+    assert spy.updates == []
+    assert spy.creates == []
+
+
+def test_wrapped_native_definition_is_not_an_empty_publishable_target() -> None:
+    native = _fx("ontology_tmdl")
+    wrapped = {"definition": native}
+    with pytest.raises(DefinitionBoundsError):
+        compare_definitions(wrapped, {"definition": _fx("legacy_json")})
+    spy = _Spy(wrapped)
+    with pytest.raises(DefinitionFormatMismatch) as error:
+        _publish(spy)
+    assert error.value.detected == "unknown"
+    assert spy.updates == []
+    assert classify_definition(wrapped["definition"]) == "ontology-tmdl"
+
+
+def test_explicit_empty_capture_remains_supported() -> None:
+    empty = {"parts": []}
+    assert decode_parts(empty) == {}
+    assert classify_definition(empty) == "empty"
+    assert compare_definitions(empty, deepcopy(empty)).ok
+    assert definition_fingerprint(empty).startswith("sha256:")
+    spy = _Spy(empty)
+    result = _publish(spy, expected_item_id="item-1")
+    assert result["action"] == "updated"
+    assert len(spy.updates) == 1
+
+
 def test_definition_roundtrip_preserves_unknown_parts_and_stable_ids() -> None:
     legacy = _fx("legacy_json")
     assert compare_definitions(legacy, deepcopy(legacy)).ok
