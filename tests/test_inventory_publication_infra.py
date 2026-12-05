@@ -125,3 +125,10 @@ def test_domain_refresh_job_is_opt_in_and_requires_a_reviewed_image_and_graph_ta
     assert "domain_refresh_image_digest" in job and "sha256:[0-9a-f]{64}" in job
     assert 'command = ["python", "-m", "fabric.domain_refresh"]' in job
     assert "AIOPS_IDENTITY_SOURCE" in job and '"inventory"' in job
+
+
+def test_job_resources_are_variables_defaulting_to_the_reviewed_sizing():
+    assert "default     = 2" in _variable("inventory_publication_cpu")
+    assert 'default     = "4Gi"' in _variable("inventory_publication_memory")
+    assert "cpu     = var.inventory_publication_cpu" in SOURCE
+    assert "memory  = var.inventory_publication_memory" in SOURCE
