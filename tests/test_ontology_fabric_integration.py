@@ -13,6 +13,14 @@ from test_exposure_ontology_roundtrip import (
 )
 
 from fabric.dataset_mapper import GranularExposureOntologyMapper
+from fabric_pipelines.vulnerability_pipeline import (
+    CONTAINER_EXPOSURE_CURRENT_TABLE,
+    materialize_container_exposure_tables,
+)
+from intelligence.vulnerability.workload_inventory import (
+    WORKLOAD_QUERY_TABLES,
+    WORKLOAD_QUERY_VERSIONS,
+)
 from ontology.graph_queries import OntologyQueryService
 from ontology.ontology_publisher import OntologyPublisher
 
@@ -80,6 +88,77 @@ def test_stale_or_incomplete_workload_evidence_is_excluded_with_unknown_metadata
     assert result["excluded_reasons"] == {"source_unavailable": 1}
 
 
+@pytest.mark.parametrize(
+    ("mode", "represented"),
+    [
+        ("verified-partial", 1),
+        ("missing-family", 0),
+        ("missing-family-no-reason", 0),
+        ("stale-family", 0),
+    ],
+)
+def test_partial_scope_keeps_only_independently_verified_current_workloads(
+    mode: str, represented: int
+) -> None:
+    products = fabric_products()
+    deployment = products["silver_workload_deployments"][0]
+    deployment.update({
+        "attempted_generation": "current",
+        "effective_generation": "current",
+        "lkg_source_generation": "",
+        "carried_forward": False,
+    })
+    original = products["metadata_workload_source_checkpoints"][0]
+    checkpoints = []
+    for family in (
+        "kube_pod_inventory",
+        "container_inventory",
+        "container_image_inventory",
+    ):
+        checkpoint = deepcopy(original)
+        key = original["checkpoint_key"] if family == "kube_pod_inventory" else family
+        checkpoint.update({
+            "resource_id": key,
+            "checkpoint_key": key,
+            "source_family": family,
+            "source_table": WORKLOAD_QUERY_TABLES[family],
+            "query_version": WORKLOAD_QUERY_VERSIONS[family],
+            "attempted_generation": "current",
+            "effective_generation": "current",
+            "status": "partial" if family == "container_image_inventory" else "complete",
+            "completeness": "partial" if family == "container_image_inventory" else "complete",
+            "safe_error_code": "unverified_scope" if family == "container_image_inventory" else "",
+            "unknown_reason_counts_json": json.dumps({"unverified_workload_scope": 1}),
+        })
+        checkpoints.append(checkpoint)
+    if mode in {"missing-family", "missing-family-no-reason"}:
+        checkpoints.pop()
+        if mode == "missing-family-no-reason":
+            for checkpoint in checkpoints:
+                checkpoint["unknown_reason_counts_json"] = "{}"
+    elif mode == "stale-family":
+        checkpoints[-1].update({"status": "stale", "completeness": "stale"})
+    products["metadata_workload_source_checkpoints"] = checkpoints
+    products[CONTAINER_EXPOSURE_CURRENT_TABLE] = materialize_container_exposure_tables(
+        products, projected_at="2026-09-05T10:02:00Z", source_generation="source"
+    )[CONTAINER_EXPOSURE_CURRENT_TABLE]
+
+    graph = GranularExposureOntologyMapper().project(
+        products, ontology_generation_id="ontology-partial"
+    )
+    result = OntologyQueryService(graph.entities, graph.relationships).image_vulnerability_impact(
+        "CVE-2026-4242"
+    )
+
+    assert result["represented_count"] == represented
+    assert result["excluded_reasons"] == (
+        {"incomplete_workload_evidence": 1}
+        if mode == "missing-family-no-reason"
+        else {"unverified_workload_scope": 1}
+    )
+    assert result["completeness"] == "unknown"
+
+
 def test_missing_workload_evidence_is_unknown_and_never_inferred() -> None:
     result = _query(
         completeness="unavailable",
@@ -124,6 +203,41 @@ def test_spoofed_evidence_identity_is_excluded_instead_of_traversed() -> None:
     assert result["total_count"] == 1
     assert result["items"] == []
     assert result["excluded_reasons"] == {"invalid_exact_evidence": 1}
+
+
+def test_deployment_edge_rejects_checkpoint_from_another_attempt() -> None:
+    graph = GranularExposureOntologyMapper().project(
+        fabric_products(), ontology_generation_id="ontology-generation-3"
+    )
+    digest = next(row for row in graph.entities if row["entity_type"] == "ImageDigest")
+    payload = json.loads(digest["payload_json"])
+    payload["coverage_checkpoints"][0]["attempted_generation"] = "another-attempt"
+    digest["payload_json"] = json.dumps(payload, sort_keys=True)
+
+    result = OntologyQueryService(graph.entities, graph.relationships).image_vulnerability_impact(
+        "CVE-2026-4242"
+    )
+
+    assert result["represented_count"] == 0
+    assert result["excluded_reasons"] == {
+        "invalid_exact_evidence": 1,
+        "incomplete_workload_evidence": 1,
+    }
+
+
+def test_invalid_coverage_metadata_cannot_claim_complete() -> None:
+    graph = GranularExposureOntologyMapper().project(
+        fabric_products(), ontology_generation_id="ontology-generation-3"
+    )
+    digest = next(row for row in graph.entities if row["entity_type"] == "ImageDigest")
+    payload = json.loads(digest["payload_json"])
+    payload["coverage_checkpoints"][0]["unknown_reason_counts_json"] = "{"
+    digest["payload_json"] = json.dumps(payload, sort_keys=True)
+
+    with pytest.raises(ValueError, match="coverage reason counts are malformed"):
+        OntologyQueryService(graph.entities, graph.relationships).image_vulnerability_impact(
+            "CVE-2026-4242"
+        )
 
 
 class _PartiallyFailingManager:

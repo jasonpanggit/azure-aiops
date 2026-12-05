@@ -28,6 +28,8 @@ def test_captured_defender_and_ama_default_stream_shape_produces_exact_deploymen
         "ImageUri": f"example.azurecr.io/validation/correlation@{DIGEST}",
     }
     defender_row = {
+        "subscriptionId": "example",
+        "tenantId": "tenant-example",
         "properties": {
             "resourceAdditionalData": (
                 json.dumps(resource_data) if encoded_resource_data else resource_data
@@ -47,6 +49,7 @@ def test_captured_defender_and_ama_default_stream_shape_produces_exact_deploymen
         "ImageID": DIGEST,
         "Image": "validation/correlation",
         "ContainerID": "a" * 64,
+        "_SubscriptionId": "example",
     }
     pod_row = {
         "TimeGenerated": "2026-11-01T08:47:57Z",
@@ -57,13 +60,14 @@ def test_captured_defender_and_ama_default_stream_shape_produces_exact_deploymen
         "ControllerKind": "Job",
         "ControllerName": "defender-correlation",
         "Name": "defender-correlation-example",
+        "_SubscriptionId": "example",
     }
 
     outcomes: tuple[WorkloadQuerySuccess | WorkloadQueryFailure, ...] = (
         WorkloadQuerySuccess(
             connection_id="connection-example",
             workspace_id="workspace-example",
-            subscription_id="subscription-example",
+            subscription_id="example",
             source_family="container_inventory",
             source_table="ContainerInventory",
             query_version=WORKLOAD_QUERY_VERSIONS["container_inventory"],
@@ -74,7 +78,7 @@ def test_captured_defender_and_ama_default_stream_shape_produces_exact_deploymen
         WorkloadQuerySuccess(
             connection_id="connection-example",
             workspace_id="workspace-example",
-            subscription_id="subscription-example",
+            subscription_id="example",
             source_family="kube_pod_inventory",
             source_table="KubePodInventory",
             query_version=WORKLOAD_QUERY_VERSIONS["kube_pod_inventory"],
@@ -87,7 +91,7 @@ def test_captured_defender_and_ama_default_stream_shape_produces_exact_deploymen
         common = {
             "connection_id": "connection-example",
             "workspace_id": "workspace-example",
-            "subscription_id": "subscription-example",
+            "subscription_id": "example",
             "source_family": "container_image_inventory",
             "source_table": "ContainerImageInventory",
             "query_version": WORKLOAD_QUERY_VERSIONS["container_image_inventory"],

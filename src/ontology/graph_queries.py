@@ -5,6 +5,14 @@ from collections import defaultdict, deque
 from collections.abc import Iterable, Mapping
 from typing import Any
 
+from intelligence.vulnerability.workload_inventory import (
+    WORKLOAD_QUERY_FAMILIES,
+    WORKLOAD_QUERY_TABLES,
+    WORKLOAD_QUERY_VERSIONS,
+    workload_coverage_unknown_counts,
+    workload_generation_matches,
+)
+
 from .ontology_validator import OntologyValidator
 
 ASSET_TYPES = {
@@ -256,13 +264,12 @@ class OntologyQueryService:
         }
 
     def image_vulnerability_impact(self, cve_id: str) -> dict[str, Any]:
-        """Return only exact, complete CVE-to-workload evidence paths.
+        """Return exact CVE-to-workload paths with explicit coverage metadata.
 
         Mutable image aliases and generic graph reachability are intentionally
-        not consulted. A workload is represented only by the approved typed
-        path and only when its deployment edge and source checkpoints are
-        complete. Missing, stale, or partial checkpoint evidence contributes
-        explicit exclusion metadata instead of a guessed deployment.
+        not consulted. Independently verified current workloads remain visible
+        when scope is partial, while stale or unverified evidence contributes
+        exclusion metadata instead of a guessed deployment.
         """
 
         if not isinstance(cve_id, str) or not cve_id.strip():
@@ -320,19 +327,13 @@ class OntologyQueryService:
                 continue
             digest_payload = _payload_mapping(digest)
             coverage = _coverage_for_digest(digest_payload)
-            coverage_complete = bool(coverage) and all(
-                str(row.get("completeness") or row.get("status") or "")
-                .casefold()
-                in {"complete", "healthy-empty"}
-                for row in coverage
-            )
-            unknown_counts = _coverage_unknown_counts(coverage)
+            unknown_counts = workload_coverage_unknown_counts(coverage)
+            coverage_complete = _workload_coverage_complete(coverage) and not unknown_counts
             deployment_edges = [
                 edge
                 for edge in self.outgoing[digest_id]
                 if _typed_edge(edge, _EXACT_IMAGE_PATH[2])
             ]
-            represented_for_digest = 0
             for edge in deployment_edges:
                 deployment = self.entities.get(edge["object_id"])
                 if deployment is None:
@@ -351,10 +352,13 @@ class OntologyQueryService:
                 if not exact or not isinstance(fabric_row, Mapping):
                     excluded_reasons["invalid_exact_evidence"] += 1
                     continue
-                if not coverage_complete:
-                    continue
                 if bool(fabric_row.get("carried_forward")):
-                    excluded_reasons["stale_workload_evidence"] += 1
+                    if coverage_complete:
+                        excluded_reasons["stale_workload_evidence"] += 1
+                    continue
+                if not _fresh_workload_workspace(fabric_row, coverage):
+                    if coverage_complete:
+                        excluded_reasons["invalid_exact_evidence"] += 1
                     continue
                 observation = self.entities[
                     digest_observations[digest_id][0]
@@ -398,7 +402,6 @@ class OntologyQueryService:
                         for subject, predicate, obj in _EXACT_IMAGE_PATH
                     ],
                 }
-                represented_for_digest += 1
             if not coverage_complete:
                 if unknown_counts:
                     for reason, count in unknown_counts.items():
@@ -852,25 +855,84 @@ def _coverage_for_digest(
     ]
 
 
-def _coverage_unknown_counts(
+def _workload_coverage_complete(checkpoints: Iterable[Mapping[str, Any]]) -> bool:
+    workspaces: dict[tuple[str, ...], list[Mapping[str, Any]]] = defaultdict(list)
+    for row in checkpoints:
+        identity = tuple(
+            str(row.get(field) or "").strip().casefold()
+            for field in ("connection_id", "workspace_id", "tenant_id", "subscription_id")
+        )
+        if not all(identity):
+            return False
+        workspaces[identity].append(row)
+    if not workspaces:
+        return False
+    for rows in workspaces.values():
+        if (
+            len(rows) != len(WORKLOAD_QUERY_FAMILIES)
+            or {str(row.get("source_family") or "") for row in rows}
+            != set(WORKLOAD_QUERY_FAMILIES)
+        ):
+            return False
+        generation = str(rows[0].get("attempted_generation") or "")
+        if not generation:
+            return False
+        for row in rows:
+            family = str(row.get("source_family") or "")
+            state = str(row.get("completeness") or row.get("status") or "").casefold()
+            if (
+                state not in {"complete", "healthy-empty"}
+                or str(row.get("status") or row.get("completeness") or "").casefold()
+                != state
+                or row.get("source_table") != WORKLOAD_QUERY_TABLES[family]
+                or row.get("query_version") != WORKLOAD_QUERY_VERSIONS[family]
+                or row.get("attempted_generation") != generation
+                or row.get("effective_generation") != generation
+            ):
+                return False
+    return True
+
+
+def _fresh_workload_workspace(
+    deployment: Mapping[str, Any],
     checkpoints: Iterable[Mapping[str, Any]],
-) -> dict[str, int]:
-    counts: defaultdict[str, int] = defaultdict(int)
-    for checkpoint in checkpoints:
-        value = checkpoint.get("unknown_reason_counts_json")
-        try:
-            parsed = json.loads(str(value or "{}"))
-        except json.JSONDecodeError:
-            parsed = {}
-        if isinstance(parsed, Mapping):
-            for reason, count in parsed.items():
-                if (
-                    isinstance(count, int)
-                    and not isinstance(count, bool)
-                    and count > 0
-                ):
-                    counts[str(reason)] += count
-    return dict(counts)
+) -> bool:
+    generation = str(deployment.get("effective_generation") or "")
+    if (
+        deployment.get("carried_forward") is not False
+        or not generation
+        or str(deployment.get("attempted_generation") or "") != generation
+    ):
+        return False
+    scope_fields = ("connection_id", "workspace_id", "tenant_id", "subscription_id")
+    workspace = [
+        row for row in checkpoints
+        if all(
+            str(row.get(field) or "").strip().casefold()
+            == str(deployment.get(field) or "").strip().casefold()
+            for field in scope_fields
+        )
+    ]
+    if (
+        len(workspace) != len(WORKLOAD_QUERY_FAMILIES)
+        or {str(row.get("source_family") or "") for row in workspace}
+        != set(WORKLOAD_QUERY_FAMILIES)
+    ):
+        return False
+    for row in workspace:
+        family = str(row.get("source_family") or "")
+        state = str(row.get("completeness") or row.get("status") or "").casefold()
+        if (
+            state not in {"complete", "partial"}
+            or str(row.get("status") or row.get("completeness") or "").casefold() != state
+            or (state == "partial" and row.get("safe_error_code") != "unverified_scope")
+            or row.get("source_table") != WORKLOAD_QUERY_TABLES[family]
+            or row.get("query_version") != WORKLOAD_QUERY_VERSIONS[family]
+            or row.get("attempted_generation") != generation
+            or row.get("effective_generation") != generation
+        ):
+            return False
+    return True
 
 
 def _exact_observation_evidence(
@@ -947,6 +1009,7 @@ def _exact_deployment_edge(
     edge_evidence: Mapping[str, Any],
     coverage: Iterable[Mapping[str, Any]],
 ) -> bool:
+    coverage = tuple(coverage)
     fabric_row = deployment_payload.get("fabric_row")
     digest_row = digest_payload.get("fabric_row")
     if not isinstance(fabric_row, Mapping) or not isinstance(
@@ -987,7 +1050,7 @@ def _exact_deployment_edge(
         and edge_evidence.get("provenance") == provenance
         and edge_evidence.get("effective_generation")
         == fabric_row.get("effective_generation")
-        == checkpoint.get("effective_generation")
+        and workload_generation_matches(fabric_row, checkpoint, coverage)
         and str(edge_evidence.get("completeness") or "").casefold()
         == str(
             checkpoint.get("completeness")

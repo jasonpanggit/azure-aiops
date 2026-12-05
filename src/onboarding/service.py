@@ -17,6 +17,7 @@ import threading
 import uuid
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, nullcontext
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, ClassVar
@@ -34,6 +35,13 @@ from ontology_discovery.command_intake import (
 )
 from ontology_discovery.store import OntologyRunStore
 from storage.fs import is_onelake_uri, resolve_root
+from storage.locking import (
+    LeaseLostError,
+    RunLock,
+    RunLockContended,
+    connection_sync_lock,
+)
+from storage.renewing_run import RenewableLeaseGuard, renewing_run_lock
 
 from .credentials import (
     CredentialResolver,
@@ -63,15 +71,8 @@ class OnboardingError(RuntimeError):
 
 
 ORPHAN_SYNC_GRACE_MINUTES = 15
-
-#: Grace window for the *reactive* orphan check (see ``_reconcile_if_orphaned``).
-#: Much shorter than ``ORPHAN_SYNC_GRACE_MINUTES`` because this check only ever
-#: fires for a run_id this very process has no live record of, so there's no
-#: risk of racing a legitimately-running sync in *this* process -- the only
-#: race is between "submitted" and "registered in _live_run_ids", which
-#: resolves in milliseconds. Kept as a small positive number (rather than 0)
-#: purely as defense-in-depth against that submit/register ordering.
 ORPHAN_SYNC_REACTIVE_GRACE_SECONDS = 5
+_UNSET = object()
 
 
 class SubscriptionOnboardingService:
@@ -83,20 +84,8 @@ class SubscriptionOnboardingService:
     #: syncing concurrently without unbounded thread growth.
     _executor: ThreadPoolExecutor | None = None
 
-    #: run_ids for syncs currently executing on ``_executor`` in *this*
-    #: process. Consulted by ``_reconcile_if_orphaned`` so a poller
-    #: (health/detail) can detect -- within seconds, not just at the next
-    #: container startup -- that a "running" sync_state has no corresponding
-    #: live worker (e.g. the process that started it was killed mid-sync by
-    #: a deploy/restart/OOM) and fail it immediately instead of leaving the
-    #: UI stuck until the next process restart clears it via
-    #: ``_reconcile_orphaned_syncs``. Shared at the class level for the same
-    #: reason as ``_executor``: this reflects real, process-wide in-flight
-    #: work, not per-instance state. Assumes a single API replica (true for
-    #: this deployment); with multiple replicas, a run_id "live" on replica A
-    #: is invisible to replica B, so the reactive check only ever fires for
-    #: syncs this process itself lost track of, never for one legitimately
-    #: running elsewhere.
+    #: Process-local fast path; configured source roots also use a
+    #: cross-replica lease from enqueue until the worker finishes.
     _live_run_ids: ClassVar[set[str]] = set()
     _live_run_ids_lock = threading.Lock()
 
@@ -113,8 +102,13 @@ class SubscriptionOnboardingService:
         ontology_command_intake: CommandIntakeService | None = None,
         clock: Callable[[], datetime] | None = None,
         preflight_validator_factory: Callable[[CredentialResolver], ConnectionValidator] | None = None,
+        source_lock_root: str | Path | None = None,
+        reconcile_orphaned_syncs: bool = True,
     ) -> None:
         self.output_dir = resolve_root(str(output_dir))
+        self.source_lock_root = (
+            resolve_root(str(source_lock_root)) if source_lock_root is not None else None
+        )
         self.registry = registry or ConnectionRegistry(self.output_dir)
         self.validator = validator or ConnectionValidator(clock=clock)
         self.sync_coordinator = sync_coordinator or ConnectionSyncCoordinator(
@@ -129,7 +123,8 @@ class SubscriptionOnboardingService:
         self.ontology_command_intake = ontology_command_intake
         self.clock = clock or (lambda: datetime.now(UTC))
         self.preflight_validator_factory = preflight_validator_factory
-        self._reconcile_orphaned_syncs()
+        if reconcile_orphaned_syncs:
+            self._reconcile_orphaned_syncs()
 
     @staticmethod
     def _default_ontology_run_store_path(output_dir: Path | str) -> Path:
@@ -141,9 +136,8 @@ class SubscriptionOnboardingService:
         under `state/`. When `output_dir` is a OneLake URI, `output_dir / ...`
         would raise (a `str` has no `/` operator), so this keeps the run
         ledger on local container disk instead -- acceptable because it is
-        single-replica, in-flight run bookkeeping (see the `_live_run_ids`
-        docstring above) that is not expected to survive a container restart
-        either way.
+        in-flight run bookkeeping that is not expected to survive a
+        container restart either way.
         """
         if is_onelake_uri(output_dir):
             local_dir = Path(tempfile.gettempdir()) / "aiops-onboarding-state"
@@ -152,81 +146,29 @@ class SubscriptionOnboardingService:
         return Path(output_dir) / "state" / "ontology_discovery_runs.json"
 
     def _reconcile_orphaned_syncs(self) -> None:
-        """Fail any connection left mid-sync by a process that no longer exists.
-
-        Syncs run on an in-process ``ThreadPoolExecutor`` (see
-        :meth:`sync_async`); there is nothing durable about that thread. If
-        the container is restarted or redeployed while a sync is running --
-        a rolling ACA deploy, a crash, an OOM kill -- the thread dies with it,
-        but the on-disk ``sync_state.status`` stays "running" forever because
-        nothing ever transitions it. Every subsequent poll from the UI then
-        reports "running"/"unknown" indefinitely, and every later manual sync
-        attempt piles onto the same stuck state (bumping ``attempts`` without
-        ever resolving it). Since this constructor runs once per process
-        startup, any connection still marked "running" at this point cannot
-        actually have a live worker -- this process has none running yet --
-        so it's safe to mark it failed here and let the next sync attempt
-        start clean.
-        """
+        """Reconcile old syncs only when no cooperating worker owns them."""
         try:
             connections = self.registry.list()
         except Exception:
-            logger.debug("Unable to load registry for orphaned-sync reconciliation", exc_info=True)
+            logger.warning("Unable to load registry for orphaned-sync reconciliation", exc_info=True)
             return
         for connection in connections:
-            state = connection.sync_state
-            if state is None or state.status != "running":
-                continue
-            if state.started_at:
-                try:
-                    started_at = datetime.fromisoformat(state.started_at)
-                except ValueError:
-                    started_at = None
-                if started_at is not None and self.clock() - started_at < timedelta(
-                    minutes=ORPHAN_SYNC_GRACE_MINUTES
-                ):
-                    continue
-            try:
-                failed_state = dataclasses.replace(
-                    state,
-                    status="failed",
-                    last_failed_at=_iso(self.clock()),
-                    attempts=state.attempts + 1,
-                    stage="failed",
-                    stage_message="Sync interrupted by a service restart or deployment",
-                    message="Sync interrupted by a service restart or deployment",
-                )
-                self._save_operation_state(connection.connection_id, sync_state=failed_state)
-                logger.warning(
-                    "Reconciled orphaned sync for connection %s (run_id=%s)",
-                    connection.connection_id,
-                    state.run_id,
-                )
-            except Exception:
-                logger.debug(
-                    "Unable to reconcile orphaned sync for %s", connection.connection_id, exc_info=True
-                )
+            self._reconcile_if_orphaned(
+                connection, grace_seconds=ORPHAN_SYNC_GRACE_MINUTES * 60
+            )
 
-    def _reconcile_if_orphaned(self, connection: SubscriptionConnection) -> SubscriptionConnection:
-        """Reactively fail a "running" sync_state with no live worker.
+    def _sync_ownership_lock(self, connection_id: str) -> RunLock:
+        if self.source_lock_root is None:
+            raise RuntimeError("A source root is required for sync ownership")
+        return connection_sync_lock(self.source_lock_root, connection_id)
 
-        ``_reconcile_orphaned_syncs`` only runs once, at process construction,
-        so a sync stranded by a mid-run deploy/restart/OOM stays "running"
-        (and the UI stays stuck) until the *next* process restart happens to
-        occur -- which may be minutes, hours, or never. This is the same
-        check, but invoked from every ``detail()``/``health_report()`` poll
-        instead: if ``sync_state.status == "running"`` and its ``run_id``
-        isn't in ``_live_run_ids`` (i.e. no thread on *this* process's shared
-        executor is actually working on it), and it's been running longer
-        than ``ORPHAN_SYNC_REACTIVE_GRACE_SECONDS``, it's safe to conclude the
-        worker that owned it is gone and fail it immediately -- the very next
-        poll after the orphaning event clears the UI instead of requiring a
-        manual restart.
-
-        Returns the (possibly updated) connection so callers building a
-        response always see the reconciled state without a second registry
-        round-trip.
-        """
+    def _reconcile_if_orphaned(
+        self,
+        connection: SubscriptionConnection,
+        *,
+        grace_seconds: int = ORPHAN_SYNC_REACTIVE_GRACE_SECONDS,
+    ) -> SubscriptionConnection:
+        """Fail an unchanged orphan only when its shared ownership is available."""
         state = connection.sync_state
         if state is None or state.status != "running":
             return connection
@@ -240,29 +182,47 @@ class SubscriptionOnboardingService:
             except ValueError:
                 started_at = None
             if started_at is not None and self.clock() - started_at < timedelta(
-                seconds=ORPHAN_SYNC_REACTIVE_GRACE_SECONDS
+                seconds=grace_seconds
             ):
                 return connection
         try:
-            failed_state = dataclasses.replace(
-                state,
-                status="failed",
-                last_failed_at=_iso(self.clock()),
-                attempts=state.attempts + 1,
-                stage="failed",
-                stage_message="Sync interrupted by a service restart or deployment",
-                message="Sync interrupted by a service restart or deployment",
-            )
-            saved = self._save_operation_state(connection.connection_id, sync_state=failed_state)
-            logger.warning(
-                "Reactively reconciled orphaned sync for connection %s (run_id=%s)",
-                connection.connection_id,
-                state.run_id,
-            )
-            return saved
+            with ExitStack() as locks:
+                if self.source_lock_root is not None:
+                    owner = locks.enter_context(
+                        renewing_run_lock(self._sync_ownership_lock(connection.connection_id))
+                    )
+                    source = locks.enter_context(
+                        renewing_run_lock(RunLock(self.source_lock_root))
+                    )
+                    owner.assert_held()
+                    source.assert_held()
+                failed_state = dataclasses.replace(
+                    state,
+                    status="failed",
+                    last_failed_at=_iso(self.clock()),
+                    attempts=state.attempts + 1,
+                    stage="failed",
+                    stage_message="Sync interrupted by a service restart or deployment",
+                    message="Sync interrupted by a service restart or deployment",
+                )
+                saved = self._save_operation_state(
+                    connection.connection_id,
+                    sync_state=failed_state,
+                    expected_sync_state=state,
+                )
+                logger.warning(
+                    "Reconciled orphaned sync for connection %s (run_id=%s)",
+                    connection.connection_id,
+                    state.run_id,
+                )
+                return saved
+        except RunLockContended:
+            return connection
+        except RegistryConflictError:
+            return self.registry.get(connection.connection_id)
         except Exception:
-            logger.debug(
-                "Unable to reactively reconcile orphaned sync for %s",
+            logger.warning(
+                "Unable to reconcile orphaned sync for %s",
                 connection.connection_id,
                 exc_info=True,
             )
@@ -437,7 +397,7 @@ class SubscriptionOnboardingService:
         client_secret: str | None = None,
         credential_id: str | None = None,
     ) -> dict[str, Any]:
-        connection = self.registry.get(connection_id)
+        connection, revision, snapshot = self.registry.get_with_snapshot(connection_id)
         credential = connection.credential
         if client_id is not None:
             _validate_guid(client_id, "client_id")
@@ -470,7 +430,7 @@ class SubscriptionOnboardingService:
             credential=credential,
             metadata={**connection.metadata, "updated_at": _iso(self.clock())},
         )
-        self.registry.save(updated)
+        self.registry.save(updated, expected_revision=revision, expected_snapshot=snapshot)
         return self.detail(connection.connection_id)
 
     def map_metadata(
@@ -478,7 +438,7 @@ class SubscriptionOnboardingService:
         connection_id: str,
         metadata: BusinessMetadata | dict[str, Any],
     ) -> dict[str, Any]:
-        connection = self.registry.get(connection_id)
+        connection, revision, snapshot = self.registry.get_with_snapshot(connection_id)
         incoming = BusinessMetadata.from_mapping(metadata)
         if incoming.is_empty:
             raise OnboardingError("At least one business metadata field must be provided")
@@ -495,7 +455,7 @@ class SubscriptionOnboardingService:
                 "updated_at": _iso(self.clock()),
             },
         )
-        self.registry.save(updated)
+        self.registry.save(updated, expected_revision=revision, expected_snapshot=snapshot)
         return self.detail(connection.connection_id)
 
     def disable(self, connection_id: str) -> dict[str, Any]:
@@ -558,16 +518,90 @@ class SubscriptionOnboardingService:
         return {**report.to_dict(), "health": health.to_dict()}
 
     def sync(
-        self, connection_id: str, *, mode: str = "initial", run_id: str | None = None
+        self,
+        connection_id: str,
+        *,
+        mode: str = "initial",
+        run_id: str | None = None,
+        assert_source_lock_held: Callable[[], None] | None = None,
     ) -> dict[str, Any]:
+        """Sync one connection, optionally under a caller-owned source lease."""
+        if assert_source_lock_held is None and self.source_lock_root is not None:
+            with renewing_run_lock(RunLock(self.source_lock_root)) as lock:
+                if is_onelake_uri(self.registry.root):
+                    self.registry.fence_source_run(lock.assert_held)
+                return self.sync(
+                    connection_id,
+                    mode=mode,
+                    run_id=run_id,
+                    assert_source_lock_held=lock.assert_held,
+                )
+        if self.source_lock_root is not None:
+            with renewing_run_lock(self._sync_ownership_lock(connection_id)) as owner:
+                def assert_both_held() -> None:
+                    if assert_source_lock_held is not None:
+                        assert_source_lock_held()
+                    owner.assert_held()
+
+                return self._sync_owned(
+                    connection_id,
+                    mode=mode,
+                    run_id=run_id,
+                    assert_source_lock_held=assert_both_held,
+                )
+        return self._sync_owned(
+            connection_id,
+            mode=mode,
+            run_id=run_id,
+            assert_source_lock_held=assert_source_lock_held,
+        )
+
+    def _sync_owned(
+        self,
+        connection_id: str,
+        *,
+        mode: str,
+        run_id: str | None,
+        assert_source_lock_held: Callable[[], None] | None,
+    ) -> dict[str, Any]:
+        if assert_source_lock_held is not None:
+            assert_source_lock_held()
         connection = self.registry.get(connection_id)
+        if (
+            self.source_lock_root is not None
+            and connection.sync_state is not None
+            and connection.sync_state.status == "running"
+            and connection.sync_state.run_id != run_id
+        ):
+            raise RegistryConflictError(
+                f"Connection '{connection_id}' already has a running sync"
+            )
         result: SyncResult
         state: SyncState
-        result, state = self.sync_coordinator.run(connection, mode=mode, run_id=run_id)
-        health = self.health.from_sync(connection, state)
-        saved = self._save_operation_state(
-            connection_id, sync_state=state, health=health
+        result, state = self.sync_coordinator.run(
+            connection,
+            mode=mode,
+            run_id=run_id,
+            **(
+                {"assert_source_lock_held": assert_source_lock_held}
+                if assert_source_lock_held is not None
+                else {}
+            ),
         )
+        if assert_source_lock_held is not None:
+            assert_source_lock_held()
+        health = self.health.from_sync(connection, state)
+        if assert_source_lock_held is not None:
+            assert_source_lock_held()
+        saved = self._save_operation_state(
+            connection_id,
+            sync_state=state,
+            health=health,
+            expected_sync_state=connection.sync_state,
+            assert_source_lock_held=assert_source_lock_held,
+        )
+        if assert_source_lock_held is not None:
+            assert_source_lock_held()
         state = saved.sync_state
         health = saved.health
         return {**result.to_dict(), "sync_state": state.to_dict(), "health": health.to_dict()}
@@ -591,7 +625,7 @@ class SubscriptionOnboardingService:
         immediate 4xx instead of a background failure for cases that are
         really request errors, not sync failures.
         """
-        connection = self.registry.get(connection_id)
+        connection = self._reconcile_if_orphaned(self.registry.get(connection_id))
         if mode not in {"initial", "scheduled", "manual"}:
             raise OnboardingError("sync mode must be initial, scheduled, or manual")
         if not connection.is_active:
@@ -599,28 +633,102 @@ class SubscriptionOnboardingService:
                 f"Connection '{connection_id}' is disabled; enable it before syncing"
             )
 
+        ownership = ExitStack()
+        owner = None
+        try:
+            if self.source_lock_root is not None:
+                owner = ownership.enter_context(
+                    renewing_run_lock(self._sync_ownership_lock(connection.connection_id))
+                )
+        except RunLockContended as exc:
+            current = self.registry.get(connection_id)
+            state = current.sync_state
+            if state is not None and state.status == "running":
+                return {
+                    "connection_id": connection_id,
+                    "run_id": state.run_id,
+                    "status": "already_running",
+                    "sync_state": state.to_dict(),
+                }
+            raise RegistryConflictError(
+                f"Connection '{connection_id}' is starting a sync; retry shortly"
+            ) from exc
+
         identifier = run_id or str(uuid.uuid4())
-        started = self.clock()
-        previous = connection.sync_state or SyncState()
-        running_state = SyncState(
-            status="running",
-            last_synced_at=previous.last_synced_at,
-            last_successful_sync_at=previous.last_successful_sync_at,
-            last_failed_at=previous.last_failed_at,
-            run_id=identifier,
-            started_at=_iso(started),
-            source_version=previous.source_version,
-            record_count=previous.record_count,
-            attempts=previous.attempts,
-            message=f"{mode} sync queued",
-            stage="queued",
-            stage_message=f"{mode} sync queued",
-            progress_pct=0,
-        )
-        saved = self._save_operation_state(connection_id, sync_state=running_state)
-        with self._live_run_ids_lock:
-            self._live_run_ids.add(identifier)
-        self._shared_executor().submit(self._run_sync_job, connection_id, mode, identifier)
+        saved = None
+        try:
+            if owner is not None and is_onelake_uri(self.registry.root):
+                self.registry.fence_source_run(owner.assert_held)
+            connection = self.registry.get(connection_id)
+            if not connection.is_active:
+                raise OnboardingError(
+                    f"Connection '{connection_id}' is disabled; enable it before syncing"
+                )
+            previous = connection.sync_state or SyncState()
+            with self._live_run_ids_lock:
+                locally_running = previous.run_id in self._live_run_ids
+            if previous.status == "running" and (
+                self.source_lock_root is not None or locally_running
+            ):
+                ownership.close()
+                return {
+                    "connection_id": connection_id,
+                    "run_id": previous.run_id,
+                    "status": "already_running",
+                    "sync_state": previous.to_dict(),
+                }
+            running_state = SyncState(
+                status="running",
+                last_synced_at=previous.last_synced_at,
+                last_successful_sync_at=previous.last_successful_sync_at,
+                last_failed_at=previous.last_failed_at,
+                run_id=identifier,
+                started_at=_iso(self.clock()),
+                source_version=previous.source_version,
+                record_count=previous.record_count,
+                attempts=previous.attempts,
+                message=f"{mode} sync queued",
+                stage="queued",
+                stage_message=f"{mode} sync queued",
+                progress_pct=0,
+            )
+            if owner is not None:
+                owner.assert_held()
+            saved = self._save_operation_state(
+                connection_id,
+                sync_state=running_state,
+                expected_sync_state=connection.sync_state,
+                assert_source_lock_held=owner.assert_held if owner is not None else None,
+            )
+            with self._live_run_ids_lock:
+                self._live_run_ids.add(identifier)
+            self._shared_executor().submit(
+                self._run_sync_job, connection_id, mode, identifier, ownership, owner
+            )
+        except BaseException:
+            with self._live_run_ids_lock:
+                self._live_run_ids.discard(identifier)
+            if saved is not None:
+                try:
+                    failed = dataclasses.replace(
+                        saved.sync_state,
+                        status="failed",
+                        last_failed_at=_iso(self.clock()),
+                        attempts=saved.sync_state.attempts + 1,
+                        stage="failed",
+                        stage_message="Unable to queue sync",
+                        message="Unable to queue sync",
+                    )
+                    self._save_operation_state(
+                        connection_id,
+                        sync_state=failed,
+                        expected_run_id=identifier,
+                        assert_source_lock_held=owner.assert_held if owner is not None else None,
+                    )
+                except Exception:
+                    logger.exception("Unable to persist queue failure for %s", connection_id)
+            ownership.close()
+            raise
         return {
             "connection_id": connection_id,
             "run_id": identifier,
@@ -777,11 +885,12 @@ class SubscriptionOnboardingService:
         connection = self._reconcile_if_orphaned(connection)
         state = connection.sync_state
         with self._live_run_ids_lock:
-            inventory_already_running = bool(
-                state is not None
-                and state.status == "running"
-                and state.run_id in self._live_run_ids
-            )
+            locally_running = state is not None and state.run_id in self._live_run_ids
+        inventory_already_running = bool(
+            state is not None
+            and state.status == "running"
+            and (locally_running or self.source_lock_root is not None)
+        )
         result = self.enqueue_ontology_refresh(
             connection_id, mode=mode, requested_by=requested_by
         )
@@ -796,7 +905,14 @@ class SubscriptionOnboardingService:
             result = {**result, "sync_state": inventory_result["sync_state"]}
         return {**result, "inventory_sync": inventory_result}
 
-    def _run_sync_job(self, connection_id: str, mode: str, run_id: str) -> None:
+    def _run_sync_job(
+        self,
+        connection_id: str,
+        mode: str,
+        run_id: str,
+        ownership: ExitStack | None = None,
+        owner: RunLock | RenewableLeaseGuard | None = None,
+    ) -> None:
         """Background-thread worker for :meth:`sync_async`.
 
         Runs on the shared executor, so this must not raise: any failure
@@ -805,9 +921,20 @@ class SubscriptionOnboardingService:
         lost to an unobserved thread exception.
         """
 
+        source_lock = None
+
+        def _assert_held() -> None:
+            if owner is not None:
+                owner.assert_held()
+            if source_lock is not None:
+                source_lock.assert_held()
+
         def _on_progress(stage: str, message: str, pct: int) -> None:
+            _assert_held()
             try:
                 current = self.registry.get(connection_id).sync_state or SyncState()
+                if current.status != "running":
+                    return
                 state = dataclasses.replace(
                     current,
                     status="running" if stage not in {"succeeded", "failed"} else stage,
@@ -817,39 +944,101 @@ class SubscriptionOnboardingService:
                     progress_pct=pct,
                     message=message,
                 )
-                self._save_operation_state(connection_id, sync_state=state)
+                self._save_operation_state(
+                    connection_id,
+                    sync_state=state,
+                    expected_sync_state=current,
+                    expected_run_id=run_id,
+                    assert_source_lock_held=_assert_held,
+                )
             except Exception:
                 logger.debug("Unable to persist sync progress for %s", connection_id, exc_info=True)
 
-        try:
-            connection = self.registry.get(connection_id)
-            _result, state = self.sync_coordinator.run(
-                connection,
-                mode=mode,
-                run_id=run_id,
-                progress_callback=_on_progress,
-            )
-            health = self.health.from_sync(connection, state)
-            self._save_operation_state(connection_id, sync_state=state, health=health)
-        except Exception as exc:  # noqa: BLE001 - background job: record, don't raise
+        def _record_failure(exc: Exception, guard: Callable[[], None]) -> None:
             message = str(exc).strip() or exc.__class__.__name__
-            try:
-                current = self.registry.get(connection_id).sync_state or SyncState()
-                failed_state = dataclasses.replace(
-                    current,
-                    status="failed",
-                    run_id=run_id,
-                    last_failed_at=_iso(self.clock()),
-                    attempts=current.attempts + 1,
-                    stage="failed",
-                    stage_message=message,
-                    progress_pct=100,
-                    message=message,
+            current = self.registry.get(connection_id).sync_state or SyncState()
+            if current.run_id != run_id:
+                logger.warning(
+                    "Discarded stale sync result for %s (run_id=%s)", connection_id, run_id
                 )
-                self._save_operation_state(connection_id, sync_state=failed_state)
+                return
+            failed_state = dataclasses.replace(
+                current,
+                status="failed",
+                run_id=run_id,
+                last_failed_at=_iso(self.clock()),
+                attempts=current.attempts + 1,
+                stage="failed",
+                stage_message=message,
+                progress_pct=100,
+                message=message,
+            )
+            self._save_operation_state(
+                connection_id,
+                sync_state=failed_state,
+                expected_run_id=run_id,
+                assert_source_lock_held=guard,
+            )
+
+        try:
+            lease = (
+                renewing_run_lock(RunLock(self.source_lock_root))
+                if self.source_lock_root is not None
+                else nullcontext()
+            )
+            with lease as source_lock:
+                if source_lock is not None and is_onelake_uri(self.registry.root):
+                    self.registry.fence_source_run(_assert_held)
+                try:
+                    connection = self.registry.get(connection_id)
+                    _result, state = self.sync_coordinator.run(
+                        connection,
+                        mode=mode,
+                        run_id=run_id,
+                        progress_callback=_on_progress,
+                        **(
+                            {"assert_source_lock_held": _assert_held}
+                            if source_lock is not None
+                            else {}
+                        ),
+                    )
+                    _assert_held()
+                    health = self.health.from_sync(connection, state)
+                    _assert_held()
+                    self._save_operation_state(
+                        connection_id,
+                        sync_state=state,
+                        health=health,
+                        expected_run_id=run_id,
+                        assert_source_lock_held=_assert_held,
+                    )
+                except LeaseLostError:
+                    raise
+                except Exception as exc:  # noqa: BLE001 - background job: record failure
+                    _record_failure(exc, _assert_held)
+        except LeaseLostError:
+            logger.warning(
+                "Sync lease lost for %s (run_id=%s); leaving state for reconciliation",
+                connection_id,
+                run_id,
+                exc_info=True,
+            )
+        except Exception as exc:  # noqa: BLE001 - background job: record, don't raise
+            try:
+                if source_lock is None:
+                    _record_failure(exc, _assert_held)
+                else:
+                    logger.exception(
+                        "Sync failed after releasing the source lease for %s", connection_id
+                    )
             except Exception:
                 logger.exception("Unable to persist failed sync state for %s", connection_id)
         finally:
+            if ownership is not None:
+                try:
+                    ownership.close()
+                except Exception:
+                    logger.exception("Unable to release sync ownership for %s", connection_id)
             with self._live_run_ids_lock:
                 self._live_run_ids.discard(run_id)
 
@@ -859,16 +1048,36 @@ class SubscriptionOnboardingService:
         *,
         sync_state: SyncState | None = None,
         health: Any = None,
+        expected_sync_state: SyncState | None | object = _UNSET,
+        expected_run_id: str | None = None,
+        assert_source_lock_held: Callable[[], None] | None = None,
     ) -> SubscriptionConnection:
         for _ in range(3):
-            current, revision = self.registry.get_with_revision(connection_id)
+            try:
+                current, revision, snapshot = self.registry.get_with_snapshot(connection_id)
+            except RegistryConflictError:
+                continue
+            if assert_source_lock_held is not None:
+                assert_source_lock_held()
+            if expected_sync_state is not _UNSET and current.sync_state != expected_sync_state:
+                raise RegistryConflictError(
+                    f"Connection '{connection_id}' sync state changed; reload and retry"
+                )
+            if expected_run_id is not None and (
+                current.sync_state is None or current.sync_state.run_id != expected_run_id
+            ):
+                raise RegistryConflictError(
+                    f"Connection '{connection_id}' sync is owned by a different run"
+                )
             updated = _replace(
                 current,
                 sync_state=sync_state or current.sync_state,
                 health=health or current.health,
             )
             try:
-                return self.registry.save(updated, expected_revision=revision)
+                return self.registry.save(
+                    updated, expected_revision=revision, expected_snapshot=snapshot
+                )
             except RegistryConflictError:
                 continue
         raise RegistryConflictError(
@@ -1016,7 +1225,7 @@ class SubscriptionOnboardingService:
         )
 
     def _set_active(self, connection_id: str, active: bool) -> dict[str, Any]:
-        connection = self.registry.get(connection_id)
+        connection, revision, snapshot = self.registry.get_with_snapshot(connection_id)
         updated = _replace(
             connection,
             is_active=active,
@@ -1026,7 +1235,7 @@ class SubscriptionOnboardingService:
                 "disabled_at": None if active else _iso(self.clock()),
             },
         )
-        self.registry.save(updated)
+        self.registry.save(updated, expected_revision=revision, expected_snapshot=snapshot)
         return self.detail(connection.connection_id)
 
     def _summary(self, connection: SubscriptionConnection) -> dict[str, Any]:

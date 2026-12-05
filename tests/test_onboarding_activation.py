@@ -60,10 +60,23 @@ class _Service:
         return {"connection_id": connection_id, "passed": True}
 
     def sync(self, connection_id: str, *, mode: str):
-        return {"connection_id": connection_id, "status": "succeeded", "mode": mode}
+        run_id = f"run-{connection_id}"
+        store = DatasetStore(self.sync_coordinator.roots[connection_id])
+        generation = store.generation_path(run_id)
+        manifest = (
+            json.loads((generation / "manifest.json").read_text())
+            if generation is not None
+            else {"runId": run_id, "integrityHash": "0" * 64}
+        )
+        return {
+            "connection_id": connection_id,
+            "status": "succeeded",
+            "mode": mode,
+            "manifest": manifest,
+        }
 
 
-def _publish(root, connection_id: str, resource_id: str) -> None:
+def _publish(root, connection_id: str, resource_id: str) -> dict:
     entities = {name: [] for name in ENTITY_TYPES}
     entities["Resource"] = [
         {
@@ -74,7 +87,7 @@ def _publish(root, connection_id: str, resource_id: str) -> None:
         }
     ]
     graph = NormalizedGraph(entities=entities)
-    DatasetStore(root).publish(
+    return DatasetStore(root).publish(
         {
             **{
                 f"entities/{entity_type}": rows
@@ -226,6 +239,34 @@ def test_combined_snapshot_can_reuse_unchanged_sources_for_patch_writer(
     )
 
 
+def test_combined_snapshot_does_not_activate_after_source_lease_loss(tmp_path):
+    from storage.locking import LeaseLostError
+
+    roots = {"hub": tmp_path / "hub"}
+    _publish(roots["hub"], "hub", "/subscriptions/hub/resourceGroups/rg/providers/x/new")
+    target = tmp_path / "combined"
+    previous = "/subscriptions/hub/resourceGroups/rg/providers/x/previous"
+    _publish(target, "previous", previous)
+    store = DatasetStore(target)
+    previous_generation = store.current_generation()
+    checks = 0
+
+    def assert_held():
+        nonlocal checks
+        checks += 1
+        if checks == 2:
+            raise LeaseLostError("source lease lost")
+
+    with pytest.raises(LeaseLostError, match="source lease lost"):
+        publish_combined_snapshot(
+            _Service(roots), ["hub"], target, assert_lock_held=assert_held
+        )
+
+    assert checks == 2
+    assert store.current_generation() == previous_generation
+    assert [row["id"] for row in store.read_dataset("entities/Resource")] == [previous]
+
+
 def test_combined_snapshot_rejects_cross_connection_identity_collision(tmp_path):
     roots = {"hub": tmp_path / "hub", "spoke": tmp_path / "spoke"}
     shared_id = "/subscriptions/shared/resourceGroups/rg/providers/x/a"
@@ -236,6 +277,140 @@ def test_combined_snapshot_rejects_cross_connection_identity_collision(tmp_path)
         publish_combined_snapshot(
             _Service(roots), ["hub", "spoke"], tmp_path / "combined"
         )
+
+
+def test_combined_snapshot_uses_selected_generation_when_source_pointer_moves(
+    tmp_path, monkeypatch
+):
+    from onboarding import activation
+
+    root = tmp_path / "hub"
+    old_resource = "/subscriptions/hub/resourceGroups/rg/providers/x/old"
+    new_resource = "/subscriptions/hub/resourceGroups/rg/providers/x/new"
+    _publish(root, "hub", old_resource)
+    original_read_manifest = activation._read_manifest
+    moved = False
+
+    def read_manifest_then_move_pointer(store, generation):
+        nonlocal moved
+        manifest = original_read_manifest(store, generation)
+        if not moved:
+            moved = True
+            _publish(root, "hub-new", new_resource)
+        return manifest
+
+    monkeypatch.setattr(activation, "_read_manifest", read_manifest_then_move_pointer)
+    combined_root = tmp_path / "combined"
+    manifest = publish_combined_snapshot(_Service({"hub": root}), ["hub"], combined_root)
+
+    assert moved
+    assert manifest["sourceRunIds"] == ["run-hub"]
+    assert [row["id"] for row in DatasetStore(combined_root).read_dataset("entities/Resource")] == [
+        old_resource
+    ]
+
+
+def test_combined_snapshot_uses_explicit_discovery_run_after_pointer_moves(tmp_path):
+    root = tmp_path / "hub"
+    old_resource = "/subscriptions/hub/resourceGroups/rg/providers/x/old"
+    _publish(root, "hub", old_resource)
+    _publish(root, "hub-new", "/subscriptions/hub/resourceGroups/rg/providers/x/new")
+
+    combined_root = tmp_path / "combined"
+    manifest = publish_combined_snapshot(
+        _Service({"hub": root}),
+        ["hub"],
+        combined_root,
+        source_run_ids={"hub": "run-hub"},
+    )
+
+    assert manifest["sourceRunIds"] == ["run-hub"]
+    assert [row["id"] for row in DatasetStore(combined_root).read_dataset("entities/Resource")] == [
+        old_resource
+    ]
+
+
+def test_combined_snapshot_rejects_reused_discovery_run_with_different_manifest(tmp_path):
+    root = tmp_path / "hub"
+    _publish(root, "hub", "/subscriptions/hub/resourceGroups/rg/providers/x/old")
+    acquired = _publish(
+        root, "hub", "/subscriptions/hub/resourceGroups/rg/providers/x/new"
+    )
+    combined_root = tmp_path / "combined"
+
+    with pytest.raises(ValueError, match="source run manifest"):
+        publish_combined_snapshot(
+            _Service({"hub": root}),
+            ["hub"],
+            combined_root,
+            source_run_ids={"hub": acquired["runId"]},
+            source_manifest_hashes={"hub": acquired["integrityHash"]},
+        )
+
+    assert DatasetStore(combined_root).current_generation() is None
+
+
+@pytest.mark.parametrize("source_runs", [{}, {"hub": ""}, {"hub": "run-hub", "extra": "run"}])
+def test_combined_snapshot_rejects_unbound_discovery_runs(tmp_path, source_runs):
+    root = tmp_path / "hub"
+    _publish(root, "hub", "/subscriptions/hub/resourceGroups/rg/providers/x/a")
+    combined_root = tmp_path / "combined"
+
+    with pytest.raises(ValueError, match="source run"):
+        publish_combined_snapshot(
+            _Service({"hub": root}),
+            ["hub"],
+            combined_root,
+            source_run_ids=source_runs,
+        )
+
+    assert DatasetStore(combined_root).current_generation() is None
+
+
+@pytest.mark.parametrize(
+    ("damage", "error", "message"),
+    [
+        ("tamper", ValueError, "artifact integrity hash mismatch"),
+        ("remove", FileNotFoundError, "artifact is missing"),
+    ],
+)
+def test_combined_snapshot_rejects_damaged_selected_source_generation(
+    tmp_path, damage, error, message
+):
+    root = tmp_path / "hub"
+    _publish(root, "hub", "/subscriptions/hub/resourceGroups/rg/providers/x/a")
+    store = DatasetStore(root)
+    generation = store.generation_path("run-hub")
+    assert generation is not None
+    source = generation / "entities" / "Resource.jsonl"
+    if damage == "tamper":
+        row = json.loads(source.read_text())
+        row["name"] = "modified after publication"
+        source.write_text(json.dumps(row) + "\n")
+    else:
+        source.unlink()
+
+    combined_root = tmp_path / "combined"
+    with pytest.raises(error, match=message):
+        publish_combined_snapshot(_Service({"hub": root}), ["hub"], combined_root)
+
+    assert DatasetStore(combined_root).current_generation() is None
+
+
+def test_combined_snapshot_rejects_pinned_discovery_dataset_override(tmp_path):
+    root = tmp_path / "hub"
+    _publish(root, "hub", "/subscriptions/hub/resourceGroups/rg/providers/x/a")
+    combined_root = tmp_path / "combined"
+
+    with pytest.raises(ValueError, match="pinned datasets overlap"):
+        publish_combined_snapshot(
+            _Service({"hub": root}),
+            ["hub"],
+            combined_root,
+            pinned_datasets={"entities/Resource": []},
+        )
+
+    assert DatasetStore(combined_root).current_generation() is None
 
 
 @pytest.mark.parametrize(
@@ -553,7 +728,7 @@ def test_progress_sink_failure_logs_only_fixed_safe_contract(caplog) -> None:
     assert "Traceback" not in rendered
 
 
-def test_activate_runtime_streams_fabric_stages_through_single_reporter(
+def test_activate_runtime_streams_stages_and_pins_discovery_generation(
     tmp_path,
     monkeypatch,
 ) -> None:
@@ -567,6 +742,25 @@ def test_activate_runtime_streams_fabric_stages_through_single_reporter(
     service.registry.root = tmp_path / "registry"
     events: list[dict[str, object]] = []
     replay_source_run_ids: list[str] = []
+    original_sync = service.sync
+
+    def sync_then_move_pointer(connection_id, *, mode):
+        result = original_sync(connection_id, mode=mode)
+        DatasetStore(roots[connection_id]).publish(
+            {
+                "entities/Resource": [
+                    {"id": "concurrent-resource", "connection_id": connection_id}
+                ],
+                "relationships/relationships": [],
+                "changes/resource_changes": [],
+            },
+            {},
+            {"runId": "concurrent-discovery", "status": "completed"},
+            ontology={},
+        )
+        return result
+
+    monkeypatch.setattr(service, "sync", sync_then_move_pointer)
 
     class FabricService:
         def sync(self, **kwargs):
@@ -613,7 +807,7 @@ def test_activate_runtime_streams_fabric_stages_through_single_reporter(
             )(),
         },
     )()
-    config = type("Config", (), {"source_data_root": tmp_path / "combined"})()
+    config = type("Config", (), {"source_data_root": tmp_path / "combined", "local_onelake_root": tmp_path})()
     monkeypatch.setattr(
         "fabric.config.FabricRuntimeConfig.load",
         staticmethod(lambda _path: config),
@@ -674,7 +868,9 @@ def test_activate_runtime_prefetches_after_lock_release_and_keeps_partial_succes
     )
     service = _Service(roots)
     service.registry.root = tmp_path / "registry"
-    config = type("Config", (), {"source_data_root": tmp_path / "combined"})()
+    config = type(
+        "Config", (), {"source_data_root": tmp_path / "combined", "local_onelake_root": tmp_path}
+    )()
     monkeypatch.setattr(
         "fabric.config.FabricRuntimeConfig.load",
         staticmethod(lambda _path: config),
@@ -893,7 +1089,7 @@ def test_activate_runtime_replays_exact_generation_without_upstream_work(
             )(),
         },
     )()
-    config = type("Config", (), {"source_data_root": source_root})()
+    config = type("Config", (), {"source_data_root": source_root, "local_onelake_root": tmp_path})()
     monkeypatch.setattr(
         "fabric.config.FabricRuntimeConfig.load",
         staticmethod(lambda _path: config),
@@ -980,7 +1176,7 @@ def test_activate_runtime_reverifies_exact_generation_before_sync(
     )
     service = _Service({})
     service.registry.root = tmp_path / "registry"
-    config = type("Config", (), {"source_data_root": source_root})()
+    config = type("Config", (), {"source_data_root": source_root, "local_onelake_root": tmp_path})()
     monkeypatch.setattr(
         "fabric.config.FabricRuntimeConfig.load",
         staticmethod(lambda _path: config),
@@ -1063,6 +1259,23 @@ def test_activate_runtime_config_load_failure_is_combined_snapshot_failure(
     assert secret not in json.dumps(events) + str(failure)
 
 
+def test_activate_runtime_rejects_missing_discovery_generation_before_publication(
+    tmp_path, monkeypatch
+) -> None:
+    service = _Service({"hub": tmp_path / "hub"})
+    service.sync = lambda *_args, **_kwargs: {"status": "succeeded"}
+    monkeypatch.setattr(
+        "fabric.config.FabricRuntimeConfig.load",
+        lambda _path: pytest.fail("unbound discovery must not reach publication"),
+    )
+
+    with pytest.raises(ActivationFailure) as captured:
+        activate_runtime(service, fabric_config="fabric.yaml", heartbeat_interval=3600)
+
+    assert captured.value.stage == "connection_discovery"
+    assert "source generation" in str(captured.value.__cause__)
+
+
 @pytest.mark.parametrize(
     "manifest_body",
     [
@@ -1099,7 +1312,7 @@ def test_activate_runtime_replay_refuses_unreadable_or_malformed_manifest(
         manifest_path.write_text(manifest_body)
     service = _Service({})
     service.registry.root = tmp_path / "registry"
-    config = type("Config", (), {"source_data_root": source_root})()
+    config = type("Config", (), {"source_data_root": source_root, "local_onelake_root": tmp_path})()
     monkeypatch.setattr(
         "fabric.config.FabricRuntimeConfig.load",
         staticmethod(lambda _path: config),
@@ -1335,7 +1548,7 @@ def test_activate_runtime_replay_refuses_corrupt_generation_before_runtime(
 
     service = _Service({})
     service.registry.root = tmp_path / "registry"
-    config = type("Config", (), {"source_data_root": source_root})()
+    config = type("Config", (), {"source_data_root": source_root, "local_onelake_root": tmp_path})()
     monkeypatch.setattr(
         "fabric.config.FabricRuntimeConfig.load",
         staticmethod(lambda _path: config),
@@ -1380,7 +1593,7 @@ def test_activate_runtime_replay_refuses_missing_or_unsafe_exact_generation(
     DatasetStore(source_root)
     service = _Service({})
     service.registry.root = tmp_path / "registry"
-    config = type("Config", (), {"source_data_root": source_root})()
+    config = type("Config", (), {"source_data_root": source_root, "local_onelake_root": tmp_path})()
     monkeypatch.setattr(
         "fabric.config.FabricRuntimeConfig.load",
         staticmethod(lambda _path: config),

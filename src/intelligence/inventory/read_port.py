@@ -1,10 +1,15 @@
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any
 
+from .local_query_adapter import BoundedLocalInventoryQueryAdapter
+from .query_adapter import InventoryScanBatch
 from .service import InventoryService
+
+_LOCAL_SCAN_MAX_ROWS = 50_000
 
 
 @dataclass(frozen=True)
@@ -23,7 +28,7 @@ class InventoryAssetRead:
 class InventoryReadPort:
     """Scope-required internal read port for Fabric-backed inventory consumers."""
 
-    service: InventoryService
+    service: InventoryService | Any
 
     def list_resources(
         self,
@@ -167,6 +172,19 @@ class InventoryReadPort:
     ) -> dict[str, Any] | None:
         """Return the existing scoped PaaS group detail."""
         return self.service.paas_detail(key, scope, offset=offset, limit=limit)
+
+    def scan_resources(self, scope: Any, *, batch_size: int = 500) -> Iterator[InventoryScanBatch]:
+        """Yield one bounded, complete scoped snapshot for identity consumers."""
+        _require_scope(scope)
+        return self._scan_adapter().scan_resources(scope, batch_size=batch_size)
+
+    def _scan_adapter(self) -> Any:
+        """Use a supplied query adapter directly; bound a local service scan."""
+        if callable(getattr(self.service, "scan_resources", None)):
+            return self.service
+        return BoundedLocalInventoryQueryAdapter(
+            service=self.service, max_rows=_LOCAL_SCAN_MAX_ROWS
+        )
 
     def list_containment(self, scope: Any) -> list[dict[str, Any]]:
         """Return management-group/subscription/resource-group rows derived

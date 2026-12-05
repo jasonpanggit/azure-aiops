@@ -106,3 +106,22 @@ def test_api_dispatches_with_the_trigger_identity_only_when_the_job_exists():
     assert "AIOPS_INVENTORY_PUBLICATION_JOB_ID" in api
     assert "AIOPS_INVENTORY_JOB_IDENTITY_CLIENT_ID" in api
     assert "local.inventory_job_dispatch_enabled" in api
+
+
+def test_publication_job_defaults_to_product_mode_with_inventory_identity():
+    mode = _variable("inventory_publication_mode")
+    assert 'default     = "product"' in mode
+    assert 'contains(["product", "legacy_full_sync_rollback"]' in mode
+    assert "AIOPS_INVENTORY_PUBLICATION_MODE" in SOURCE
+    assert 'AIOPS_IDENTITY_SOURCE = "inventory"' in SOURCE
+    assert 'for_each = local.inventory_publication_mode_env' in SOURCE
+    bootstrap = _variable("inventory_publication_domain_bootstrap_source_generation")
+    assert 'default     = ""' in bootstrap and "can(regex(" in bootstrap
+
+
+def test_domain_refresh_job_is_opt_in_and_requires_a_reviewed_image_and_graph_target():
+    job = (INFRA / "domain_refresh_job.tf").read_text(encoding="utf-8")
+    assert "default     = false" in job.split('variable "enable_domain_refresh_job"', 1)[1].split("}", 1)[0]
+    assert "domain_refresh_image_digest" in job and "sha256:[0-9a-f]{64}" in job
+    assert 'command = ["python", "-m", "fabric.domain_refresh"]' in job
+    assert "AIOPS_IDENTITY_SOURCE" in job and '"inventory"' in job
