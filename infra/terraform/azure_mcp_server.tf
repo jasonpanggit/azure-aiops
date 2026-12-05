@@ -221,8 +221,11 @@ resource "azurerm_role_assignment" "azure_mcp_monitoring_reader" {
 }
 
 resource "azurerm_role_assignment" "azure_mcp_acr_pull" {
-  count                = var.enable_role_assignments ? 1 : 0
-  scope                = azurerm_container_registry.main.id
+  count = var.enable_role_assignments ? 1 : 0
+  # Azure reports a registry's scope with a lowercase "resourcegroups"
+  # segment; normalize so the stored value does not force a replacement.
+  # (A pattern wrapped in slashes would be read by replace() as a regex.)
+  scope                = replace(azurerm_container_registry.main.id, "resourceGroups", "resourcegroups")
   role_definition_name = "AcrPull"
   principal_id         = azurerm_user_assigned_identity.azure_mcp.principal_id
 }
