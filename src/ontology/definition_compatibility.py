@@ -44,7 +44,7 @@ _LINEAGE_TAG = re.compile(r"^\s*lineageTag:\s*(\S+)\s*$", re.MULTILINE)
 
 
 class DefinitionBoundsError(ValueError):
-    """Captured definition exceeds the strict part/path/byte bounds."""
+    """Captured definition has an invalid shape or exceeds part/path/byte bounds."""
 
 
 class DefinitionFormatMismatch(RuntimeError):
@@ -63,9 +63,16 @@ class DecodedPart:
 
 
 def decode_parts(definition: Mapping[str, Any]) -> dict[str, DecodedPart]:
-    """Decode parts with strict bounds.  Raises :class:`DefinitionBoundsError`."""
+    """Decode an explicit direct capture with strict shape and byte bounds.
 
-    parts = definition.get("parts") or []
+    Raw API envelopes must be unwrapped by the caller. Only ``{"parts": []}``
+    represents an empty capture; missing or malformed parts are not absence.
+    Raises :class:`DefinitionBoundsError` before any content is compared.
+    """
+
+    if not isinstance(definition, Mapping) or "definition" in definition:
+        raise DefinitionBoundsError("expected a direct definition capture with a parts list")
+    parts = definition.get("parts")
     if not isinstance(parts, list):
         raise DefinitionBoundsError("definition parts must be a list")
     if len(parts) > MAX_PARTS:
