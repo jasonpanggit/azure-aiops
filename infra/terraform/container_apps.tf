@@ -260,6 +260,30 @@ resource "azurerm_container_app" "api" {
         }
       }
 
+      dynamic "env" {
+        for_each = var.api_inventory_software_reader == "sql" ? [1] : []
+        content {
+          name  = "AIOPS_INVENTORY_SOFTWARE_READER"
+          value = "sql"
+        }
+      }
+
+      dynamic "env" {
+        for_each = var.api_inventory_reader_stage != "" ? [1] : []
+        content {
+          name  = "AIOPS_INVENTORY_READER_STAGE"
+          value = var.api_inventory_reader_stage
+        }
+      }
+
+      dynamic "env" {
+        for_each = length(var.api_inventory_canary_scopes) > 0 ? [1] : []
+        content {
+          name  = "AIOPS_INVENTORY_CANARY_SCOPES"
+          value = jsonencode(var.api_inventory_canary_scopes)
+        }
+      }
+
       # The API receives exactly four ontology roots. It may read connection,
       # state, and publication data and create immutable command intake, but
       # it receives neither dispatch nor publisher credentials.
