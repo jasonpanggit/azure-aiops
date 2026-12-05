@@ -3011,6 +3011,37 @@ def _truthy(name: str, default: bool = False) -> bool:
     return default if raw is None else raw.strip().casefold() in {"1", "true", "yes", "on"}
 
 
+_DEFERRED_PROVIDER_NAMES = frozenset(
+    {
+        "incidents",
+        "network",
+        "remediation",
+        "remediation_catalog",
+        "semantic",
+        "semantic_graph",
+    }
+)
+
+
+def _scheduled_deferred_providers() -> frozenset[str]:
+    """Return deferred Fabric-backed providers an operator opted to schedule.
+
+    ``AIOPS_SCHEDULED_DEFERRED_PROVIDERS`` is a comma-separated allowlist. The
+    default (empty) keeps every one deferred; an unknown name fails startup
+    instead of silently leaving a provider unavailable.
+    """
+
+    raw = os.environ.get("AIOPS_SCHEDULED_DEFERRED_PROVIDERS", "")
+    names = frozenset(part.strip() for part in raw.split(",") if part.strip())
+    unknown = names - _DEFERRED_PROVIDER_NAMES
+    if unknown:
+        raise ValueError(
+            "AIOPS_SCHEDULED_DEFERRED_PROVIDERS contains unknown providers: "
+            + ", ".join(sorted(unknown))
+        )
+    return names
+
+
 def _strict_boolean_environment(name: str, default: bool) -> bool:
     raw = os.environ.get(name)
     if raw is None:
@@ -3898,14 +3929,7 @@ def _build_provider_runtime(
     # unroutable. Their routes fail closed with provider_unavailable and their
     # state remains visible in /health; /ready only proves the process can
     # safely answer requests.
-    deferred_providers = {
-        "incidents",
-        "network",
-        "remediation",
-        "remediation_catalog",
-        "semantic",
-        "semantic_graph",
-    }
+    deferred_providers = _DEFERRED_PROVIDER_NAMES - _scheduled_deferred_providers()
     remediation_enabled = _fabric_remediation_enabled() if use_fabric else False
     exposure_query_enabled = (
         _fabric_exposure_query_enabled() if use_fabric else False
