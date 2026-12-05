@@ -130,6 +130,7 @@ def publisher_fabric_config(
         config,
         auth=FabricAuthConfig(
             mode="managed_identity",
+            tenant_id=config.auth.tenant_id,
             managed_identity_client_id=_required(
                 publisher_client_id, "publisher_client_id"
             ),

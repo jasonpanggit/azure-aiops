@@ -10,6 +10,19 @@ from typing import Any, ClassVar, Protocol
 import httpx
 
 
+def canonical_fabric_id(value: object, label: str) -> str:
+    """Return a canonical nonzero Fabric UUID or raise a validation error."""
+    if not isinstance(value, str):
+        raise TypeError(f"{label} must be a nonzero UUID")
+    try:
+        identifier = uuid.UUID(value)
+    except ValueError as exc:
+        raise ValueError(f"{label} must be a nonzero UUID") from exc
+    if not identifier.int:
+        raise ValueError(f"{label} must be a nonzero UUID")
+    return str(identifier)
+
+
 class TokenCredential(Protocol):
     def get_token(self, *scopes: str): ...
 

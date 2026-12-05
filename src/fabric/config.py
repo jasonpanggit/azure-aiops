@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
@@ -325,6 +326,45 @@ class SqlEndpointRuntimeConfig:
 
 
 @dataclass(frozen=True)
+class FabricConfigDocument:
+    """The effective Fabric configuration and its original serialized bytes."""
+
+    payload: dict[str, Any]
+    content: bytes
+
+
+def load_fabric_config_document(
+    path: str | Path, *, env: Mapping[str, str] | None = None
+) -> FabricConfigDocument:
+    """Read the complete runtime override or the explicitly selected file."""
+    environment = os.environ if env is None else env
+    runtime_json = environment.get("AIOPS_FABRIC_CONFIG_JSON", "")
+    if runtime_json:
+        content = runtime_json.encode("utf-8")
+        payload = json.loads(runtime_json)
+        if not isinstance(payload, dict) or not isinstance(payload.get("fabric"), dict):
+            raise ValueError("AIOPS_FABRIC_CONFIG_JSON must contain a fabric object")
+    else:
+        content = Path(path).expanduser().resolve().read_bytes()
+        payload = yaml.safe_load(content) or {}
+        if not isinstance(payload, dict):
+            raise TypeError("Fabric configuration must be a mapping")
+
+    fabric = payload.get("fabric") or {}
+    if not isinstance(fabric, dict):
+        raise TypeError("fabric must be a mapping")
+    require_bindings = fabric.get("require_runtime_bindings", False)
+    if not isinstance(require_bindings, bool):
+        raise TypeError("fabric.require_runtime_bindings must be boolean")
+    if require_bindings:
+        raise ValueError(
+            "The Fabric deployment template requires a complete "
+            "AIOPS_FABRIC_CONFIG_JSON runtime binding"
+        )
+    return FabricConfigDocument(payload=payload, content=content)
+
+
+@dataclass(frozen=True)
 class FabricRuntimeConfig:
     auth: FabricAuthConfig
     source_data_root: Path | str
@@ -343,9 +383,7 @@ class FabricRuntimeConfig:
     # default and degrades silently to Delta reads when the endpoint or an
     # ODBC driver is unavailable.
     sql_endpoint_enabled: bool = True
-    sql_endpoint: SqlEndpointRuntimeConfig = field(
-        default_factory=SqlEndpointRuntimeConfig
-    )
+    sql_endpoint: SqlEndpointRuntimeConfig = field(default_factory=SqlEndpointRuntimeConfig)
     exposure: ExposureRuntimeConfig = field(default_factory=ExposureRuntimeConfig)
     ontology: OntologyRuntimeConfig = field(default_factory=OntologyRuntimeConfig)
     topology_pipeline: PipelineToggleRuntimeConfig = field(
@@ -376,16 +414,21 @@ class FabricRuntimeConfig:
     remediation: RemediationRuntimeConfig = field(default_factory=RemediationRuntimeConfig)
 
     @classmethod
-    def load(cls, path: str | Path) -> FabricRuntimeConfig:
-        """Load a config file or the complete Terraform-supplied JSON override."""
+    def load(
+        cls, path: str | Path, *, env: Mapping[str, str] | None = None
+    ) -> FabricRuntimeConfig:
+        """Load a Fabric file or a complete runtime JSON override."""
         config_path = Path(path).expanduser().resolve()
-        runtime_json = os.environ.get("AIOPS_FABRIC_CONFIG_JSON", "")
-        if runtime_json:
-            payload = json.loads(runtime_json)
-            if not isinstance(payload, dict) or not isinstance(payload.get("fabric"), dict):
-                raise ValueError("AIOPS_FABRIC_CONFIG_JSON must contain a fabric object")
-        else:
-            payload = yaml.safe_load(config_path.read_text()) or {}
+        document = load_fabric_config_document(config_path, env=env)
+        return cls.from_document(document, path=config_path)
+
+    @classmethod
+    def from_document(
+        cls, document: FabricConfigDocument, *, path: str | Path
+    ) -> FabricRuntimeConfig:
+        """Validate an already loaded configuration relative to its selected path."""
+        config_path = Path(path).expanduser().resolve()
+        payload = document.payload
         fabric = payload.get("fabric") or {}
         source = _resolve_source_root(
             config_path.parent,
@@ -610,8 +653,7 @@ class FabricRuntimeConfig:
             sql_endpoint=SqlEndpointRuntimeConfig(
                 server=str(raw_sql_endpoint.get("server") or "").strip(),
                 database=str(raw_sql_endpoint.get("database") or "").strip(),
-                schema=str(raw_sql_endpoint.get("schema") or "dbo").strip()
-                or "dbo",
+                schema=str(raw_sql_endpoint.get("schema") or "dbo").strip() or "dbo",
             ),
             exposure=ExposureRuntimeConfig(
                 enabled=exposure_enabled,
