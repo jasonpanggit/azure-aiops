@@ -387,7 +387,12 @@ def build_inventory_sql_adapter(
     expected_generation: str = "",
     metrics: Any = None,
 ) -> FabricSqlInventoryQueryAdapter | None:
-    """Build a SQL reader after verifying the active product's complete visibility."""
+    """Build a scan-only SQL reader after verifying the active product's visibility.
+
+    Family availability and software source status are deliberately not wired:
+    the caller (domain refresh) only scans resource identities, and those
+    providers need an in-memory source this path does not load.
+    """
     pointer = publisher.read_pointer().pointer
     if pointer is None:
         return None
@@ -399,12 +404,6 @@ def build_inventory_sql_adapter(
     visibility = FabricSqlInventoryGenerationVerifier(reader=reader, publisher=publisher)
     if not visibility(pointer.active_generation):
         raise InventoryQueryUnavailableError("Active inventory product is not fully visible in Fabric SQL")
-    availability = FabricSqlInventoryAvailability(
-        reader=reader,
-        status_store=InventoryStatusStore(publisher.product_root),
-        manifest_provider=visibility.manifest_for,
-        sql_generation_visibility_verifier=visibility,
-    )
 
     def active_generation() -> str:
         if expected_generation:
@@ -420,9 +419,7 @@ def build_inventory_sql_adapter(
     return FabricSqlInventoryQueryAdapter(
         reader=reader,
         active_generation_provider=active_generation,
-        family_availability_provider=availability,
         sql_generation_visibility_verifier=visibility,
         resource_payload_provider=InventoryPayloadStore(publisher.product_root).read,
-        software_status_provider=availability.software_source_status,
         metrics=metrics,
     )
