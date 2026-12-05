@@ -29,6 +29,6 @@ def test_discovery_job_timeout_is_a_variable_with_the_reviewed_default():
 def test_acr_pull_scopes_match_the_casing_azure_reports():
     for name in ("azure_mcp_server.tf", "ontology_discovery_job.tf"):
         assert (
-            'replace(azurerm_container_registry.main.id, "/resourceGroups/", "/resourcegroups/")'
+            'replace(azurerm_container_registry.main.id, "resourceGroups", "resourcegroups")'
             in _read(name)
         )

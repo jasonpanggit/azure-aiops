@@ -72,7 +72,7 @@ resource "azurerm_role_assignment" "ontology_coordinator_acr_pull" {
   count = var.enable_role_assignments ? 1 : 0
   # Azure reports a registry's scope with a lowercase "resourcegroups"
   # segment; normalize so the stored value does not force a replacement.
-  scope                            = replace(azurerm_container_registry.main.id, "/resourceGroups/", "/resourcegroups/")
+  scope                            = replace(azurerm_container_registry.main.id, "resourceGroups", "resourcegroups")
   role_definition_name             = "AcrPull"
   principal_id                     = azurerm_user_assigned_identity.ontology_coordinator.principal_id
   skip_service_principal_aad_check = true
