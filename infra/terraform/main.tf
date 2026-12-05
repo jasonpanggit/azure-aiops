@@ -41,11 +41,6 @@ resource "random_string" "suffix" {
 # APIM validates the Foundry-issued token, then supplies this high-entropy
 # assertion to downstream services. Keeping it Terraform-sensitive prevents
 # public API callers from forging the gateway-authenticated identity headers.
-resource "random_password" "apim_gateway_assertion" {
-  length  = 48
-  special = false
-}
-
 resource "random_password" "exposure_cursor" {
   for_each = var.enable_role_assignments ? toset([]) : toset(["active", "previous"])
   length   = 64

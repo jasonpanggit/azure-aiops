@@ -30,6 +30,7 @@ from .models import EnvelopeModel, ErrorModel
 from .routers import (
     changes,
     connections,
+    fabric_data_agent,
     fabric_medallion,
     graph,
     inventory,
@@ -351,12 +352,13 @@ def create_app(context: ApiContext | None = None, **kwargs: Any) -> FastAPI:
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
-        expose_headers=["X-Correlation-ID"],
+        expose_headers=["X-Correlation-ID", "WWW-Authenticate"],
     )
     _register_openapi(app)
     telemetry = context.telemetry
 
     app.include_router(connections.router)
+    app.include_router(fabric_data_agent.router)
     app.include_router(changes.router)
     app.include_router(fabric_medallion.router)
     app.include_router(compliance_routes.router)
@@ -425,6 +427,13 @@ def create_app(context: ApiContext | None = None, **kwargs: Any) -> FastAPI:
                     status_holder["status_code"] = message["status"]
                     headers = message.setdefault("headers", [])
                     headers.append((b"x-correlation-id", correlation_id.encode("latin-1")))
+                    if request.url.path.rstrip("/") in fabric_data_agent.PRIVATE_PATHS:
+                        headers[:] = [
+                            (name, value)
+                            for name, value in headers
+                            if name.lower() != b"cache-control"
+                        ]
+                        headers.append((b"cache-control", b"no-store"))
                 await send(message)
 
             try:
@@ -493,7 +502,16 @@ def create_app(context: ApiContext | None = None, **kwargs: Any) -> FastAPI:
         return JSONResponse(status_code=error.status_code, content=_error_body(error, request))
 
     async def _domain_error(request: Request, exc: Exception) -> JSONResponse:
-        error = translate(exc)
+        path = request.url.path.rstrip("/")
+        if path in fabric_data_agent.PRIVATE_PATHS:
+            message = (
+                "Delegation check is unavailable"
+                if path == fabric_data_agent.DELEGATION_CHECK_PATH
+                else "Fabric Data Agent query is unavailable"
+            )
+            error = ApiError(ErrorCode.INTERNAL, message)
+        else:
+            error = translate(exc)
         logger.warning(
             "api_domain_error correlation_id=%s error_code=%s",
             getattr(request.state, "correlation_id", ""),
@@ -528,7 +546,14 @@ def create_app(context: ApiContext | None = None, **kwargs: Any) -> FastAPI:
             getattr(request.state, "correlation_id", ""),
             error.code,
         )
-        return JSONResponse(status_code=error.status_code, content=_error_body(error, request))
+        headers = (
+            {"Cache-Control": "no-store"}
+            if request.url.path.rstrip("/") in fabric_data_agent.PRIVATE_PATHS
+            else None
+        )
+        return JSONResponse(
+            status_code=error.status_code, content=_error_body(error, request), headers=headers
+        )
 
     @app.get("/health", tags=["meta"], summary="Liveness and provider state")
     def health() -> dict[str, Any]:

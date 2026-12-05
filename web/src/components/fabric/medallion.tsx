@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo, useRef, useState } from "react";
+import { DataAgentDelegationDiagnostic } from "@/components/fabric/data-agent-delegation";
 import { FabricFreshnessBudget } from "@/components/fabric/FabricFreshnessBudget";
 import { FabricDatasetContract } from "@/components/fabric/FabricDatasetContract";
 import { FabricRecordedEvidence } from "@/components/fabric/FabricRecordedEvidence";
@@ -212,6 +213,7 @@ function FabricMedallionPanelContent({
         </div>
         <div className="card-body">
           <FabricReadinessPanel capabilities={capabilities} />
+          <DataAgentDelegationDiagnostic />
         </div>
       </section>
     </section>

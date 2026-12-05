@@ -11,7 +11,6 @@
 
 const http = require('http');
 const { spawn } = require('child_process');
-const { createHash, timingSafeEqual } = require('crypto');
 const { StringDecoder } = require('string_decoder');
 
 const DEFAULT_PORT = 8000;
@@ -35,10 +34,94 @@ class BridgeError extends Error {
   }
 }
 
-function assertionMatches(actual, expected) {
-  if (typeof actual !== 'string' || typeof expected !== 'string') return false;
-  const digest = (value) => createHash('sha256').update(value, 'utf8').digest();
-  return timingSafeEqual(digest(actual), digest(expected));
+/**
+ * Construct the configured inbound authentication policy before accepting traffic.
+ * The bridge's outbound Azure identity is independent of this policy.
+ */
+function createInboundAuthenticator(options = {}) {
+  const mode = options.authMode === undefined ? 'managed_identity' : options.authMode;
+  if (mode !== 'managed_identity') {
+    throw new Error('AIOPS_WORKLOAD_AUTH_MODE must be managed_identity');
+  }
+
+  const guid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const normalizeGuid = (value, name) => {
+    if (
+      typeof value !== 'string'
+      || !guid.test(value)
+      || value === '00000000-0000-0000-0000-000000000000'
+    ) {
+      throw new Error(`${name} must be a nonzero GUID`);
+    }
+    return value.toLowerCase();
+  };
+  const tenant = normalizeGuid(options.tenantId, 'AIOPS_WORKLOAD_TENANT_ID');
+  const objectId = normalizeGuid(options.callerObjectId, 'AIOPS_WORKLOAD_ALLOWED_OBJECT_ID');
+  const clientId = normalizeGuid(options.callerClientId, 'AIOPS_WORKLOAD_ALLOWED_CLIENT_ID');
+  const configuredAudience = typeof options.audience === 'string' ? options.audience.trim() : '';
+  const audienceId = normalizeGuid(
+    configuredAudience.startsWith('api://') ? configuredAudience.slice(6) : configuredAudience,
+    'AIOPS_WORKLOAD_AUDIENCE',
+  );
+  const audiences = [audienceId, `api://${audienceId}`];
+
+  // Entra can issue v1 or v2 access tokens depending on the API registration.
+  const issuers = {
+    '1.0': `https://sts.windows.net/${tenant}/`,
+    '2.0': `https://login.microsoftonline.com/${tenant}/v2.0`,
+  };
+  const jose = options.jose || require('jose');
+  const verify = options.jwtVerify || jose.jwtVerify;
+  const keys = options.jwks || {
+    '1.0': jose.createRemoteJWKSet(new URL(`https://login.microsoftonline.com/${tenant}/discovery/keys`)),
+    '2.0': jose.createRemoteJWKSet(new URL(`https://login.microsoftonline.com/${tenant}/discovery/v2.0/keys`)),
+  };
+  const sameGuid = (value, expected) => typeof value === 'string'
+    && guid.test(value) && value.toLowerCase() === expected;
+
+  return async (request) => {
+    const headerCount = request.rawHeaders.filter(
+      (value, index) => index % 2 === 0
+        && value.toLowerCase() === 'x-aiops-workload-authorization',
+    ).length;
+    const authorization = request.headers['x-aiops-workload-authorization'];
+    if (headerCount !== 1 || typeof authorization !== 'string') return false;
+    const match = /^Bearer ([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$/i.exec(
+      authorization,
+    );
+    if (!match) return false;
+    try {
+      // The untrusted version only selects between two tenant-bound key endpoints;
+      // both the version and corresponding issuer are checked again after verification.
+      const version = jose.decodeJwt(match[1]).ver;
+      if (!Object.hasOwn(issuers, version)) return false;
+      const key = typeof keys === 'function' ? keys : keys[version];
+      const { payload } = await verify(match[1], key, {
+        algorithms: ['RS256'],
+        issuer: issuers[version],
+        audience: audiences,
+        requiredClaims: ['iss', 'aud', 'exp', 'iat', 'tid', 'oid', 'ver'],
+      });
+      const caller = version === '1.0' ? payload.appid : payload.azp;
+      const otherCaller = version === '1.0' ? payload.azp : payload.appid;
+      return payload.ver === version
+        && payload.iss === issuers[version]
+        && typeof payload.aud === 'string'
+        && audiences.includes(payload.aud)
+        && Number.isFinite(payload.exp)
+        && Number.isFinite(payload.iat)
+        && payload.iat <= Math.floor(Date.now() / 1000)
+        && sameGuid(payload.tid, tenant)
+        && sameGuid(payload.oid, objectId)
+        && sameGuid(caller, clientId)
+        && (otherCaller === undefined || sameGuid(otherCaller, clientId))
+        && !Object.hasOwn(payload, 'scp')
+        && (payload.idtyp === undefined || payload.idtyp === 'app');
+    } catch {
+      // Neither provider failures nor invalid tokens are allowed through.
+      return false;
+    }
+  };
 }
 
 function validateJsonRpcEnvelope(payload) {
@@ -464,22 +547,28 @@ function createHttpServer(queue, options = {}) {
     options.maxRequestBytes,
     DEFAULT_MAX_REQUEST_BYTES,
   );
-  const gatewayAssertion = options.gatewayAssertion;
-  if (typeof gatewayAssertion !== 'string' || gatewayAssertion.length < 32) {
-    throw new Error('AIOPS_GATEWAY_ASSERTION must contain at least 32 characters');
-  }
+  const authenticate = options.authenticate || createInboundAuthenticator(options);
 
-  return http.createServer((request, response) => {
+  return http.createServer(async (request, response) => {
+    // A client may disconnect while an asynchronous key lookup is pending.
+    request.on('error', () => {});
     if (request.method !== 'POST') {
       response.writeHead(405, { 'Content-Type': 'application/json' });
       response.end(JSON.stringify({ error: 'method not allowed, use POST' }));
       return;
     }
 
-    const suppliedAssertion = request.headers['x-aiops-gateway-assertion'];
-    if (!assertionMatches(suppliedAssertion, gatewayAssertion)) {
+    let authorized = false;
+    try {
+      authorized = await authenticate(request);
+    } catch {
+      // An unavailable or faulty verifier is not an authentication bypass.
+    }
+    if (request.destroyed || response.destroyed) return;
+    if (!authorized) {
       response.writeHead(401, { 'Content-Type': 'application/json' });
       response.end(JSON.stringify({ error: 'unauthorized gateway' }));
+      request.resume();
       return;
     }
 
@@ -536,6 +625,13 @@ function createHttpServer(queue, options = {}) {
 }
 
 function main() {
+  const authenticate = createInboundAuthenticator({
+    authMode: process.env.AIOPS_WORKLOAD_AUTH_MODE,
+    tenantId: process.env.AIOPS_WORKLOAD_TENANT_ID,
+    audience: process.env.AIOPS_WORKLOAD_AUDIENCE,
+    callerObjectId: process.env.AIOPS_WORKLOAD_ALLOWED_OBJECT_ID,
+    callerClientId: process.env.AIOPS_WORKLOAD_ALLOWED_CLIENT_ID,
+  });
   const bin = process.env.AZMCP_BIN || './node_modules/.bin/azmcp';
   const args = (
     process.env.AZMCP_ARGS
@@ -563,7 +659,7 @@ function main() {
     ),
   });
   const server = createHttpServer(queue, {
-    gatewayAssertion: process.env.AIOPS_GATEWAY_ASSERTION,
+    authenticate,
     maxRequestBytes: positiveInteger(
       process.env.AZMCP_MAX_REQUEST_BYTES,
       DEFAULT_MAX_REQUEST_BYTES,
@@ -588,9 +684,9 @@ function main() {
 if (require.main === module) main();
 
 module.exports = {
-  assertionMatches,
   BridgeError,
   StdioRequestQueue,
+  createInboundAuthenticator,
   createHttpServer,
   positiveInteger,
   validateJsonRpcEnvelope,

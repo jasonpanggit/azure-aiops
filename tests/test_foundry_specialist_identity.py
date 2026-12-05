@@ -12,13 +12,25 @@ import pytest
 from fastapi.testclient import TestClient
 
 from api.app import create_app
-from api.auth import HeaderPrincipalAuthenticator
+from api.auth import ManagedIdentityGatewayAuthenticator
 from api.dependencies import ApiContext
+from api.errors import ApiError, ErrorCode
 from api.rbac import Authorizer
 from api.runtime import _gateway_grants
 from api.telemetry import ApiTelemetry
+from api.workload_identity import WORKLOAD_HEADER
 from onboarding.service import SubscriptionOnboardingService
 from operations.specialist_manifest import load_specialist_manifest
+
+WORKLOAD_TOKEN = "Bearer test-workload"
+
+
+class _WorkloadVerifier:
+    def verify(self, headers):
+        folded = {str(k).casefold(): v for k, v in headers.items()}
+        if folded.get(WORKLOAD_HEADER) != WORKLOAD_TOKEN:
+            raise ApiError(ErrorCode.UNAUTHENTICATED, "A workload identity is required")
+        return {}
 
 ROOT = Path(__file__).resolve().parents[1]
 TF = ROOT / "infra/terraform"
@@ -177,8 +189,8 @@ def test_rendered_grants_resolve_trusted_subject_catalogs_and_deny_foreign_tools
     )["grants"]
     grants[PROJECT] = [{"role": "reader", "scope": {"subscription": [SUB]}}]
     monkeypatch.setenv("AIOPS_API_GATEWAY_GRANTS", json.dumps(grants))
-    authenticator = HeaderPrincipalAuthenticator(
-        assertion_value="test-gateway-assertion",
+    authenticator = ManagedIdentityGatewayAuthenticator(
+        verifier=_WorkloadVerifier(),
         grants_resolver=_gateway_grants(),
     )
     context = ApiContext(
@@ -196,7 +208,7 @@ def test_rendered_grants_resolve_trusted_subject_catalogs_and_deny_foreign_tools
     manifest = load_specialist_manifest()
     for specialist in manifest.specialists:
         headers = {
-            "x-aiops-gateway-assertion": "test-gateway-assertion",
+            WORKLOAD_HEADER: WORKLOAD_TOKEN,
             "x-ms-client-principal-name": IDS[specialist.id],
         }
         listed = client.post(
@@ -222,7 +234,7 @@ def test_rendered_grants_resolve_trusted_subject_catalogs_and_deny_foreign_tools
         for subject in (PROJECT, IDS["network"], IDS[specialist_id]):
             response = client.post(
                 "/api/v1/mcp",
-                headers={"x-aiops-gateway-assertion": "test-gateway-assertion",
+                headers={WORKLOAD_HEADER: WORKLOAD_TOKEN,
                          "x-ms-client-principal-name": subject},
                 json={"jsonrpc": "2.0", "id": 3, "method": "tools/call",
                       "params": {"name": tool, "specialist_id": specialist_id, "arguments": {}}},

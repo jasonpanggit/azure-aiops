@@ -8,15 +8,17 @@ locals {
   apim_api_name = "${local.base}-mcp"
   # Foundry agents reach APIM's native MCP API, which now terminates on the
   # private ACA MCP relay before reaching the governed Operations executor.
-  mcp_backend_url  = "https://${azurerm_container_app.mcp_server.ingress[0].fqdn}"
-  apim_audience    = coalesce(var.apim_audience, var.entra_api_audience)
-  apim_audience_id = replace(local.apim_audience, "api://", "")
+  mcp_backend_url   = "https://${azurerm_container_app.mcp_server.ingress[0].fqdn}"
+  apim_audience     = coalesce(var.apim_audience, var.entra_api_audience)
+  apim_audience_id  = replace(local.apim_audience, "api://", "")
+  workload_resource = "api://${trimprefix(var.entra_api_audience, "api://")}"
   mcp_policy_vars = {
-    tenant_id         = var.tenant_id
-    audience          = local.apim_audience
-    audience_id       = local.apim_audience_id
-    backend_url       = local.mcp_backend_url
-    gateway_assertion = local.gateway_assertion
+    tenant_id           = var.tenant_id
+    audience            = local.apim_audience
+    audience_id         = local.apim_audience_id
+    backend_url         = local.mcp_backend_url
+    workload_resource   = local.workload_resource
+    managed_identity_id = var.enable_apim ? azurerm_user_assigned_identity.apim[0].client_id : ""
   }
 
   # Distinct native MCP surface for the standalone Azure MCP server
@@ -24,12 +26,23 @@ locals {
   # above -- see azure_mcp_server.tf.
   azure_mcp_backend_url = "https://${azurerm_container_app.azure_mcp.ingress[0].fqdn}"
   azure_mcp_policy_vars = {
-    tenant_id         = var.tenant_id
-    audience          = local.apim_audience
-    audience_id       = local.apim_audience_id
-    backend_url       = local.azure_mcp_backend_url
-    gateway_assertion = local.gateway_assertion
+    tenant_id           = var.tenant_id
+    audience            = local.apim_audience
+    audience_id         = local.apim_audience_id
+    backend_url         = local.azure_mcp_backend_url
+    workload_resource   = local.workload_resource
+    managed_identity_id = var.enable_apim ? azurerm_user_assigned_identity.apim[0].client_id : ""
   }
+}
+
+# APIM authenticates to the MCP relays with its own managed identity; the relay
+# verifies that exact client and object ID, so no shared secret is deployed.
+resource "azurerm_user_assigned_identity" "apim" {
+  count               = var.enable_apim ? 1 : 0
+  name                = "${local.base}-apim-id"
+  resource_group_name = azurerm_resource_group.main.name
+  location            = azurerm_resource_group.main.location
+  tags                = local.tags
 }
 
 resource "azurerm_api_management" "main" {
@@ -42,6 +55,14 @@ resource "azurerm_api_management" "main" {
   sku_name             = "${var.apim_sku}_1"
   virtual_network_type = var.apim_virtual_network_type
   tags                 = local.tags
+
+  dynamic "identity" {
+    for_each = var.enable_apim ? [1] : []
+    content {
+      type         = "UserAssigned"
+      identity_ids = [azurerm_user_assigned_identity.apim[0].id]
+    }
+  }
 }
 
 resource "azurerm_api_management_api" "mcp" {

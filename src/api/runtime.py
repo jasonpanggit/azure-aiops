@@ -166,7 +166,7 @@ from storage.onelake_documents import OneLakeDocumentStore
 from .auth import (
     EntraJwtAuthenticator,
     GatewayOrDirectAuthenticator,
-    HeaderPrincipalAuthenticator,
+    ManagedIdentityGatewayAuthenticator,
     StaticTokenAuthenticator,
 )
 from .dependencies import ApiContext
@@ -181,6 +181,7 @@ from .providers import (
 from .rbac import Authorizer, Principal
 from .scope import Scope, subscription_ids_for_scope
 from .telemetry import ApiTelemetry
+from .workload_identity import ManagedIdentityVerifier
 
 ENV_HOME = "AIOPS_HOME"
 ENV_AUTH_MODE = "AIOPS_API_AUTH"
@@ -188,6 +189,7 @@ ENV_TOKENS = "AIOPS_API_TOKENS"
 ENV_GATEWAY_GRANTS = "AIOPS_API_GATEWAY_GRANTS"
 ENV_ENTRA_TENANT_ID = "AIOPS_ENTRA_TENANT_ID"
 ENV_ENTRA_AUDIENCE = "AIOPS_ENTRA_AUDIENCE"
+ENV_ENTRA_REQUIRED_USER_SCOPE = "AIOPS_ENTRA_REQUIRED_USER_SCOPE"
 # Optional path to the onboarding YAML config (see config.example.yaml)
 # used only to source ingestion defaults (page size, timeouts, MCP command,
 # ...). Per-connection subscription/tenant scoping always comes from the
@@ -212,7 +214,6 @@ ENV_SRE_AGENT_THREAD_SCOPE = "AIOPS_SRE_AGENT_THREAD_SCOPE"
 ENV_SRE_AGENT_SUBSCRIPTION_ID = "AIOPS_SRE_AGENT_SUBSCRIPTION_ID"
 ENV_SRE_AGENT_TARGET_PREFIX = "AIOPS_SRE_AGENT_TARGET_PREFIX"
 ENV_DEFENDER_CONFIGURATION_EXECUTION = "AIOPS_DEFENDER_CONFIGURATION_EXECUTION"
-ENV_GATEWAY_ASSERTION = "AIOPS_GATEWAY_ASSERTION"
 # Override for how long a submitted remediation execution may stay
 # unverified before the autonomous coordinator (Phase 03.4) reports it
 # terminal-unknown. Absent, RemediationExecutionService's own default
@@ -927,12 +928,15 @@ def build_authenticator():
     mode = (os.environ.get(ENV_AUTH_MODE) or AUTH_TOKEN).strip().casefold()
     if mode == AUTH_GATEWAY:
         resolver = _gateway_grants()
-        gateway = HeaderPrincipalAuthenticator(
+        workload_mode = os.environ.get("AIOPS_WORKLOAD_AUTH_MODE", "managed_identity").strip().casefold()
+        if workload_mode != "managed_identity":
+            raise RuntimeError("AIOPS_WORKLOAD_AUTH_MODE must be managed_identity")
+        gateway = ManagedIdentityGatewayAuthenticator(
             grants_resolver=resolver,
-            assertion_value=os.environ.get(ENV_GATEWAY_ASSERTION, ""),
+            verifier=ManagedIdentityVerifier.from_environment(os.environ),
         )
         # APIM fronts only the governed MCP route; the browser calls every
-        # other route directly and can never produce a gateway assertion.
+        # other route directly and cannot produce a gateway workload token.
         # Pair the two so enabling APIM does not lock the web app out of the
         # entire API. Entra config is required for that direct path -- without
         # it, gateway mode would silently 401 all browser traffic.
@@ -949,6 +953,7 @@ def build_authenticator():
                 tenant_id=tenant_id,
                 audience=audience,
                 grants_resolver=resolver,
+                required_user_scope=os.environ.get(ENV_ENTRA_REQUIRED_USER_SCOPE, ""),
             ),
         )
     if mode == AUTH_ENTRA:
@@ -956,6 +961,7 @@ def build_authenticator():
             tenant_id=os.environ.get(ENV_ENTRA_TENANT_ID, ""),
             audience=os.environ.get(ENV_ENTRA_AUDIENCE, ""),
             grants_resolver=_gateway_grants(),
+            required_user_scope=os.environ.get(ENV_ENTRA_REQUIRED_USER_SCOPE, ""),
         )
     if mode == AUTH_TOKEN:
         return StaticTokenAuthenticator(_token_principals())

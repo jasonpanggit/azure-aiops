@@ -33,7 +33,6 @@
       <value>true</value>
     </set-header>
     <!-- Never forward caller-controlled authorization or identity/scope claims. -->
-    <set-header name="Authorization" exists-action="delete" />
     <set-header name="X-AIOps-Scope" exists-action="delete" />
     <set-header name="X-AIOps-Grant" exists-action="delete" />
     <set-header name="X-AIOps-Subscription" exists-action="delete" />
@@ -44,9 +43,12 @@
     <set-header name="X-MS-Client-Principal-Roles" exists-action="override">
       <value></value>
     </set-header>
-    <set-header name="X-AIOps-Gateway-Assertion" exists-action="override">
-      <value>${gateway_assertion}</value>
+    <authentication-managed-identity resource="${workload_resource}" client-id="${managed_identity_id}" output-token-variable-name="aiopsWorkloadToken" ignore-error="false" />
+    <set-header name="X-AIOps-Workload-Authorization" exists-action="override">
+      <value>@("Bearer " + (string)context.Variables["aiopsWorkloadToken"])</value>
     </set-header>
+    <set-header name="X-AIOps-Gateway-Assertion" exists-action="delete" />
+    <set-header name="Authorization" exists-action="delete" />
     <rate-limit-by-key calls="300" renewal-period="60" counter-key="@((string)context.Variables[&quot;aiopsCallerId&quot;])" />
     <quota-by-key calls="10000" renewal-period="86400" counter-key="@((string)context.Variables[&quot;aiopsCallerId&quot;])" />
     <choose>
