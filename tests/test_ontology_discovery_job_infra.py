@@ -36,7 +36,14 @@ def test_ontology_job_is_finite_and_validation_is_manual_only() -> None:
     ) in job
     assert "parallelism              = 1" in job
     assert "replica_completion_count = 1" in job
-    assert "replica_timeout_in_seconds = 900" in job
+    assert (
+        "replica_timeout_in_seconds = var.ontology_discovery_replica_timeout_seconds" in job
+    )
+    variables = (ROOT / "infra" / "terraform" / "variables.tf").read_text(encoding="utf-8")
+    timeout = variables.split(
+        'variable "ontology_discovery_replica_timeout_seconds"', 1
+    )[1].split("\n}", 1)[0]
+    assert "default     = 900" in timeout
     assert "replica_retry_limit        = 2" in job
     assert (
         "image  = var.deploy_images ? local.ontology_job_images.coordinator : "
