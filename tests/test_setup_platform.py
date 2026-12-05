@@ -389,7 +389,9 @@ def test_deploy_without_fabric_does_not_require_fabric_config(tmp_path):
     fake_tf = tools / "terraform"
     fake_tf.write_text(
         "#!/bin/sh\n"
-        'if [ "$1" = output ]; then printf "{}"; fi\n'
+        # Terraform always exposes the Fabric outputs; they are null when disabled.
+        'if [ "$1" = output ]; then printf \'{"fabric_workspace_id":{"value":null},'
+        '"fabric_lakehouse_id":{"value":null}}\'; fi\n'
         'if [ "$1" = console ]; then\n'
         "  read expression\n"
         '  if [ "$expression" = var.copilot_rollout_mode ]; then\n'

@@ -24,6 +24,7 @@ def release(tmp_path):
     tfvars = repo / "infra/terraform/terraform.tfvars"
     tfvars.write_text('image_tag = "old"\n')
     (repo / "web").mkdir()
+    shutil.copy(ROOT / "web/validate-entra-build.sh", repo / "web")
     for filename in (
         "Dockerfile",
         "web/Dockerfile",
@@ -65,9 +66,16 @@ import time
 
 state = Path(os.environ["BUILD_TEST_STATE"])
 args = sys.argv[1:]
+if args[:2] == ["account", "show"]:
+    query = args[args.index("--query") + 1]
+    print({"id": "11111111-1111-1111-1111-111111111111", "tenantId": "test-tenant"}[query])
+    sys.exit(0)
 def event(kind, image):
     with (state / "events").open("a") as stream:
         stream.write(json.dumps([kind, image]) + "\n")
+if args[:2] == ["acr", "show"]:
+    print("/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/rg/providers/Microsoft.ContainerRegistry/registries/test")
+    sys.exit(0)
 if args[:3] == ["acr", "repository", "show"]:
     image = args[args.index("--image") + 1].split(":")[0]
     if os.environ.get("BUILD_TEST_EXISTING") == image:
@@ -107,16 +115,24 @@ else:
 """
     )
     az.chmod(0o755)
+    # The setup file, not the ambient shell, owns the web build configuration.
+    setup_file = tmp_path / "setup.env"
+    setup_file.write_text(
+        "AZURE_SUBSCRIPTION_ID=11111111-1111-1111-1111-111111111111\n"
+        "AZURE_TENANT_ID=test-tenant\n"
+        "NEXT_PUBLIC_ENTRA_CLIENT_ID=test-client\n"
+        "NEXT_PUBLIC_ENTRA_TENANT_ID=test-tenant\n"
+        "NEXT_PUBLIC_ENTRA_API_SCOPE=api://test/access\n"
+        "NEXT_PUBLIC_DATA_AGENT_OBO_SCOPE=\n",
+        encoding="utf-8",
+    )
     env = {
         **os.environ,
         "PATH": f"{tools}:{os.environ['PATH']}",
         "BUILD_TEST_STATE": str(state),
-        "AIOPS_ENV_FILE": str(tmp_path / "absent"),
+        "AIOPS_ENV_FILE": str(setup_file),
         "AIOPS_BUILD_MODE": "acr",
         "AIOPS_BUILD_PARALLELISM": "2",
-        "NEXT_PUBLIC_ENTRA_CLIENT_ID": "test-client",
-        "NEXT_PUBLIC_ENTRA_TENANT_ID": "test-tenant",
-        "NEXT_PUBLIC_ENTRA_API_SCOPE": "api://test/access",
     }
 
     def run(extra_env=None, flags=()):
