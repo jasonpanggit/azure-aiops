@@ -217,7 +217,7 @@ resource "azurerm_container_app_job" "ontology_discovery" {
 
       env {
         name  = "FOUNDRY_ONTOLOGY_AGENT_VERSION"
-        value = local.ontology_curator_agent_version
+        value = var.ontology_curator_provider_version
       }
 
       env {
@@ -234,8 +234,19 @@ resource "azurerm_container_app_job" "ontology_discovery" {
 
   tags = local.tags
 
+  lifecycle {
+    precondition {
+      condition     = var.ontology_curator_provider_version != ""
+      error_message = "The coordinator requires a separately reviewed immutable Foundry provider version; a release label or latest-agent lookup is not an invocation pin."
+    }
+  }
+
   depends_on = [
+    terraform_data.ontology_curator_endpoint_pin,
     azurerm_role_assignment.ontology_coordinator_acr_pull,
+    azurerm_role_assignment.ontology_coordinator_foundry_consumer,
+    azurerm_role_assignment.ontology_coordinator_foundry_runtime,
+    azurerm_role_assignment.ontology_coordinator_source_credential,
     azurerm_role_assignment.ontology_coordinator_key_vault_secrets,
     azurerm_role_assignment.ontology_coordinator_validation_reader,
     azurerm_role_assignment.ontology_coordinator_validation_monitoring_reader,
@@ -757,4 +768,28 @@ resource "azurerm_container_app_job" "ontology_fixture_cleanup" {
     fabric_workspace_role_assignment.ontology_coordinator_state,
   ]
   tags = local.tags
+}
+
+# Curator/coordinator access to the Foundry project and the explicitly named
+# source-credential secrets (secret-scoped, in addition to the vault-level role).
+resource "azurerm_role_assignment" "ontology_coordinator_foundry_consumer" {
+  scope                            = azurerm_cognitive_account_project.ops.id
+  role_definition_name             = "Foundry Agent Consumer"
+  principal_id                     = azurerm_user_assigned_identity.ontology_coordinator.principal_id
+  skip_service_principal_aad_check = true
+}
+
+resource "azurerm_role_assignment" "ontology_coordinator_foundry_runtime" {
+  scope                = azurerm_cognitive_account_project.ops.id
+  role_definition_name = "Foundry Project Runtime User"
+  principal_id         = azurerm_user_assigned_identity.ontology_coordinator.principal_id
+}
+
+resource "azurerm_role_assignment" "ontology_coordinator_source_credential" {
+  for_each = var.ontology_source_credential_secret_names
+
+  scope                            = "${azurerm_key_vault.main.id}/secrets/${each.value}"
+  role_definition_name             = "Key Vault Secrets User"
+  principal_id                     = azurerm_user_assigned_identity.ontology_coordinator.principal_id
+  skip_service_principal_aad_check = true
 }
