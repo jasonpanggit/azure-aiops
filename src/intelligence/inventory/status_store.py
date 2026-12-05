@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from fabric.product_manifest import DomainProductManifest, ProductTable
+from fabric.product_manifest import DomainProduct, DomainProductManifest, ProductTable
+from storage.onelake_documents import DocumentConflictError, OneLakeDocumentStore
 from storage.product_reads import BoundedProductDocuments, ProductReadError
 
 from .fabric_contracts import generation_qualified_inventory_contracts
@@ -19,7 +21,7 @@ class InventoryStatusUnavailableError(ProductReadError):
 
 
 class InventoryStatusStore:
-    """Read complete statuses without exposing sidecar staging or mutation."""
+    """Read complete statuses; it never writes."""
 
     def __init__(self, product_root: Path | str, *, max_bytes: int = 4 * 1024 * 1024) -> None:
         self._documents = BoundedProductDocuments(product_root, max_document_bytes=max_bytes)
@@ -53,3 +55,55 @@ class InventoryStatusStore:
             if isinstance(exc, InventoryStatusUnavailableError):
                 raise
             raise InventoryStatusUnavailableError("Inventory status rows are invalid") from exc
+
+
+class InventoryStatusStager:
+    """Stage new content-addressed statuses before a product becomes visible."""
+
+    def __init__(self, product_root: Path | str) -> None:
+        self._product_root = product_root
+        self._reader = InventoryStatusStore(product_root)
+
+    def stage(
+        self,
+        product: DomainProduct,
+        *,
+        lease_guard: Callable[[], None] | None = None,
+    ) -> None:
+        """Persist the complete source statuses before promoting a product."""
+        try:
+            validate_inventory_manifest(product.manifest)
+        except ProductReadError as exc:
+            raise InventoryStatusUnavailableError("Inventory product manifest is invalid") from exc
+        writer = OneLakeDocumentStore(self._product_root)
+        for logical_name in sorted(_STATUS_NAMES):
+            if lease_guard is not None:
+                lease_guard()
+            contract = generation_qualified_inventory_contracts()[logical_name]
+            entry = next(
+                (item for item in product.manifest.tables if item.logical_name == logical_name),
+                None,
+            )
+            tables = [table for table in product.tables if table.logical_name == logical_name]
+            if (
+                entry is None
+                or len(tables) != 1
+                or tables[0].physical_name != contract.table_name
+                or tables[0].content_hash != entry.content_hash
+                or len(tables[0].canonical_rows) != entry.row_count
+            ):
+                raise InventoryStatusUnavailableError("Inventory status table mismatch")
+            rows = tables[0].rows()
+            if any(
+                row["product_generation_id"] != product.manifest.product_generation_id
+                for row in rows
+            ):
+                raise InventoryStatusUnavailableError("Inventory status generation mismatch")
+            try:
+                writer.create_only(f"statuses/{entry.content_hash}.json", {"rows": rows})
+            except DocumentConflictError:
+                pass
+            if lease_guard is not None:
+                lease_guard()
+            if self._reader.read(product.manifest, logical_name) != rows:
+                raise InventoryStatusUnavailableError("Inventory status content mismatch")

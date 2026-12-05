@@ -300,3 +300,21 @@ def _network_specs(projection: str) -> list[QuerySpec]:
             )
         )
     return specs
+
+
+def inventory_workspace_query() -> QuerySpec:
+    """Return the server-owned workspace discovery query used by ingestion."""
+    return QuerySpec(
+        "inventory_log_analytics_workspaces",
+        "Resources",
+        (
+            "Resources "
+            "| where type =~ 'microsoft.operationalinsights/workspaces' "
+            "| project id, name, subscriptionId, resourceGroup, "
+            "workspaceId=tostring(properties.customerId) "
+            "| order by id asc"
+        ),
+        False,
+        source_family="log_analytics_workspace_discovery",
+        version="inventory-law-workspaces-v1",
+    )

@@ -8,11 +8,17 @@ schemas, but they do not encode inventory lifecycle knowledge.
 
 from __future__ import annotations
 
+import json
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from enum import Enum
 from typing import Any
 
 import pyarrow as pa
+
+from fabric.product_manifest import canonical_schema, schema_hash
+from storage.datasets import GenerationPointerConditions
 
 from .models import SOURCE_STATES
 
@@ -415,3 +421,218 @@ __all__ = [
     "logical_name_for_table",
     "validate_inventory_dataset",
 ]
+
+
+_INVENTORY_PRODUCT_POINTER = "inventory-products/current.json"
+
+
+_SHA256 = re.compile(r"(?:sha256:)?[0-9a-f]{64}\Z")
+
+
+class InventoryProductRelationStrategy(str, Enum):
+    """The selected, inventory-specific shadow relation and pointer strategy."""
+
+    GENERATION_SHADOW_NAMESPACED_POINTER = "generation-shadow-namespaced-pointer"
+
+
+@dataclass(frozen=True)
+class InventoryProductTableEvidence:
+    """Expected or persisted schema, count, and hashes for one product table."""
+
+    schema: pa.Schema
+    row_count: int
+    content_hash: str
+    schema_hash: str
+
+
+@dataclass(frozen=True)
+class InventoryProductMigrationRelation:
+    """A legacy relation and its generation-qualified shadow target."""
+
+    source: InventoryFabricContract
+    target: InventoryFabricContract
+    expected: InventoryProductTableEvidence
+
+
+@dataclass(frozen=True)
+class InventoryProductSchemaMigration:
+    """Side-effect-free migration specification, not publication authority.
+
+    The source is the captured active immutable source generation, not a live
+    read from the mutable legacy Fabric relation. A false persisted_matches
+    result blocks pointer CAS; a true result alone does not authorize CAS.
+    Callers must obtain persisted evidence independently and still enforce
+    audit, lease, and predecessor pointer conditions.
+    """
+
+    source_generation: str
+    product_generation_id: str
+    relations: tuple[InventoryProductMigrationRelation, ...]
+    predecessor_pointer: GenerationPointerConditions
+    schema_version: str = INVENTORY_PRODUCT_SCHEMA_VERSION
+    strategy: InventoryProductRelationStrategy = (
+        InventoryProductRelationStrategy.GENERATION_SHADOW_NAMESPACED_POINTER
+    )
+    pointer_path: str = _INVENTORY_PRODUCT_POINTER
+    steps: tuple[str, ...] = (
+        "stage_all_relations_from_immutable_source",
+        "verify_persisted_schema_count_and_hashes",
+        "write_completeness_marker_last",
+        "persist_audit_intent",
+        "recheck_predecessor_and_lease",
+        "conditional_pointer_cas",
+    )
+    retained_history: tuple[str, ...] = (
+        "legacy_relations",
+        "source_generations",
+        "product_generations",
+        "ontology_generations",
+        "exposure_generations",
+        "audit_records",
+    )
+
+    def persisted_matches(
+        self, persisted: Mapping[str, InventoryProductTableEvidence]
+    ) -> bool:
+        """Check all persisted tables; matching evidence alone does not perform CAS."""
+        targets = generation_qualified_inventory_contracts()
+        if len(self.relations) != len(targets):
+            return False
+        if any(
+            not isinstance(relation, InventoryProductMigrationRelation)
+            or not isinstance(relation.source, InventoryFabricContract)
+            for relation in self.relations
+        ):
+            return False
+        if {relation.source.logical_name for relation in self.relations} != set(targets):
+            return False
+        if any(
+            relation.source != INVENTORY_FABRIC_CONTRACTS[relation.source.logical_name]
+            or relation.target != targets[relation.source.logical_name]
+            or not isinstance(relation.expected, InventoryProductTableEvidence)
+            or not isinstance(relation.expected.schema, pa.Schema)
+            or not relation.expected.schema.equals(
+                relation.target.schema, check_metadata=True
+            )
+            or type(relation.expected.row_count) is not int
+            or relation.expected.row_count < 0
+            or not isinstance(relation.expected.content_hash, str)
+            or not _SHA256.fullmatch(relation.expected.content_hash)
+            or not isinstance(relation.expected.schema_hash, str)
+            or not _SHA256.fullmatch(relation.expected.schema_hash)
+            or relation.expected.schema_hash.removeprefix("sha256:")
+            != schema_hash(relation.expected.schema)
+            for relation in self.relations
+        ):
+            return False
+        expected = {relation.source.logical_name: relation.expected for relation in self.relations}
+        if set(persisted) != set(expected):
+            return False
+        for logical_name, wanted in expected.items():
+            actual = persisted[logical_name]
+            if not isinstance(actual, InventoryProductTableEvidence):
+                return False
+            if (
+                not isinstance(actual.schema, pa.Schema)
+                or not _same_physical_schema(actual.schema, wanted.schema)
+                or type(actual.row_count) is not int
+                or actual.row_count != wanted.row_count
+                or actual.content_hash != wanted.content_hash
+                or actual.schema_hash != wanted.schema_hash
+            ):
+                return False
+        return True
+
+
+def _same_physical_schema(left: pa.Schema, right: pa.Schema) -> bool:
+    try:
+        return canonical_schema(left).equals(canonical_schema(right), check_metadata=True)
+    except (TypeError, ValueError):
+        return False
+
+
+def plan_inventory_product_schema_migration(
+    *,
+    source_generation: str,
+    product_generation_id: str,
+    table_evidence: Mapping[str, InventoryProductTableEvidence],
+    predecessor_pointer: GenerationPointerConditions,
+) -> InventoryProductSchemaMigration:
+    """Describe a non-destructive backfill and verification-gated pointer CAS.
+
+    Evidence is keyed by logical dataset and must describe the intended target
+    rows (including the generation discriminator). It is not persisted here.
+    """
+    for value in (source_generation, product_generation_id):
+        if not isinstance(value, str) or not value or value != value.strip():
+            raise ValueError("generation identifiers must be nonempty and canonical")
+    if (
+        not isinstance(predecessor_pointer, GenerationPointerConditions)
+        or type(predecessor_pointer.fence) is not int
+    ):
+        raise ValueError("predecessor pointer conditions are required")
+    if predecessor_pointer != GenerationPointerConditions.initial():
+        predecessor_strings = (
+            predecessor_pointer.etag,
+            predecessor_pointer.owner_id,
+            predecessor_pointer.source_generation,
+            predecessor_pointer.active_generation,
+        )
+        if predecessor_pointer.fence < 1 or any(
+            not isinstance(value, str) or not value.strip()
+            for value in predecessor_strings
+        ):
+            raise ValueError("predecessor pointer conditions are incomplete")
+    targets = generation_qualified_inventory_contracts()
+    if set(table_evidence) != set(targets):
+        raise ValueError("table evidence must cover exactly the five inventory datasets")
+    relations = []
+    for name, target in targets.items():
+        evidence = table_evidence[name]
+        if (
+            not isinstance(evidence, InventoryProductTableEvidence)
+            or not isinstance(evidence.schema, pa.Schema)
+            or not evidence.schema.equals(target.schema, check_metadata=True)
+            or type(evidence.row_count) is not int
+            or evidence.row_count < 0
+            or not isinstance(evidence.content_hash, str)
+            or not _SHA256.fullmatch(evidence.content_hash)
+            or not isinstance(evidence.schema_hash, str)
+            or not _SHA256.fullmatch(evidence.schema_hash)
+            or evidence.schema_hash.removeprefix("sha256:") != schema_hash(target.schema)
+        ):
+            raise ValueError(f"invalid target evidence for inventory dataset: {name}")
+        relations.append(
+            InventoryProductMigrationRelation(
+                source=INVENTORY_FABRIC_CONTRACTS[name],
+                target=target,
+                expected=evidence,
+            )
+        )
+    return InventoryProductSchemaMigration(
+        source_generation=source_generation,
+        product_generation_id=product_generation_id,
+        relations=tuple(relations),
+        predecessor_pointer=predecessor_pointer,
+    )
+
+
+def _identity_component(field: str, value: Any) -> str:
+    if field == "requested_scope":
+        if isinstance(value, str):
+            try:
+                value = json.loads(value)
+            except ValueError:
+                return value.strip().casefold()
+        if isinstance(value, Mapping):
+            normalized = []
+            for key, raw_values in value.items():
+                values = raw_values if isinstance(raw_values, (list, tuple)) else [raw_values]
+                normalized.append(
+                    (
+                        str(key).strip().casefold(),
+                        sorted({str(item).strip().casefold() for item in values}),
+                    )
+                )
+            return json.dumps(sorted(normalized), separators=(",", ":"))
+    return str(value or "").strip().casefold()

@@ -135,7 +135,9 @@ def read_bounded_verified_generation(
                 return f"{self.root}/generations/{name}"
             return Path(self.root) / "generations" / name
 
-        def _read_required_text(self, generation: Path | str, relative_path: str) -> str:
+        def _read_required_text(
+            self, generation: Path | str, relative_path: str, *, budget: object = None
+        ) -> str:
             documents = BoundedProductDocuments(
                 generation, max_document_bytes=max_total_bytes
             )
@@ -144,14 +146,14 @@ def read_bounded_verified_generation(
             return body.decode("utf-8")
 
         def _read_required_json_object(
-            self, generation: Path | str, relative_path: str
+            self, generation: Path | str, relative_path: str, *, budget: object = None
         ) -> dict[str, Any]:
             return DatasetStore._read_required_json_object(
                 cast(DatasetStore, self), generation, relative_path
             )
 
         def _read_required_jsonl(
-            self, generation: Path | str, relative_path: str
+            self, generation: Path | str, relative_path: str, *, budget: object = None
         ) -> list[dict[str, Any]]:
             return DatasetStore._read_required_jsonl(
                 cast(DatasetStore, self), generation, relative_path

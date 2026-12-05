@@ -15,7 +15,7 @@ from pathlib import Path, PurePosixPath
 from typing import Self
 from urllib.parse import urlparse
 
-from storage.fs import is_onelake_uri
+from storage.fs import _create_onelake_path_if_absent, is_onelake_uri
 from storage.onelake_documents import (
     DocumentConflictError,
     OneLakeDocumentStore,
@@ -125,6 +125,7 @@ class RunLock:
         *,
         service_client: object | None = None,
         lock_document: str = LOCK_DOCUMENT,
+        create_if_missing: bool = True,
     ) -> None:
         document = PurePosixPath(lock_document)
         if (
@@ -137,6 +138,9 @@ class RunLock:
         self.lock_document = document.as_posix()
         root_str = str(root)
         self.is_remote = is_onelake_uri(root_str)
+        if not create_if_missing and not self.is_remote:
+            raise ValueError("existing-file leases require a OneLake root")
+        self._create_if_missing = create_if_missing
         self._service_client = service_client
         self._lease = None
         self._lease_lost = False
@@ -178,17 +182,12 @@ class RunLock:
         return file_system.get_file_client(str(lock_path))
 
     def _acquire_remote(self) -> None:
-        from azure.core.exceptions import HttpResponseError, ResourceExistsError
+        from azure.core.exceptions import HttpResponseError
         from azure.storage.filedatalake import DataLakeLeaseClient
 
         file_client = self._lock_file_client()
-        try:
-            # Creating the file unconditionally would break the lease held by
-            # a running peer, so only create it when it is absent.
-            if not file_client.exists():
-                file_client.create_file()
-        except ResourceExistsError:
-            pass
+        if self._create_if_missing:
+            _create_onelake_path_if_absent(file_client.create_file)
         lease = DataLakeLeaseClient(file_client)
         try:
             lease.acquire(lease_duration=LEASE_DURATION_SECONDS)
@@ -198,8 +197,6 @@ class RunLock:
             if _is_lease_contention(exc):
                 raise self._busy() from exc
             raise
-        except Exception as exc:
-            raise self._busy() from exc
         self._lease = lease
         self._lease_lost = False
 
@@ -216,10 +213,20 @@ class RunLock:
     def lease_lost(self) -> bool:
         return self._lease_lost
 
-    def assert_held(self) -> None:
-        """Fail a consequential write after renewal reports lease loss."""
+    @property
+    def lease_id(self) -> str:
+        """Return the active remote lease ID for service-conditioned writes."""
+        self.assert_held()
+        if not self.is_remote or not isinstance(self._lease.id, str) or not self._lease.id:
+            raise LeaseLostError(f"remote lease ID unavailable for {self.root}")
+        return self._lease.id
 
-        if self._lease_lost:
+    def assert_held(self) -> None:
+        """Fail a consequential write if the lock is lost or released."""
+
+        if self._lease_lost or (
+            self._lease is None if self.is_remote else self._handle is None
+        ):
             raise LeaseLostError(f"run lock lease lost for {self.root}")
 
     def __enter__(self) -> Self:
@@ -248,30 +255,38 @@ class RunLock:
 
     def __exit__(self, *_args) -> None:
         if self.is_remote:
-            if self._lease is not None:
-                if not self._lease_lost:
-                    try:
-                        self._lease.release()
-                    except Exception:
-                        # A release failure is not actionable: the lease expires
-                        # on its own, so the lock recovers either way.
-                        _LOGGER.debug(
-                            "run_lock_release_failed root=%s",
-                            self.root,
-                            exc_info=True,
-                        )
-                self._lease = None
+            lease, self._lease = self._lease, None
+            if lease is not None and not self._lease_lost:
+                try:
+                    lease.release()
+                except Exception:
+                    # A release failure is not actionable: the lease expires
+                    # on its own, so the lock recovers either way.
+                    _LOGGER.debug(
+                        "run_lock_release_failed root=%s",
+                        self.root,
+                        exc_info=True,
+                    )
             return
-        if self._handle is None:
+        handle, self._handle = self._handle, None
+        if handle is None:
             return
         if sys.platform == "win32":
             import msvcrt
 
-            self._handle.seek(0)
-            msvcrt.locking(self._handle.fileno(), msvcrt.LK_UNLCK, 1)
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
         else:
             import fcntl
 
-            fcntl.flock(self._handle.fileno(), fcntl.LOCK_UN)
-        self._handle.close()
-        self._handle = None
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        handle.close()
+
+
+def connection_sync_lock(root: Path | str, connection_id: str) -> RunLock:
+    """Create the shared ownership lock for one connection's queued or active sync."""
+    identifier = str(connection_id).strip().casefold()
+    if not identifier:
+        raise ValueError("connection ID is required for sync ownership")
+    key = hashlib.sha256(identifier.encode()).hexdigest()
+    return RunLock(root, lock_document=f"state/sync-{key}.lock")

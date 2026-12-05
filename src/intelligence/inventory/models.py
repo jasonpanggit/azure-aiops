@@ -87,7 +87,7 @@ class ResourceObservation:
     os_version: str = ""
     tags: dict[str, Any] | None = None
     provenance: dict[str, Any] | None = None
-    _provider_payload: dict[str, Any] = field(default_factory=dict, init=False, repr=False)
+    _provider_payload: dict[str, Any] | None = field(default_factory=dict, init=False, repr=False)
 
     def __post_init__(self, provider_payload: dict[str, Any] | None) -> None:
         required = (
@@ -119,12 +119,12 @@ class ResourceObservation:
         object.__setattr__(self, "provisioning_state", _text(self.provisioning_state))
         object.__setattr__(self, "os_name", _text(self.os_name))
         object.__setattr__(self, "os_version", _text(self.os_version))
-        object.__setattr__(self, "_provider_payload", copy.deepcopy(dict(provider_payload or {})))
-        object.__setattr__(self, "tags", copy.deepcopy(dict(self.tags or {})))
+        object.__setattr__(self, "_provider_payload", copy.deepcopy(provider_payload))
+        object.__setattr__(self, "tags", copy.deepcopy(self.tags))
         object.__setattr__(self, "provenance", copy.deepcopy(dict(self.provenance or {})))
 
     @property
-    def provider_payload(self) -> dict[str, Any]:
+    def provider_payload(self) -> dict[str, Any] | None:
         return copy.deepcopy(self._provider_payload)
 
     @classmethod
@@ -143,7 +143,7 @@ class ResourceObservation:
         sku = row.get("sku") if isinstance(row.get("sku"), dict) else {}
         return cls(
             resource_id=row.get("resource_id") or row.get("id") or "",
-            resource_name=row.get("name") or "",
+            resource_name=row.get("name") or row.get("resource_name") or "",
             resource_type=row.get("type") or row.get("resource_type") or "",
             family=family,
             tenant_id=row.get("tenant_id") or row.get("tenantId") or "",
@@ -154,7 +154,7 @@ class ResourceObservation:
             ingestion_run_id=ingestion_run_id,
             source_type=source_type,
             source_table=source_table,
-            provider_payload=properties,
+            provider_payload=row.get("properties"),
             query_version=query_version,
             sku=str(sku.get("name") or row.get("sku") or ""),
             tier=str(sku.get("tier") or (properties.get("currentSku") or {}).get("tier") or ""),
@@ -171,7 +171,7 @@ class ResourceObservation:
             ),
             os_name=str(row.get("os_name") or row.get("osName") or properties.get("osName") or ""),
             os_version=str(row.get("os_version") or row.get("osVersion") or properties.get("osVersion") or ""),
-            tags=row.get("tags") if isinstance(row.get("tags"), dict) else {},
+            tags=row.get("tags"),
             provenance={
                 "source_id": str(row.get("id") or row.get("resource_id") or ""),
                 "source_table": source_table,
@@ -216,7 +216,7 @@ class ResourceObservation:
 
     @classmethod
     def from_fabric_row(cls, row: dict[str, Any]) -> ResourceObservation:
-        payload = decode_provider_payload(str(row.get("provider_payload_json") or "{}"))
+        payload = decode_nullable_provider_payload(str(row.get("provider_payload_json") or "{}"))
         provenance = decode_provider_payload(str(row.get("provenance_json") or "{}"))
         return cls(
             resource_id=row.get("resource_id") or "",
@@ -239,7 +239,7 @@ class ResourceObservation:
             provisioning_state=row.get("provisioning_state") or "",
             os_name=row.get("os_name") or "",
             os_version=row.get("os_version") or "",
-            tags=decode_provider_payload(str(row.get("tags_json") or "{}")),
+            tags=decode_nullable_provider_payload(str(row.get("tags_json") or "{}")),
             provenance=provenance,
         )
 
@@ -269,7 +269,7 @@ class ResourceObservation:
             "observed_at": self.observed_at,
             "query_version": self.query_version,
             "provider_payload_json": provider_json,
-            "tags_json": encode_provider_payload(self.tags or {}),
+            "tags_json": encode_provider_payload(self.tags),
             "provenance_json": provenance_json,
         }
 
@@ -295,13 +295,26 @@ class ResourceObservation:
             # inventory read-port consumers (e.g. AIOps's normalizers via
             # InventoryReadAdapter) can reconstruct the exact nested shapes
             # ARG returned, without a separate ARG acquisition path.
-            "tags": self.tags,
-            "properties": self.provider_payload,
+            "tags": self.tags or {},
+            "properties": self.provider_payload or {},
         }
 
+    def to_scan_dict(self) -> dict[str, Any]:
+        """Return the resource projection with its exact nullable provider values."""
+        return {**self.to_api_dict(), "tags": copy.deepcopy(self.tags),
+                "properties": self.provider_payload}
 
-def encode_provider_payload(payload: Mapping[str, Any]) -> str:
+
+def encode_provider_payload(payload: Mapping[str, Any] | None) -> str:
     return json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def decode_nullable_provider_payload(value: str) -> dict[str, Any] | None:
+    """Decode a provider JSON object or null without silently dropping data."""
+    payload = json.loads(value)
+    if payload is not None and not isinstance(payload, dict):
+        raise ValueError("Inventory resource provider payload is invalid")
+    return payload
 
 
 def decode_provider_payload(value: str) -> dict[str, Any]:
@@ -315,10 +328,10 @@ def _hash_text(value: str) -> str:
 
 def _subscription_from_id(value: Any) -> str:
     parts = str(value or "").split("/")
-    try:
-        return parts[parts.index("subscriptions") + 1]
-    except (ValueError, IndexError):
-        return ""
+    for index, part in enumerate(parts[:-1]):
+        if part.casefold() == "subscriptions":
+            return parts[index + 1]
+    return ""
 
 
 @dataclass(frozen=True)
@@ -329,7 +342,10 @@ class InventorySourceStatus:
     query_version: str = ""
     row_count: int = 0
     error: str = ""
-    workspace_count: int = 0
+    workspace_count: int | None = 0
+    _scope_subscriptions: frozenset[str] | None = field(
+        default=None, repr=False, compare=False
+    )
 
     def __post_init__(self) -> None:
         source = _text(self.source_type).casefold()
@@ -340,7 +356,7 @@ class InventorySourceStatus:
             raise ValueError(f"Unknown inventory source state {self.state!r}")
         if self.row_count < 0:
             raise ValueError("Inventory source row_count cannot be negative")
-        if self.workspace_count < 0:
+        if self.workspace_count is not None and self.workspace_count < 0:
             raise ValueError("Inventory source workspace_count cannot be negative")
         object.__setattr__(self, "source_type", source)
         object.__setattr__(self, "state", state)
@@ -349,7 +365,9 @@ class InventorySourceStatus:
         object.__setattr__(self, "error", _text(self.error))
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        payload = asdict(self)
+        payload.pop("_scope_subscriptions")
+        return payload
 
 
 @dataclass(frozen=True)

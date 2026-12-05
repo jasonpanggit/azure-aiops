@@ -1,13 +1,42 @@
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
-from typing import Any
+import re
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
+from typing import TYPE_CHECKING, Any
 
-from storage.datasets import DatasetStore
+from fabric.product_manifest import (
+    DomainProduct,
+    DomainProductManifest,
+    ProductQuality,
+    ProductTable,
+    ProductTableManifest,
+    schema_hash,
+)
+from fabric.product_publisher import ProductPublicationSafetyError, ProductTableContract
+from storage.datasets import (
+    DatasetStore,
+    GenerationPointerConditions,
+    GenerationPointerSnapshot,
+)
 
-from .fabric_contracts import INVENTORY_FABRIC_CONTRACTS, validate_inventory_dataset
-from .onelake_publication import InventoryOneLakePublisher
+from .fabric_contracts import (
+    INVENTORY_FABRIC_CONTRACTS,
+    INVENTORY_PRODUCT_GENERATION_FIELD,
+    INVENTORY_PRODUCT_SCHEMA_VERSION,
+    INVENTORY_RESOURCE_PAYLOAD_HASH_FIELD,
+    INVENTORY_SUBSCRIPTION_SCOPE_FIELD,
+    InventoryFabricContract,
+    generation_qualified_inventory_contracts,
+    validate_inventory_dataset,
+)
+from .models import resource_payload_hash
+from .onelake_publication import InventoryOneLakePublisher, _fabric_row
+from .payload_store import InventoryPayloadStager
+from .status_store import InventoryStatusStager
+
+if TYPE_CHECKING:
+    from fabric.product_publisher import FabricProductPublisher
 
 
 @dataclass
@@ -93,3 +122,180 @@ class InventoryFabricPublisher:
 
 
 __all__ = ["InventoryFabricPublisher"]
+
+
+_SOFTWARE = "inventory/software_observations"
+
+
+_SOFTWARE_STATUS = "inventory/software_source_status"
+
+
+_RETAINED_SOFTWARE_MESSAGE = (
+    "Fabric software observations retained; source count describes staged acquisition"
+)
+
+
+@dataclass(frozen=True, slots=True)
+class InventoryProductSubmission:
+    """A product and the exact predecessor conditions for its promotion."""
+
+    product: DomainProduct
+    pointer_conditions: GenerationPointerConditions
+    owner_id: str
+    fence: int
+
+
+def inventory_product_table_contracts() -> tuple[ProductTableContract, ...]:
+    """Return inventory-owned declarations independently of a candidate product."""
+    return tuple(
+        ProductTableContract(
+            logical_name=name,
+            physical_name=contract.table_name,
+            schema_version=INVENTORY_PRODUCT_SCHEMA_VERSION,
+            schema_hash=schema_hash(contract.schema),
+        )
+        for name, contract in sorted(generation_qualified_inventory_contracts().items())
+    )
+
+
+def _product_row(
+    contract: InventoryFabricContract, row: Mapping[str, Any], product_generation_id: str
+) -> dict[str, Any]:
+    normalized = _fabric_row(contract, row)
+    normalized[INVENTORY_PRODUCT_GENERATION_FIELD] = product_generation_id
+    if INVENTORY_SUBSCRIPTION_SCOPE_FIELD in contract.schema.names:
+        normalized[INVENTORY_SUBSCRIPTION_SCOPE_FIELD] = str(
+            row.get("subscription_id") or ""
+        ).strip().casefold()
+    if INVENTORY_RESOURCE_PAYLOAD_HASH_FIELD in contract.schema.names:
+        normalized[INVENTORY_RESOURCE_PAYLOAD_HASH_FIELD] = resource_payload_hash(
+            normalized.get("tags_json"), normalized.get("provider_payload_json")
+        )
+    return normalized
+
+
+def build_inventory_domain_product(
+    *,
+    datasets: Mapping[str, Sequence[Mapping[str, Any]]],
+    source_generation: str,
+    product_generation_id: str,
+) -> DomainProduct:
+    """Build the immutable five-table product from one computed source generation."""
+    contracts = generation_qualified_inventory_contracts()
+    if set(datasets) != set(contracts):
+        raise ValueError("inventory product requires the exact five declared datasets")
+    if any(
+        not isinstance(value, str) or re.fullmatch(r"[A-Za-z0-9_-]+", value) is None
+        for value in (source_generation, product_generation_id)
+    ):
+        raise ValueError("source and product generation IDs must be safe path segments")
+
+    tables: list[ProductTable] = []
+    manifests: list[ProductTableManifest] = []
+    for logical_name, contract in sorted(contracts.items()):
+        source_rows = datasets[logical_name]
+        quality = validate_inventory_dataset(logical_name, source_rows)
+        if not quality.passed:
+            raise ValueError(f"inventory product quality validation failed for {logical_name}")
+        table = ProductTable.from_rows(
+            logical_name=logical_name,
+            physical_name=contract.table_name,
+            schema=contract.schema,
+            rows=[_product_row(contract, row, product_generation_id) for row in source_rows],
+        )
+        tables.append(table)
+        manifests.append(
+            ProductTableManifest(
+                logical_name=logical_name,
+                physical_name=contract.table_name,
+                schema_version=INVENTORY_PRODUCT_SCHEMA_VERSION,
+                row_count=len(table.canonical_rows),
+                content_hash=table.content_hash,
+                schema_hash=schema_hash(table.schema),
+                quality=ProductQuality(
+                    passed=quality.passed,
+                    failed_records=quality.failed_records,
+                    rules=tuple(sorted(quality.rule_counts.items())),
+                ),
+            )
+        )
+
+    manifest = DomainProductManifest(
+        product_name="inventory",
+        product_generation_id=product_generation_id,
+        source_generation=source_generation,
+        schema_version=INVENTORY_PRODUCT_SCHEMA_VERSION,
+        atomic_group="inventory",
+        tables=tuple(manifests),
+        lineage=(source_generation,),
+        compatibility=("inventory-read/v1",),
+        product_hash="",
+    )
+    return DomainProduct(
+        manifest=replace(manifest, product_hash=manifest.computed_hash()),
+        tables=tuple(tables),
+    )
+
+
+def submit_inventory_domain_product(
+    publisher: FabricProductPublisher,
+    submission: InventoryProductSubmission,
+    *,
+    lease_guard: Callable[[], None] | None = None,
+    rollback_fence_allocator: Callable[[], int] | None = None,
+    visibility_check: Callable[[str], None] | None = None,
+) -> GenerationPointerSnapshot:
+    """Submit the inventory-owned product to the generic fenced publisher."""
+    if lease_guard is not None:
+        lease_guard()
+    InventoryPayloadStager(publisher.product_root).stage(
+        submission.product, lease_guard=lease_guard
+    )
+    InventoryStatusStager(publisher.product_root).stage(
+        submission.product, lease_guard=lease_guard
+    )
+    if lease_guard is not None:
+        lease_guard()
+    current = publisher.read_pointer()
+    if (
+        current.pointer is not None
+        and current.pointer.active_generation
+        == submission.product.manifest.product_generation_id
+    ):
+        existing = publisher.read_manifest(
+            submission.product.manifest.product_generation_id
+        )
+        if existing != submission.product.manifest:
+            raise ProductPublicationSafetyError(
+                "active inventory product generation is immutable"
+            )
+        if visibility_check is not None:
+            visibility_check(submission.product.manifest.product_generation_id)
+        return current
+    return publisher.publish(
+        submission.product,
+        pointer_conditions=submission.pointer_conditions,
+        owner_id=submission.owner_id,
+        fence=submission.fence,
+        lease_guard=lease_guard,
+        rollback_fence_allocator=rollback_fence_allocator,
+        pre_cas_hook=(
+            lambda: visibility_check(submission.product.manifest.product_generation_id)
+        )
+        if visibility_check is not None
+        else None,
+    )
+
+
+def _retained_software_status(status: Mapping[str, Any]) -> dict[str, Any]:
+    result = dict(status)
+    if str(result["state"]).casefold() == "ready":
+        result["state"] = "stale"
+    error = str(result.get("error") or "")
+    available = 2048 - len(_RETAINED_SOFTWARE_MESSAGE) - 2
+    result["error"] = (
+        f"{error[:available]}; {_RETAINED_SOFTWARE_MESSAGE}"
+        if error
+        else _RETAINED_SOFTWARE_MESSAGE
+    )
+    return result

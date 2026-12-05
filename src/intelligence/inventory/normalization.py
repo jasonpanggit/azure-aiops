@@ -320,21 +320,32 @@ def normalize_paas_resources(
     *,
     run_id: str,
 ) -> list[dict]:
-    """Project non-VM/Arc generic Resources rows into ResourceObservation rows."""
+    """Project generic Resources rows into lossless ResourceObservation rows."""
     observations: list[ResourceObservation] = []
     for row in rows:
-        resource_type = str(row.get("type") or row.get("resource_type") or "").casefold()
-        if resource_type in {
-            "microsoft.compute/virtualmachines",
-            "microsoft.hybridcompute/machines",
-        }:
-            continue
         if not str(row.get("id") or row.get("resource_id") or "").strip():
-            continue
+            raise ValueError("Inventory resource identity is incomplete")
+        for aliases in (
+            ("name", "resource_name"), ("type", "resource_type"),
+            ("tenantId", "tenant_id"), ("subscriptionId", "subscription_id"),
+        ):
+            if not any(isinstance(row.get(key), str) and row[key].strip() for key in aliases):
+                raise ValueError("Inventory resource identity is incomplete")
+        if not any(key in row for key in ("resourceGroup", "resource_group")) or "location" not in row:
+            raise ValueError("Inventory resource identity is incomplete")
+        if any(
+            field not in row or not (row[field] is None or isinstance(row[field], dict))
+            for field in ("tags", "properties")
+        ):
+            raise ValueError("Inventory resource provider payload is incomplete")
+        resource_type = str(row.get("type") or row.get("resource_type") or "").casefold()
         observations.append(
             ResourceObservation.from_provider_row(
                 dict(row),
-                family="paas",
+                family="os" if resource_type in {
+                    "microsoft.compute/virtualmachines",
+                    "microsoft.hybridcompute/machines",
+                } else "paas",
                 observed_at=str(row.get("observed_at") or row.get("observedAt") or observed),
                 ingestion_run_id=run_id,
                 query_version=str(row.get("query_version") or "inventory-resources-v1"),

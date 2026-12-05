@@ -33,6 +33,7 @@ import hashlib
 import json
 import os
 import re
+import sys
 import tempfile
 import threading
 from codecs import getincrementaldecoder
@@ -43,7 +44,18 @@ from pathlib import Path
 from typing import Any, Self
 from urllib.parse import urlparse
 
-from storage.fs import ONELAKE_HOST, is_onelake_uri
+from storage.atomic_documents import (
+    _create_remote_bytes,  # noqa: F401
+    _create_remote_bytes_atomic,
+    _replace_remote_bytes_atomic,
+)
+from storage.bounded_reads import (
+    BoundedReadConflictError,
+    BoundedReadLimitError,
+    read_bounded_remote_bytes,
+)
+from storage.document_errors import DocumentConflictError
+from storage.fs import ONELAKE_HOST, is_missing_onelake_path, is_onelake_uri
 
 try:  # pragma: no cover - azure-core is always installed alongside adlfs
     from azure.core import MatchConditions
@@ -65,10 +77,6 @@ class DocumentTooLargeError(ValueError):
     """A stored document exceeds the caller-supplied byte limit."""
 
 
-class DocumentConflictError(RuntimeError):
-    """Raised when a concurrent writer advanced the revision mid-update."""
-
-
 @dataclass(frozen=True)
 class DocumentSnapshot:
     """One JSON document read together with its storage concurrency token."""
@@ -87,34 +95,6 @@ def _document_body(payload: dict[str, Any]) -> bytes:
 
 def _local_etag(body: bytes) -> str:
     return f'"sha256:{hashlib.sha256(body).hexdigest()}"'
-
-
-def _create_remote_bytes(file_client: Any, body: bytes, *, name: str) -> str:
-    """Create one OneLake file without the SDK's unsupported upload shortcut.
-
-    On OneLake, ``upload_data(overwrite=False)`` creates the path and then
-    receives ``PathNotFound`` from its append request.  Explicit DFS
-    create/append/flush calls work and preserve create-only semantics through
-    ``If-None-Match: *``.
-    """
-
-    try:
-        created = file_client.create_file(if_none_match="*")
-    except (ResourceExistsError, ResourceModifiedError) as exc:
-        raise DocumentConflictError(f"Document {name} already exists") from exc
-    try:
-        file_client.append_data(body, offset=0, length=len(body))
-        flushed = file_client.flush_data(len(body))
-    except Exception:
-        # The guarded create belongs to this writer. Remove an incomplete file
-        # so a retry cannot mistake a zero-byte artifact for durable state.
-        with suppress(Exception):
-            file_client.delete_file()
-        raise
-    etag = str((flushed or {}).get("etag") or (created or {}).get("etag") or "")
-    if not etag:
-        etag = str(file_client.get_file_properties().etag)
-    return etag
 
 
 @contextmanager
@@ -145,20 +125,65 @@ def _interprocess_lock(path: Path):
                 fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
+def _publish_local_bytes_atomic(
+    path: Path, body: bytes, *, create_only: bool, name: str,
+    before_commit: Callable[[], None] | None = None,
+) -> str:
+    """Publish a complete local sibling with an optional create-only condition."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary_path = ""
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="wb",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as temporary:
+            temporary_path = temporary.name
+            temporary.write(body)
+            temporary.flush()
+            os.fsync(temporary.fileno())
+        if before_commit is not None:
+            before_commit()
+        if create_only:
+            try:
+                os.link(temporary_path, path)
+            except FileExistsError as exc:
+                raise DocumentConflictError(f"Document {name} already exists") from exc
+        else:
+            os.replace(temporary_path, path)
+    finally:
+        if temporary_path:
+            Path(temporary_path).unlink(missing_ok=True)
+    return _local_etag(body)
+
+
 class OneLakeDocumentStore:
     """Revisioned JSON documents under a OneLake (or local) root.
 
     ``root`` is either a local directory or a OneLake URI of the form
     ``abfss://<workspace>@onelake.dfs.fabric.microsoft.com/<lakehouse>/Files/<path>``.
     Documents are addressed by a relative name (``state/connections.json``).
+    ``file_system_client`` can reuse an existing OneLake filesystem connection.
     """
 
-    def __init__(self, root: Path | str) -> None:
+    def __init__(self, root: Path | str, *, file_system_client: Any = None) -> None:
         self.root = str(root).rstrip("/")
         self.is_remote = is_onelake_uri(self.root)
+        if file_system_client is not None and not self.is_remote:
+            raise ValueError("A file system client requires a OneLake root")
+        if file_system_client is not None:
+            workspace, _, host = urlparse(self.root).netloc.partition("@")
+            if not workspace or host.lower() != ONELAKE_HOST:
+                raise ValueError("A file system client requires a valid OneLake root")
         self._lock = threading.Lock()
-        self._file_system_client = None
-        self._base = self.root if not self.is_remote else None
+        self._file_system_client = file_system_client
+        self._base = (
+            self.root
+            if not self.is_remote
+            else urlparse(self.root).path.strip("/") if file_system_client is not None else None
+        )
 
     @classmethod
     def remote(cls, root: str, *, credential: Any) -> ExplicitRemoteDocumentStore:
@@ -222,10 +247,13 @@ class OneLakeDocumentStore:
         A missing or malformed document reads as empty rather than raising:
         callers treat "no document" and "unreadable document" identically
         (start from scratch), and a corrupt blob must not take the API down.
+        OneLake 404s with an unavailable or unknown cause still raise; only
+        confirmed missing-file error codes are treated as an absent document.
 
-        Local reads share the interprocess lock with document creation and
-        updates, preventing a read from observing a partially written file.
-        Remote writes are conditional on OneLake ETags.
+        The process-local lock serializes this instance's threads. Cross-replica
+        writes publish a complete sibling with a conditional rename; older
+        writers that upload directly to the destination do not share that
+        protection.
         """
         with self._lock:
             local_path = Path(self._path(name))
@@ -254,10 +282,13 @@ class OneLakeDocumentStore:
 
         Unlike :meth:`read`, this consequential-write primitive fails closed
         on malformed or unavailable content.  Remote reads pin the download to
-        the properties ETag, so callers never pair one payload with another
-        version's token. ``max_bytes`` rejects a larger document before JSON
-        decoding (remote reads check the advertised size before downloading).
+        the properties ETag. ``max_bytes`` bounds the raw document before JSON
+        decoding; it is not a bound on decoded-object memory or request time.
         """
+        if max_bytes is not None and (
+            type(max_bytes) is not int or not 0 < max_bytes < sys.maxsize
+        ):
+            raise ValueError("Document byte limit must be a positive integer")
 
         if max_bytes is not None and (type(max_bytes) is not int or max_bytes <= 0):
             raise ValueError("Document byte limit must be a positive integer")
@@ -265,18 +296,35 @@ class OneLakeDocumentStore:
             path = self._path(name)
             if self.is_remote:
                 file_client = self._client().get_file_client(path)
+                etag = None
                 try:
-                    properties = file_client.get_file_properties()
-                    etag = str(properties.etag)
-                    size = getattr(properties, "size", None)
-                    if max_bytes is not None and isinstance(size, int) and size > max_bytes:
-                        raise DocumentTooLargeError("Document exceeds byte limit")
-                    downloaded = file_client.download_file(
-                        etag=etag,
-                        match_condition=MatchConditions.IfNotModified,
-                    )
-                    body = downloaded.readall()
-                except ResourceNotFoundError:
+                    if max_bytes is None:
+                        properties = file_client.get_file_properties()
+                        etag = str(properties.etag)
+                        body = file_client.download_file(
+                            etag=etag,
+                            match_condition=MatchConditions.IfNotModified,
+                        ).readall()
+                    else:
+                        try:
+                            body, etag = read_bounded_remote_bytes(
+                                file_client, max_bytes=max_bytes
+                            )
+                        except BoundedReadLimitError as exc:
+                            raise DocumentTooLargeError(
+                                "Document exceeds byte limit"
+                            ) from exc
+                        except BoundedReadConflictError as exc:
+                            raise DocumentConflictError(
+                                "Document changed or has unavailable metadata"
+                            ) from exc
+                except ResourceNotFoundError as exc:
+                    if not is_missing_onelake_path(exc):
+                        raise
+                    if etag is not None:
+                        raise DocumentConflictError(
+                            f"Document {name} changed while it was read; reload and retry"
+                        ) from exc
                     return DocumentSnapshot(payload={}, etag=None)
                 except ResourceModifiedError as exc:
                     raise DocumentConflictError(
@@ -286,7 +334,13 @@ class OneLakeDocumentStore:
                 local_path = Path(path)
                 with _interprocess_lock(local_path):
                     try:
-                        body = local_path.read_bytes()
+                        if max_bytes is None:
+                            body = local_path.read_bytes()
+                        else:
+                            with local_path.open("rb") as handle:
+                                body = handle.read(max_bytes + 1)
+                            if len(body) > max_bytes:
+                                raise DocumentTooLargeError("Document exceeds byte limit")
                     except FileNotFoundError:
                         return DocumentSnapshot(payload={}, etag=None)
                     etag = _local_etag(body)
@@ -307,11 +361,7 @@ class OneLakeDocumentStore:
         *,
         before_commit: Callable[[], None] | None = None,
     ) -> DocumentSnapshot:
-        """Create an immutable JSON record, failing if it already exists.
-
-        ``before_commit`` runs immediately before the write so a caller can
-        re-assert a lease it owns.
-        """
+        """Create an immutable JSON record after any caller-owned lease check."""
 
         body = _document_body(payload)
         etag = self._create_bytes_only(name, body, before_commit=before_commit)
@@ -469,31 +519,17 @@ class OneLakeDocumentStore:
         with self._lock:
             path = self._path(name)
             if self.is_remote:
-                file_client = self._client().get_file_client(path)
-                if before_commit is not None:
-                    before_commit()
-                etag = _create_remote_bytes(file_client, body, name=name)
+                etag = _create_remote_bytes_atomic(
+                    self._client(), path, body, name=name,
+                    **({"before_commit": before_commit} if before_commit is not None else {}),
+                )
             else:
                 local_path = Path(path)
                 with _interprocess_lock(local_path):
-                    local_path.parent.mkdir(parents=True, exist_ok=True)
-                    if before_commit is not None:
-                        before_commit()
-                    try:
-                        descriptor = os.open(
-                            local_path,
-                            os.O_CREAT | os.O_EXCL | os.O_WRONLY,
-                            0o600,
-                        )
-                    except FileExistsError as exc:
-                        raise DocumentConflictError(
-                            f"Document {name} already exists"
-                        ) from exc
-                    with os.fdopen(descriptor, "wb") as handle:
-                        handle.write(body)
-                        handle.flush()
-                        os.fsync(handle.fileno())
-                    etag = _local_etag(body)
+                    etag = _publish_local_bytes_atomic(
+                        local_path, body, create_only=True, name=name,
+                        before_commit=before_commit,
+                    )
         return etag
 
     def replace_if_match(
@@ -502,40 +538,45 @@ class OneLakeDocumentStore:
         payload: dict[str, Any],
         *,
         expected_etag: str | None,
+        destination_lease_id: str | None = None,
         before_commit: Callable[[], None] | None = None,
     ) -> DocumentSnapshot:
-        """Replace a document only when storage still has ``expected_etag``.
+        """Replace an observed document after any caller-owned lease check.
 
-        ``before_commit`` runs immediately before the conditional write so a
-        caller can re-assert a lease it owns.
+        A lease-conditioned rename may break the destination lease after commit.
+        Callers must verify the endpoint's lease semantics independently.
         """
 
         if not expected_etag:
             raise DocumentConflictError(
                 f"Document {name} has no predecessor ETag; use create_only"
             )
+        if destination_lease_id is not None and (
+            not isinstance(destination_lease_id, str)
+            or not destination_lease_id.strip()
+            or not self.is_remote
+        ):
+            raise ValueError("A remote destination lease ID is required")
         body = _document_body(payload)
         with self._lock:
             path = self._path(name)
             if self.is_remote:
-                file_client = self._client().get_file_client(path)
-                if before_commit is not None:
-                    before_commit()
                 try:
-                    result = file_client.upload_data(
-                        body,
-                        overwrite=True,
-                        length=len(body),
-                        etag=expected_etag,
-                        match_condition=MatchConditions.IfNotModified,
+                    etag = _replace_remote_bytes_atomic(
+                        self._client(), path, body,
+                        expected_etag=expected_etag, name=name,
+                        **({"before_commit": before_commit} if before_commit is not None else {}),
+                        **(
+                            {"destination_lease_id": destination_lease_id}
+                            if destination_lease_id is not None else {}
+                        ),
                     )
                 except (ResourceNotFoundError, ResourceModifiedError) as exc:
+                    if isinstance(exc, ResourceNotFoundError) and not is_missing_onelake_path(exc):
+                        raise
                     raise DocumentConflictError(
                         f"Document {name} ETag changed; reload and retry"
                     ) from exc
-                etag = str((result or {}).get("etag") or "")
-                if not etag:
-                    etag = str(file_client.get_file_properties().etag)
             else:
                 local_path = Path(path)
                 with _interprocess_lock(local_path):
@@ -585,16 +626,17 @@ class OneLakeDocumentStore:
         try:
             if self.is_remote:
                 file_client = self._client().get_file_client(path)
-                try:
-                    downloaded = file_client.download_file()
-                except ResourceNotFoundError:
-                    return {}
+                downloaded = file_client.download_file()
                 payload = json.loads(downloaded.readall())
             else:
                 local_path = Path(path)
                 if not local_path.exists():
                     return {}
                 payload = json.loads(local_path.read_text(encoding="utf-8"))
+        except ResourceNotFoundError as exc:
+            if is_missing_onelake_path(exc):
+                return {}
+            raise
         except (OSError, ValueError, HttpResponseError):
             if suppress_errors:
                 return {}
@@ -606,13 +648,20 @@ class OneLakeDocumentStore:
         raise ValueError(f"Document {name} must contain a JSON object")
 
     def write(
-        self, name: str, payload: dict[str, Any], *, expected_revision: int
+        self,
+        name: str,
+        payload: dict[str, Any],
+        *,
+        expected_revision: int,
+        before_commit: Callable[[], None] | None = None,
     ) -> None:
         """Persist ``payload`` if the stored revision still matches.
 
         Local updates use an inter-process lock and atomic replacement.
         OneLake updates use the ETag read with the document as an ``If-Match``
         precondition, so two replicas cannot both commit from one revision.
+        ``before_commit`` is rechecked after staging, immediately before
+        publishing the replacement.
         """
         with self._lock:
             body = json.dumps(payload, indent=2, sort_keys=True) + "\n"
@@ -620,6 +669,7 @@ class OneLakeDocumentStore:
             if self.is_remote:
                 file_client = self._client().get_file_client(path)
                 data = body.encode("utf-8")
+                etag = None
                 try:
                     properties = file_client.get_file_properties()
                     etag = str(properties.etag)
@@ -629,8 +679,16 @@ class OneLakeDocumentStore:
                     )
                     current_payload = json.loads(downloaded.readall())
                     if not isinstance(current_payload, dict):
-                        raise TypeError(f"Document {name} must contain a JSON object")
-                except ResourceNotFoundError:
+                        raise TypeError(
+                            f"Document {name} must contain a JSON object"
+                        )
+                except ResourceNotFoundError as exc:
+                    if not is_missing_onelake_path(exc):
+                        raise
+                    if etag is not None:
+                        raise DocumentConflictError(
+                            f"Document {name} changed while it was read; reload and retry"
+                        ) from exc
                     etag = ""
                     current_payload = {}
                 except ResourceModifiedError as exc:
@@ -643,17 +701,19 @@ class OneLakeDocumentStore:
                         f"Document {name} changed during update (revision {current}, "
                         f"expected {expected_revision}); reload and retry"
                     )
+                if before_commit is not None:
+                    before_commit()
                 try:
                     if etag:
-                        file_client.upload_data(
-                            data,
-                            overwrite=True,
-                            length=len(data),
-                            etag=etag,
-                            match_condition=MatchConditions.IfNotModified,
+                        _replace_remote_bytes_atomic(
+                            self._client(), path, data,
+                            expected_etag=etag, name=name, before_commit=before_commit,
                         )
                     else:
-                        _create_remote_bytes(file_client, data, name=name)
+                        _create_remote_bytes_atomic(
+                            self._client(), path, data, name=name,
+                            before_commit=before_commit,
+                        )
                 except (ResourceExistsError, ResourceModifiedError) as exc:
                     raise DocumentConflictError(
                         f"Document {name} changed during update; reload and retry"
@@ -661,38 +721,32 @@ class OneLakeDocumentStore:
             else:
                 local_path = Path(path)
                 with _interprocess_lock(local_path):
-                    current = int(
-                        self._read_locked(
-                            name,
-                            suppress_errors=False,
-                        ).get("revision")
-                        or 0
-                    )
+                    try:
+                        current_payload = json.loads(
+                            local_path.read_text(encoding="utf-8")
+                        )
+                    except FileNotFoundError:
+                        current_payload = {}
+                        existed = False
+                    else:
+                        existed = True
+                        if not isinstance(current_payload, dict):
+                            raise ValueError(  # noqa: TRY004 - preserve the strict-read contract
+                                f"Document {name} must contain a JSON object"
+                            )
+                    current = int(current_payload.get("revision") or 0)
                     if current != expected_revision:
                         raise DocumentConflictError(
                             f"Document {name} changed during update "
                             f"(revision {current}, expected {expected_revision}); "
                             "reload and retry"
                         )
-                    local_path.parent.mkdir(parents=True, exist_ok=True)
-                    temporary_path = ""
-                    try:
-                        with tempfile.NamedTemporaryFile(
-                            mode="w",
-                            encoding="utf-8",
-                            dir=local_path.parent,
-                            prefix=f".{local_path.name}.",
-                            suffix=".tmp",
-                            delete=False,
-                        ) as temporary:
-                            temporary.write(body)
-                            temporary.flush()
-                            os.fsync(temporary.fileno())
-                            temporary_path = temporary.name
-                        os.replace(temporary_path, local_path)
-                    finally:
-                        if temporary_path:
-                            Path(temporary_path).unlink(missing_ok=True)
+                    if before_commit is not None:
+                        before_commit()
+                    _publish_local_bytes_atomic(
+                        local_path, body.encode("utf-8"), create_only=not existed, name=name,
+                        before_commit=before_commit,
+                    )
 
     def list_names(
         self,
@@ -710,17 +764,15 @@ class OneLakeDocumentStore:
             path = self._path(prefix)
             if self.is_remote:
                 try:
-                    pages = (
-                        self._client()
-                        .get_paths(
-                            path=path,
-                            recursive=True,
-                            max_results=page_size,
-                        )
-                        .by_page(continuation_token=continuation)
-                    )
+                    pages = self._client().get_paths(
+                        path=path,
+                        recursive=True,
+                        max_results=page_size,
+                    ).by_page(continuation_token=continuation)
                     page = next(pages)
-                except ResourceNotFoundError:
+                except ResourceNotFoundError as exc:
+                    if not is_missing_onelake_path(exc):
+                        raise
                     return [], None
                 except StopIteration:
                     return [], None
@@ -751,6 +803,94 @@ class OneLakeDocumentStore:
             next_token = str(next_offset) if next_offset < len(names) else None
             return page, next_token
 
+    def list_flat_names_bounded(self, prefix: str, *, max_entries: int) -> list[str]:
+        """Return a complete flat listing, or fail before exceeding its entry limit."""
+        if type(max_entries) is not int or not 0 < max_entries < sys.maxsize:
+            raise ValueError("Listing entry limit must be a positive integer")
+        with self._lock:
+            path = self._path(prefix)
+            relative_prefix = Path(prefix).as_posix().rstrip("/") + "/"
+            names: list[str] = []
+            if not self.is_remote:
+                try:
+                    entries = os.scandir(path)
+                except FileNotFoundError:
+                    return []
+                try:
+                    with entries:
+                        for count, entry in enumerate(entries, start=1):
+                            if count > max_entries:
+                                raise BoundedReadLimitError("Listing exceeds entry limit")
+                            if entry.is_symlink() or not entry.is_file(follow_symlinks=False):
+                                raise BoundedReadConflictError("Listing contains a non-file entry")
+                            if len(entry.name) > 4096:
+                                raise BoundedReadConflictError("Listing contains an invalid name")
+                            if not entry.name.endswith(".lock"):
+                                names.append(f"{relative_prefix}{entry.name}")
+                except FileNotFoundError as exc:
+                    raise BoundedReadConflictError("Listing changed during traversal") from exc
+                return sorted(names)
+
+            expected_prefix = path.rstrip("/") + "/"
+            page_size = min(200, max_entries + 1)
+            count = 0
+            page_count = 0
+            seen_names: set[str] = set()
+            seen_tokens: set[str] = set()
+            try:
+                pages = self._client().get_paths(
+                    path=path, recursive=True, max_results=page_size
+                ).by_page(continuation_token=None)
+                while True:
+                    try:
+                        page = next(pages)
+                    except StopIteration:
+                        if page_count:
+                            raise BoundedReadConflictError("Listing ended before completion")
+                        return []
+                    page_count += 1
+                    if page_count > max_entries + 1:
+                        raise BoundedReadLimitError("Listing exceeds page limit")
+                    for page_entries, item in enumerate(page, start=1):
+                        count += 1
+                        if count > max_entries:
+                            raise BoundedReadLimitError("Listing exceeds entry limit")
+                        if page_entries > page_size:
+                            raise BoundedReadConflictError("Listing page exceeds requested size")
+                        name = getattr(item, "name", None)
+                        is_directory = getattr(item, "is_directory", None)
+                        if (
+                            type(is_directory) is not bool
+                            or is_directory
+                            or not isinstance(name, str)
+                            or not name.startswith(expected_prefix)
+                            or len(name) > 4096
+                        ):
+                            raise BoundedReadConflictError("Listing contains an invalid entry")
+                        leaf = name.removeprefix(expected_prefix)
+                        if not leaf or "/" in leaf or leaf in seen_names:
+                            raise BoundedReadConflictError("Listing contains an invalid entry")
+                        seen_names.add(leaf)
+                        names.append(f"{relative_prefix}{leaf}")
+                    if not hasattr(pages, "continuation_token"):
+                        raise BoundedReadConflictError("Listing continuation is unavailable")
+                    token = pages.continuation_token
+                    if token is None or token == "":
+                        return sorted(names)
+                    if (
+                        not isinstance(token, str)
+                        or len(token) > 8192
+                        or token in seen_tokens
+                    ):
+                        raise BoundedReadConflictError("Listing continuation is invalid")
+                    seen_tokens.add(token)
+            except ResourceNotFoundError as exc:
+                if not is_missing_onelake_path(exc):
+                    raise
+                if page_count:
+                    raise BoundedReadConflictError("Listing changed during traversal") from exc
+                return []
+
     def delete(self, name: str, *, expected_revision: int | None = None) -> None:
         """Delete a document, optionally only at the observed revision."""
 
@@ -758,6 +898,7 @@ class OneLakeDocumentStore:
             path = self._path(name)
             if self.is_remote:
                 file_client = self._client().get_file_client(path)
+                etag = None
                 try:
                     properties = file_client.get_file_properties()
                     etag = str(properties.etag)
@@ -784,7 +925,13 @@ class OneLakeDocumentStore:
                         etag=etag,
                         match_condition=MatchConditions.IfNotModified,
                     )
-                except ResourceNotFoundError:
+                except ResourceNotFoundError as exc:
+                    if not is_missing_onelake_path(exc):
+                        raise
+                    if etag is not None:
+                        raise DocumentConflictError(
+                            f"Document {name} changed during deletion; reload and retry"
+                        ) from exc
                     return
                 except ResourceModifiedError as exc:
                     raise DocumentConflictError(
