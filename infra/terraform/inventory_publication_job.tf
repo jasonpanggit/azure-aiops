@@ -62,6 +62,44 @@ locals {
   }
 }
 
+locals {
+  inventory_job_dispatch_enabled = var.enable_fabric && var.enable_inventory_publication_job
+}
+
+# The API starts the Job under its own identity. Starting a Job is not granted
+# to the shared apps identity attached to the web and enrichment workloads.
+resource "azurerm_user_assigned_identity" "inventory_job_trigger" {
+  count               = local.inventory_job_dispatch_enabled ? 1 : 0
+  name                = "${local.base}-inventory-trigger-id"
+  resource_group_name = azurerm_resource_group.main.name
+  location            = azurerm_resource_group.main.location
+  tags                = local.tags
+}
+
+resource "azurerm_role_definition" "inventory_job_trigger" {
+  count = local.inventory_job_dispatch_enabled ? 1 : 0
+
+  name  = "${local.base}-inventory-job-trigger"
+  scope = "/subscriptions/${var.subscription_id}"
+  permissions {
+    actions = [
+      "Microsoft.App/jobs/read",
+      "Microsoft.App/jobs/start/action",
+      "Microsoft.App/jobs/executions/read",
+      "Microsoft.App/jobs/execution/read",
+    ]
+  }
+  assignable_scopes = ["/subscriptions/${var.subscription_id}"]
+}
+
+resource "azurerm_role_assignment" "inventory_job_trigger" {
+  count                            = local.inventory_job_dispatch_enabled ? 1 : 0
+  scope                            = azurerm_container_app_job.inventory_publication[0].id
+  role_definition_id               = azurerm_role_definition.inventory_job_trigger[0].role_definition_resource_id
+  principal_id                     = azurerm_user_assigned_identity.inventory_job_trigger[0].principal_id
+  skip_service_principal_aad_check = true
+}
+
 resource "azurerm_role_assignment" "inventory_publisher_key_vault" {
   count = var.enable_fabric && var.enable_inventory_publication_job ? 1 : 0
 

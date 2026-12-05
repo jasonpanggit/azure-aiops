@@ -36,7 +36,7 @@ import re
 import tempfile
 import threading
 from codecs import getincrementaldecoder
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
@@ -59,6 +59,10 @@ except ImportError:  # pragma: no cover - local-disk-only environments
     ResourceExistsError = ()  # type: ignore[assignment]
     ResourceModifiedError = ()  # type: ignore[assignment]
     ResourceNotFoundError = ()  # type: ignore[assignment]
+
+
+class DocumentTooLargeError(ValueError):
+    """A stored document exceeds the caller-supplied byte limit."""
 
 
 class DocumentConflictError(RuntimeError):
@@ -243,15 +247,20 @@ class OneLakeDocumentStore:
                     return self._read_locked(name, suppress_errors=False)
             return self._read_locked(name, suppress_errors=False)
 
-    def read_snapshot(self, name: str) -> DocumentSnapshot:
+    def read_snapshot(
+        self, name: str, *, max_bytes: int | None = None
+    ) -> DocumentSnapshot:
         """Read a JSON object and the exact ETag that guarded that read.
 
         Unlike :meth:`read`, this consequential-write primitive fails closed
         on malformed or unavailable content.  Remote reads pin the download to
         the properties ETag, so callers never pair one payload with another
-        version's token.
+        version's token. ``max_bytes`` rejects a larger document before JSON
+        decoding (remote reads check the advertised size before downloading).
         """
 
+        if max_bytes is not None and (type(max_bytes) is not int or max_bytes <= 0):
+            raise ValueError("Document byte limit must be a positive integer")
         with self._lock:
             path = self._path(name)
             if self.is_remote:
@@ -259,6 +268,9 @@ class OneLakeDocumentStore:
                 try:
                     properties = file_client.get_file_properties()
                     etag = str(properties.etag)
+                    size = getattr(properties, "size", None)
+                    if max_bytes is not None and isinstance(size, int) and size > max_bytes:
+                        raise DocumentTooLargeError("Document exceeds byte limit")
                     downloaded = file_client.download_file(
                         etag=etag,
                         match_condition=MatchConditions.IfNotModified,
@@ -278,6 +290,8 @@ class OneLakeDocumentStore:
                     except FileNotFoundError:
                         return DocumentSnapshot(payload={}, etag=None)
                     etag = _local_etag(body)
+            if max_bytes is not None and len(body) > max_bytes:
+                raise DocumentTooLargeError("Document exceeds byte limit")
             try:
                 payload = json.loads(body)
             except (TypeError, json.JSONDecodeError) as exc:
@@ -290,11 +304,17 @@ class OneLakeDocumentStore:
         self,
         name: str,
         payload: dict[str, Any],
+        *,
+        before_commit: Callable[[], None] | None = None,
     ) -> DocumentSnapshot:
-        """Create an immutable JSON record, failing if it already exists."""
+        """Create an immutable JSON record, failing if it already exists.
+
+        ``before_commit`` runs immediately before the write so a caller can
+        re-assert a lease it owns.
+        """
 
         body = _document_body(payload)
-        etag = self._create_bytes_only(name, body)
+        etag = self._create_bytes_only(name, body, before_commit=before_commit)
         return DocumentSnapshot(payload=dict(payload), etag=etag)
 
     def create_text_only(self, name: str, content: str) -> str:
@@ -439,16 +459,26 @@ class OneLakeDocumentStore:
 
         return iterate()
 
-    def _create_bytes_only(self, name: str, body: bytes) -> str:
+    def _create_bytes_only(
+        self,
+        name: str,
+        body: bytes,
+        *,
+        before_commit: Callable[[], None] | None = None,
+    ) -> str:
         with self._lock:
             path = self._path(name)
             if self.is_remote:
                 file_client = self._client().get_file_client(path)
+                if before_commit is not None:
+                    before_commit()
                 etag = _create_remote_bytes(file_client, body, name=name)
             else:
                 local_path = Path(path)
                 with _interprocess_lock(local_path):
                     local_path.parent.mkdir(parents=True, exist_ok=True)
+                    if before_commit is not None:
+                        before_commit()
                     try:
                         descriptor = os.open(
                             local_path,
@@ -472,8 +502,13 @@ class OneLakeDocumentStore:
         payload: dict[str, Any],
         *,
         expected_etag: str | None,
+        before_commit: Callable[[], None] | None = None,
     ) -> DocumentSnapshot:
-        """Replace a document only when storage still has ``expected_etag``."""
+        """Replace a document only when storage still has ``expected_etag``.
+
+        ``before_commit`` runs immediately before the conditional write so a
+        caller can re-assert a lease it owns.
+        """
 
         if not expected_etag:
             raise DocumentConflictError(
@@ -484,6 +519,8 @@ class OneLakeDocumentStore:
             path = self._path(name)
             if self.is_remote:
                 file_client = self._client().get_file_client(path)
+                if before_commit is not None:
+                    before_commit()
                 try:
                     result = file_client.upload_data(
                         body,
@@ -526,6 +563,8 @@ class OneLakeDocumentStore:
                             os.fsync(temporary.fileno())
                             temporary_path = temporary.name
                         os.chmod(temporary_path, 0o600)
+                        if before_commit is not None:
+                            before_commit()
                         os.replace(temporary_path, local_path)
                     finally:
                         if temporary_path:

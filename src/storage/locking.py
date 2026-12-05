@@ -30,6 +30,19 @@ _LOGGER = logging.getLogger(__name__)
 LEASE_DURATION_SECONDS = 60
 
 
+class RunLockContended(RuntimeError):
+    """Raised when another process currently holds a run lock."""
+
+
+def _is_lease_contention(error: object) -> bool:
+    code = getattr(error, "error_code", None)
+    status = getattr(error, "status_code", None)
+    return (
+        status == 409
+        and code in {"LeaseAlreadyPresent", "LeaseIsBreakingAndCannotBeAcquired"}
+    ) or (status == 412 and code == "LeaseIdMissing")
+
+
 class LeaseLostError(RuntimeError):
     """Raised once a finite service lease can no longer be renewed."""
 
@@ -135,8 +148,10 @@ class RunLock:
             self.path = self.root / Path(self.lock_document)
         self._handle = None
 
-    def _busy(self) -> RuntimeError:
-        return RuntimeError(f"Azure Resource Graph ingestion is already running for {self.root}")
+    def _busy(self) -> RunLockContended:
+        return RunLockContended(
+            f"Azure Resource Graph ingestion is already running for {self.root}"
+        )
 
     def _lock_file_client(self):
         """Resolve the OneLake lock file through the Data Lake SDK.
@@ -163,7 +178,7 @@ class RunLock:
         return file_system.get_file_client(str(lock_path))
 
     def _acquire_remote(self) -> None:
-        from azure.core.exceptions import ResourceExistsError
+        from azure.core.exceptions import HttpResponseError, ResourceExistsError
         from azure.storage.filedatalake import DataLakeLeaseClient
 
         file_client = self._lock_file_client()
@@ -177,6 +192,12 @@ class RunLock:
         lease = DataLakeLeaseClient(file_client)
         try:
             lease.acquire(lease_duration=LEASE_DURATION_SECONDS)
+        except HttpResponseError as exc:
+            # Only a lease conflict means another holder; auth, throttling and
+            # outage errors must not be reported as a running peer.
+            if _is_lease_contention(exc):
+                raise self._busy() from exc
+            raise
         except Exception as exc:
             raise self._busy() from exc
         self._lease = lease

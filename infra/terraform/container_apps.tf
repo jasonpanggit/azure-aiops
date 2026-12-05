@@ -104,8 +104,11 @@ resource "azurerm_container_app" "api" {
   revision_mode                = "Multiple"
 
   identity {
-    type         = "UserAssigned"
-    identity_ids = [azurerm_user_assigned_identity.apps.id]
+    type = "UserAssigned"
+    identity_ids = concat(
+      [azurerm_user_assigned_identity.apps.id],
+      local.inventory_job_dispatch_enabled ? [azurerm_user_assigned_identity.inventory_job_trigger[0].id] : [],
+    )
   }
 
   workload_profile_name = "api-d4"
@@ -616,6 +619,17 @@ resource "azurerm_container_app" "api" {
       env {
         name  = "AIOPS_DEPLOYMENT_SUBSCRIPTION_ID"
         value = var.subscription_id
+      }
+
+      dynamic "env" {
+        for_each = local.inventory_job_dispatch_enabled ? {
+          AIOPS_INVENTORY_PUBLICATION_JOB_ID     = azurerm_container_app_job.inventory_publication[0].id
+          AIOPS_INVENTORY_JOB_IDENTITY_CLIENT_ID = azurerm_user_assigned_identity.inventory_job_trigger[0].client_id
+        } : {}
+        content {
+          name  = env.key
+          value = env.value
+        }
       }
 
       env {

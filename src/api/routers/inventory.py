@@ -5,9 +5,11 @@ from __future__ import annotations
 import hmac
 import os
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from typing import Any
+from uuid import UUID
 
 from fastapi import APIRouter, Query, Request, Response
 
@@ -32,9 +34,14 @@ from intelligence.inventory.public_projection import (
 )
 from intelligence.inventory.read_port import InventoryReadPort
 from intelligence.inventory.service import InventoryService
-from storage.onelake_documents import DocumentConflictError
+from storage.locking import RunLock, RunLockContended
+from storage.onelake_documents import (
+    DocumentConflictError,
+    DocumentSnapshot,
+    OneLakeDocumentStore,
+)
+from storage.renewing_run import renewing_run_lock
 
-from .. import inventory_refresh_runs
 from ..dependencies import Context, CurrentPrincipal, OperatePrincipal, Page, ReadScope
 from ..errors import ApiError, ErrorCode
 from ..evidence import Evidence, envelope
@@ -47,6 +54,42 @@ from ..models import (
 router = APIRouter(prefix="/api/v1", tags=["inventory"])
 _GROUP_KEY = re.compile(r"^[^|/\\]{1,120}\|[^|/\\]{1,120}$")
 _PAAS_GROUP_KEY = re.compile(r"^[^|/\\]{1,160}\|[^|/\\]{1,120}\|[^|/\\]{1,120}$")
+
+
+_REFRESH_RUN_PREFIX = "refresh-"
+_TERMINAL_JOB_STATUSES = {
+    "Succeeded",
+    "Failed",
+    "Stopped",
+    "TimedOut",
+    "Cancelled",
+    "Canceled",
+}
+_DISPATCH_STATE_DOCUMENT = "state/inventory-dispatch.json"
+
+
+def _dispatch_started_at() -> str:
+    return datetime.now(UTC).isoformat(timespec="microseconds").replace("+00:00", "Z")
+
+
+def _save_dispatch_state(
+    documents: OneLakeDocumentStore,
+    snapshot: DocumentSnapshot,
+    state: dict[str, str],
+    assert_dispatch_lock: Callable[[], None],
+) -> DocumentSnapshot:
+    if snapshot.etag is None:
+        return documents.create_only(
+            _DISPATCH_STATE_DOCUMENT,
+            state,
+            before_commit=assert_dispatch_lock,
+        )
+    return documents.replace_if_match(
+        _DISPATCH_STATE_DOCUMENT,
+        state,
+        expected_etag=snapshot.etag,
+        before_commit=assert_dispatch_lock,
+    )
 
 
 def _scope_error_details(service: InventoryService, scope: ReadScope) -> dict[str, str]:
@@ -95,6 +138,29 @@ def _resource_evidence(service: InventoryService) -> Evidence:
     )
 
 
+def _refresh_execution_view(execution: dict[str, str]) -> dict[str, Any]:
+    raw_status = execution["status"]
+    if raw_status == "Succeeded":
+        status = "succeeded"
+    elif raw_status in _TERMINAL_JOB_STATUSES:
+        status = "failed"
+    else:
+        status = "running"
+    view: dict[str, Any] = {
+        "run_id": f"{_REFRESH_RUN_PREFIX}{execution['execution']}",
+        "execution": execution["execution"],
+        "status": status,
+        "started_at": execution.get("started_at") or None,
+        "finished_at": execution.get("finished_at") or None,
+        "duration_seconds": None,
+    }
+    if status == "succeeded":
+        view["result"] = {"status": "completed", "execution": execution["execution"]}
+    elif status == "failed":
+        view["error"] = "Inventory publication Job execution did not succeed"
+    return view
+
+
 def _lifecycle_evidence(service: InventoryService) -> Evidence:
     return Evidence(
         source_engine="intelligence.inventory.EOLReviewService",
@@ -125,135 +191,275 @@ def _authorize_trigger(request: Request) -> None:
     summary="Trigger an inventory acquisition/publication run",
 )
 def trigger_inventory_refresh(request: Request, response: Response) -> dict[str, Any]:
-    """Start an inventory refresh across all registered subscriptions.
-
-    Inventory remains the sole owner of acquisition/normalization/publication;
-    this endpoint only exposes an authenticated trigger over
-    `run_inventory_refresh_all_connections`, so a Fabric Data Pipeline (Web
-    activity + schedule trigger) can invoke it as a real, schedulable
-    Fabric-native artifact without duplicating acquisition or normalization
-    logic inside Fabric. Every active `SubscriptionConnection` in the
-    onboarding registry is refreshed independently (one subscription's
-    failure does not block the others), then merged into one deduplicated
-    snapshot before publishing to Fabric once.
-
-    Authenticated separately from the Entra principal flow via a shared
-    secret (``AIOPS_REFRESH_TRIGGER_SECRET``), because a Fabric Web activity
-    calling this endpoint on a schedule is a system-to-system caller, not an
-    interactive/gateway-authenticated user -- minting and refreshing an Entra
-    app-role token for that one activity adds real operational fragility for
-    no security benefit over a dedicated, rotatable trigger secret.
-
-    The run executes on a worker thread and this returns ``202`` immediately
-    with a ``run_id``. A full refresh outlives every HTTP client -- Container
-    Apps terminates an ingress request at a fixed 240 seconds -- so a
-    synchronous response could never report success, and the hourly Fabric
-    pipeline failed with a stream timeout on every otherwise-healthy run.
-    Poll ``GET /inventory/refresh/{run_id}`` for the outcome. Runs are
-    single-flight: a trigger arriving while one is still publishing adopts
-    that run rather than stacking a second acquisition on top of it -- and
-    still answers ``202`` with that run's ``Location``, so an overlapping
-    scheduled run waits on the in-flight outcome instead of succeeding early.
-    """
+    """Start or adopt the configured Job and return its durable execution ID."""
     _authorize_trigger(request)
 
-    config_path = os.environ.get("AIOPS_ARG_CONFIG", "").strip()
-    if not config_path:
+    job_id = os.environ.get("AIOPS_INVENTORY_PUBLICATION_JOB_ID", "").strip()
+    subscription_id = os.environ.get("AIOPS_DEPLOYMENT_SUBSCRIPTION_ID", "").strip()
+    identity_client_id = os.environ.get("AIOPS_INVENTORY_JOB_IDENTITY_CLIENT_ID", "").strip()
+    from ..inventory_publication_job import validate_job_resource_id
+
+    try:
+        if not subscription_id or UUID(identity_client_id).int == 0:
+            raise ValueError("Missing inventory Job setup binding")
+        validate_job_resource_id(job_id, subscription_id)
+    except ValueError as exc:
         raise ApiError(
             ErrorCode.PROVIDER_UNAVAILABLE,
-            "AIOPS_ARG_CONFIG is not configured for this deployment",
+            "Inventory publication Job is not configured for this deployment",
+            {"capability": "inventory", "provider_state": "unconfigured"},
+        ) from exc
+
+    lock_root = os.environ.get("AIOPS_HOME", "").strip()
+    if not lock_root:
+        raise ApiError(
+            ErrorCode.PROVIDER_UNAVAILABLE,
+            "Inventory dispatch coordination is not configured",
             {"capability": "inventory", "provider_state": "unconfigured"},
         )
-    fabric_config_path = os.environ.get("AIOPS_FABRIC_CONFIG", "").strip()
-
-    def _run() -> dict[str, Any]:
-        from api.inventory_orchestration import (
-            run_inventory_refresh_all_connections,
-        )
-
-        return run_inventory_refresh_all_connections(
-            config_path,
-            fabric_config_path=fabric_config_path,
-        )
-
-    run, adopted = inventory_refresh_runs.start_refresh(_run)
-    _set_poll_headers(request, response, run["run_id"])
-    return {**run, "adopted_existing_run": adopted}
-
-
-_TERMINAL_STATUS_CODES = {"succeeded": 200, "failed": 500}
-_POLL_INTERVAL_SECONDS = "30"
-
-
-def _set_poll_headers(request: Request, response: Response, run_id: str) -> None:
-    """Advertise the asynchronous request-reply contract a Web activity follows.
-
-    A Fabric/ADF Web activity that receives ``202`` with a ``Location`` header
-    keeps polling that URL until it stops answering ``202``, and then takes the
-    final status code as the activity outcome. That is what lets the pipeline
-    report the *real* refresh result instead of succeeding on the trigger.
-
-    The URL is resolved from the status route rather than the current request
-    path, so polling an alias such as ``/inventory/refresh/latest`` advertises
-    the run's own canonical URL instead of appending the id to the alias.
-    """
-
-    target = request.url_for("inventory_refresh_status", run_id=run_id)
-    proto = request.headers.get("x-forwarded-proto", target.scheme)
-    host = request.headers.get("x-forwarded-host", request.headers.get("host", target.netloc))
-    response.headers["Location"] = f"{proto}://{host}{target.path}"
-    response.headers["Retry-After"] = _POLL_INTERVAL_SECONDS
-
-
-def _trigger_authorized(request: Request) -> bool:
     try:
-        _authorize_trigger(request)
-    except ApiError:
-        return False
-    return True
+        from ..inventory_publication_job import (
+            InventoryPublicationJobStartRejected,
+            get_inventory_publication_execution,
+            get_inventory_publication_start_operation,
+            start_inventory_publication_job,
+        )
+
+        with renewing_run_lock(
+            RunLock(lock_root, lock_document="state/inventory-dispatch.lock"),
+            lease_name="inventory dispatch lease",
+        ) as dispatch_lock:
+            documents = OneLakeDocumentStore(lock_root)
+            state_snapshot = documents.read_snapshot(
+                _DISPATCH_STATE_DOCUMENT, max_bytes=4096
+            )
+            state = state_snapshot.payload
+            phase = state.get("phase")
+            if state_snapshot.etag is not None and phase is None:
+                raise RuntimeError("Inventory dispatch record is invalid")
+            if phase not in {
+                None,
+                "rejected",
+                "starting",
+                "operation",
+                "resolving",
+                "started",
+            }:
+                raise RuntimeError("Inventory dispatch record is invalid")
+            if phase is not None and state.get("job_id") != job_id:
+                raise RuntimeError("Inventory dispatch record belongs to a different Job")
+            if phase == "starting":
+                raise ApiError(
+                    ErrorCode.CONFLICT,
+                    "A previous inventory Job start is unresolved; refusing to "
+                    "start a duplicate execution",
+                    {"capability": "inventory", "provider_state": "uncertain"},
+                )
+            if phase == "operation":
+                started_at = state.get("started_at")
+                location = state.get("operation")
+                if not isinstance(started_at, str) or not isinstance(location, str):
+                    raise RuntimeError("Inventory dispatch operation is invalid")
+                execution_name = get_inventory_publication_start_operation(
+                    job_id, location, subscription_id=subscription_id
+                )
+                if execution_name is None:
+                    raise ApiError(
+                        ErrorCode.CONFLICT,
+                        "A previous inventory Job start is still being resolved",
+                        {"capability": "inventory", "provider_state": "uncertain"},
+                    )
+                state_snapshot = _save_dispatch_state(
+                    documents,
+                    state_snapshot,
+                    {
+                        "phase": "resolving",
+                        "job_id": job_id,
+                        "started_at": started_at,
+                        "execution": execution_name,
+                    },
+                    dispatch_lock.assert_held,
+                )
+                state = state_snapshot.payload
+                phase = "resolving"
+
+            if phase == "resolving":
+                started_at = state.get("started_at")
+                execution_name = state.get("execution")
+                if not isinstance(started_at, str) or not isinstance(execution_name, str):
+                    raise RuntimeError("Inventory dispatch operation is invalid")
+                execution = get_inventory_publication_execution(
+                    job_id, execution_name, subscription_id=subscription_id
+                )
+                if execution is None:
+                    raise ApiError(
+                        ErrorCode.CONFLICT,
+                        "The previous inventory Job execution is not yet available",
+                        {"capability": "inventory", "provider_state": "uncertain"},
+                    )
+                _save_dispatch_state(
+                    documents,
+                    state_snapshot,
+                    {
+                        "phase": "started",
+                        "job_id": job_id,
+                        "started_at": started_at,
+                        "execution": execution_name,
+                    },
+                    dispatch_lock.assert_held,
+                )
+                dispatch_lock.assert_held()
+                response.status_code = 200
+                return {
+                    **_refresh_execution_view(execution),
+                    "adopted_existing_run": True,
+                }
+
+            if phase == "started":
+                execution_name = state.get("execution")
+                if not isinstance(execution_name, str) or not execution_name:
+                    raise RuntimeError("Inventory dispatch record is invalid")
+                execution = get_inventory_publication_execution(
+                    job_id,
+                    execution_name,
+                    subscription_id=subscription_id,
+                )
+                if execution is None:
+                    raise ApiError(
+                        ErrorCode.CONFLICT,
+                        "The previous inventory Job execution is not yet available",
+                        {"capability": "inventory", "provider_state": "uncertain"},
+                    )
+                if execution["status"] not in _TERMINAL_JOB_STATUSES:
+                    dispatch_lock.assert_held()
+                    response.status_code = 200
+                    return {
+                        **_refresh_execution_view(execution),
+                        "adopted_existing_run": True,
+                    }
+
+            def persist_start_intent() -> None:
+                nonlocal state_snapshot
+                dispatch_lock.assert_held()
+                state_snapshot = _save_dispatch_state(
+                    documents,
+                    state_snapshot,
+                    {
+                        "phase": "starting",
+                        "job_id": job_id,
+                        "started_at": _dispatch_started_at(),
+                    },
+                    dispatch_lock.assert_held,
+                )
+
+            def persist_operation(location: str) -> None:
+                nonlocal state_snapshot
+                state_snapshot = _save_dispatch_state(
+                    documents,
+                    state_snapshot,
+                    {
+                        "phase": "operation",
+                        "job_id": job_id,
+                        "started_at": state_snapshot.payload["started_at"],
+                        "operation": location,
+                    },
+                    dispatch_lock.assert_held,
+                )
+
+            try:
+                execution = start_inventory_publication_job(
+                    job_id,
+                    subscription_id=subscription_id,
+                    before_start=persist_start_intent,
+                    on_operation=persist_operation,
+                )
+            except InventoryPublicationJobStartRejected:
+                _save_dispatch_state(
+                    documents,
+                    state_snapshot,
+                    {"phase": "rejected", "job_id": job_id},
+                    dispatch_lock.assert_held,
+                )
+                raise
+            started_at = state_snapshot.payload.get("started_at")
+            if not isinstance(started_at, str) or not started_at:
+                started_at = execution.get("started_at") or _dispatch_started_at()
+            state_snapshot = _save_dispatch_state(
+                documents,
+                state_snapshot,
+                {
+                    "phase": "started",
+                    "job_id": job_id,
+                    "started_at": started_at,
+                    "execution": execution["execution"],
+                },
+                dispatch_lock.assert_held,
+            )
+            dispatch_lock.assert_held()
+    except RunLockContended as exc:
+        raise ApiError(
+            ErrorCode.CONFLICT,
+            "An inventory publication is already running",
+            {"capability": "inventory", "provider_state": "running"},
+        ) from exc
+    except (RuntimeError, ValueError) as exc:
+        raise ApiError(
+            ErrorCode.UPSTREAM_UNAVAILABLE,
+            "The inventory publication Job could not be started or verified",
+            {"capability": "inventory", "provider_state": "unavailable"},
+        ) from exc
+    adopted = execution.get("adopted_existing_run") == "true"
+    if adopted:
+        response.status_code = 200
+    return {
+        **_refresh_execution_view(execution),
+        "adopted_existing_run": adopted,
+    }
 
 
 @router.get(
     "/inventory/refresh/{run_id}",
     summary="Inventory refresh run status",
 )
-def inventory_refresh_status(request: Request, response: Response, run_id: str) -> dict[str, Any]:
-    """Report a background refresh run's status, result or failure.
+def inventory_refresh_status(request: Request, run_id: str) -> dict[str, Any]:
+    """Read the status of a persisted Container Apps Job execution."""
 
-    Answers ``202`` while the run is in progress (re-advertising ``Location``),
-    ``200`` once it succeeds and ``500`` once it fails, so a polling Web
-    activity fails exactly when the refresh fails.
+    _authorize_trigger(request)
+    from ..inventory_publication_job import (
+        get_inventory_publication_execution,
+        get_latest_inventory_publication_execution,
+    )
 
-    A run id is an unguessable UUID that only the authorized trigger ever
-    learns, so it doubles as a capability for status polling: Web activity
-    async polling is not guaranteed to replay the trigger's custom headers.
-    Without the trigger secret only the lifecycle fields are returned; the
-    result payload, error detail and the ``latest``/``current`` aliases still
-    require it.
-    """
-
-    authorized = _trigger_authorized(request)
-    if run_id in {"latest", "current"}:
-        _authorize_trigger(request)
-        run = inventory_refresh_runs.latest_run()
-    else:
-        run = inventory_refresh_runs.get_run(run_id)
-    if run is None:
-        if not authorized:
-            _authorize_trigger(request)
+    job_id = os.environ.get("AIOPS_INVENTORY_PUBLICATION_JOB_ID", "").strip()
+    subscription_id = os.environ.get("AIOPS_DEPLOYMENT_SUBSCRIPTION_ID", "").strip()
+    try:
+        if run_id in {"latest", "current"}:
+            execution = get_latest_inventory_publication_execution(
+                job_id,
+                subscription_id=subscription_id,
+            )
+        elif run_id.startswith(_REFRESH_RUN_PREFIX):
+            execution_name = run_id[len(_REFRESH_RUN_PREFIX) :]
+            execution = get_inventory_publication_execution(
+                job_id,
+                execution_name,
+                subscription_id=subscription_id,
+            )
+        else:
+            execution = None
+    except (RuntimeError, ValueError) as exc:
+        raise ApiError(
+            ErrorCode.UPSTREAM_UNAVAILABLE,
+            "The inventory publication execution status is unavailable",
+            {"capability": "inventory", "provider_state": "unavailable"},
+        ) from exc
+    if execution is None:
         raise ApiError(
             ErrorCode.NOT_FOUND,
             "Unknown inventory refresh run",
             {"capability": "inventory", "run_id": run_id},
         )
-    if run["status"] == "running":
-        response.status_code = 202
-        _set_poll_headers(request, response, run["run_id"])
-    else:
-        response.status_code = _TERMINAL_STATUS_CODES.get(run["status"], 200)
-    if not authorized:
-        return {key: run[key] for key in ("run_id", "status", "started_at", "finished_at", "duration_seconds")}
-    return run
+    return _refresh_execution_view(execution)
 
 
 @router.get("/inventory/os", summary="Grouped operating-system inventory")
