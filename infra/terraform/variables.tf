@@ -1727,3 +1727,39 @@ variable "api_scheduled_deferred_providers" {
     error_message = "api_scheduled_deferred_providers may only contain incidents, network, remediation, remediation_catalog, semantic, semantic_graph."
   }
 }
+
+variable "api_inventory_software_reader" {
+  description = "Software group reader for the API: \"sql\" serves groups from the Fabric SQL product; empty keeps the in-memory snapshot reader."
+  type        = string
+  default     = ""
+  nullable    = false
+
+  validation {
+    condition     = contains(["", "sql"], var.api_inventory_software_reader)
+    error_message = "api_inventory_software_reader must be empty or sql."
+  }
+}
+
+variable "api_inventory_reader_stage" {
+  description = "Inventory identity reader rollout stage passed to the API (see intelligence.inventory.rollout); empty keeps the code default (default-off)."
+  type        = string
+  default     = ""
+  nullable    = false
+
+  validation {
+    condition     = contains(["", "default-off", "shadow", "canary", "default-on"], var.api_inventory_reader_stage)
+    error_message = "api_inventory_reader_stage must be empty, default-off, shadow, canary or default-on."
+  }
+}
+
+variable "api_inventory_canary_scopes" {
+  description = "Subscription IDs for the canary inventory reader stage; required when the stage is canary."
+  type        = list(string)
+  default     = []
+  nullable    = false
+
+  validation {
+    condition     = alltrue([for id in var.api_inventory_canary_scopes : trimspace(id) != "" && trimspace(id) != "*"])
+    error_message = "api_inventory_canary_scopes must contain explicit subscription IDs, never empty or \"*\"."
+  }
+}

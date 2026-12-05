@@ -132,3 +132,16 @@ def test_job_resources_are_variables_defaulting_to_the_reviewed_sizing():
     assert 'default     = "4Gi"' in _variable("inventory_publication_memory")
     assert "cpu     = var.inventory_publication_cpu" in SOURCE
     assert "memory  = var.inventory_publication_memory" in SOURCE
+
+
+def test_api_declares_the_inventory_reader_environment():
+    apps = (INFRA / "container_apps.tf").read_text(encoding="utf-8")
+    variables = (INFRA / "variables.tf").read_text(encoding="utf-8")
+    for name, var in (
+        ("AIOPS_INVENTORY_SOFTWARE_READER", "api_inventory_software_reader"),
+        ("AIOPS_INVENTORY_READER_STAGE", "api_inventory_reader_stage"),
+        ("AIOPS_INVENTORY_CANARY_SCOPES", "api_inventory_canary_scopes"),
+    ):
+        assert f'name  = "{name}"' in apps
+        assert f'variable "{var}"' in variables
+    assert 'contains(["", "sql"], var.api_inventory_software_reader)' in variables
