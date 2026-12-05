@@ -22,6 +22,30 @@ variable "inventory_publication_image_digest" {
   }
 }
 
+variable "inventory_publication_cpu" {
+  description = "vCPU for the inventory publication replica; must be a Container Apps consumption pairing with inventory_publication_memory."
+  type        = number
+  default     = 2
+  nullable    = false
+
+  validation {
+    condition     = contains([0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.25, 2.5, 2.75, 3, 3.25, 3.5, 3.75, 4], var.inventory_publication_cpu)
+    error_message = "inventory_publication_cpu must be a supported Container Apps consumption vCPU value."
+  }
+}
+
+variable "inventory_publication_memory" {
+  description = "Memory for the inventory publication replica, for example 4Gi or 8Gi."
+  type        = string
+  default     = "4Gi"
+  nullable    = false
+
+  validation {
+    condition     = can(regex("^[0-9]+(\\.[0-9]+)?Gi$", var.inventory_publication_memory))
+    error_message = "inventory_publication_memory must look like 4Gi or 8Gi."
+  }
+}
+
 variable "inventory_publication_native_registry_mapping" {
   description = "Publish the qualified native registry pair table without enabling legacy Ontology definition writes."
   type        = bool
@@ -192,8 +216,8 @@ resource "azurerm_container_app_job" "inventory_publication" {
     container {
       name    = "inventory-publication"
       image   = local.inventory_publication_image
-      cpu     = 2
-      memory  = "4Gi"
+      cpu     = var.inventory_publication_cpu
+      memory  = var.inventory_publication_memory
       command = ["python", "-m", "intelligence.inventory.publication_cli"]
 
       env {
