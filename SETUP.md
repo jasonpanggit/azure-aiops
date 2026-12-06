@@ -486,11 +486,17 @@ az login --service-principal --username <deployment-SPN-client-id> \
   --password "$DEPLOY_SECRET" --tenant <tenant-id> --output none
 az account set --subscription <platform-subscription-id>
 export AIOPS_DEPLOYER_OBJECT_ID=<supplied-deployment-SPN-object-id>
-bash infra/scripts/deploy.sh plan
-AIOPS_DEFER_CATALOG_PUBLICATION=true bash infra/scripts/deploy.sh apply
+# Fresh install only (no API exists yet): authorize an empty API environment.
+# An existing API must instead import its live environment first; see
+# infra/README.md, "Importing the existing API environment".
+bash infra/scripts/deploy.sh plan \
+  '-var=api_live_environment=[]' -var=allow_empty_api_environment=true
+AIOPS_DEFER_CATALOG_PUBLICATION=true bash infra/scripts/deploy.sh apply \
+  '-var=api_live_environment=[]' -var=allow_empty_api_environment=true
 uv run --no-sync python infra/scripts/setup-platform.py --stage fabric --apply
 bash infra/scripts/build-and-push.sh initial-20261024
 bash infra/scripts/deploy.sh apply \
+  '-var=api_live_environment=[]' -var=allow_empty_api_environment=true \
   -var=deploy_images=true -var=image_tag=initial-20261024
 ```
 

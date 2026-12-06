@@ -73,23 +73,69 @@ first apply. Deployment is therefore three steps.
 
 ```bash
 # 1. Provision the platform. Apps start on a placeholder image.
-AIOPS_DEFER_CATALOG_PUBLICATION=true ./infra/scripts/deploy.sh apply
+# The empty-snapshot flags are only for a verified new API; an existing API
+# imports its live environment instead (see below).
+AIOPS_DEFER_CATALOG_PUBLICATION=true ./infra/scripts/deploy.sh apply \
+  '-var=api_live_environment=[]' -var=allow_empty_api_environment=true
 # Only if enable_fabric=true: bind config and publish the Fabric baseline.
 uv run --no-sync python infra/scripts/setup-platform.py --stage fabric --apply
 
 # 2. Build and push all four images (linux/amd64, as Container Apps requires).
 ./infra/scripts/build-and-push.sh v1
 
-# 3. Point the apps at the real images.
+# 3. Point the apps at the real images. Import the placeholder API
+# environment first (see below), or repeat the empty-snapshot flags from step 1.
 ./infra/scripts/deploy.sh apply -var deploy_images=true -var image_tag=v1
 
 ./infra/scripts/deploy.sh output
 ```
 
-Subsequent releases are steps 2 and 3 with a new tag.
+Subsequent releases are steps 2 and 3 with a new tag. Once the API exists,
+import its environment (next section) before planning further changes to it.
 
 `deploy.sh` also accepts `plan`, `destroy`, `validate`, `fmt`, and `output`,
 and forwards any extra arguments to Terraform.
+
+### Importing the existing API environment
+
+The API's explicit environment is defined by Terraform, but a running API can
+carry settings Terraform does not manage (for example `AIOPS_ONTOLOGY_VALIDATION_*`
+roots or a source revision stamped by a release script). Terraform preserves
+those from a sensitive snapshot, `api_live_environment`, so a plan never blanks
+them. Before planning or applying changes to an existing API, refresh the
+ignored, permission-restricted Terraform input after authenticating Azure CLI
+to the setup tenant and subscription:
+
+```bash
+python3 infra/scripts/import_api_live_environment.py \
+  --subscription-id "$(az account show --query id -o tsv)" \
+  --from-terraform-state
+```
+
+The state-based option reads the existing Terraform outputs for the resource
+group, API name, and subscription binding, then verifies the live resource ID
+against the selected subscription. Alternatively, pass both `--resource-group`
+and `--app-name`. The importer writes
+`infra/terraform/api-live-env.auto.tfvars.json` (gitignored; never commit it),
+preserves the live order and secret references, and omits the retired gateway
+assertion.
+
+How the snapshot is applied:
+
+- Names this configuration manages always take Terraform's value and are
+  emitted once; a managed name that is switched off is removed, not carried
+  over. Every other snapshot entry is preserved verbatim after them, including
+  secret references.
+- `AIOPS_SOURCE_REVISION` is managed, but an unset `deployment_source_revision`
+  keeps the live value instead of blanking it.
+- The snapshot is rejected if its tenant, subscription, identity, roots,
+  Fabric target or Foundry endpoint belong to another deployment, or if it
+  carries ontology dispatch or publisher settings.
+- Planning with no snapshot fails unless `allow_empty_api_environment=true`
+  is passed, which is meant for a new API only.
+- Container App secrets are not reconciled by Terraform for this app
+  (`ignore_changes = [secret]`), so a snapshot secret reference keeps its
+  secret. A newly required secret must be added to the app out of band.
 
 For offline Copilot provider/parity setup, generate a sourceable file from the
 local Terraform state rather than copying endpoint, audience, connection, or
