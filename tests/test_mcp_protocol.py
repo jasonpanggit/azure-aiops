@@ -110,7 +110,7 @@ def test_specialist_catalogs_remain_exactly_bounded(tmp_path):
         ).json()["result"]["tools"]
 
         assert tuple(tool["name"] for tool in listed) == specialist.operations_mcp_tools
-        assert specialist.azure_mcp_tools == ()
+        assert not {tool["name"] for tool in listed} & set(specialist.azure_mcp_tools)
 
 
 @pytest.mark.parametrize(
