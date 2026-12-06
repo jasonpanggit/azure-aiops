@@ -583,13 +583,26 @@ def main(argv: list[str] | None = None) -> int:
             "select platform subscription",
         )
         deploy = ["bash", str(ROOT / "infra/scripts/deploy.sh")]
+        # An API that Terraform does not yet manage has no live environment to
+        # preserve; an existing one must plan from an imported snapshot.
+        bootstrap_flags: list[str] = []
         if args.stage in {"all", "infrastructure"}:
             runner.run(deploy + ["init"], "initialize Terraform")
             runner.run(deploy + ["validate"], "validate Terraform")
+            state = runner.run(
+                ["terraform", "-chdir=infra/terraform", "state", "list"],
+                "inspect existing API state",
+                capture=True,
+            )
+            if "azurerm_container_app.api" not in state.splitlines():
+                bootstrap_flags = [
+                    "-var=api_live_environment=[]",
+                    "-var=allow_empty_api_environment=true",
+                ]
             with tempfile.TemporaryDirectory(prefix="aiops-setup-plan-") as plan_dir:
                 plan_file = str(Path(plan_dir) / "infrastructure.tfplan")
                 runner.run(
-                    deploy + ["plan", f"-out={plan_file}"],
+                    deploy + ["plan", f"-out={plan_file}"] + bootstrap_flags,
                     "plan infrastructure",
                 )
                 plan = json.loads(
@@ -654,6 +667,9 @@ def main(argv: list[str] | None = None) -> int:
                 + [
                     "apply",
                     "-auto-approve",
+                ]
+                + bootstrap_flags
+                + [
                     "-var=deploy_images=true",
                     f"-var=image_tag={tag}",
                 ],
