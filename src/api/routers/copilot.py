@@ -28,6 +28,7 @@ from fastapi import APIRouter, Query
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from operations.autonomous_investigation import ledger_store, run_context_investigation
+from operations.azure_mcp import AZURE_MCP_TOOLS, validate_azure_arguments
 from operations.copilot_request_store import (
     REQUEST_KEY_PATTERN,
     CopilotRequestStore,
@@ -1430,6 +1431,7 @@ def _investigate_via_canonical(
             scope=scope,
             context=context,
             principal_subject=principal.subject,
+            principal=principal,
             rollout_decision=rollout_decision,
             session_id=session_id,
             hint_tool=hint_tool,
@@ -1536,7 +1538,28 @@ def investigate(
         decision=rollout,
     )
 
-    if payload.tool in known_tools:
+    if payload.tool in AZURE_MCP_TOOLS:
+        # Azure MCP operations are served only by the rollout-authorized
+        # canonical route; compatibility mode never reaches them.
+        if not canonical_enabled:
+            raise ApiError(
+                ErrorCode.INVALID_REQUEST,
+                f"Tool {payload.tool!r} requires canonical orchestration",
+                details={"tool": payload.tool},
+            )
+        try:
+            validated_arguments = validate_azure_arguments(
+                payload.tool,
+                payload.tool_arguments,
+                scope,
+            )
+        except (TypeError, ValueError) as exc:
+            raise ApiError(
+                ErrorCode.INVALID_REQUEST,
+                f"Invalid arguments for tool {payload.tool!r}",
+                details={"tool": payload.tool},
+            ) from exc
+    elif payload.tool in known_tools:
         try:
             validated_arguments, _ = validate_tool_arguments(
                 payload.tool,

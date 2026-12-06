@@ -120,6 +120,7 @@ from ontology_discovery.generation_resolver import (
     GenerationSelection,
 )
 from operations.autonomous_investigation import configure_ledger_store
+from operations.azure_mcp import AzureMcpClient
 from operations.copilot_canary_authorization import (
     canary_authorization_required,
     require_canary_authorization_if_requested,
@@ -6127,6 +6128,7 @@ def build_context() -> ApiContext:
         exposure_ontology_provider=exposure_ontology,
         exposure_remediation_provider=exposure_remediation,
         fabric_iq_provider=lambda: providers.get("fabric_iq", optional=True),
+        azure_mcp_provider=cache(AzureMcpClient.from_env),
         fabric_product_evidence_reader=_read_fabric_product_evidence,
         verification_coordinator_provider=_verification_coordinator,
         ontology_discovery_provider=lambda: _load_ontology_discovery_api(

@@ -18,8 +18,14 @@ from typing import Any
 from pydantic import ValidationError
 
 from api.errors import ApiError
+from api.rbac import Principal
 from api.scope import Scope
 from operations import maf_orchestrator
+from operations.azure_mcp import (
+    AZURE_MCP_TOOLS,
+    execute_azure_tool,
+    validate_azure_arguments,
+)
 from operations.copilot_canary_authorization import CanaryAuthorizationError
 from operations.cve_response import (
     canonical_cve_id,
@@ -648,7 +654,10 @@ def _question_route(
     manifest = load_specialist_manifest()
     if hint_tool:
         for specialist in manifest.specialists:
-            if hint_tool in specialist.operations_mcp_tools:
+            if hint_tool in specialist.operations_mcp_tools or (
+                hint_tool in AZURE_MCP_TOOLS
+                and AZURE_MCP_TOOLS[hint_tool] in specialist.azure_mcp_tools
+            ):
                 return _preferred_page_kind(specialist), specialist
 
     lowered = question.casefold()
@@ -1508,6 +1517,7 @@ class OrchestrationService:
         context: Any,
         principal_subject: str,
         effective_scope: Scope,
+        principal: Principal | None = None,
         stable_key: str | None = None,
         route_authority: object | None = None,
         max_wall_seconds: float | None = None,
@@ -1522,6 +1532,7 @@ class OrchestrationService:
             context=context,
             principal_subject=principal_subject,
             effective_scope=effective_scope,
+            principal=principal,
             stable_key=stable_key,
             route_authority=route_authority,
             max_wall_seconds=max_wall_seconds,
@@ -1537,6 +1548,7 @@ class OrchestrationService:
         context: Any,
         principal_subject: str,
         effective_scope: Scope,
+        principal: Principal | None = None,
         stable_key: str | None = None,
         route_authority: object | None = None,
         max_wall_seconds: float | None = None,
@@ -1694,12 +1706,24 @@ class OrchestrationService:
                 selected_tools.append(call.tool)
                 if execution_control is not None:
                     execution_control.checkpoint(f"tool:{step.specialist_id}:{call.tool}")
-                result = self.executor(
-                    call.tool,
-                    call.arguments,
-                    context=context,
-                    scope=requested_scope,
-                )
+                if call.tool in AZURE_MCP_TOOLS:
+                    result = execute_azure_tool(
+                        tool=call.tool,
+                        arguments=call.arguments,
+                        scope=requested_scope,
+                        specialist_id=step.specialist_id,
+                        principal=principal,
+                        principal_subject=principal_subject,
+                        context=context,
+                        timeout_seconds=max(0.001, deadline - self.clock()),
+                    )
+                else:
+                    result = self.executor(
+                        call.tool,
+                        call.arguments,
+                        context=context,
+                        scope=requested_scope,
+                    )
                 if execution_control is not None:
                     execution_control.checkpoint(f"returned:{step.specialist_id}:{call.tool}")
                 if not isinstance(result, ToolResult):
@@ -5267,6 +5291,7 @@ def execute_from_question(
     context: Any,
     principal_subject: str,
     rollout_decision: CopilotRolloutDecision,
+    principal: Principal | None = None,
     session_id: str = "",
     thread_id: str | None = None,
     expected_thread_revision: int | None = None,
@@ -5336,11 +5361,16 @@ def execute_from_question(
     if hint_tool and hinted_specialist is not None:
         specialist_id = hinted_specialist.id
         try:
-            validated_hint_arguments, _ = validate_tool_arguments(
-                hint_tool,
-                dict(hint_arguments or {}),
-            )
-        except ValueError:
+            if hint_tool in AZURE_MCP_TOOLS:
+                validated_hint_arguments = validate_azure_arguments(
+                    hint_tool, dict(hint_arguments or {}), scope
+                )
+            else:
+                validated_hint_arguments, _ = validate_tool_arguments(
+                    hint_tool,
+                    dict(hint_arguments or {}),
+                )
+        except (TypeError, ValueError):
             invalid_hint_reason = (
                 "missing_required_arguments"
                 if not hint_arguments
@@ -5362,7 +5392,7 @@ def execute_from_question(
                     )
                 ],
                 estimated_tokens=0,
-                max_wall_seconds=5,
+                max_wall_seconds=20 if hint_tool in AZURE_MCP_TOOLS else 5,
                 mutation_intent=False,
             )
 
@@ -5416,6 +5446,7 @@ def execute_from_question(
             context=context,
             principal_subject=principal_subject,
             effective_scope=scope,
+            principal=principal,
             stable_key=principal_subject,
             max_wall_seconds=max_wall_seconds,
             execution_control=execution_control,
