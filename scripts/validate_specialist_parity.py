@@ -283,6 +283,25 @@ def _check_operations_grants(manifest) -> dict[str, Any]:
     return _check("operations_mcp_grants", failures)
 
 
+def _check_azure_grants(manifest) -> dict[str, Any]:
+    """Azure MCP grants stay read-only and API-mediated, never Foundry grants."""
+
+    failures: list[dict[str, Any]] = []
+
+    for specialist_id, expected in manifest.azure_mcp_grants().items():
+        mutating = sorted(tool for tool in expected if is_mutation_capable(tool))
+        if mutating:
+            failures.append(
+                _failure(
+                    "mutation_capable_grant",
+                    specialist=specialist_id,
+                    server="azure-mcp",
+                    tools=mutating,
+                )
+            )
+    return _check("azure_mcp_grants", failures)
+
+
 def _check_api_catalog(manifest) -> dict[str, Any]:
     failures: list[dict[str, Any]] = []
     expected = {item["id"]: item for item in manifest.catalog_projection()}
@@ -339,7 +358,16 @@ def _check_terraform_projection(manifest) -> dict[str, Any]:
         for specialist in manifest.specialists
         for tool in specialist.operations_mcp_tools
     }
-    restated = sorted(tool for tool in tool_names if f'"{tool}"' in foundry_tf)
+    azure_tool_names = {
+        tool
+        for specialist in manifest.specialists
+        for tool in specialist.azure_mcp_tools
+    }
+    restated = sorted(
+        tool
+        for tool in tool_names | azure_tool_names
+        if f'"{tool}"' in foundry_tf
+    )
     if restated:
         failures.append(_failure("terraform_restates_grants", tools=restated))
 
@@ -579,6 +607,7 @@ def run_offline() -> dict[str, Any]:
     checks = [
         _check_runtime_projection(manifest),
         _check_operations_grants(manifest),
+        _check_azure_grants(manifest),
         _check_api_catalog(manifest),
         _check_terraform_projection(manifest),
         _check_model_contract(manifest),

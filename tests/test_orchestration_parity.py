@@ -166,17 +166,27 @@ def test_ontology_curator_is_an_exact_non_interactive_tool_consumer():
     assert consumer.read_only is True
 
 
-def test_azure_mcp_projection_is_empty_for_every_specialist():
+def test_azure_mcp_grants_are_read_only_and_aggregation_free():
     manifest = load_specialist_manifest()
 
     assert manifest.azure_mcp_grants() == {
-        specialist.id: ()
+        specialist.id: specialist.azure_mcp_tools
         for specialist in manifest.specialists
     }
-    assert all(specialist.azure_mcp_tools == () for specialist in manifest.specialists)
+    assert manifest.require("executive_summary").azure_mcp_tools == ()
+    granted = {
+        tool for tools in manifest.azure_mcp_grants().values() for tool in tools
+    }
+    assert {"group_list", "subscription_list", "arm_execute_query"} <= granted
+    assert not any(
+        marker in tool
+        for tool in granted - {"arm_execute_query"}
+        for marker in ("create", "delete", "update", "write", "set")
+    )
     assert all(
-        "azure_mcp_tools" not in specialist.model_dump()
+        "azure_mcp" in specialist.knowledge_policy.optional_sources
         for specialist in manifest.specialists
+        if specialist.azure_mcp_tools
     )
 
 
@@ -466,7 +476,7 @@ def test_empty_network_snapshot_skips_fabric_iq_enrichment_io(monkeypatch):
             lambda payload: payload["specialists"][0].update(
                 {"azure_mcp_tools": ["communication_sms_send"]}
             ),
-            "Extra inputs are not permitted",
+            "non-read-only Azure MCP tools",
         ),
         (
             lambda payload: payload["specialists"][0].update(
