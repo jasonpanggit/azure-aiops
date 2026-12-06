@@ -642,3 +642,44 @@ def test_existing_sql_target_is_rejected_when_metadata_is_unavailable(tmp_path):
             path, {**OUTPUTS, "fabric_lakehouse_sql_endpoint": None}, ENVIRONMENT.copy(), None
         )
     assert path.read_text() == original
+
+
+BOOTSTRAP_FLAGS = ["-var=api_live_environment=[]", "-var=allow_empty_api_environment=true"]
+
+
+def _terraform_commands(events):
+    return {
+        label: command
+        for command, label, _ in events
+        if label in {"plan infrastructure", "roll out verified images"}
+    }
+
+
+def test_fresh_api_is_bootstrapped_with_an_explicitly_empty_environment(invocation):
+    args, events, _ = invocation
+    assert setup.main(args + ["--image-tag", "release-1"]) == 0
+    commands = _terraform_commands(events)
+    assert commands["plan infrastructure"][-2:] == BOOTSTRAP_FLAGS
+    release = commands["roll out verified images"]
+    assert release[-4:-2] == BOOTSTRAP_FLAGS
+    provision = next(c for c, label, _ in events if label == "provision infrastructure")
+    assert provision[-1].endswith(".tfplan")
+    assert not any(flag in provision for flag in BOOTSTRAP_FLAGS)
+
+
+def test_existing_api_requires_the_imported_environment(invocation, monkeypatch):
+    args, events, _ = invocation
+    previous = setup.Setup.run
+
+    def run(self, command, label, *, capture=False):
+        if command[:4] == ["terraform", "-chdir=infra/terraform", "state", "list"]:
+            events.append((command, label, self.environment.copy()))
+            return "azurerm_container_app.api\nazurerm_resource_group.main\n"
+        return previous(self, command, label, capture=capture)
+
+    monkeypatch.setattr(setup.Setup, "run", run)
+    assert setup.main(args + ["--image-tag", "release-1"]) == 0
+    commands = _terraform_commands(events)
+    for command in commands.values():
+        assert not any("api_live_environment" in part for part in command)
+        assert not any("allow_empty_api_environment" in part for part in command)

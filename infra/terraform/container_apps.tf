@@ -4,6 +4,144 @@
 
 locals {
   registry_server = azurerm_container_registry.main.login_server
+
+  # Every environment variable name the API container below can emit, whether
+  # or not its condition currently holds; names are authoritative, so a managed
+  # name that is switched off is removed rather than carried over from the
+  # snapshot. Anything else in api_live_environment is live-only and is
+  # preserved verbatim (see api_live_environment_entries). A test keeps this in
+  # step with the resource.
+  api_managed_environment_names = [
+    "AIOPS_AGENT_ORCHESTRATION_MODE",
+    "AIOPS_AKV_BOOTSTRAP_ENABLED",
+    "AIOPS_AKV_BOOTSTRAP_SECRETS",
+    "AIOPS_API_AUTH",
+    "AIOPS_API_CORS_ORIGINS",
+    "AIOPS_API_GATEWAY_GRANTS",
+    "AIOPS_API_IMAGE_DIGEST",
+    "AIOPS_ARG_CONFIG",
+    "AIOPS_CONNECTION_HOME",
+    "AIOPS_CONNECTION_KEY_VAULT",
+    "AIOPS_CONNECTOR_OUTPUT_DIR",
+    "AIOPS_COPILOT_CANARY_PERCENTAGE",
+    "AIOPS_COPILOT_CANDIDATE_RELEASE",
+    "AIOPS_COPILOT_ROLLBACK_MODE",
+    "AIOPS_COPILOT_ROLLOUT_MODE",
+    "AIOPS_DATA_AGENT_OBO_ALLOWED_CLIENT_IDS",
+    "AIOPS_DATA_AGENT_OBO_AUDIENCE",
+    "AIOPS_DATA_AGENT_OBO_IDENTITY_CLIENT_ID",
+    "AIOPS_DATA_AGENT_OBO_SCOPE",
+    "AIOPS_DEFENDER_CONFIGURATION_EXECUTION",
+    "AIOPS_DEPLOYMENT_APP",
+    "AIOPS_DEPLOYMENT_ENVIRONMENT",
+    "AIOPS_DEPLOYMENT_REGION",
+    "AIOPS_DEPLOYMENT_RESOURCE_GROUP",
+    "AIOPS_DEPLOYMENT_SUBSCRIPTION_ID",
+    "AIOPS_DEPLOYMENT_TENANT_ID",
+    "AIOPS_ENABLE_DATA_AGENT_DELEGATION_CHECK",
+    "AIOPS_ENABLE_FABRIC",
+    "AIOPS_ENABLE_FABRIC_IQ",
+    "AIOPS_ENTRA_AUDIENCE",
+    "AIOPS_ENTRA_REQUIRED_USER_SCOPE",
+    "AIOPS_ENTRA_TENANT_ID",
+    "AIOPS_EXPOSURE_HANDOFF_STAGE",
+    "AIOPS_EXPOSURE_READ_GENERATION_ID",
+    "AIOPS_EXPOSURE_READ_STAGE",
+    "AIOPS_EXPOSURE_ROLLBACK_GENERATION_ID",
+    "AIOPS_EXPOSURE_ROLLOUT_AUTHORIZED",
+    "AIOPS_EXPOSURE_WEB_STAGE",
+    "AIOPS_EXPOSURE_WRITE_GENERATION_ID",
+    "AIOPS_EXPOSURE_WRITE_STAGE",
+    "AIOPS_FABRIC_CONFIG",
+    "AIOPS_FABRIC_CONFIG_JSON",
+    "AIOPS_FOUNDRY_ACCOUNT_ENDPOINT",
+    "AIOPS_FOUNDRY_AI_SEARCH_CONNECTION_ID",
+    "AIOPS_FOUNDRY_AI_SEARCH_INDEX_NAME",
+    "AIOPS_FOUNDRY_CANDIDATE_ARTIFACT",
+    "AIOPS_FOUNDRY_CANDIDATE_ARTIFACT_DIGEST",
+    "AIOPS_FOUNDRY_CANDIDATE_BINDING_DIGEST",
+    "AIOPS_FOUNDRY_CANDIDATE_EXPECTED_NAMES",
+    "AIOPS_FOUNDRY_CANDIDATE_PROMPT_DIGESTS",
+    "AIOPS_FOUNDRY_MODEL_DEPLOYMENT",
+    "AIOPS_FOUNDRY_PROJECT_NAME",
+    "AIOPS_FOUNDRY_PROJECT_RESOURCE_ID",
+    "AIOPS_FOUNDRY_VERSION_PINNING_REQUIRED",
+    "AIOPS_HOME",
+    "AIOPS_INVENTORY_CANARY_SCOPES",
+    "AIOPS_INVENTORY_JOB_IDENTITY_CLIENT_ID",
+    "AIOPS_INVENTORY_PUBLICATION_JOB_ID",
+    "AIOPS_INVENTORY_READER_STAGE",
+    "AIOPS_INVENTORY_SOFTWARE_READER",
+    "AIOPS_LOCAL_SEED",
+    "AIOPS_ONTOLOGY_COMMAND_HOME",
+    "AIOPS_ONTOLOGY_NATIVE_ITEM_ID",
+    "AIOPS_ONTOLOGY_NATIVE_WORKSPACE_ID",
+    "AIOPS_ONTOLOGY_PUBLICATION_HOME",
+    "AIOPS_ONTOLOGY_STATE_HOME",
+    "AIOPS_PATCH_EXECUTION",
+    "AIOPS_PROVIDER_REFRESH_SECONDS",
+    "AIOPS_PROVIDER_STALE_HOURS",
+    "AIOPS_REFRESH_TRIGGER_SECRET",
+    "AIOPS_RUNTIME_MODE",
+    "AIOPS_SCHEDULED_DEFERRED_PROVIDERS",
+    "AIOPS_SOURCE_REVISION",
+    "AIOPS_SPECIALIST_ACTIVATION_SOURCE",
+    "AIOPS_SPECIALIST_MANIFEST_DIGEST",
+    "AIOPS_SPECIALIST_MANIFEST_PATH",
+    "AIOPS_SRE_AGENT_ENDPOINT",
+    "AIOPS_SRE_AGENT_SUBSCRIPTION_ID",
+    "AIOPS_SRE_AGENT_TARGET_PREFIX",
+    "AIOPS_SRE_AGENT_THREAD_SCOPE",
+    "AIOPS_SRE_AGENT_TRIGGER_ID",
+    "AIOPS_SRE_AGENT_TRIGGER_ORIGIN",
+    "AIOPS_SRE_AGENT_TRIGGER_SCOPE",
+    "AIOPS_SRE_AGENT_TRIGGER_URL",
+    "AIOPS_WORKLOAD_ALLOWED_CLIENT_ID",
+    "AIOPS_WORKLOAD_ALLOWED_OBJECT_ID",
+    "AIOPS_WORKLOAD_AUDIENCE",
+    "AIOPS_WORKLOAD_AUTH_MODE",
+    "AIOPS_WORKLOAD_TENANT_ID",
+    "APPLICATIONINSIGHTS_CONNECTION_STRING",
+    "AZURE_CLIENT_ID",
+    "EXPOSURE_CURSOR_ACTIVE_KEY",
+    "EXPOSURE_CURSOR_ACTIVE_KID",
+    "EXPOSURE_CURSOR_PREVIOUS_KEY",
+    "EXPOSURE_CURSOR_PREVIOUS_KID",
+    "FABRIC_GOLD_GROUNDING_AGENT_ID",
+    "FABRIC_GOLD_GROUNDING_TOOL_NAME",
+    "FABRIC_LAKEHOUSE_ID",
+    "FABRIC_ONTOLOGY_NAME",
+    "FABRIC_WORKSPACE_ID",
+    "FOUNDRY_AGENT_NAME",
+    "FOUNDRY_AGENT_VERSION",
+    "FOUNDRY_PROJECT_ENDPOINT",
+    "FOUNDRY_SPECIALISTS_JSON",
+    "FOUNDRY_SPECIALISTS_LEGACY_JSON",
+    "FOUNDRY_USE_AGENT_ENDPOINTS",
+    "NVD_API_KEY",
+    "ONTOLOGY_MAINTENANCE_TRUST_CONFIG_SECRET_ID",
+  ]
+  # Per-specialist names are generated from the activation mapping.
+  api_managed_environment_pattern = "^FOUNDRY_.+_AGENT_(NAME|VERSION)$"
+
+  api_live_environment_names = nonsensitive([
+    for item in var.api_live_environment : item.name
+  ])
+  # An unset deployment_source_revision expresses no opinion, so the live
+  # revision stamp is kept instead of being blanked by a refresh plan.
+  api_source_revision_preserved = (
+    var.deployment_source_revision == "" &&
+    contains(local.api_live_environment_names, "AIOPS_SOURCE_REVISION")
+  )
+  # Ordered snapshot entries that this configuration does not manage.
+  api_live_environment_entries = [
+    for item in var.api_live_environment : item
+    if item.name == "AIOPS_SOURCE_REVISION" ? local.api_source_revision_preserved : !(
+      contains(local.api_managed_environment_names, item.name) ||
+      can(regex(local.api_managed_environment_pattern, item.name))
+    )
+  ]
+
   # The existing revision that keeps receiving API traffic, as a suffix. The
   # suffix form and the full revision name select the same Container Apps field.
   api_traffic_revision_suffix = (
@@ -591,9 +729,12 @@ resource "azurerm_container_app" "api" {
         }
       }
 
-      env {
-        name  = "AIOPS_SOURCE_REVISION"
-        value = var.deployment_source_revision
+      dynamic "env" {
+        for_each = local.api_source_revision_preserved ? [] : [1]
+        content {
+          name  = "AIOPS_SOURCE_REVISION"
+          value = var.deployment_source_revision
+        }
       }
 
       env {
@@ -859,6 +1000,17 @@ resource "azurerm_container_app" "api" {
         value = var.enable_fabric ? "/app/fabric.config.yaml" : ""
       }
 
+      # Live-only settings are appended last, in snapshot order, so the
+      # managed values above are never duplicated or overridden.
+      dynamic "env" {
+        for_each = local.api_live_environment_entries
+        content {
+          name        = env.value.name
+          value       = env.value.value
+          secret_name = env.value.secret_name
+        }
+      }
+
       liveness_probe {
         transport = "HTTP"
         port      = 8080
@@ -897,6 +1049,27 @@ resource "azurerm_container_app" "api" {
   ]
 
   lifecycle {
+    # Container App secret values are not readable back from ARM. Keep the
+    # live secret set (including secrets referenced only by preserved
+    # live-only environment entries) instead of deleting secrets Terraform
+    # cannot reconstruct from configuration.
+    ignore_changes = [secret]
+
+    precondition {
+      condition     = length(local.api_live_environment_names) > 0 || var.allow_empty_api_environment
+      error_message = "An empty API environment requires explicit new-deployment authorization (allow_empty_api_environment = true); import the live environment for an existing API."
+    }
+
+    precondition {
+      condition     = local.api_snapshot_bindings_match
+      error_message = "The imported API environment does not match this deployment's tenant, subscription, identity, roots, Fabric target, or Foundry endpoint. Review and import the correct API environment."
+    }
+
+    precondition {
+      condition     = local.api_snapshot_capabilities_match
+      error_message = "The imported API environment carries ontology dispatch or publisher settings the API must not hold. Remove them before applying."
+    }
+
     precondition {
       condition     = var.api_traffic_revision == "" || startswith(var.api_traffic_revision, "${local.base}-api--")
       error_message = "api_traffic_revision must belong to this API container app."

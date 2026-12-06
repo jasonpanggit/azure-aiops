@@ -1585,6 +1585,46 @@ variable "api_revision_suffix" {
   default     = ""
 }
 
+variable "api_live_environment" {
+  description = <<-EOT
+    Sensitive, ordered snapshot of the existing API container environment.
+    Refresh it with infra/scripts/import_api_live_environment.py (written to the
+    ignored infra/terraform/api-live-env.auto.tfvars.json) before planning
+    changes to an existing API. Entries whose names this configuration does not
+    manage are preserved verbatim, including secret references; names that this
+    configuration manages always take Terraform's value.
+
+    Deliberately has no default: a first deployment passes `[]` together with
+    allow_empty_api_environment = true.
+  EOT
+  type = list(object({
+    name        = string
+    value       = optional(string)
+    secret_name = optional(string)
+  }))
+  sensitive = true
+  nullable  = false
+
+  validation {
+    condition = (
+      length(toset([for item in var.api_live_environment : item.name])) == length(var.api_live_environment)
+      && alltrue([
+        for item in var.api_live_environment :
+        item.name != ""
+        && ((item.value != null) != (item.secret_name != null))
+        && (item.secret_name == null || item.secret_name != "")
+      ])
+    )
+    error_message = "api_live_environment must have unique names and each entry must contain exactly one value or secret_name."
+  }
+}
+
+variable "allow_empty_api_environment" {
+  description = "Explicitly authorize an empty api_live_environment for a new API. An existing API must use an imported live environment, otherwise unmanaged live-only settings would be removed."
+  type        = bool
+  default     = false
+}
+
 variable "mcp_server_image_digest" {
   description = "Optional immutable sha256 digest for the Operations MCP relay image."
   type        = string
