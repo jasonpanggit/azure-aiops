@@ -15,8 +15,9 @@
 locals {
   # Keep the bridge's API-mediated catalog independent from the direct Foundry
   # grants, which are intentionally empty when request mediation is enabled.
-  # This release's specialist manifest declares no azure_mcp_tools, so enabling
-  # the catalog fails the precondition below instead of silently exposing nothing.
+  # The manifest's azure_mcp_tools are consumed only by the API-mediated client
+  # and this bridge allowlist; they are never projected as Foundry agent grants.
+  # An empty union fails the precondition below instead of exposing nothing.
   azure_mcp_operation_tools = sort(distinct(flatten([
     for specialist in values(local.specialists_by_id) : try(specialist.azure_mcp_tools, [])
   ])))

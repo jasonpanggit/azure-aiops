@@ -880,10 +880,14 @@ def test_specialist_candidate_payload_is_operations_mcp_plus_search_only():
     outputs = _read("infra/terraform/outputs.tf")
     exporter = _read("scripts/export_copilot_provider_env.py")
 
-    assert all(
-        "azure_mcp_tools" not in specialist
+    # Azure MCP grants live in the manifest for the API-mediated client; the
+    # Foundry candidate payload must never project them as agent tool grants.
+    assert any(
+        specialist.get("azure_mcp_tools")
         for specialist in manifest_payload["specialists"]
     )
+    assert "azure_mcp_tools" not in payload_projection
+    assert "azure_mcp_tools" not in publisher
     assert "local.foundry_mcp_tool_config" in payload_projection
     assert "local.foundry_ai_search_tool_config" in payload_projection
     assert "foundry_azure_mcp_tool_config" not in payload_projection
