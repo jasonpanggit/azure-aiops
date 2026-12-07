@@ -642,6 +642,12 @@ variable "enable_apim" {
   default     = false
 }
 
+variable "enable_azure_mcp_request_mediation" {
+  description = "Restrict the Azure MCP APIM route to a dedicated identity attached only to the API, which performs request-bound mediation. Requires enable_apim and azure_mcp_operation_catalog_enabled."
+  type        = bool
+  default     = false
+}
+
 variable "enable_foundry_mcp_gateway_grant" {
   description = "Grant the Foundry project identity reader access to the API through the Operations MCP gateway. Requires explicit authorization."
   type        = bool

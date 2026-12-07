@@ -33,6 +33,7 @@ DEFAULTS = {
     "api_identity": "api-one",
     "fabric_ontology_name": "TestOntology",
     "deployment_source_revision": "",
+    "mediation_active": False,
 }
 
 HOMES = {
@@ -148,6 +149,7 @@ locals {
   ontology_validation_connection_home = {json.dumps(HOMES["AIOPS_ONTOLOGY_VALIDATION_CONNECTION_HOME"])}
   ontology_fixture_home               = {json.dumps(HOMES["AIOPS_ONTOLOGY_VALIDATION_FIXTURE_HOME"])}
   foundry_project_endpoint            = "https://foundry.example.test"
+  azure_mcp_request_mediation_active  = var.mediation_active
 }}
 """,
         encoding="utf-8",
@@ -200,7 +202,7 @@ def _compact(entries):
 def test_managed_names_are_dropped_and_live_only_names_keep_order_and_secret_refs(evaluate):
     managed = sorted(
         name
-        for name in re.findall(r'"([A-Z0-9_]+)"', _snapshot_locals().split("pattern", 1)[0])
+        for name in re.findall(r'"([A-Z0-9_]+)"', _snapshot_locals().split("mediation_environment_names", 1)[0])
         if name != "AIOPS_SOURCE_REVISION"
     )
     live_only = [
@@ -220,6 +222,19 @@ def test_managed_names_are_dropped_and_live_only_names_keep_order_and_secret_ref
     assert _compact(result["entries"]) == _compact(live_only)
     names = [item["name"] for item in result["entries"]]
     assert len(names) == len(set(names))
+
+
+MEDIATION_NAMES = [
+    "AIOPS_AZURE_MCP_API_CLIENT_ID",
+    "AIOPS_AZURE_MCP_AUDIENCE",
+    "AIOPS_AZURE_MCP_URL",
+]
+
+
+def test_azure_mcp_names_are_snapshot_preserved_unless_mediation_is_active(evaluate):
+    snapshot = [_entry(name, "from-snapshot") for name in MEDIATION_NAMES]
+    assert _compact(evaluate(snapshot)["entries"]) == _compact(snapshot)
+    assert evaluate(snapshot, mediation_active=True)["entries"] == []
 
 
 def test_source_revision_is_preserved_only_when_terraform_has_no_value(evaluate):
