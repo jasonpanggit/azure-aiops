@@ -1801,6 +1801,18 @@ variable "api_inventory_reader_stage" {
   }
 }
 
+variable "api_ontology_rows_reader_stage" {
+  description = "Rollout stage for serving the mapped providers' ontology rows from the published ontology product instead of the raw-generation compatibility reader (off, shadow, on); empty keeps the code default (off)."
+  type        = string
+  default     = ""
+  nullable    = false
+
+  validation {
+    condition     = contains(["", "off", "shadow", "on"], var.api_ontology_rows_reader_stage)
+    error_message = "api_ontology_rows_reader_stage must be empty, off, shadow or on."
+  }
+}
+
 variable "api_inventory_canary_scopes" {
   description = "Subscription IDs for the canary inventory reader stage; required when the stage is canary."
   type        = list(string)

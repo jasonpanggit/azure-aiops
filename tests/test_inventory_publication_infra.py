@@ -141,7 +141,10 @@ def test_api_declares_the_inventory_reader_environment():
         ("AIOPS_INVENTORY_SOFTWARE_READER", "api_inventory_software_reader"),
         ("AIOPS_INVENTORY_READER_STAGE", "api_inventory_reader_stage"),
         ("AIOPS_INVENTORY_CANARY_SCOPES", "api_inventory_canary_scopes"),
+        ("AIOPS_ONTOLOGY_ROWS_READER_STAGE", "api_ontology_rows_reader_stage"),
     ):
         assert f'name  = "{name}"' in apps
         assert f'variable "{var}"' in variables
     assert 'contains(["", "sql"], var.api_inventory_software_reader)' in variables
+    assert 'contains(["", "off", "shadow", "on"], var.api_ontology_rows_reader_stage)' in variables
+    assert 'for_each = var.api_ontology_rows_reader_stage != "" ? [1] : []' in apps
