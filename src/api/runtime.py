@@ -4332,10 +4332,18 @@ def _build_provider_runtime(
             if use_fabric else None
         ),
     )
+    # Keyed on the inventory generation like the providers above: without a key
+    # every provider refresh discarded this reader's warmed state, so requests
+    # after each refresh re-read the published tables for minutes.
     specs["software_groups"] = ProviderSpec(
         loader=lambda: _load_software_group_provider(runtime_provider=fabric),
         configured=True,
         required=False,
+        cache_key=(
+            (lambda: fabric_provider_cache_key("inventory"))
+            if use_fabric
+            else None
+        ),
     )
     specs["exposure_read_port"] = ProviderSpec(
         loader=_load_exposure_read_port,
