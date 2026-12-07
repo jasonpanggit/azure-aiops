@@ -1,11 +1,18 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
+from inventory_query_scenario import SqliteInventorySqlReader
+
+from api.scope import Scope
 from intelligence.inventory.pipeline import InventoryPipeline
+from intelligence.inventory.query_adapter import FabricSqlInventoryQueryAdapter
+from intelligence.inventory.read_port import InventoryReadPort
 from onboarding.config import ConnectorConfig
 
 
@@ -250,3 +257,65 @@ def test_identity_source_defaults_to_arg_with_no_behavior_change(tmp_path: Path)
         )
     assert _sorted_json(default_relationships) == _sorted_json(explicit_relationships)
 
+
+
+class InventoryScanFixture:
+    """A real read port over the Fabric SQL adapter and a SQLite inventory product.
+
+    ``publish`` makes another generation the active product pointer, so tests
+    can publish while a scan is already in flight. ``visible`` is the
+    independent SQL-visibility verifier the adapter requires for scans.
+    """
+
+    def __init__(
+        self,
+        generations: dict[str, list[dict[str, Any]]],
+        *,
+        active: str = "gen-1",
+        visible: Callable[[str], bool] = lambda _generation: True,
+    ) -> None:
+        self.active = active
+        self.reader = SqliteInventorySqlReader(generations, os_table=False)
+        self.adapter = FabricSqlInventoryQueryAdapter(
+            reader=self.reader,
+            active_generation_provider=lambda: self.active,
+            sql_generation_visibility_verifier=lambda generation: visible(generation),
+        )
+        self.port = InventoryReadPort(self.adapter)
+
+    def publish(self, generation: str) -> None:
+        self.active = generation
+
+
+def legacy_arg_resources(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Project product rows to the ARG ``resources`` shape without the adapter."""
+    return [
+        {
+            "id": row["resource_id"],
+            "name": row["resource_name"],
+            "type": row["resource_type"],
+            "tenantId": row["tenant_id"],
+            "subscriptionId": row["subscription_id"],
+            "resourceGroup": row["resource_group"],
+            "location": row["location"],
+            "tags": json.loads(row["tags_json"]),
+            "properties": json.loads(row["provider_payload_json"]),
+        }
+        for row in rows
+    ]
+
+
+def inventory_identity_rows(
+    port: Any, subscriptions: list[str], scan_metadata: dict[str, Any] | None = None
+) -> dict[str, list[dict[str, Any]]]:
+    """Run the ingestion service's inventory-identity boundary on a read port."""
+    from onboarding.ingestion_service import IngestionService
+
+    service = SimpleNamespace(inventory_read_port=port, config=SimpleNamespace(tenant_id=""))
+    return IngestionService._identity_rows_from_inventory(
+        service, subscriptions, scan_metadata=scan_metadata
+    )
+
+
+def scan_scope(*subscriptions: str) -> Scope:
+    return Scope.from_mapping({"subscription": list(subscriptions)})

@@ -293,3 +293,16 @@ def _resource_table_row(row: dict[str, Any], generation: str) -> dict[str, Any]:
 def expected_order(rows: list[dict[str, Any]]) -> list[str]:
     """Return resource IDs in the adapter's contractual family/resource order."""
     return [row["resource_id"] for row in sorted(rows, key=lambda r: (r["family"], r["resource_id"]))]
+
+
+def assert_same(actual: list[Any], expected: list[Any], what: str) -> None:
+    """Compare estate-sized lists without rendering them in a failure report."""
+    if actual != expected:
+        first = next(
+            (i for i, (a, b) in enumerate(zip(actual, expected, strict=False)) if a != b),
+            min(len(actual), len(expected)),
+        )
+        raise AssertionError(
+            f"{what}: first difference at index {first} "
+            f"(actual {len(actual)} items, expected {len(expected)})"
+        )

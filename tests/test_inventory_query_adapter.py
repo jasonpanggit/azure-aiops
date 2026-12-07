@@ -13,6 +13,7 @@ import pytest
 from inventory_query_scenario import (
     SqlCall,
     SqliteInventorySqlReader,
+    assert_same,
     expected_order,
     inventory_query_rows,
     inventory_service_payload,
@@ -132,18 +133,22 @@ def test_exact_totals_and_nonempty_page_beyond_offset_10000(paged_reader) -> Non
     assert first.total == 25_001 and first.has_more
     beyond = adapter.list_resources(ALL, offset=10_000, limit=500)
     assert beyond.total == 25_001
-    assert _ids(beyond.resources) == order[10_000:10_500]
+    assert_same(_ids(beyond.resources), order[10_000:10_500], "page after offset 10000")
     assert beyond.has_more
 
     last = adapter.list_resources(ALL, offset=25_000, limit=10)
-    assert _ids(last.resources) == order[25_000:] and len(last.resources) == 1
+    assert_same(_ids(last.resources), order[25_000:], "last page")
+    assert len(last.resources) == 1
     assert not last.has_more
     past_end = adapter.list_resources(ALL, offset=25_001, limit=10)
     assert past_end.resources == [] and past_end.total == 25_001 and not past_end.has_more
 
     sub_a_order = expected_order(_in(SUB_A))
     assert adapter.list_resources(SUB_A, limit=1).total == len(sub_a_order) == 20_001
-    assert _ids(adapter.list_resources(SUB_A, offset=20_000, limit=5).resources) == sub_a_order[20_000:]
+    assert_same(
+        _ids(adapter.list_resources(SUB_A, offset=20_000, limit=5).resources),
+        sub_a_order[20_000:], "scoped last page",
+    )
     assert adapter.list_resources(SUB_B, limit=1).total == 5_000
     os_rows = [row for row in ROWS if row["family"] == "os"]
     assert adapter.list_resources(ALL, family="os", limit=1).total == len(os_rows)
@@ -188,7 +193,8 @@ def test_order_is_deterministic_and_next_offset_is_stable(paged_reader) -> None:
             break
         offset += len(page.resources)
         assert offset == len(walked)
-    assert walked == order and len(set(walked)) == 25_001
+    assert_same(walked, order, "walked pages")
+    assert len(set(walked)) == 25_001
 
 
 def test_foreign_scope_rows_are_never_read_or_returned(paged_reader) -> None:
@@ -291,7 +297,7 @@ def test_generation_pinned_full_scan_has_no_duplicates_or_omissions(scan_reader)
 
     scanned = list(batches)
     ids = [resource_id for batch in scanned for resource_id in _ids(batch.resources)]
-    assert ids == expected_order(ROWS)
+    assert_same(ids, expected_order(ROWS), "full scan")
     assert len(set(ids)) == len(ids) == 25_001
     assert {batch.generation_id for batch in scanned} == {"gen-1"}
     assert {batch.total for batch in scanned} == {25_001}
@@ -311,7 +317,8 @@ def test_scan_is_scope_first_and_aborts_when_generation_is_not_visible(scan_read
         for batch in _adapter(scan_reader).scan_resources(SUB_B, batch_size=500)
         for row in batch.resources
     ]
-    assert scoped == expected_order(_in(SUB_B)) and len(scoped) == 5_000
+    assert_same(scoped, expected_order(_in(SUB_B)), "scoped scan")
+    assert len(scoped) == 5_000
 
     spy = SpyReader(scan_reader)
     hidden = FabricSqlInventoryQueryAdapter(
@@ -338,7 +345,7 @@ def test_scan_prefers_provider_rows_over_matching_os_rows() -> None:
     scanned = [
         row for batch in _adapter(reader).scan_resources(ALL, batch_size=512) for row in batch.resources
     ]
-    assert _ids(scanned) == expected_order(rows)
+    assert_same(_ids(scanned), expected_order(rows), "deduplicated scan")
     assert all("tenant_id" in row for row in scanned)
 
 
