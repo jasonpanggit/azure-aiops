@@ -121,6 +121,7 @@ def _isolated(monkeypatch, tmp_path):
     monkeypatch.setenv("AIOPS_HOME", str(tmp_path / "aiops"))
     monkeypatch.setattr(runtime, "_network_policy_store", lambda: _PolicyStore())
     runtime._published_ontology_rows_cache.clear()
+    runtime._published_rows_last_failure.clear()
     monkeypatch.setattr(runtime, "_published_runtime_holder", {})
 
 
@@ -174,6 +175,58 @@ def test_enrichment_fallbacks_report_unavailable_instead_of_reading_generations(
 
     assert findings == [{"server_id": VM_ID}]
     assert runtime._network_reachability_resolver() is None
+
+
+def test_a_read_slower_than_the_ttl_is_still_cached_after_it_completes(
+    monkeypatch,
+) -> None:
+    clock = {"now": 1_000.0}
+    monkeypatch.setattr(
+        runtime,
+        "time",
+        SimpleNamespace(time=lambda: clock["now"], monotonic=lambda: clock["now"]),
+    )
+    reads = {"count": 0}
+
+    def slow_snapshot() -> dict[str, Any]:
+        reads["count"] += 1
+        clock["now"] += runtime._PUBLISHED_ROWS_CACHE_TTL_SECONDS * 4
+        return {"entities": _entities(), "relationships": [], "freshness": OBSERVED_AT}
+
+    fabric = SimpleNamespace(
+        service=SimpleNamespace(semantic_graph_snapshot=slow_snapshot)
+    )
+    monkeypatch.setattr(runtime, "_fabric_runtime_from_environment", lambda: fabric)
+
+    for _ in range(4):
+        runtime._load_ontology_rows()
+
+    assert reads["count"] == 1
+
+
+def test_a_failed_read_is_not_repeated_by_every_caller_in_the_backoff_window(
+    monkeypatch,
+) -> None:
+    attempts = {"count": 0}
+
+    def broken() -> SimpleNamespace:
+        attempts["count"] += 1
+        raise OSError("lakehouse offline")
+
+    monkeypatch.setattr(runtime, "_fabric_runtime_from_environment", broken)
+
+    with pytest.raises(OSError):
+        runtime._load_ontology_rows()
+    for _ in range(3):
+        with pytest.raises(runtime.PublishedReaderUnavailableError):
+            runtime._load_ontology_rows()
+    assert attempts["count"] == 1
+
+    # Enrichment fallbacks degrade to "unavailable" without another read.
+    findings = [{"server_id": VM_ID}]
+    runtime._attach_business_context(findings)
+    assert runtime._network_reachability_resolver() is None
+    assert attempts["count"] == 1
 
 
 def test_published_rows_are_read_once_per_ttl_and_served_as_copies(monkeypatch) -> None:

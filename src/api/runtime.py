@@ -1032,15 +1032,45 @@ def _load_ontology_rows() -> tuple[list[dict], list[dict], str]:
         (str(aiops_home()), ("ontology_rows",)),
         ttl_seconds=_PUBLISHED_ROWS_CACHE_TTL_SECONDS,
         now=time.time(),
-        build=_read_published_ontology_rows,
+        build=_read_published_ontology_rows_once,
+        # A full graph read can outlast the TTL; stamp the entry when the read
+        # completes, otherwise every slow read is born expired and callers
+        # re-read the whole graph serially.
+        completion_clock=time.time,
     )
     return list(entities), list(relationships), freshness
 
 
 _PUBLISHED_ROWS_CACHE_TTL_SECONDS = 30
+_PUBLISHED_ROWS_FAILURE_BACKOFF_SECONDS = 30
 _published_ontology_rows_cache: dict[
     tuple[str, tuple[str, ...]], tuple[float, tuple[list[dict], list[dict], str]]
 ] = {}
+_published_rows_last_failure: dict[str, tuple[float, Exception]] = {}
+
+
+def _read_published_ontology_rows_once() -> tuple[list[dict], list[dict], str]:
+    """Read the published graph, failing fast for a short time after a failure.
+
+    Provider loaders run serially on one refresh thread, so repeating a slow
+    failing read for every caller within one provider build would starve every
+    provider scheduled after it.
+    """
+    key = str(aiops_home())
+    failed = _published_rows_last_failure.get(key)
+    if failed is not None and time.monotonic() - failed[0] < (
+        _PUBLISHED_ROWS_FAILURE_BACKOFF_SECONDS
+    ):
+        raise PublishedReaderUnavailableError(
+            "The published ontology product failed to load recently"
+        ) from failed[1]
+    try:
+        value = _read_published_ontology_rows()
+    except Exception as exc:
+        _published_rows_last_failure[key] = (time.monotonic(), exc)
+        raise
+    _published_rows_last_failure.pop(key, None)
+    return value
 _published_runtime_holder: dict[str, FabricRuntime] = {}
 _published_runtime_lock = threading.Lock()
 
