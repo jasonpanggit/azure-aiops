@@ -3,8 +3,7 @@ ontology projections (MED-09).
 
 **This is a distinct concept from the existing per-connection ingestion
 snapshot manifest** (`manifest.json`, written by
-`src/fabric/dataset_mapper.py`/`src/fabric/sync_service.py` and read by
-`src/api/runtime.py::_load_snapshot_tables()`), which tracks *one
+`src/fabric/dataset_mapper.py`/`src/fabric/sync_service.py`), which tracks *one
 connector's raw sync attempt* (`runId`/`startedAt`). This module never
 touches that code path, never extends its schema, and is always referred
 to as the *publication manifest* -- never bare "manifest" -- in code and

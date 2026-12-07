@@ -2,8 +2,7 @@
 registry (MED-09).
 
 This is a **distinct concept** from the existing per-connection ingestion
-snapshot manifest (`manifest.json`, read by
-`src/api/runtime.py::_load_snapshot_tables()` and written by
+snapshot manifest (`manifest.json`, written by
 `src/fabric/dataset_mapper.py`/`src/fabric/sync_service.py`): that manifest
 tracks *one connector's raw sync attempt* (`runId`/`startedAt`). The
 publication manifest tested here tracks *lifecycle disposition* (active /
@@ -145,8 +144,8 @@ def test_publication_manifest_schema_is_structurally_distinct_from_snapshot_mani
     publication_schema = schema_for("metadata_publication_manifest")
     publication_fields = set(publication_schema.names)
 
-    # The existing snapshot manifest (manifest.json, written/read by
-    # dataset_mapper.py / api/runtime.py::_load_snapshot_tables()) is keyed
+    # The existing snapshot manifest (manifest.json, written by
+    # dataset_mapper.py) is keyed
     # by `runId`/`startedAt` and is not a registered Delta schema at all --
     # it is a bare JSON sidecar file, never a `SCHEMAS` entry. Confirm no
     # such keys leak into the new publication manifest schema, and that the
