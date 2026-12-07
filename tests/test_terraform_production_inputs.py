@@ -12,6 +12,7 @@ PRODUCTION_INPUTS = (
     "azure_mcp_image_digest",
     "mcp_server_image_digest",
     "azure_mcp_operation_catalog_enabled",
+    "enable_azure_mcp_request_mediation",
     "container_app_additional_workload_profiles",
     "foundry_azure_mcp_connection_audience",
     "ontology_evidence_api_scope",
