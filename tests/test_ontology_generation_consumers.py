@@ -8,7 +8,6 @@ from pathlib import Path
 import pytest
 
 from api.routers.twin import _composer
-from api.runtime import _load_generation_tables
 from api.scope import Scope
 from fabric.data_agent_manager import build_data_agent_definition
 from fabric.semantic_model_manager import build_semantic_model_definition
@@ -229,18 +228,17 @@ def _decode_definition_part(definition: dict, suffix: str) -> dict:
     return json.loads(base64.b64decode(part["payload"]))
 
 
-def test_api_generation_loader_pins_one_generation_for_the_mapper():
+def _load_generation_tables(store, run_id):
+    resolver = GenerationResolver(store)
+    selection = resolver.resolve()
+    rows = resolver.read_dataset("ontology_entities", selection=selection)
+    return {"ontology_entities": rows, "run_id": run_id}, selection
+
+
+def test_generation_resolver_pins_one_generation_per_read():
     store = _RemoteStore()
 
-    class _Mapper:
-        def load(self, generation, run_id, *, fs=None):
-            rows = GenerationResolver(store).read_dataset(
-                "ontology_entities",
-                selection=GenerationResolver(store).selection_for(generation),
-            )
-            return {"ontology_entities": rows, "run_id": run_id, "fs": fs}
-
-    old_tables, old_selection = _load_generation_tables(store, _Mapper(), "run-old")
+    old_tables, old_selection = _load_generation_tables(store, "run-old")
     store.fs.files[store.pointer_path] = json.dumps(
         {
             "generation": "generation-new",
@@ -254,7 +252,7 @@ def test_api_generation_loader_pins_one_generation_for_the_mapper():
     store.fs.files[
         f"{store.generations}/generation-new/ontology_entities.jsonl"
     ] = '{"resource_id":"new"}\n'
-    new_tables, new_selection = _load_generation_tables(store, _Mapper(), "run-new")
+    new_tables, new_selection = _load_generation_tables(store, "run-new")
     store.fs.files[store.pointer_path] = json.dumps(
         {
             "generation": "generation-old",
@@ -263,7 +261,7 @@ def test_api_generation_loader_pins_one_generation_for_the_mapper():
         }
     )
     rollback_tables, rollback_selection = _load_generation_tables(
-        store, _Mapper(), "run-rollback"
+        store, "run-rollback"
     )
 
     assert [old_tables["ontology_entities"][0]["resource_id"], old_selection.generation_id] == [
