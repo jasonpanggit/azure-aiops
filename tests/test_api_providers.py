@@ -665,3 +665,56 @@ def test_stale_snapshot_is_explicit():
 def test_invalid_provider_timing_is_rejected():
     with pytest.raises(ValueError, match="refresh interval"):
         ProviderRuntime({}, refresh_interval_seconds=0)
+
+
+def test_health_and_ready_initiate_no_loader_or_metadata_io(tmp_path, monkeypatch):
+    import api.app as app_module
+    from api.auth import Principal, StaticTokenAuthenticator
+    from api.dependencies import ApiContext
+    from api.rbac import Authorizer, Grant
+    from api.telemetry import ApiTelemetry
+    from onboarding.service import SubscriptionOnboardingService
+
+    for starter in (
+        "_start_background_refresh",
+        "_start_remediation_planner_refresh",
+        "_start_verification_coordinator",
+    ):
+        monkeypatch.setattr(app_module, starter, lambda *_args, **_kwargs: None)
+    calls: list[str] = []
+
+    def forbidden_loader() -> object:
+        calls.append("loader")
+        raise AssertionError("a probe initiated a provider loader")
+
+    def forbidden_metadata() -> dict[str, str]:
+        calls.append("metadata")
+        raise AssertionError("a probe initiated a metadata read")
+
+    runtime = ProviderRuntime(
+        {"semantic": ProviderSpec(forbidden_loader, required=True)},
+        metadata_loader=forbidden_metadata,
+        clock=lambda: datetime(2026, 8, 22, 0, 30, tzinfo=UTC),
+    )
+    context = ApiContext(
+        onboarding=SubscriptionOnboardingService(tmp_path / "aiops"),
+        authenticator=StaticTokenAuthenticator(
+            {
+                "probe-token-0123456789": Principal(
+                    subject="probe", grants=(Grant("reader"),)
+                )
+            }
+        ),
+        authorizer=Authorizer(),
+        telemetry=ApiTelemetry(),
+        provider_runtime=runtime,
+    )
+
+    with TestClient(app_module.create_app(context)) as client:
+        for _ in range(2):
+            assert client.get("/health").status_code == 200
+            ready = client.get("/ready")
+            assert ready.status_code == 503
+            assert ready.json()["readiness"] == "degraded"
+
+    assert calls == []

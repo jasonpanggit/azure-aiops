@@ -152,7 +152,7 @@ class FabricMetrics:
     ) -> None:
         """Record one remap using only bounded, non-identifying dimensions."""
         allowed = {
-            "mode": {"legacy", "local", "test", "rollback"},
+            "mode": {"disabled", "legacy", "local", "test", "rollback"},
             "provider": {"inventory", "snapshot"},
             "outcome": {"success", "failure"},
         }
