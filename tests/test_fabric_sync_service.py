@@ -3917,3 +3917,76 @@ def test_stale_projection_is_rejected_before_any_publication_write(
         service.publish_selected_products(stale)
 
     assert writes == []
+
+
+_MISSING_LOG = (
+    "Kernel error: File not found: ws/Tables/metadata_ingestion_state/"
+    "_delta_log/00000000000000000042.json"
+)
+
+
+def _flaky_status_service(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, errors: list[Exception]
+) -> tuple[FabricSyncService, list[float], list[int]]:
+    service = _service(tmp_path)
+    sleeps: list[float] = []
+    reads: list[int] = []
+    rows = [{"status": "completed", "resource_id": "r"}]
+
+    def read(uri: str) -> list[dict[str, Any]]:
+        reads.append(1)
+        if errors:
+            raise errors.pop(0)
+        return rows
+
+    monkeypatch.setattr(service.delta, "read", read)
+    service._status_retry_sleep = sleeps.append
+    return service, sleeps, reads
+
+
+def test_status_retries_once_when_delta_log_file_is_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    service, sleeps, reads = _flaky_status_service(
+        tmp_path, monkeypatch, [RuntimeError(_MISSING_LOG)]
+    )
+
+    with caplog.at_level(logging.WARNING, logger="fabric.sync_service"):
+        assert service.status() == [{"status": "completed", "resource_id": "r"}]
+
+    assert len(reads) == 2
+    assert len(sleeps) == 1 and 0 < sleeps[0] <= 2.0
+    assert "delta_log_file_missing_retrying" in caplog.text
+    assert "missing_version=42" in caplog.text
+
+
+def test_status_propagates_second_missing_delta_log_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service, _, reads = _flaky_status_service(
+        tmp_path,
+        monkeypatch,
+        [RuntimeError(_MISSING_LOG), RuntimeError(_MISSING_LOG)],
+    )
+
+    with pytest.raises(RuntimeError, match="File not found"):
+        service.status()
+
+    assert len(reads) == 2
+
+
+@pytest.mark.parametrize(
+    "message",
+    ["File not found: ws/Tables/t/data.parquet", "retry_timeout 180s", "boom"],
+)
+def test_status_does_not_retry_other_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, message: str
+) -> None:
+    service, sleeps, reads = _flaky_status_service(
+        tmp_path, monkeypatch, [RuntimeError(message)]
+    )
+
+    with pytest.raises(RuntimeError, match="."):
+        service.status()
+
+    assert len(reads) == 1 and sleeps == []
