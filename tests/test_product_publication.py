@@ -75,6 +75,7 @@ def _nested_values(value):
 
 
 def _block_unrelated_projectors(monkeypatch):
+    import fabric.projection_coordinator as projection
     import fabric.sync_service as sync
     import fabric_pipelines.vulnerability_pipeline as vulnerability
 
@@ -86,10 +87,15 @@ def _block_unrelated_projectors(monkeypatch):
     monkeypatch.setattr(sync.FabricSyncService, "_synchronize_ontology", forbidden)
     monkeypatch.setattr(sync.OntologyGenerationPublisher, "publish", forbidden)
     monkeypatch.setattr(sync.ExposureGoldFabricPublisher, "publish", forbidden)
-    for pipeline in (sync.change_pipeline, sync.predictive_pipeline, sync.incident_pipeline):
+    monkeypatch.setattr(projection.FabricProjectionCoordinator, "project", forbidden)
+    for pipeline in (
+        projection.change_pipeline,
+        projection.predictive_pipeline,
+        projection.incident_pipeline,
+    ):
         monkeypatch.setattr(pipeline, "run", forbidden)
     for name in ("materialize_temporal_exposure_tables", "materialize_container_exposure_tables"):
-        monkeypatch.setattr(sync, name, forbidden)
+        monkeypatch.setattr(projection, name, forbidden)
         monkeypatch.setattr(vulnerability, name, forbidden)
 
 
