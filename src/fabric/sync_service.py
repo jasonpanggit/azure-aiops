@@ -14,24 +14,17 @@ from copy import copy, deepcopy
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, TypedDict
+from typing import TYPE_CHECKING, Any, TypedDict
 
 import pyarrow as pa
 from deltalake import DeltaTable
 
-from fabric_pipelines import (
-    change_pipeline,
-    incident_pipeline,
-    predictive_pipeline,
-)
 from fabric_pipelines.topology_pipeline import derive_edges, to_topology_edge_row
 from fabric_pipelines.vulnerability_pipeline import (
     EXPOSURE_GOLD_GENERATIONS_TABLE,
     EXPOSURE_GOLD_TABLES,
     ExposureGoldFabricPublisher,
     ExposureGoldStageResult,
-    materialize_container_exposure_tables,
-    materialize_temporal_exposure_tables,
 )
 from ontology.entity_builder import entity_change_version
 from ontology.ontology_sync import OntologyGraphSynchronizer
@@ -58,16 +51,12 @@ from .data_quality import DataQualityValidator, QualityReport
 from .dataset_mapper import (
     ONTOLOGY_ENTITY_TYPES,
     ONTOLOGY_RELATIONSHIP_TYPES,
-    GranularExposureOntologyMapper,
     InventoryDatasetMapper,
     container_exposure_ontology_rows,
     exposure_gold_products_from_datasets,
     filter_legacy_granular_exposure_graph,
     ontology_entity_table,
     ontology_relationship_table,
-    remediation_decision_ontology_rows,
-    remediation_plan_ontology_rows,
-    temporal_products_from_legacy,
 )
 from .lakehouse_manager import LakehouseManager
 from .maintenance_output import (
@@ -99,7 +88,14 @@ from .publication_checkpoint import (
 from .schema_registry import schema_for
 from .telemetry import FabricMetrics
 
+if TYPE_CHECKING:
+    from .projection_coordinator import ProjectedFabricProducts, ProjectionSource
+
 _LOGGER = logging.getLogger(__name__)
+
+
+class StaleProjectionError(RuntimeError):
+    """The lakehouse state a projection read changed before publication."""
 
 
 @dataclass(frozen=True)
@@ -746,7 +742,55 @@ class FabricSyncService:
         exact, low-cardinality lifecycle mappings with bounded aggregate
         counts; callback failures never affect publication or expose dynamic
         exception data.
+
+        Every domain projection is computed by
+        :class:`~fabric.projection_coordinator.FabricProjectionCoordinator`
+        before the publication lock is taken; only the already-computed
+        products are written inside the critical section.
         """
+        from .projection_coordinator import FabricProjectionCoordinator
+
+        coordinator = FabricProjectionCoordinator(self)
+        source = coordinator.resolve_source(replay_source_run_id)
+        try:
+            projection = coordinator.project(
+                source,
+                requested_scope=requested_scope,
+                stage_progress_callback=stage_progress_callback,
+                project_exposure=exposure_pointer_store is not None,
+            )
+        except Exception as exc:
+            self._record_projection_failure(source, exc)
+            raise
+        return self.publish_selected_products(
+            projection,
+            raise_on_quality_failure=raise_on_quality_failure,
+            progress_callback=progress_callback,
+            stage_progress_callback=stage_progress_callback,
+            exposure_pointer_store=exposure_pointer_store,
+            assert_source_lock_held=assert_source_lock_held,
+        )
+
+    def publish_selected_products(
+        self,
+        projection: ProjectedFabricProducts,
+        *,
+        groups: frozenset[str] | set[str] | None = None,
+        raise_on_quality_failure: bool = True,
+        progress_callback: Callable[[FabricTableWriteProgress], None] | None = None,
+        stage_progress_callback: Callable[[FabricStageProgress], None] | None = None,
+        exposure_pointer_store: OneLakeDocumentStore | None = None,
+        assert_source_lock_held: Callable[[], None] | None = None,
+    ) -> FabricSyncResult:
+        """Publish already-computed products without projecting anything.
+
+        ``groups`` restricts publication to the selected product groups (the
+        inventory base and the ontology group, which finalizes the publication
+        marker, are always included); ``None`` publishes everything the
+        coordinator computed.
+        """
+        if groups is not None:
+            projection = projection.select(groups)
         with self.onelake.sync_lock() as sync_lock:
 
             def assert_publication_locks_held() -> None:
@@ -755,14 +799,50 @@ class FabricSyncService:
                 sync_lock.assert_held()
 
             return self._sync_locked(
-                replay_source_run_id=replay_source_run_id,
+                projection,
                 raise_on_quality_failure=raise_on_quality_failure,
-                requested_scope=requested_scope,
                 progress_callback=progress_callback,
                 stage_progress_callback=stage_progress_callback,
                 exposure_pointer_store=exposure_pointer_store,
                 assert_lock_held=assert_publication_locks_held,
             )
+
+    def publication_state_basis(self, *, exposure: bool = False) -> tuple[Any, ...]:
+        """Versions of the lakehouse state a projection reads while computing."""
+        state_uri = self.onelake.table_uri("metadata", "ingestion_state")
+        basis: list[Any] = [self.delta.version(state_uri)]
+        if exposure:
+            observation_uri = self.onelake.table_uri("silver", "exposure_observations")
+            basis.append(self.delta.version(observation_uri))
+        return tuple(basis)
+
+    def _record_projection_failure(
+        self, source: ProjectionSource, exc: Exception
+    ) -> None:
+        """Keep the durable failed-run record for a failure before publication."""
+        self.metrics.record_ontology(
+            {}, self.clock() - source.started_clock, errors=1
+        )
+        try:
+            with self.onelake.sync_lock() as sync_lock:
+                sync_lock.assert_held()
+                self._write_state(
+                    _state_row(
+                        source.run_id,
+                        source.source_run_id,
+                        status="failed",
+                        timestamp=_utc_now(),
+                        replay=source.replay,
+                        failed_records=1,
+                        error=str(exc)[:2048],
+                    )
+                )
+        except Exception:  # noqa: BLE001 - never mask the projection failure.
+            _LOGGER.warning(
+                "projection_failure_state_not_recorded",
+                extra={"error_code": "PROJECTION_FAILURE_STATE_NOT_RECORDED"},
+            )
+        self.metrics.record_run(self.clock() - source.started_clock, 1, "failed")
 
     def sync_patch_tables(
         self,
@@ -901,31 +981,24 @@ class FabricSyncService:
 
     def _sync_locked(
         self,
+        projection: ProjectedFabricProducts,
         *,
-        replay_source_run_id: str = "",
         raise_on_quality_failure: bool = True,
-        requested_scope: dict[str, list[str]] | None = None,
         progress_callback: Callable[[FabricTableWriteProgress], None] | None = None,
         stage_progress_callback: Callable[[FabricStageProgress], None] | None = None,
         exposure_pointer_store: OneLakeDocumentStore | None = None,
         assert_lock_held: Callable[[], None],
     ) -> FabricSyncResult:
         assert_lock_held()
-        started_clock = self.clock()
-        run_id = str(uuid.uuid4())
-        snapshot = self._resolve_snapshot(replay_source_run_id)
-        manifest = self._read_manifest(snapshot)
-        source_run_id = str(manifest.get("runId") or replay_source_run_id or "unknown")
-        source_manifest_digest = _hash_json(manifest)
-        if replay_source_run_id and source_run_id != replay_source_run_id:
-            raise ValueError(
-                "Exact replay source generation does not match its manifest"
-            )
-        replay = bool(replay_source_run_id)
-        started_at = _utc_now()
-        source_projected_at = str(
-            manifest.get("completedAt") or manifest.get("startedAt") or started_at
-        )
+        source = projection.source
+        started_clock = source.started_clock
+        run_id = source.run_id
+        snapshot = source.snapshot
+        source_run_id = source.source_run_id
+        source_manifest_digest = source.source_manifest_digest
+        replay = source.replay
+        started_at = source.started_at
+        source_projected_at = source.source_projected_at
         if replay:
             finalized_outcome = self.publication_checkpoints.finalized_outcome(
                 source_run_id,
@@ -955,6 +1028,16 @@ class FabricSyncService:
             run_id = prepared_checkpoint.run_id
             started_at = prepared_checkpoint.started_at
             source_projected_at = prepared_checkpoint.source_projected_at
+        elif not projection.computed:
+            raise StaleProjectionError(
+                "Publication state changed after projection was skipped; retry"
+            )
+        elif projection.publication_state_basis != self.publication_state_basis(
+            exposure=exposure_pointer_store is not None
+        ):
+            raise StaleProjectionError(
+                "Publication state changed after projection; retry"
+            )
         assert_lock_held()
         self.onelake.ensure_standard_structure()
         assert_lock_held()
@@ -975,7 +1058,7 @@ class FabricSyncService:
         resumed_table_count = 0
         skipped_tables = 0
         failed_records = 0
-        ontology_started = self.clock()
+        ontology_started = source.started_clock
         ontology_health: dict[str, Any] = {}
         exposure_gold_observation_rows: list[dict[str, Any]] | None = None
         exposure_gold_publisher: ExposureGoldFabricPublisher | None = None
@@ -983,30 +1066,30 @@ class FabricSyncService:
         data_committed = False
         publication_plan: PublicationResumePlan | None = None
         try:
-            _notify_stage_progress(
-                stage_progress_callback,
-                "dataset_mapping",
-                "started",
-            )
-            datasets = (
-                prepared_checkpoint.datasets
-                if prepared_checkpoint is not None
-                else self.mapper.load(
-                    snapshot,
-                    run_id,
-                    fs=self._source_fs,
-                    source_generation_id=source_run_id,
+            if prepared_checkpoint is None:
+                datasets = dict(projection.datasets)
+                exposure_gold_observation_rows = (
+                    projection.exposure_gold_observation_rows
                 )
-            )
-            self._assert_entity_projection_intact(snapshot, datasets)
-            _notify_stage_progress(
-                stage_progress_callback,
-                "dataset_mapping",
-                "completed",
-                dataset_count=len(datasets),
-                failure_count=0,
-            )
-            if checkpoint_restored:
+                ontology_entity_count = projection.ontology_entity_count
+                ontology_relationship_count = projection.ontology_relationship_count
+                source_watermark = projection.source_watermark
+                reports = list(projection.quality_reports)
+            else:
+                _notify_stage_progress(
+                    stage_progress_callback,
+                    "dataset_mapping",
+                    "started",
+                )
+                datasets = prepared_checkpoint.datasets
+                self._assert_entity_projection_intact(snapshot, datasets)
+                _notify_stage_progress(
+                    stage_progress_callback,
+                    "dataset_mapping",
+                    "completed",
+                    dataset_count=len(datasets),
+                    failure_count=0,
+                )
                 _notify_stage_progress(
                     stage_progress_callback,
                     "checkpoint_restore",
@@ -1014,34 +1097,8 @@ class FabricSyncService:
                 )
                 exposure_gold_observation_rows = (
                     prepared_checkpoint.exposure_gold_observation_rows
-                    if prepared_checkpoint is not None
-                    else None
                 )
-                ontology_health = (
-                    prepared_checkpoint.ontology_health
-                    if prepared_checkpoint is not None
-                    else {}
-                )
-                failed_records = (
-                    prepared_checkpoint.failed_records
-                    if prepared_checkpoint is not None
-                    else 0
-                )
-                source_watermark = (
-                    prepared_checkpoint.source_watermark
-                    if prepared_checkpoint is not None
-                    else ""
-                )
-                ontology_entity_count = (
-                    prepared_checkpoint.ontology_entity_count
-                    if prepared_checkpoint is not None
-                    else 0
-                )
-                ontology_relationship_count = (
-                    prepared_checkpoint.ontology_relationship_count
-                    if prepared_checkpoint is not None
-                    else 0
-                )
+                source_watermark = prepared_checkpoint.source_watermark
                 _notify_stage_progress(
                     stage_progress_callback,
                     "checkpoint_restore",
@@ -1053,339 +1110,59 @@ class FabricSyncService:
                     publication_id=prepared_checkpoint.checkpoint_id,
                     current_phase="checkpoint_restore",
                 )
-            else:
-                datasets["metadata_source_status"] = [
-                    _with_source_partition_defaults(row)
-                    for row in datasets.get("metadata_source_status", [])
-                ]
-                partition_status = self._load_source_partition_status(snapshot, run_id)
-                if partition_status:
-                    partition_families = {
-                        row["source_family"] for row in partition_status
-                    }
-                    datasets["metadata_source_status"] = [
-                        row
-                        for row in datasets.get("metadata_source_status", [])
-                        if row.get("source_family") not in partition_families
-                    ]
-                    datasets["metadata_source_status"].extend(partition_status)
-            _notify_stage_progress(
-                stage_progress_callback,
-                "workload_projection",
-                "started",
-            )
-            workload_products = (
-                {} if checkpoint_restored else self._load_workload_products(snapshot)
-            )
-            if not checkpoint_restored:
-                datasets.update(workload_products)
-                self._validate_workload_products(datasets)
-            _notify_stage_progress(
-                stage_progress_callback,
-                "workload_projection",
-                "completed",
-                entity_count=_bounded_progress_count(
-                    sum(len(rows) for rows in workload_products.values())
-                ),
-                relationship_count=0,
-                failure_count=0,
-            )
-            if exposure_pointer_store is not None and not checkpoint_restored:
-                observation_uri = self.onelake.table_uri(
-                    "silver",
-                    "exposure_observations",
-                )
-                persisted_observations = (
-                    self.delta.read(observation_uri)
-                    if self.delta.version(observation_uri) is not None
-                    else []
-                )
-                existing_observations = _observation_rows_at_or_before(
-                    persisted_observations,
-                    projected_at=source_projected_at,
-                )
                 _notify_stage_progress(
                     stage_progress_callback,
-                    "temporal_retained_load",
+                    "workload_projection",
                     "started",
                 )
                 _notify_stage_progress(
                     stage_progress_callback,
-                    "temporal_retained_load",
+                    "workload_projection",
                     "completed",
-                    row_count=len(existing_observations),
-                    failure_count=0,
-                )
-                _notify_stage_progress(
-                    stage_progress_callback,
-                    "temporal_projection",
-                    "started",
-                )
-                _notify_stage_progress(
-                    stage_progress_callback,
-                    "temporal_legacy_normalization",
-                    "started",
-                )
-                legacy_temporal = temporal_products_from_legacy(
-                    datasets,
-                    generation_id=source_run_id,
-                    ingested_at=source_projected_at,
-                )
-                _notify_stage_progress(
-                    stage_progress_callback,
-                    "temporal_legacy_normalization",
-                    "completed",
-                    row_count=len(legacy_temporal.observations),
-                    failure_count=0,
-                )
-                temporal = materialize_temporal_exposure_tables(
-                    legacy_temporal,
-                    existing_rows=existing_observations,
-                    known_observation_rows=persisted_observations,
-                    stage_callback=lambda stage, status, row_count: (
-                        _notify_stage_progress(
-                            stage_progress_callback,
-                            stage,
-                            status,
-                            **(
-                                {
-                                    "row_count": row_count,
-                                    "failure_count": 0,
-                                }
-                                if status == "completed"
-                                else {}
-                            ),
-                        )
-                    ),
-                )
-                del persisted_observations, existing_observations
-                temporal_tables = temporal.write_tables(copy_rows=False)
-                datasets.update(temporal_tables)
-                _notify_stage_progress(
-                    stage_progress_callback,
-                    "temporal_projection",
-                    "completed",
-                    entity_count=_bounded_progress_count(
-                        sum(len(rows) for rows in temporal_tables.values())
-                    ),
+                    entity_count=0,
                     relationship_count=0,
                     failure_count=0,
                 )
                 _notify_stage_progress(
                     stage_progress_callback,
-                    "container_projection",
+                    "ontology_construction",
                     "started",
                 )
-                container_tables = materialize_container_exposure_tables(
-                    datasets,
-                    projected_at=source_projected_at,
-                    source_generation=source_run_id,
+                ontology_entity_count = _bounded_progress_count(
+                    len(datasets.get("ontology_entities", ()))
                 )
-                datasets.update(container_tables)
+                ontology_relationship_count = _bounded_progress_count(
+                    len(datasets.get("ontology_relationships", ()))
+                )
                 _notify_stage_progress(
                     stage_progress_callback,
-                    "container_projection",
+                    "ontology_construction",
                     "completed",
-                    entity_count=_bounded_progress_count(
-                        sum(len(rows) for rows in container_tables.values())
-                    ),
-                    relationship_count=0,
+                    entity_count=ontology_entity_count,
+                    relationship_count=ontology_relationship_count,
                     failure_count=0,
                 )
-                granular_entities, granular_relationships = (
-                    GranularExposureOntologyMapper().build_rows(
-                        datasets,
-                        ontology_generation_id=source_run_id,
-                        allow_empty=True,
-                    )
+                _notify_stage_progress(
+                    stage_progress_callback,
+                    "ontology_validation",
+                    "started",
                 )
-                _merge_granular_ontology_entities(
-                    datasets["ontology_entities"],
-                    granular_entities,
+                reports = []
+                _notify_stage_progress(
+                    stage_progress_callback,
+                    "ontology_validation",
+                    "completed",
+                    entity_count=ontology_entity_count,
+                    relationship_count=ontology_relationship_count,
+                    failure_count=0,
                 )
-                _merge_granular_ontology_relationships(
-                    datasets["ontology_relationships"],
-                    granular_relationships,
-                )
-                exposure_gold_observation_rows = list(temporal.all_observation_rows)
-                del (
-                    container_tables,
-                    granular_entities,
-                    granular_relationships,
-                    temporal,
-                    temporal_tables,
-                )
-            del workload_products
-            _notify_stage_progress(
-                stage_progress_callback,
-                "ontology_construction",
-                "started",
+            ontology_health = (
+                dict(projection.ontology_health)
+                if prepared_checkpoint is None
+                else datasets["ontology_health"][0]
             )
-            if self.topology_enabled and not checkpoint_restored:
-                self._extend_with_topology_tables(
-                    datasets,
-                    snapshot=snapshot,
-                    observed_at=started_at,
-                    run_id=run_id,
-                )
-            datasets["silver_patch_policies"] = (
-                datasets.get("silver_patch_policies", [])
-                if checkpoint_restored
-                else [
-                    {
-                        "tenant_id": "not-applicable",
-                        "subscription_id": "not-applicable",
-                        "resource_id": "policy://"
-                        + _hash_json(
-                            {
-                                "name": str(getattr(policy, "name", "")),
-                                "environment": str(getattr(policy, "environment", "")),
-                            }
-                        )[:24],
-                        "timestamp": started_at,
-                        "change_version": _hash_json(
-                            {
-                                "name": str(getattr(policy, "name", "")),
-                                "environment": str(getattr(policy, "environment", "")),
-                                "max_patch_age_days": int(
-                                    getattr(policy, "max_patch_age_days", 0)
-                                ),
-                                "minimum_compliance_score": int(
-                                    getattr(policy, "minimum_compliance_score", 0)
-                                ),
-                            }
-                        ),
-                        "ingestion_run_id": run_id,
-                        "name": str(getattr(policy, "name", "")),
-                        "environment": str(getattr(policy, "environment", "")),
-                        "max_patch_age_days": int(
-                            getattr(policy, "max_patch_age_days", 0)
-                        ),
-                        "minimum_compliance_score": int(
-                            getattr(policy, "minimum_compliance_score", 0)
-                        ),
-                    }
-                    for policy in self.patch_policies
-                ]
-            )
-            if self.lifecycle_catalog and not checkpoint_restored:
-                catalog_rows, catalog_entities = self._lifecycle_catalog_rows(
-                    run_id, source_run_id, started_at
-                )
-                datasets["metadata_lifecycle_catalog"] = catalog_rows
-                datasets["ontology_entities"].extend(catalog_entities)
-            decision_entities: list[dict[str, Any]] = []
-            decision_relationships: list[dict[str, Any]] = []
-            plan_entities: list[dict[str, Any]] = []
-            plan_relationships: list[dict[str, Any]] = []
-            if self.remediation_plan_reader is not None and not checkpoint_restored:
-                plan_entities, plan_relationships = remediation_plan_ontology_rows(
-                    self.remediation_plan_reader(datasets["ontology_entities"]),
-                    run_id,
-                    started_at,
-                )
-            if self.remediation_decision_reader is not None and not checkpoint_restored:
-                decision_entities, decision_relationships = (
-                    remediation_decision_ontology_rows(
-                        list(self.remediation_decision_reader()),
-                        run_id,
-                        started_at,
-                    )
-                )
-            _extend_unique_ontology_rows(
-                datasets["ontology_entities"],
-                [*plan_entities, *decision_entities],
-            )
-            _extend_unique_ontology_rows(
-                datasets["ontology_relationships"],
-                [*decision_relationships, *plan_relationships],
-            )
-            if not checkpoint_restored:
-                change_pipeline_result = change_pipeline.run(
-                    freshness=started_at,
-                    **self._change_pipeline_snapshot(),
-                )
-                datasets["ontology_entities"].extend(change_pipeline_result.entities)
-                datasets["ontology_relationships"].extend(
-                    change_pipeline_result.relationships
-                )
-                datasets["assessment_change_findings"] = (
-                    self._assessment_change_finding_rows(
-                        change_pipeline_result.findings,
-                        run_id,
-                        started_at,
-                    )
-                )
-                predictive_pipeline_result = predictive_pipeline.run(
-                    freshness=started_at,
-                    **self._predictive_pipeline_snapshot(),
-                )
-                datasets["ontology_entities"].extend(
-                    predictive_pipeline_result.entities
-                )
-                datasets["ontology_relationships"].extend(
-                    predictive_pipeline_result.relationships
-                )
-                incident_pipeline_result = incident_pipeline.run(
-                    freshness=started_at,
-                    **self._incident_pipeline_snapshot(),
-                )
-                datasets["ontology_entities"].extend(incident_pipeline_result.entities)
-                datasets["ontology_relationships"].extend(
-                    incident_pipeline_result.relationships
-                )
-                datasets = self._synchronize_ontology(
-                    datasets,
-                    source_run_id,
-                    started_at,
-                )
-            ontology_entity_count = _bounded_progress_count(
-                len(datasets.get("ontology_entities", ()))
-            )
-            ontology_relationship_count = _bounded_progress_count(
-                len(datasets.get("ontology_relationships", ()))
-            )
-            _notify_stage_progress(
-                stage_progress_callback,
-                "ontology_construction",
-                "completed",
-                entity_count=ontology_entity_count,
-                relationship_count=ontology_relationship_count,
-                failure_count=0,
-            )
-            if self.lifecycle_catalog and not checkpoint_restored:
-                datasets["silver_lifecycle_history"] = self._lifecycle_history_rows(
-                    datasets, run_id, source_run_id, started_at
-                )
-            ontology_health = datasets["ontology_health"][0]
-            source_watermark = (
-                prepared_checkpoint.source_watermark
-                if prepared_checkpoint is not None
-                else max(
-                    (
-                        str(row.get("timestamp") or "")
-                        for row in datasets.get("bronze_resource_changes", [])
-                        if row.get("timestamp")
-                    ),
-                    default=str(manifest.get("startedAt") or ""),
-                )
-            )
-            _notify_stage_progress(
-                stage_progress_callback,
-                "ontology_validation",
-                "started",
-            )
-            reports = [] if checkpoint_restored else self._validate(datasets)
             failed_records = sum(report.failed_records for report in reports)
-            _notify_stage_progress(
-                stage_progress_callback,
-                "ontology_validation",
-                "completed",
-                entity_count=ontology_entity_count,
-                relationship_count=ontology_relationship_count,
-                failure_count=_bounded_progress_count(failed_records),
-            )
-            if not checkpoint_restored:
+            if prepared_checkpoint is None:
                 self._write_quality_report(
                     run_id,
                     source_run_id,
@@ -1393,24 +1170,7 @@ class FabricSyncService:
                     started_at,
                 )
             assert_lock_held()
-            source_status_rows = (
-                list(datasets.get("metadata_source_status", []))
-                if checkpoint_restored
-                else [
-                    *datasets.get("metadata_source_status", []),
-                    *_table_source_status_rows(
-                        {
-                            name: rows
-                            for name, rows in datasets.items()
-                            if name not in self._DERIVED_EXPOSURE_TABLES
-                        },
-                        run_id,
-                        started_at,
-                        requested_scope=requested_scope,
-                    ),
-                ]
-            )
-            datasets["metadata_source_status"] = source_status_rows
+            source_status_rows = list(datasets.get("metadata_source_status", []))
             if source_status_rows and not checkpoint_restored:
                 assert_lock_held()
                 table_uri = self.onelake.table_uri("metadata", "source_status")

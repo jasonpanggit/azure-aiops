@@ -24,6 +24,7 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
+from enum import Enum
 from functools import cache
 from pathlib import Path
 from typing import Any
@@ -201,6 +202,26 @@ ENV_FABRIC_CONFIG = "AIOPS_FABRIC_CONFIG"
 ENV_RUNTIME_MODE = "AIOPS_RUNTIME_MODE"
 ENV_PROVIDER_REFRESH_SECONDS = "AIOPS_PROVIDER_REFRESH_SECONDS"
 ENV_PROVIDER_STALE_HOURS = "AIOPS_PROVIDER_STALE_HOURS"
+ENV_INVENTORY_COMPATIBILITY_READER_MODE = "AIOPS_INVENTORY_COMPATIBILITY_READER_MODE"
+
+
+class CompatibilityReaderMode(str, Enum):
+    """Whether the raw-generation compatibility reader may remap datasets.
+
+    ``legacy`` (the unset default) preserves the historical behaviour; every
+    actual remap is metered. ``disabled`` fails closed once a deployment has
+    confirmed from that telemetry that nothing relies on the remap.
+    """
+
+    DISABLED = "disabled"
+    LEGACY = "legacy"
+    LOCAL = "local"
+    TEST = "test"
+    ROLLBACK = "rollback"
+
+
+class CompatibilityReaderDisabledError(RuntimeError):
+    """The compatibility reader was invoked while its mode is ``disabled``."""
 ENV_FOUNDRY_PROJECT_ENDPOINT = "FOUNDRY_PROJECT_ENDPOINT"
 ENV_APPROVED_SEARCH_API_ENDPOINT = "APPROVED_SEARCH_API_ENDPOINT"
 ENV_APPROVED_SEARCH_API_KEY = "APPROVED_SEARCH_API_KEY"
@@ -1045,16 +1066,14 @@ def _load_ontology_rows() -> tuple[list[dict], list[dict], str]:
     return entities, relationships, freshness
 
 
-# `_load_snapshot_tables()` is invoked by `/health` on every liveness/readiness
-# probe (every ~10s) as well as by every semantic/network/vulnerability route.
-# It performs a real OneLake read (list connections, open each manifest, map each
-# dataset) which can easily exceed the Container Apps probe's 1s timeout under
-# real network latency, causing repeated probe failures and a
-# CrashLoopBackOff that silently reverts traffic to an older revision. Cache
-# the result with a short TTL so the probe never triggers a fresh remote read.
-# The cache is keyed by the resolved `AIOPS_HOME` root, because that root is
-# resolved from the environment on every call and a value loaded for one root
-# must never be served for another.
+# `_load_snapshot_tables()` is the explicit raw-generation compatibility reader
+# (see `CompatibilityReaderMode`). It performs a real OneLake read (list
+# connections, open each manifest, map each dataset), so `/health` and `/ready`
+# never reach it: they serve only the last published provider state. The short
+# TTL cache below merely bounds repeated demo/rollback remaps and is not a
+# safety mechanism. The cache is keyed by the resolved `AIOPS_HOME` root, because
+# that root is resolved from the environment on every call and a value loaded
+# for one root must never be served for another.
 _SNAPSHOT_TABLES_CACHE_TTL_SECONDS = 30
 _snapshot_tables_cache: dict[str, tuple[float, tuple[list[dict[str, list[dict]]], str]]] = {}
 _governance_snapshot_cache: dict[
@@ -1201,15 +1220,59 @@ def _optional_configuration_data_rows(
         return []
 
 
+def _compatibility_reader_mode() -> CompatibilityReaderMode:
+    """Parse the explicit mode; unset keeps ``legacy`` and unknown values fail."""
+    raw = os.environ.get(ENV_INVENTORY_COMPATIBILITY_READER_MODE, "").strip().casefold()
+    if not raw:
+        return CompatibilityReaderMode.LEGACY
+    try:
+        return CompatibilityReaderMode(raw)
+    except ValueError:
+        allowed = ", ".join(mode.value for mode in CompatibilityReaderMode)
+        raise RuntimeError(
+            f"{ENV_INVENTORY_COMPATIBILITY_READER_MODE} must be one of: {allowed}"
+        ) from None
+
+
+def _require_snapshot_compatibility_mode() -> CompatibilityReaderMode:
+    """Return the active mode, refusing raw-generation remapping when disabled."""
+    mode = _compatibility_reader_mode()
+    if mode is CompatibilityReaderMode.DISABLED:
+        raise CompatibilityReaderDisabledError(
+            "The raw-generation compatibility reader is disabled by "
+            f"{ENV_INVENTORY_COMPATIBILITY_READER_MODE}"
+        )
+    return mode
+
+
+@cache
+def _compatibility_metrics() -> Any:
+    from fabric.telemetry import FabricMetrics
+
+    return FabricMetrics()
+
+
+def _record_compatibility_reader_use(
+    mode: CompatibilityReaderMode, provider: str, outcome: str
+) -> None:
+    """Meter one actual remap; telemetry never changes the reader outcome."""
+    try:
+        _compatibility_metrics().record_compatibility_reader_use(
+            mode=mode.value, provider=provider, outcome=outcome
+        )
+    except Exception:  # noqa: BLE001 - observability must not affect serving.
+        _LOGGER.warning("compatibility_reader_metric_failed")
+
+
 def _load_snapshot_tables() -> tuple[list[dict[str, list[dict]]], str]:
     """Load the mapped datasets for every registered synced connection.
 
-    Cached per `AIOPS_HOME` root with a short TTL (see module docstring above)
-    so repeated calls (notably the health probe, hit every ~10s) don't each
-    perform a fresh remote OneLake read.
+    This is the explicit compatibility reader: the mode is enforced here so
+    no caller can bypass provider selection. Results are cached per
+    `AIOPS_HOME` root with a short TTL (see module docstring above) and every
+    actual remap (cache miss) emits one compatibility-use metric.
     """
-    from storage.datasets import DatasetStore
-
+    mode = _require_snapshot_compatibility_mode()
     root = aiops_home()
     cache_key = str(root)
     now = time.time()
@@ -1218,6 +1281,23 @@ def _load_snapshot_tables() -> tuple[list[dict[str, list[dict]]], str]:
         cached_at, cached_value = cached
         if now - cached_at < _SNAPSHOT_TABLES_CACHE_TTL_SECONDS:
             return cached_value
+
+    outcome = "failure"
+    try:
+        tables_by_connection, freshness, degraded = _remap_snapshot_tables(root)
+        outcome = "failure" if degraded else "success"
+    finally:
+        _record_compatibility_reader_use(mode, "snapshot", outcome)
+    result = (tables_by_connection, freshness)
+    _snapshot_tables_cache[cache_key] = (now, result)
+    return result
+
+
+def _remap_snapshot_tables(
+    root: Path | str,
+) -> tuple[list[dict[str, list[dict]]], str, bool]:
+    """Map every registered connection; the bool reports any degraded connection."""
+    from storage.datasets import DatasetStore
 
     connections = ConnectionRegistry(root).list()
     mapper = InventoryDatasetMapper()
@@ -1334,9 +1414,7 @@ def _load_snapshot_tables() -> tuple[list[dict[str, list[dict]]], str]:
         tables_by_connection.append(tables)
         started_at = str(manifest.get("startedAt") or "")
         freshness = max(freshness, started_at)
-    result = (tables_by_connection, freshness or failure_freshness)
-    _snapshot_tables_cache[cache_key] = (now, result)
-    return result
+    return tables_by_connection, freshness or failure_freshness, bool(failure_freshness)
 
 
 def _load_generation_tables(
@@ -3761,30 +3839,66 @@ def _latest_discovery(onboarding: SubscriptionOnboardingService) -> str:
     return max(timestamps, default="")
 
 
-def _runtime_metadata(
-    onboarding: SubscriptionOnboardingService,
+@dataclass(frozen=True)
+class PublicationStatus:
+    """Compact published ontology/source status served by the probes."""
+
+    ontology_version: str = ""
+    freshness: str = ""
+    last_ontology_publication: str = ""
+    degraded_reason: str = ""
+
+    def as_metadata(self, last_discovery_run: str) -> dict[str, Any]:
+        metadata: dict[str, Any] = {
+            "ontology_version": self.ontology_version,
+            "freshness": self.freshness,
+            "last_discovery_run": last_discovery_run,
+            "last_ontology_publication": self.last_ontology_publication,
+        }
+        if self.degraded_reason:
+            metadata["degraded_reason"] = self.degraded_reason
+        return metadata
+
+
+def _load_local_publication_status() -> PublicationStatus:
+    """Summarize local/demo generations from manifests only; never map datasets."""
+    from storage.datasets import DatasetStore
+
+    root = aiops_home()
+    freshness = ""
+    published = False
+    for connection in ConnectionRegistry(root).list():
+        store = DatasetStore(_connection_dataset_dir(root, connection.connection_id))
+        try:
+            selection = GenerationResolver(store).resolve()
+            manifest_path = f"{selection.active_generation}/manifest.json"
+            if store.is_remote:
+                with store.fs.open(manifest_path, "rt") as handle:
+                    manifest = json.loads(handle.read())
+            else:
+                manifest = json.loads(Path(manifest_path).read_text())
+        except (LookupError, OSError, TypeError, ValueError):
+            continue
+        published = True
+        freshness = max(freshness, str(manifest.get("startedAt") or ""))
+    return PublicationStatus(
+        ontology_version=f"semantic-{root}" if published else "",
+        freshness=freshness,
+        last_ontology_publication=freshness,
+    )
+
+
+def _load_publication_status(
     fabric_supplier: Callable[[], FabricRuntime | None],
     *,
     fabric_configured: bool = False,
-) -> dict[str, Any]:
+) -> PublicationStatus:
+    """Read compact publication status without building any provider model."""
     runtime = fabric_supplier()
-    last_discovery = _latest_discovery(onboarding)
     if runtime is None:
         if fabric_configured:
-            return {
-                "ontology_version": "",
-                "freshness": "",
-                "last_discovery_run": last_discovery,
-                "last_ontology_publication": "",
-                "degraded_reason": "Fabric runtime is unavailable",
-            }
-        semantic = _load_semantic_snapshot()
-        return {
-            "ontology_version": getattr(semantic, "knowledge_version", ""),
-            "freshness": getattr(semantic, "freshness", ""),
-            "last_discovery_run": last_discovery,
-            "last_ontology_publication": getattr(semantic, "freshness", ""),
-        }
+            return PublicationStatus(degraded_reason="Fabric runtime is unavailable")
+        return _load_local_publication_status()
     health = runtime.service.ontology_health()
     freshness = str(
         health.get("timestamp")
@@ -3792,12 +3906,23 @@ def _runtime_metadata(
         or health.get("published_at")
         or ""
     )
-    return {
-        "ontology_version": str(runtime.service.semantic_version() or ""),
-        "freshness": freshness,
-        "last_discovery_run": last_discovery,
-        "last_ontology_publication": freshness,
-    }
+    return PublicationStatus(
+        ontology_version=str(runtime.service.semantic_version() or ""),
+        freshness=freshness,
+        last_ontology_publication=freshness,
+    )
+
+
+def _runtime_metadata(
+    onboarding: SubscriptionOnboardingService,
+    fabric_supplier: Callable[[], FabricRuntime | None],
+    *,
+    fabric_configured: bool = False,
+) -> dict[str, Any]:
+    status = _load_publication_status(
+        fabric_supplier, fabric_configured=fabric_configured
+    )
+    return status.as_metadata(_latest_discovery(onboarding))
 
 
 def _build_provider_runtime(
@@ -3806,6 +3931,7 @@ def _build_provider_runtime(
     mode = (os.environ.get(ENV_RUNTIME_MODE) or "production").strip().casefold()
     if mode not in {"production", "demo"}:
         raise RuntimeError(f"{ENV_RUNTIME_MODE} must be 'production' or 'demo'")
+    _compatibility_reader_mode()  # Unknown values fail startup, not a request.
     use_fabric = _fabric_is_configured()
     if mode == "production" and not use_fabric:
         _LOGGER.error(
@@ -4784,6 +4910,9 @@ def _load_inventory_service() -> Any:
         mapping_repository=mapping_repository,
     )
     if service is not None:
+        _record_compatibility_reader_use(
+            _compatibility_reader_mode(), "inventory", "success"
+        )
         return service
 
     # Production refreshes publish governed inventory tables to OneLake while

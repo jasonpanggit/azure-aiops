@@ -596,15 +596,11 @@ def create_app(context: ApiContext | None = None, **kwargs: Any) -> FastAPI:
 
     @app.get("/ready", tags=["meta"], summary="Provider readiness")
     def readiness() -> JSONResponse:
-        if context.provider_runtime is not None:
-            # Never block this probe request behind a slow/rate-limited
-            # provider loader (e.g. NVD CVE enrichment): if a refresh is
-            # already running (background timer or a concurrent probe),
-            # `blocking=False` skips waiting and serves the last known
-            # state instead. Container Apps kills the container if a probe
-            # doesn't respond within its timeout, so a blocking refresh here
-            # can turn a slow upstream dependency into a crash loop.
-            context.provider_runtime.refresh(blocking=False)
+        # Status-only: the background refresh thread is the sole owner of
+        # provider loaders, metadata and Fabric/OneLake I/O. A probe must never
+        # initiate a refresh (even a non-blocking one), because Container Apps
+        # kills a container whose probe exceeds its timeout; it serves the last
+        # known state instead.
         body = health()
         ready = body["readiness"] in {"ready", "partial", "stale"}
         return JSONResponse(status_code=200 if ready else 503, content=body)

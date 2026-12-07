@@ -15,6 +15,7 @@ from deltalake import DeltaTable
 from test_container_image_exposure import REGISTRY, _granular_image_row
 from test_incremental_sync import FIXTURE, _source_snapshot
 
+import fabric.projection_coordinator as projection_module
 import fabric.sync_service as sync_module
 from fabric.config import FabricRuntimeConfig
 from fabric.data_quality import DataQualityValidator
@@ -29,6 +30,7 @@ from fabric.sync_service import (
     DedicatedOntologyPublisherAdapter,
     FabricSyncService,
     FabricTableWriteProgress,
+    StaleProjectionError,
     _commit_patch_publication,
     _exposure_gold_generation_id,
     _merge_granular_ontology_entities,
@@ -1530,7 +1532,7 @@ def test_rerun_restores_prepared_state_and_skips_completed_writes(
         lambda *_args, **_kwargs: pytest.fail("workload projection was repeated"),
     )
     monkeypatch.setattr(
-        sync_module,
+        projection_module,
         "materialize_temporal_exposure_tables",
         lambda *_args, **_kwargs: pytest.fail("temporal projection was repeated"),
     )
@@ -1752,14 +1754,14 @@ def test_fresh_process_exact_replay_survives_prepare_and_high_count_deaths(
         )
 
     monkeypatch.setattr(
-        sync_module,
+        projection_module,
         "materialize_temporal_exposure_tables",
         lambda *_args, **_kwargs: pytest.fail(
             "temporal projection was repeated"
         ),
     )
     monkeypatch.setattr(
-        sync_module,
+        projection_module,
         "materialize_container_exposure_tables",
         lambda *_args, **_kwargs: pytest.fail(
             "container projection was repeated"
@@ -3717,3 +3719,201 @@ def test_native_registry_mapping_requires_all_typed_products_present(
     assert service._native_mapping_publish_items(
         items, {TABLE: [], exposure: [], registry: []}
     ) == [(TABLE, [])]
+
+
+def _track_publication_lock(service: FabricSyncService) -> dict[str, bool]:
+    """Record whether the OneLake publication lock is currently held."""
+    from contextlib import contextmanager
+
+    state = {"held": False}
+    original = service.onelake.sync_lock
+
+    @contextmanager
+    def tracked():
+        with original() as lock:
+            state["held"] = True
+            try:
+                yield lock
+            finally:
+                state["held"] = False
+
+    service.onelake.sync_lock = tracked
+    return state
+
+
+def _record_projector_lock_state(
+    monkeypatch: pytest.MonkeyPatch,
+    service: FabricSyncService,
+    lock_state: dict[str, bool],
+) -> dict[str, list[bool]]:
+    """Wrap every domain projector so it records the lock state at call time."""
+    calls: dict[str, list[bool]] = {}
+
+    def wrap(owner: object, name: str, label: str) -> None:
+        original = getattr(owner, name)
+
+        def recorded(*args: Any, **kwargs: Any) -> Any:
+            calls.setdefault(label, []).append(lock_state["held"])
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(owner, name, recorded)
+
+    wrap(service.mapper, "load", "mapper")
+    for method in (
+        "_load_workload_products",
+        "_validate_workload_products",
+        "_change_pipeline_snapshot",
+        "_predictive_pipeline_snapshot",
+        "_incident_pipeline_snapshot",
+        "_synchronize_ontology",
+        "_validate",
+    ):
+        wrap(service, method, method)
+    for function in (
+        "materialize_temporal_exposure_tables",
+        "materialize_container_exposure_tables",
+    ):
+        wrap(projection_module, function, function)
+    for pipeline in (
+        projection_module.change_pipeline,
+        projection_module.predictive_pipeline,
+        projection_module.incident_pipeline,
+    ):
+        wrap(pipeline, "run", pipeline.__name__)
+    return calls
+
+
+def test_every_domain_projector_runs_before_the_publication_lock(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service = _service(tmp_path)
+    lock_state = _track_publication_lock(service)
+    calls = _record_projector_lock_state(monkeypatch, service, lock_state)
+    writes_under_lock: list[bool] = []
+    original_write = service.delta.write
+
+    def recording_write(*args: Any, **kwargs: Any) -> Any:
+        writes_under_lock.append(lock_state["held"])
+        return original_write(*args, **kwargs)
+
+    monkeypatch.setattr(service.delta, "write", recording_write)
+
+    result = service.sync(exposure_pointer_store=OneLakeDocumentStore(tmp_path / "ptr"))
+
+    assert result.status == "completed"
+    assert {
+        "mapper",
+        "_load_workload_products",
+        "_change_pipeline_snapshot",
+        "_predictive_pipeline_snapshot",
+        "_incident_pipeline_snapshot",
+        "_synchronize_ontology",
+        "_validate",
+        "materialize_temporal_exposure_tables",
+        "materialize_container_exposure_tables",
+    } <= set(calls)
+    assert all(state is False for states in calls.values() for state in states)
+    assert writes_under_lock and all(writes_under_lock)
+
+
+def test_projection_failure_writes_only_failed_state_and_no_product(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service = _service(tmp_path)
+    pointer_store = OneLakeDocumentStore(tmp_path / "ptr")
+    written: list[str] = []
+    original_write = service.delta.write
+
+    def recording_write(uri: Any, *args: Any, **kwargs: Any) -> Any:
+        written.append(Path(str(uri)).name)
+        return original_write(uri, *args, **kwargs)
+
+    monkeypatch.setattr(service.delta, "write", recording_write)
+    monkeypatch.setattr(
+        service,
+        "_synchronize_ontology",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("projection boom")),
+    )
+
+    with pytest.raises(RuntimeError, match="projection boom"):
+        service.sync(exposure_pointer_store=pointer_store)
+
+    assert written == ["metadata_ingestion_state"]
+    assert [row["status"] for row in service.status()] == ["failed"]
+    assert not pointer_store.read(EXPOSURE_GOLD_POINTER_DOCUMENT)
+
+
+def test_publish_selected_products_never_recomputes_domains(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service = _service(tmp_path)
+    coordinator = projection_module.FabricProjectionCoordinator(service)
+    products = coordinator.project(coordinator.resolve_source())
+    assert products.computed
+    assert products.owning_group("ontology_entities") == "ontology"
+    assert products.owning_group("assessment_change_findings") == "change"
+    assert products.owning_group("bronze_resources") == "inventory"
+
+    def forbidden(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("publication recomputed a domain projection")
+
+    monkeypatch.setattr(service.mapper, "load", forbidden)
+    monkeypatch.setattr(service, "_synchronize_ontology", forbidden)
+    monkeypatch.setattr(service, "_validate", forbidden)
+    monkeypatch.setattr(projection_module.change_pipeline, "run", forbidden)
+
+    result = service.publish_selected_products(products)
+
+    assert result.status == "completed"
+    assert "assessment_change_findings" in products.datasets
+    assert any(name.startswith("ontology_") for name in result.tables)
+
+
+def test_publish_selected_products_publishes_only_selected_groups(
+    tmp_path: Path,
+) -> None:
+    service = _service(tmp_path)
+    pointer_store = OneLakeDocumentStore(tmp_path / "ptr")
+    coordinator = projection_module.FabricProjectionCoordinator(service)
+    products = coordinator.project(
+        coordinator.resolve_source(), project_exposure=True
+    )
+
+    result = service.publish_selected_products(
+        products,
+        groups=frozenset({"workload"}),
+        exposure_pointer_store=pointer_store,
+    )
+
+    assert result.status == "completed"
+    assert "assessment_change_findings" not in result.tables
+    assert any(name.startswith("ontology_") for name in result.tables)
+    assert not any(name.startswith("gold_") for name in result.tables)
+    assert not pointer_store.read(EXPOSURE_GOLD_POINTER_DOCUMENT)
+    with pytest.raises(ValueError, match="Unknown projection groups"):
+        products.select({"nonsense"})
+
+
+def test_stale_projection_is_rejected_before_any_publication_write(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service = _service(tmp_path)
+    coordinator = projection_module.FabricProjectionCoordinator(service)
+    stale = coordinator.project(coordinator.resolve_source())
+    assert service.sync().status == "completed"
+    writes: list[str] = []
+    original_write = service.delta.write
+    monkeypatch.setattr(
+        service.delta,
+        "write",
+        lambda uri, *a, **k: (writes.append(str(uri)), original_write(uri, *a, **k))[1],
+    )
+
+    with pytest.raises(StaleProjectionError):
+        service.publish_selected_products(stale)
+
+    assert writes == []
