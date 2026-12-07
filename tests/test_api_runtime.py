@@ -923,6 +923,7 @@ def test_fabric_providers_keep_exposure_optional_without_snapshot_preflight(
         "remediation_catalog",
         "remediation",
         "change",
+        "software_groups",
     ):
         assert providers.specs[name].cache_key is not None
         assert providers.specs[name].cache_key() == (
