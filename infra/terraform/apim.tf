@@ -33,6 +33,16 @@ locals {
     workload_resource   = local.workload_resource
     managed_identity_id = var.enable_apim ? azurerm_user_assigned_identity.apim[0].client_id : ""
   }
+
+  # Request mediation restricts the route to the API's dedicated identity, which
+  # needs a distinct static policy; the default policy file is left untouched.
+  azure_mcp_policy_file = local.azure_mcp_request_mediation_active ? "azure-mcp-mediated-inbound.xml" : "azure-mcp-inbound.xml"
+  azure_mcp_effective_policy_vars = merge(
+    local.azure_mcp_policy_vars,
+    local.azure_mcp_request_mediation_active ? {
+      caller_principal_id = azurerm_user_assigned_identity.azure_mcp_api[0].principal_id
+    } : {},
+  )
 }
 
 # APIM authenticates to the MCP relays with its own managed identity; the relay
@@ -246,7 +256,7 @@ resource "azapi_resource" "azure_mcp_server_policy" {
   body = {
     properties = {
       format = "xml"
-      value  = templatefile("${path.module}/apim-policies/azure-mcp-inbound.xml", local.azure_mcp_policy_vars)
+      value  = templatefile("${path.module}/apim-policies/${local.azure_mcp_policy_file}", local.azure_mcp_effective_policy_vars)
     }
   }
 }

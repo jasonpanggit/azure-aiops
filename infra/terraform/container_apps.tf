@@ -121,6 +121,13 @@ locals {
     "NVD_API_KEY",
     "ONTOLOGY_MAINTENANCE_TRUST_CONFIG_SECRET_ID",
   ]
+  # Managed only while request mediation is active. Otherwise a snapshot's own
+  # entries for these names stay live-only and are preserved verbatim.
+  api_azure_mcp_mediation_environment_names = local.azure_mcp_request_mediation_active ? [
+    "AIOPS_AZURE_MCP_API_CLIENT_ID",
+    "AIOPS_AZURE_MCP_AUDIENCE",
+    "AIOPS_AZURE_MCP_URL",
+  ] : []
   # Per-specialist names are generated from the activation mapping.
   api_managed_environment_pattern = "^FOUNDRY_.+_AGENT_(NAME|VERSION)$"
 
@@ -138,6 +145,7 @@ locals {
     for item in var.api_live_environment : item
     if item.name == "AIOPS_SOURCE_REVISION" ? local.api_source_revision_preserved : !(
       contains(local.api_managed_environment_names, item.name) ||
+      contains(local.api_azure_mcp_mediation_environment_names, item.name) ||
       can(regex(local.api_managed_environment_pattern, item.name))
     )
   ]
@@ -256,6 +264,7 @@ resource "azurerm_container_app" "api" {
       [azurerm_user_assigned_identity.apps.id],
       local.inventory_job_dispatch_enabled ? [azurerm_user_assigned_identity.inventory_job_trigger[0].id] : [],
       local.api_data_agent_obo_identity_attached ? [azurerm_user_assigned_identity.data_agent_obo[0].id] : [],
+      local.azure_mcp_request_mediation_active ? [azurerm_user_assigned_identity.azure_mcp_api[0].id] : [],
     )
   }
 
@@ -834,6 +843,20 @@ resource "azurerm_container_app" "api" {
         }
       }
 
+      # Exactly the contract of AzureMcpClient.from_env. The caller identity is
+      # the API-only user-assigned identity, never the shared apps identity.
+      dynamic "env" {
+        for_each = local.azure_mcp_request_mediation_active ? {
+          AIOPS_AZURE_MCP_URL           = local.foundry_azure_mcp_server_url
+          AIOPS_AZURE_MCP_AUDIENCE      = "api://${local.apim_audience_id}"
+          AIOPS_AZURE_MCP_API_CLIENT_ID = azurerm_user_assigned_identity.azure_mcp_api[0].client_id
+        } : {}
+        content {
+          name  = env.key
+          value = env.value
+        }
+      }
+
       dynamic "env" {
         for_each = var.enable_fabric_data_agent_delegation_check ? { AIOPS_ENABLE_DATA_AGENT_DELEGATION_CHECK = "true" } : {}
         content {
@@ -1068,6 +1091,16 @@ resource "azurerm_container_app" "api" {
     precondition {
       condition     = local.api_snapshot_capabilities_match
       error_message = "The imported API environment carries ontology dispatch or publisher settings the API must not hold. Remove them before applying."
+    }
+
+    precondition {
+      condition     = !var.enable_azure_mcp_request_mediation || var.enable_apim
+      error_message = "Azure MCP request mediation requires the APIM Azure MCP route."
+    }
+
+    precondition {
+      condition     = !var.enable_azure_mcp_request_mediation || var.azure_mcp_operation_catalog_enabled
+      error_message = "Azure MCP request mediation calls named operations, so it requires azure_mcp_operation_catalog_enabled."
     }
 
     precondition {

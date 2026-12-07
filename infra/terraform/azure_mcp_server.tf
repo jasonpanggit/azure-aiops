@@ -29,6 +29,13 @@ locals {
   ]) : "--mode namespace"
 }
 
+locals {
+  # The mediation identity exists only behind APIM; every consumer keys off this
+  # one flag so that the identity, its API attachment, the API environment, and
+  # the APIM caller restriction can never be enabled independently.
+  azure_mcp_request_mediation_active = var.enable_azure_mcp_request_mediation && var.enable_apim
+}
+
 resource "azurerm_container_app" "azure_mcp" {
   lifecycle {
     # Preserve live registry secrets because ARM does not return their values.
@@ -193,6 +200,17 @@ resource "azurerm_container_app" "azure_mcp" {
 
 resource "azurerm_user_assigned_identity" "azure_mcp" {
   name                = "${local.base}-azure-mcp-identity"
+  resource_group_name = azurerm_resource_group.main.name
+  location            = azurerm_resource_group.main.location
+
+  tags = local.tags
+}
+
+# Dedicated caller identity attached only to the API. APIM admits this single
+# principal to the Azure MCP route; it holds no Azure RBAC of its own.
+resource "azurerm_user_assigned_identity" "azure_mcp_api" {
+  count               = local.azure_mcp_request_mediation_active ? 1 : 0
+  name                = "${local.base}-azure-mcp-api-id"
   resource_group_name = azurerm_resource_group.main.name
   location            = azurerm_resource_group.main.location
 
