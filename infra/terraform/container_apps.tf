@@ -77,7 +77,6 @@ locals {
     "AIOPS_ONTOLOGY_NATIVE_ITEM_ID",
     "AIOPS_ONTOLOGY_NATIVE_WORKSPACE_ID",
     "AIOPS_ONTOLOGY_PUBLICATION_HOME",
-    "AIOPS_ONTOLOGY_ROWS_READER_STAGE",
     "AIOPS_ONTOLOGY_STATE_HOME",
     "AIOPS_PATCH_EXECUTION",
     "AIOPS_PROVIDER_REFRESH_SECONDS",
@@ -429,14 +428,6 @@ resource "azurerm_container_app" "api" {
         content {
           name  = "AIOPS_INVENTORY_CANARY_SCOPES"
           value = jsonencode(var.api_inventory_canary_scopes)
-        }
-      }
-
-      dynamic "env" {
-        for_each = var.api_ontology_rows_reader_stage != "" ? [1] : []
-        content {
-          name  = "AIOPS_ONTOLOGY_ROWS_READER_STAGE"
-          value = var.api_ontology_rows_reader_stage
         }
       }
 
@@ -1050,8 +1041,8 @@ resource "azurerm_container_app" "api" {
         # The knowledge snapshot is built at startup; probing too early would
         # restart the container mid-load.
         initial_delay = 60
-        # /health can trigger a real OneLake read (see _load_snapshot_tables);
-        # the default 1s timeout was too tight under real network latency and
+        # /health can trigger a real OneLake read; the default 1s timeout was
+        # too tight under real network latency and
         # caused CrashLoopBackOff even on a healthy container. Widen the
         # timeout and tolerate more consecutive failures before restarting.
         timeout                 = 10
