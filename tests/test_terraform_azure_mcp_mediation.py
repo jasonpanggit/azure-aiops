@@ -86,8 +86,13 @@ def test_flags_default_to_false() -> None:
 def test_every_new_resource_and_attachment_is_conditional_on_the_flag() -> None:
     server = _read("azure_mcp_server.tf")
     assert f"azure_mcp_request_mediation_active = {ACTIVE}" in server
-    identity = _block(server, 'resource "azurerm_user_assigned_identity" "azure_mcp_api"')
-    assert "count               = local.azure_mcp_request_mediation_active ? 1 : 0" in identity
+    identity = _block(
+        server, 'resource "azurerm_user_assigned_identity" "azure_mcp_api"'
+    )
+    assert (
+        "count               = local.azure_mcp_request_mediation_active ? 1 : 0"
+        in identity
+    )
     assert "azurerm_role_assignment" not in identity
 
     apps = _read("container_apps.tf")
@@ -99,10 +104,16 @@ def test_every_new_resource_and_attachment_is_conditional_on_the_flag() -> None:
     env = api.split("AIOPS_AZURE_MCP_URL", 1)[0].rsplit('dynamic "env"', 1)[1]
     assert "for_each = local.azure_mcp_request_mediation_active ? {" in env
     assert "} : {}" in api.split("AIOPS_AZURE_MCP_URL", 1)[1].split("content", 1)[0]
-    assert "api_azure_mcp_mediation_environment_names = local.azure_mcp_request_mediation_active ? [" in apps
+    assert (
+        "api_azure_mcp_mediation_environment_names = local.azure_mcp_request_mediation_active ? ["
+        in apps
+    )
 
     apim = _read("apim.tf")
-    assert 'local.azure_mcp_request_mediation_active ? "azure-mcp-mediated-inbound.xml" : "azure-mcp-inbound.xml"' in apim
+    assert (
+        'local.azure_mcp_request_mediation_active ? "azure-mcp-mediated-inbound.xml" : "azure-mcp-inbound.xml"'
+        in apim
+    )
     assert "caller_principal_id" in apim.split("azure_mcp_effective_policy_vars", 1)[1]
     assert apim.count("azure-mcp-inbound.xml") == 1
 
@@ -139,9 +150,10 @@ def test_api_environment_is_exactly_the_client_contract() -> None:
     emitted = sorted(set(re.findall(r"\b(AIOPS_AZURE_MCP_[A-Z_]+)\b", api)))
     assert emitted == CLIENT_ENV_NAMES
     assert "azurerm_user_assigned_identity.azure_mcp_api[0].client_id" in api
-    assert "azurerm_user_assigned_identity.apps.client_id" not in api.split(
-        "AIOPS_AZURE_MCP_URL", 1
-    )[1].split("content", 1)[0]
+    assert (
+        "azurerm_user_assigned_identity.apps.client_id"
+        not in api.split("AIOPS_AZURE_MCP_URL", 1)[1].split("content", 1)[0]
+    )
 
 
 def test_default_policy_is_unchanged_and_mediated_policy_only_adds() -> None:
@@ -164,7 +176,11 @@ def test_default_policy_is_unchanged_and_mediated_policy_only_adds() -> None:
     added = [tag for key, tag in mediated_inbound.items() if key not in default_inbound]
     assert added and set(added) == {"set-header"}
     assert not re.search(r'name="Authorization" exists-action="(?!delete)', mediated)
-    for guard in ("validate-azure-ad-token", "authentication-managed-identity", "rate-limit-by-key"):
+    for guard in (
+        "validate-azure-ad-token",
+        "authentication-managed-identity",
+        "rate-limit-by-key",
+    ):
         assert guard in mediated
 
 
@@ -185,21 +201,30 @@ def test_mediated_policy_restricts_callers_to_one_principal(tmp_path: Path) -> N
     assert [a.text for a in validate.findall("audiences/audience")] == ["api://a", "a"]
 
 
-def test_default_policy_render_is_independent_of_mediation_inputs(tmp_path: Path) -> None:
+def test_default_policy_render_is_independent_of_mediation_inputs(
+    tmp_path: Path,
+) -> None:
     path = json.dumps(str(POLICIES / "azure-mcp-inbound.xml"))
     base = (
         'tenant_id="t", audience="a", audience_id="a", backend_url="https://b.example.test", '
         'workload_resource="api://w", managed_identity_id="i"'
     )
     plain = _console(tmp_path, f"templatefile({path}, {{{base}}})")
-    extra = _console(tmp_path, f'templatefile({path}, {{{base}, caller_principal_id="x"}})')
+    extra = _console(
+        tmp_path, f'templatefile({path}, {{{base}, caller_principal_id="x"}})'
+    )
     assert plain == extra
     assert "required-claims" not in plain  # type: ignore[operator]
 
 
 @pytest.mark.parametrize(
     ("mediation", "apim", "active"),
-    [(False, False, False), (False, True, False), (True, False, False), (True, True, True)],
+    [
+        (False, False, False),
+        (False, True, False),
+        (True, False, False),
+        (True, True, True),
+    ],
 )
 def test_real_gating_expressions_default_to_off(
     tmp_path: Path, mediation: bool, apim: bool, active: bool
@@ -207,7 +232,9 @@ def test_real_gating_expressions_default_to_off(
     server = _read("azure_mcp_server.tf")
     apps = _read("container_apps.tf")
     names = re.search(
-        r"api_azure_mcp_mediation_environment_names = (.*?)\n  # Per-specialist", apps, re.S
+        r"api_azure_mcp_mediation_environment_names = (.*?)\n  # Per-specialist",
+        apps,
+        re.DOTALL,
     )
     apim_source = _read("apim.tf")
     policy_file = re.search(r"azure_mcp_policy_file = (.*)", apim_source)
@@ -235,7 +262,9 @@ locals {{
     assert result == {
         "active": active,
         "names": CLIENT_ENV_NAMES if active else [],
-        "policy": "azure-mcp-mediated-inbound.xml" if active else "azure-mcp-inbound.xml",
+        "policy": "azure-mcp-mediated-inbound.xml"
+        if active
+        else "azure-mcp-inbound.xml",
         "identities": 1 if active else 0,
     }
 
@@ -243,16 +272,24 @@ locals {{
 def test_manifest_derived_allowlist_matches_the_live_tool_set(tmp_path: Path) -> None:
     manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
     derived = sorted(
-        {tool for item in manifest["specialists"] for tool in item.get("azure_mcp_tools", [])}
+        {
+            tool
+            for item in manifest["specialists"]
+            for tool in item.get("azure_mcp_tools", [])
+        }
     )
     assert derived == sorted(LIVE_AZURE_MCP_TOOLS)
 
     server = _read("azure_mcp_server.tf")
     expression = re.search(
-        r"azure_mcp_operation_tools = (sort\(distinct\(flatten\(\[.*?\]\)\)\))", server, re.S
+        r"azure_mcp_operation_tools = (sort\(distinct\(flatten\(\[.*?\]\)\)\))",
+        server,
+        re.DOTALL,
     )
     assert expression
-    hcl = expression.group(1).replace("values(local.specialists_by_id)", "local.specialists")
+    hcl = expression.group(1).replace(
+        "values(local.specialists_by_id)", "local.specialists"
+    )
     (tmp_path / "main.tf").write_text(
         f"""
 locals {{
@@ -262,4 +299,6 @@ locals {{
 """,
         encoding="utf-8",
     )
-    assert _console(tmp_path, "local.azure_mcp_operation_tools") == sorted(LIVE_AZURE_MCP_TOOLS)
+    assert _console(tmp_path, "local.azure_mcp_operation_tools") == sorted(
+        LIVE_AZURE_MCP_TOOLS
+    )
