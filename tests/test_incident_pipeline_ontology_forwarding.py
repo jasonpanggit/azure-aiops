@@ -249,5 +249,7 @@ def test_incident_engine_reachable_from_sync_service_batch_flow() -> None:
     assert "src/semantic/live_operations.py" in files
     assert "src/fabric_pipelines/incident_pipeline.py" in files
 
-    sync_service_source = (Path(__file__).parent.parent / "src/fabric/sync_service.py").read_text()
-    assert "incident_pipeline.run(" in sync_service_source
+    coordinator_source = (
+        Path(__file__).parent.parent / "src/fabric/projection_coordinator.py"
+    ).read_text()
+    assert "incident_pipeline.run(" in coordinator_source

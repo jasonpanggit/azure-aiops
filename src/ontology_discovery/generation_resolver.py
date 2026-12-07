@@ -100,6 +100,7 @@ CONSUMER_INVENTORY: tuple[ConsumerInventoryEntry, ...] = (
     _entry("fabric-semantic-model", "fabric", "src/fabric/semantic_model_manager.py", "build_semantic_model_definition", "Fabric semantic model", "versioned logical table aliases", "compatibility-alias"),
     _entry("fabric-dataset-mapper", "fabric", "src/fabric/dataset_mapper.py", "InventoryDatasetMapper.load", "Fabric mapping", "resolver-selected generation directory", "resolver"),
     _entry("fabric-sync-reader", "fabric", "src/fabric/sync_service.py", "semantic_snapshot and ontology_query", "Fabric runtime", "compatibility alias over selected generation", "compatibility-alias"),
+    _entry("fabric-projection-coordinator", "fabric", "src/fabric/projection_coordinator.py", "in-memory ontology dataset projection", "Fabric runtime", "projects domains from already-resolved in-memory datasets before the publication lock; reads no active generation", "indirect"),
     _entry("fabric-schema-registry", "fabric", "src/fabric/schema_registry.py", "ontology table schemas", "Fabric schema", "logical schema only", "indirect"),
     _entry("fabric-telemetry", "fabric", "src/fabric/telemetry.py", "ontology metrics", "Fabric telemetry", "post-read aggregate only", "indirect"),
     _entry("fabric-runtime-config", "fabric", "src/fabric/config.py", "ONTOLOGY_TABLES", "Fabric runtime configuration", "logical ontology table declarations consumed by Fabric readers", "indirect"),
