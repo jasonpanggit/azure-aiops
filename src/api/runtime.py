@@ -203,6 +203,7 @@ ENV_RUNTIME_MODE = "AIOPS_RUNTIME_MODE"
 ENV_PROVIDER_REFRESH_SECONDS = "AIOPS_PROVIDER_REFRESH_SECONDS"
 ENV_PROVIDER_STALE_HOURS = "AIOPS_PROVIDER_STALE_HOURS"
 ENV_INVENTORY_COMPATIBILITY_READER_MODE = "AIOPS_INVENTORY_COMPATIBILITY_READER_MODE"
+ENV_ONTOLOGY_ROWS_READER_STAGE = "AIOPS_ONTOLOGY_ROWS_READER_STAGE"
 
 
 class CompatibilityReaderMode(str, Enum):
@@ -222,6 +223,24 @@ class CompatibilityReaderMode(str, Enum):
 
 class CompatibilityReaderDisabledError(RuntimeError):
     """The compatibility reader was invoked while its mode is ``disabled``."""
+
+
+class PublishedReaderStage(str, Enum):
+    """Rollout stage for serving ontology rows from the published product.
+
+    ``off`` (the unset default) keeps the raw-generation compatibility reader
+    as the only source. ``shadow`` still serves that reader and compares the
+    published rows by count and identity only. ``on`` serves the published rows
+    and never calls the compatibility reader.
+    """
+
+    OFF = "off"
+    SHADOW = "shadow"
+    ON = "on"
+
+
+class PublishedReaderUnavailableError(RuntimeError):
+    """The published ontology product cannot be read in ``on`` stage."""
 ENV_FOUNDRY_PROJECT_ENDPOINT = "FOUNDRY_PROJECT_ENDPOINT"
 ENV_APPROVED_SEARCH_API_ENDPOINT = "APPROVED_SEARCH_API_ENDPOINT"
 ENV_APPROVED_SEARCH_API_KEY = "APPROVED_SEARCH_API_KEY"
@@ -1039,7 +1058,38 @@ def _connection_dataset_dir(root: str, connection_id: str) -> str:
     return join_root(root, "connections", _slug(connection_id))
 
 
+def _ontology_rows_reader_stage() -> PublishedReaderStage:
+    """Parse the explicit stage; unset keeps ``off`` and unknown values fail."""
+    raw = os.environ.get(ENV_ONTOLOGY_ROWS_READER_STAGE, "").strip().casefold()
+    if not raw:
+        return PublishedReaderStage.OFF
+    try:
+        return PublishedReaderStage(raw)
+    except ValueError:
+        allowed = ", ".join(stage.value for stage in PublishedReaderStage)
+        raise RuntimeError(
+            f"{ENV_ONTOLOGY_ROWS_READER_STAGE} must be one of: {allowed}"
+        ) from None
+
+
 def _load_ontology_rows() -> tuple[list[dict], list[dict], str]:
+    """Return ``(entities, relationships, freshness)`` for the mapped providers.
+
+    Selected by ``AIOPS_ONTOLOGY_ROWS_READER_STAGE``: ``off`` (default) reads the
+    raw-generation compatibility reader exactly as before; ``shadow`` serves it
+    and compares the published product; ``on`` serves the published product and
+    never reaches the compatibility reader.
+    """
+    stage = _ontology_rows_reader_stage()
+    if stage is PublishedReaderStage.ON:
+        return _load_published_ontology_rows()
+    legacy = _load_legacy_ontology_rows()
+    if stage is PublishedReaderStage.SHADOW:
+        _shadow_compare_ontology_rows(legacy)
+    return legacy
+
+
+def _load_legacy_ontology_rows() -> tuple[list[dict], list[dict], str]:
     """Read every registered connection's ingested data and convert it to
     ontology-shaped rows.
 
@@ -1049,10 +1099,7 @@ def _load_ontology_rows() -> tuple[list[dict], list[dict], str]:
     `EntityBuilder`/`RelationshipBuilder` to produce ontology-shaped rows
     (`resource_id`, `entity_type`, `subject_id`/`object_id`, ...) that both
     `SemanticEngine.from_rows` and `NetworkIntelligenceService.from_rows`
-    require. Reusing it here is what was missing: previously nothing converted
-    synced connection data into a queryable snapshot for the API, so
-    search/context/network routes always reported `upstream_unavailable` even
-    after a successful sync.
+    require.
 
     Returns ``(entities, relationships, freshness)``; all empty/blank when no
     connection has synced any data yet.
@@ -1064,6 +1111,137 @@ def _load_ontology_rows() -> tuple[list[dict], list[dict], str]:
         entities.extend(table.get("ontology_entities") or [])
         relationships.extend(table.get("ontology_relationships") or [])
     return entities, relationships, freshness
+
+
+_PUBLISHED_ROWS_CACHE_TTL_SECONDS = 30
+_published_ontology_rows_cache: dict[
+    tuple[str, tuple[str, ...]], tuple[float, tuple[list[dict], list[dict], str]]
+] = {}
+_published_shadow_cache: dict[
+    tuple[str, tuple[str, ...]], tuple[float, dict[str, int]]
+] = {}
+_published_runtime_holder: dict[str, FabricRuntime] = {}
+_published_runtime_lock = threading.Lock()
+
+
+def _published_reader_runtime() -> FabricRuntime | None:
+    """Share one Fabric runtime for published reads; failures are never cached."""
+    with _published_runtime_lock:
+        if "runtime" not in _published_runtime_holder:
+            runtime = _fabric_runtime_from_environment()
+            if runtime is None:
+                return None
+            _published_runtime_holder["runtime"] = runtime
+        return _published_runtime_holder["runtime"]
+
+
+def _record_published_reader_use(stage: PublishedReaderStage, outcome: str) -> None:
+    """Meter one published-product read or comparison; never affects serving."""
+    try:
+        _compatibility_metrics().record_published_reader_use(
+            stage=stage.value, provider="ontology_rows", outcome=outcome
+        )
+    except Exception:  # noqa: BLE001 - observability must not affect serving.
+        _LOGGER.warning("published_reader_metric_failed")
+
+
+def _read_published_ontology_rows() -> tuple[list[dict], list[dict], str]:
+    """Read the authoritative published ontology graph without remapping generations."""
+    runtime = _published_reader_runtime()
+    if runtime is None:
+        raise PublishedReaderUnavailableError(
+            "The published ontology product runtime is unavailable"
+        )
+    snapshot = runtime.service.semantic_graph_snapshot()
+    return (
+        list(snapshot.get("entities") or []),
+        list(snapshot.get("relationships") or []),
+        str(snapshot.get("freshness") or ""),
+    )
+
+
+def _load_published_ontology_rows() -> tuple[list[dict], list[dict], str]:
+    """Serve ontology rows from the published product (stage ``on``)."""
+
+    def build() -> tuple[list[dict], list[dict], str]:
+        try:
+            value = _read_published_ontology_rows()
+        except Exception:
+            _record_published_reader_use(PublishedReaderStage.ON, "failure")
+            raise
+        _record_published_reader_use(PublishedReaderStage.ON, "success")
+        return value
+
+    entities, relationships, freshness = _ttl_cached_value(
+        _published_ontology_rows_cache,
+        (str(aiops_home()), ("ontology_rows",)),
+        ttl_seconds=_PUBLISHED_ROWS_CACHE_TTL_SECONDS,
+        now=time.time(),
+        build=build,
+    )
+    return list(entities), list(relationships), freshness
+
+
+def _ontology_row_identities(
+    entities: list[dict], relationships: list[dict]
+) -> tuple[set[str], set[tuple[str, str, str]]]:
+    return (
+        {str(row.get("resource_id") or "").casefold() for row in entities},
+        {
+            (
+                str(row.get("subject_id") or "").casefold(),
+                str(row.get("predicate") or "").casefold(),
+                str(row.get("object_id") or "").casefold(),
+            )
+            for row in relationships
+        },
+    )
+
+
+def _shadow_compare_ontology_rows(
+    legacy: tuple[list[dict], list[dict], str],
+) -> None:
+    """Compare published rows with the served legacy rows; counts only, never payloads."""
+
+    def build() -> dict[str, int]:
+        try:
+            published = _read_published_ontology_rows()
+        except Exception:  # noqa: BLE001 - a shadow read must never affect serving.
+            _LOGGER.warning("ontology_rows_shadow_unavailable")
+            _record_published_reader_use(PublishedReaderStage.SHADOW, "unavailable")
+            return {}
+        legacy_entities, legacy_edges = _ontology_row_identities(legacy[0], legacy[1])
+        published_entities, published_edges = _ontology_row_identities(
+            published[0], published[1]
+        )
+        summary = {
+            "legacy_entities": len(legacy_entities),
+            "published_entities": len(published_entities),
+            "entities_only_legacy": len(legacy_entities - published_entities),
+            "entities_only_published": len(published_entities - legacy_entities),
+            "legacy_relationships": len(legacy_edges),
+            "published_relationships": len(published_edges),
+            "relationships_only_legacy": len(legacy_edges - published_edges),
+            "relationships_only_published": len(published_edges - legacy_edges),
+        }
+        drift = any(value for key, value in summary.items() if "only" in key)
+        _LOGGER.info(
+            "ontology_rows_shadow outcome=%s %s",
+            "mismatch" if drift else "match",
+            " ".join(f"{key}={value}" for key, value in summary.items()),
+        )
+        _record_published_reader_use(
+            PublishedReaderStage.SHADOW, "mismatch" if drift else "match"
+        )
+        return summary
+
+    _ttl_cached_value(
+        _published_shadow_cache,
+        (str(aiops_home()), ("ontology_rows",)),
+        ttl_seconds=_PUBLISHED_ROWS_CACHE_TTL_SECONDS,
+        now=time.time(),
+        build=build,
+    )
 
 
 # `_load_snapshot_tables()` is the explicit raw-generation compatibility reader
@@ -3932,6 +4110,7 @@ def _build_provider_runtime(
     if mode not in {"production", "demo"}:
         raise RuntimeError(f"{ENV_RUNTIME_MODE} must be 'production' or 'demo'")
     _compatibility_reader_mode()  # Unknown values fail startup, not a request.
+    _ontology_rows_reader_stage()
     use_fabric = _fabric_is_configured()
     if mode == "production" and not use_fabric:
         _LOGGER.error(

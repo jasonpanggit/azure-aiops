@@ -77,6 +77,7 @@ locals {
     "AIOPS_ONTOLOGY_NATIVE_ITEM_ID",
     "AIOPS_ONTOLOGY_NATIVE_WORKSPACE_ID",
     "AIOPS_ONTOLOGY_PUBLICATION_HOME",
+    "AIOPS_ONTOLOGY_ROWS_READER_STAGE",
     "AIOPS_ONTOLOGY_STATE_HOME",
     "AIOPS_PATCH_EXECUTION",
     "AIOPS_PROVIDER_REFRESH_SECONDS",
@@ -428,6 +429,14 @@ resource "azurerm_container_app" "api" {
         content {
           name  = "AIOPS_INVENTORY_CANARY_SCOPES"
           value = jsonencode(var.api_inventory_canary_scopes)
+        }
+      }
+
+      dynamic "env" {
+        for_each = var.api_ontology_rows_reader_stage != "" ? [1] : []
+        content {
+          name  = "AIOPS_ONTOLOGY_ROWS_READER_STAGE"
+          value = var.api_ontology_rows_reader_stage
         }
       }
 

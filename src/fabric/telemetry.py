@@ -46,6 +46,9 @@ class FabricMetrics:
         self.compatibility_reader_use = meter.create_counter(
             "fabric.compatibility.reader.use"
         )
+        self.published_reader_use = meter.create_counter(
+            "fabric.published_reader.use"
+        )
         self.inventory_shadow_comparisons = meter.create_counter(
             "fabric.inventory.shadow.comparisons"
         )
@@ -160,6 +163,20 @@ class FabricMetrics:
         if any(value not in allowed[name] for name, value in attributes.items()):
             raise ValueError("Invalid compatibility reader metric dimension")
         self.compatibility_reader_use.add(1, attributes)
+
+    def record_published_reader_use(
+        self, *, stage: str, provider: str, outcome: str
+    ) -> None:
+        """Record one published-product read or shadow comparison, bounded dimensions only."""
+        allowed = {
+            "stage": {"shadow", "on"},
+            "provider": {"ontology_rows"},
+            "outcome": {"success", "failure", "match", "mismatch", "unavailable"},
+        }
+        attributes = {"stage": stage, "provider": provider, "outcome": outcome}
+        if any(value not in allowed[name] for name, value in attributes.items()):
+            raise ValueError("Invalid published reader metric dimension")
+        self.published_reader_use.add(1, attributes)
 
     def record_table(self, table: str, result) -> None:
         attributes = {"table": table}
