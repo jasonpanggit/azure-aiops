@@ -3,10 +3,16 @@
 from __future__ import annotations
 
 import re
+import sqlite3
 from collections import deque
+from collections.abc import Mapping
 from dataclasses import dataclass
+from types import SimpleNamespace
 from typing import Any
 
+from intelligence.inventory.fabric_contracts import (
+    generation_qualified_inventory_contracts,
+)
 from intelligence.inventory.models import resource_payload_hash
 
 
@@ -163,3 +169,127 @@ def _sql_row(row: dict[str, Any]) -> dict[str, Any]:
             resource_payload_hash(row["tags_json"], row["provider_payload_json"]),
         )
     return result
+
+
+class SqliteInventorySqlReader:
+    """Execute the adapter's real SQL over generation-tagged product tables.
+
+    Every row of every generation is loaded, so a query that drops its
+    generation or scope predicate returns visibly foreign rows. Each call is
+    recorded with its transport limit.
+    """
+
+    def __init__(
+        self,
+        generations: Mapping[str, list[dict[str, Any]]],
+        *,
+        os_table: bool = True,
+    ) -> None:
+        # SQLite cannot index the scan's correlated OS-dedup lookup, so
+        # estate-scale scans load OS identities from provider rows only.
+        self.endpoint = SimpleNamespace(schema="dbo")
+        self.connection = sqlite3.connect(":memory:", check_same_thread=False)
+        self.connection.row_factory = sqlite3.Row
+        self.connection.execute("ATTACH DATABASE ':memory:' AS dbo")
+        self.calls: list[SqlCall] = []
+        self._ordered: dict[tuple[str, tuple[Any, ...]], list[dict[str, Any]]] = {}
+        contracts = generation_qualified_inventory_contracts()
+        self._create("inventory/os_observations", contracts)
+        self._create("inventory/resource_observations", contracts)
+        for generation, rows in generations.items():
+            self._insert(
+                "inventory/os_observations", contracts,
+                (_os_table_row(row, generation) for row in rows if os_table and row["family"] == "os"),
+            )
+            self._insert(
+                "inventory/resource_observations", contracts,
+                (_resource_table_row(row, generation) for row in rows),
+            )
+        for table in ("os", "resource"):
+            name = contracts[f"inventory/{table}_observations"].table_name
+            for column in ("product_generation_id", "subscription_scope_key", "resource_id"):
+                self.connection.execute(
+                    f'CREATE INDEX dbo."ix_{name}_{column}" ON "{name}" ("{column}")'
+                )
+
+    def _create(self, logical: str, contracts: Mapping[str, Any]) -> None:
+        contract = contracts[logical]
+        columns = ", ".join(f'"{field.name}"' for field in contract.schema)
+        self.connection.execute(f'CREATE TABLE dbo."{contract.table_name}" ({columns})')
+
+    def _insert(self, logical: str, contracts: Mapping[str, Any], rows: Any) -> None:
+        contract = contracts[logical]
+        names = [field.name for field in contract.schema]
+        self.connection.executemany(
+            f'INSERT INTO dbo."{contract.table_name}" '
+            f'({", ".join(chr(34) + name + chr(34) for name in names)}) '
+            f'VALUES ({", ".join("?" for _ in names)})',
+            ([row.get(name) for name in names] for row in rows),
+        )
+
+    def query(
+        self,
+        sql: str,
+        parameters: tuple[Any, ...] = (),
+        *,
+        max_rows: int | None = None,
+    ) -> list[dict[str, Any]]:
+        parameters = tuple(parameters)
+        self.calls.append(SqlCall(sql, parameters, max_rows))
+        assert max_rows is not None, "inventory SQL must declare a transport limit"
+        translated = (
+            sql.replace("COUNT_BIG(", "COUNT(")
+            .replace("DATALENGTH(", "LENGTH(")
+            .replace("COLLATE Latin1_General_100_BIN2_UTF8", "COLLATE BINARY")
+        )
+        if "OFFSET ? ROWS FETCH NEXT ? ROWS ONLY" in translated:
+            # Page the ordered result in Python so a scan runs its ordering
+            # once rather than once per batch; the SQL text is unchanged.
+            ordered = translated.replace(" OFFSET ? ROWS FETCH NEXT ? ROWS ONLY", "")
+            key = (ordered, parameters[:-2])
+            if key not in self._ordered:
+                self._ordered[key] = [
+                    dict(row) for row in self.connection.execute(ordered, parameters[:-2])
+                ]
+            offset, fetch = parameters[-2:]
+            rows = self._ordered[key][offset : offset + fetch]
+            assert len(rows) <= max_rows, "Inventory SQL query exceeded its transport limit"
+            return rows
+        if "SELECT TOP (1) " in translated:
+            translated = translated.replace("SELECT TOP (1) ", "SELECT ") + " LIMIT 1"
+        rows = [dict(row) for row in self.connection.execute(translated, parameters)]
+        assert len(rows) <= max_rows, "Inventory SQL query exceeded its transport limit"
+        return rows
+
+
+def _os_table_row(row: dict[str, Any], generation: str) -> dict[str, Any]:
+    return {
+        "product_generation_id": generation,
+        "subscription_scope_key": row["subscription_id"],
+        "resource_id": row["resource_id"],
+        "machine_name": row["resource_name"],
+        "source_type": "azure_vm",
+        "subscription_id": row["subscription_id"],
+        "resource_group": row["resource_group"],
+        "environment": "prod",
+        "os_name": "Windows Server",
+        "os_version": "2022",
+        "observed_at": row["observed_at"],
+        "query_version": row["query_version"],
+    }
+
+
+def _resource_table_row(row: dict[str, Any], generation: str) -> dict[str, Any]:
+    return {
+        **row,
+        "product_generation_id": generation,
+        "subscription_scope_key": row["subscription_id"],
+        "resource_payload_hash": resource_payload_hash(
+            row["tags_json"], row["provider_payload_json"]
+        ),
+    }
+
+
+def expected_order(rows: list[dict[str, Any]]) -> list[str]:
+    """Return resource IDs in the adapter's contractual family/resource order."""
+    return [row["resource_id"] for row in sorted(rows, key=lambda r: (r["family"], r["resource_id"]))]
