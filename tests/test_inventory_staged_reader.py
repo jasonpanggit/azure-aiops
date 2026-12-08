@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import threading
 from dataclasses import replace
@@ -50,6 +51,10 @@ class SqliteInventoryReader:
         self.connection = sqlite3.connect(":memory:", check_same_thread=False)
         self.connection.row_factory = sqlite3.Row
         self.connection.execute("ATTACH DATABASE ':memory:' AS dbo")
+        self.connection.create_function(
+            "ISNONASCII", 1,
+            lambda value: int(value is not None and any(not " " <= c <= "~" for c in value)),
+        )
         self.columns = {}
         self.calls = []
         self.failure = None
@@ -83,6 +88,12 @@ class SqliteInventoryReader:
         translated = sql.replace("COUNT_BIG(", "COUNT(")
         translated = translated.replace("DATALENGTH(", "LENGTH(")
         translated = translated.replace("COLLATE Latin1_General_100_BIN2_UTF8", "COLLATE BINARY")
+        translated = re.sub(
+            r"CHARINDEX\(\?, (LOWER\(\[\w+\] COLLATE BINARY\))\)", r"INSTR(\1, ?)", translated
+        )
+        translated = re.sub(
+            r"(\[\w+\]) COLLATE BINARY LIKE '%\[\^ -~\]%'", r"ISNONASCII(\1)", translated
+        )
         if "OFFSET ? ROWS FETCH NEXT ? ROWS ONLY" in translated:
             translated = translated.replace("OFFSET ? ROWS FETCH NEXT ? ROWS ONLY", "LIMIT ? OFFSET ?")
             parameters = (*parameters[:-2], parameters[-1], parameters[-2])
@@ -587,7 +598,7 @@ def test_default_on_eligible_page_uses_selected_source_metadata_not_stale_legacy
 
 
 @pytest.mark.parametrize("options,scope", [
-    ({"query": "site"}, SCOPE), ({"resource_group": "rg"}, SCOPE), ({"limit": None}, SCOPE),
+    ({"query": "caf\u00e9"}, SCOPE), ({"resource_group": "r\u00e9g"}, SCOPE), ({"limit": None}, SCOPE),
     ({"resource_type": "microsoft.example/K"}, SCOPE),
     ({}, Scope.from_mapping({"subscription": ["sub-a"], "subscription_connection": ["demo"]})),
     ({}, Scope.from_mapping({"environment": ["prod"]})),
@@ -612,8 +623,9 @@ def test_canary_is_complete_server_owned_scope_and_other_operations_remain_legac
     for scope in (Scope(), Scope.from_mapping({"subscription": ["sub-a", "sub-b"]})):
         assert port.list_resources(scope) == readers.local.list_resources(scope)
     resource_id = readers.local.list_resources(SCOPE)["resources"][0]["resource_id"]
-    assert port.get_resource(SCOPE, resource_id) == readers.local.get_resource(SCOPE, resource_id)
-    assert port.list_containment(SCOPE) == readers.local.list_containment(SCOPE)
+    for scope in (Scope(), Scope.from_mapping({"subscription": ["sub-b"]})):
+        assert port.get_resource(scope, resource_id) == readers.local.get_resource(scope, resource_id)
+        assert port.list_containment(scope) == readers.local.list_containment(scope)
 
 
 def test_selected_asset_uses_sql_and_missing_identity_is_qualified(readers):
@@ -1059,7 +1071,7 @@ def test_runtime_canary_factory_is_lazy_and_reaches_the_real_sql_adapter(readers
     )
     port = _load_inventory_read_port(readers.legacy, runtime_provider=lambda: runtime)
     assert not calls
-    assert port.list_resources(SCOPE, query="site") == readers.local.list_resources(SCOPE, query="site")
+    assert port.list_resources(SCOPE, limit=None) == readers.local.list_resources(SCOPE, limit=None)
     assert not calls
     assert port.list_resources(SCOPE)["source_engine"].endswith("FabricSqlInventoryQueryAdapter")
     assert calls == [(
@@ -1087,3 +1099,104 @@ def test_runtime_default_off_is_lazy_and_existing_stage_settings_are_validated(r
     monkeypatch.setenv("AIOPS_INVENTORY_CANARY_SCOPES", '["*"]')
     with pytest.raises(ValueError):
         _inventory_reader_selector()
+
+
+def _page(result):
+    return {key: result[key] for key in ("resources", "total", "groups", "facets", "warnings")}
+
+
+@pytest.mark.parametrize("options", [
+    {"query": "site"}, {"query": "SITE"}, {"query": "microsoft.web"}, {"query": "/subscriptions/sub-a"},
+    {"query": "machine"}, {"query": "no-such-text"}, {"resource_group": "rg"}, {"resource_group": "RG"},
+    {"resource_group": "other"}, {"query": "e", "resource_group": "rg", "family": "paas"},
+    {"query": "e", "offset": 1, "limit": 1},
+])
+@pytest.mark.parametrize("stage", [InventoryReaderStage.CANARY, InventoryReaderStage.DEFAULT_ON])
+def test_text_filters_use_sql_and_match_the_local_reader(readers, options, stage):
+    result = _staged(readers, stage).list_resources(SCOPE, **options)
+    assert readers.sql.calls
+    assert _page(result) == _page(readers.local.list_resources(SCOPE, **options))
+    assert result["source_engine"].endswith("FabricSqlInventoryQueryAdapter")
+
+
+def test_text_filters_never_widen_scope_or_reveal_out_of_scope_rows(readers):
+    other = Scope.from_mapping({"subscription": ["sub-b"]})
+    port = _staged(readers, InventoryReaderStage.DEFAULT_ON)
+    for scope in (SCOPE, other, Scope.from_mapping({"subscription": ["missing"]}), Scope()):
+        for options in ({"query": "site"}, {"resource_group": "rg"}):
+            assert _page(port.list_resources(scope, **options)) == _page(
+                readers.local.list_resources(scope, **options)
+            )
+    hidden = _page(port.list_resources(other, query="site"))
+    assert all(row["subscription_id"] == "sub-b" for row in hidden["resources"])
+
+
+@pytest.mark.parametrize("options", [{"query": "site"}, {"resource_group": "rg"}])
+def test_text_filter_over_non_ascii_rows_fails_closed_instead_of_mismatching(readers, options):
+    readers.sql.connection.execute(
+        'UPDATE dbo."inventory_resource_observations_product_v1" SET resource_name = ?',
+        ("caf\u00e9",),
+    )
+    readers.sql.connection.execute(
+        'UPDATE dbo."inventory_resource_observations_product_v1" SET resource_group = ?',
+        ("r\u00e9g",),
+    )
+    with pytest.raises(InventoryQueryUnavailableError):
+        _staged(readers).list_resources(SCOPE, **options)
+
+
+def test_selected_get_resource_uses_sql_and_matches_the_local_reader(readers):
+    port = _staged(readers)
+    ids = [row["resource_id"] for row in readers.local.list_resources(SCOPE)["resources"]]
+    assert ids
+    for resource_id in ids:
+        for candidate in (resource_id, resource_id.upper()):
+            readers.sql.calls.clear()
+            assert port.get_resource(SCOPE, candidate) == readers.local.get_resource(SCOPE, candidate)
+            assert readers.sql.calls
+    assert port.get_resource(SCOPE, "missing") is None
+
+
+def test_get_resource_out_of_scope_is_indistinguishable_from_absent(readers):
+    port = _staged(readers)
+    ids = [row["resource_id"] for row in readers.local.list_resources(SCOPE)["resources"]]
+    other = Scope.from_mapping({"subscription": ["sub-b"]})
+    # A canary scope only widens to SQL for canary subscriptions; a foreign scope stays legacy.
+    for resource_id in ids:
+        assert port.get_resource(other, resource_id) == readers.local.get_resource(other, resource_id)
+    default_on = _staged(readers, InventoryReaderStage.DEFAULT_ON)
+    for resource_id in ids:
+        assert default_on.get_resource(other, resource_id) is None
+        assert default_on.get_resource(other, resource_id) == default_on.get_resource(other, "missing")
+
+
+def test_selected_get_resource_failures_and_mismatches_do_not_fall_back(readers):
+    resource_id = readers.local.list_resources(SCOPE)["resources"][0]["resource_id"]
+    readers.sql.failure = OSError("SQL unavailable")
+    with pytest.raises(InventoryQueryUnavailableError):
+        _staged(readers).get_resource(SCOPE, resource_id)
+
+
+def test_selected_containment_uses_sql_and_matches_the_local_reader(readers):
+    port = _staged(readers)
+    for stage in (InventoryReaderStage.CANARY, InventoryReaderStage.DEFAULT_ON):
+        readers.sql.calls.clear()
+        assert _staged(readers, stage).list_containment(SCOPE) == readers.local.list_containment(SCOPE)
+        assert readers.sql.calls
+    foreign = Scope.from_mapping({"subscription": ["sub-b"]})
+    assert port.list_containment(foreign) == readers.local.list_containment(foreign)
+    readers.sql.failure = OSError("SQL unavailable")
+    with pytest.raises(InventoryQueryUnavailableError):
+        port.list_containment(SCOPE)
+
+
+@pytest.mark.parametrize("scope", [
+    Scope(), Scope.from_mapping({"subscription": ["sub-a", "sub-b"]}),
+    Scope.from_mapping({"subscription": ["sub-b"]}),
+])
+def test_unrestricted_and_multi_subscription_scopes_match_local_under_default_on(readers, scope):
+    port = _staged(readers, InventoryReaderStage.DEFAULT_ON)
+    result = port.list_resources(scope)
+    assert readers.sql.calls
+    assert _page(result) == _page(readers.local.list_resources(scope))
+    assert port.list_containment(scope) == readers.local.list_containment(scope)

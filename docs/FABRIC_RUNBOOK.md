@@ -200,12 +200,23 @@ snapshot to match the selected source. Selected-reader failures remain errors;
 the HTTP resource route reports sanitized 503 responses, never a successful
 legacy fallback.
 
-Supported SQL pages have subscription-only scopes, limits 1..10000, nonnegative
-offsets, and optional family or printable ASCII resource-type filters.
-Connection/business/environment scopes, text/resource-group filters,
-unsupported slicing, lookup/containment, and OS/software group endpoints remain
-explicitly legacy. Shadow keeps legacy authoritative and admits only one
-nonblocking comparison per process. Never drop scope constraints to use SQL.
+Supported SQL pages have subscription-only scopes (an unrestricted scope is
+also representable under `default-on`), limits 1..10000, nonnegative offsets,
+and optional family, `query` free-text, `resource_group` or resource-type
+filters, all printable ASCII only. Text filters fail closed (sanitized 503)
+when a scoped row has non-ASCII text in a filtered column, because SQL cannot
+mirror Python casefolding there. Exact identity lookup (`get_resource`) and
+containment are also served from SQL for selected subscription-only scopes and
+are qualified against the same source projection. Connection/business/
+environment scopes, non-ASCII filters or identities, unbounded slicing, and the
+OS/software group endpoints remain explicitly legacy. Shadow keeps legacy
+authoritative and admits only one nonblocking comparison per process. Never
+drop scope constraints to use SQL.
+
+The SQL reader is layered on the same in-memory inventory snapshot: grouping,
+EOL lifecycle classification, software mappings, facets and exports come from
+the verified source projection, so the local snapshot reader cannot be retired
+by the stage settings alone.
 
 This is a bounded hybrid reader, not complete SQL-only metadata or scale
 qualification. Main preserves both OS and provider observations; the live

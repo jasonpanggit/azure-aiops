@@ -49,21 +49,24 @@ class InventoryReaderSelector:
         )
 
 
+def _sql_text(value: Any) -> bool:
+    """SQL mirrors Python casefolding only for printable ASCII text."""
+    return isinstance(value, str) and value.isascii() and value.isprintable()
+
+
 def inventory_sql_page_eligible(scope: Scope, options: Mapping[str, Any]) -> bool:
-    """Keep unsupported filters, scopes and unbounded consumers explicitly on legacy."""
+    """Keep unsupported scopes, filters and unbounded consumers explicitly on legacy."""
     if not isinstance(scope, Scope):
         raise TypeError("Inventory rollout requires a server-derived Scope")
     limit, offset = options.get("limit", 100), options.get("offset", 0)
-    resource_type = options.get("resource_type")
     return (
         scope.is_satisfiable() and not (set(scope.dimensions) - {"subscription"})
-        and not options.get("query") and not options.get("resource_group")
         and type(limit) is int and 1 <= limit <= 10_000
         and type(offset) is int and offset >= 0
-        and (not resource_type or (
-            isinstance(resource_type, str)
-            and resource_type.isascii() and resource_type.isprintable()
-        ))
+        and all(
+            not options.get(name) or _sql_text(options[name])
+            for name in ("resource_type", "query", "resource_group")
+        )
     )
 
 
@@ -185,8 +188,16 @@ class StagedInventoryReadPort:
             )
         return self.local.list_resources(scope, **kwargs)
 
+    def _selected(self, scope: Scope) -> bool:
+        return (
+            self.selector.stage is InventoryReaderStage.DEFAULT_ON
+            or self.selector.is_canary(scope)
+        )
+
     def get_resource(self, scope: Scope, resource_id: str) -> dict[str, Any] | None:
-        """Keep exact-identity operations on their existing authorized legacy path."""
+        """Resolve an exact identity from SQL for selected scopes, else from legacy."""
+        if self._selected(scope) and inventory_sql_asset_eligible(scope, resource_id):
+            return self.product_provider().get_resource(scope, resource_id)
         return self.local.get_resource(scope, resource_id)
 
     def resolve_asset(self, scope: Scope, resource_id: str) -> InventoryAssetRead:
@@ -269,5 +280,10 @@ class StagedInventoryReadPort:
         return self.local.service.paas_detail(key, scope, offset=offset, limit=limit)
 
     def list_containment(self, scope: Scope) -> list[dict[str, Any]]:
-        """Keep containment on its existing complete legacy projection."""
+        """Serve containment from SQL for selected subscription-only scopes."""
+        if (
+            self._selected(scope) and scope.is_satisfiable()
+            and not (set(scope.dimensions) - {"subscription"})
+        ):
+            return self.product_provider().list_containment(scope)
         return self.local.list_containment(scope)
