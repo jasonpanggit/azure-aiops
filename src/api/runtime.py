@@ -175,6 +175,7 @@ from .dependencies import ApiContext
 from .governance_snapshot import GovernanceSnapshot
 from .grants import grants_resolver
 from .providers import (
+    GenerationKeyCache,
     ProviderRuntime,
     ProviderSpec,
     ProviderUnavailableError,
@@ -202,6 +203,8 @@ ENV_FABRIC_CONFIG = "AIOPS_FABRIC_CONFIG"
 ENV_RUNTIME_MODE = "AIOPS_RUNTIME_MODE"
 ENV_PROVIDER_REFRESH_SECONDS = "AIOPS_PROVIDER_REFRESH_SECONDS"
 ENV_PROVIDER_STALE_HOURS = "AIOPS_PROVIDER_STALE_HOURS"
+ENV_PROVIDER_LOADER_BUDGET_SECONDS = "AIOPS_PROVIDER_LOADER_BUDGET_SECONDS"
+_DEFAULT_PROVIDER_LOADER_BUDGET_SECONDS = "300"
 ENV_INVENTORY_COMPATIBILITY_READER_MODE = "AIOPS_INVENTORY_COMPATIBILITY_READER_MODE"
 ENV_ONTOLOGY_ROWS_READER_STAGE = "AIOPS_ONTOLOGY_ROWS_READER_STAGE"
 
@@ -4163,13 +4166,17 @@ def _build_provider_runtime(
             ontology_version=ontology_version,
         )
 
+    # One semantic_version() read per refresh cycle for all keyed providers; it
+    # is a full ingestion_state Delta read that can stall on OneLake.
+    generation_keys = GenerationKeyCache()
+
     def fabric_provider_cache_key(name: str) -> tuple[object, ...]:
         runtime = fabric()
         if runtime is None:
             raise RuntimeError("Fabric runtime is unavailable")
         generation_key: tuple[object, ...] = (
             "fabric-generation",
-            runtime.service.semantic_version(),
+            generation_keys.get(runtime, runtime.service.semantic_version),
         )
         if name == "network":
             return (
@@ -4385,6 +4392,13 @@ def _build_provider_runtime(
             os.environ.get(ENV_PROVIDER_REFRESH_SECONDS, "30")
         ),
         stale_after_hours=int(os.environ.get(ENV_PROVIDER_STALE_HOURS, "24")),
+        generation_keys=generation_keys if use_fabric else None,
+        loader_budget_seconds=float(
+            os.environ.get(
+                ENV_PROVIDER_LOADER_BUDGET_SECONDS,
+                _DEFAULT_PROVIDER_LOADER_BUDGET_SECONDS,
+            )
+        ),
     )
     provider_holder["runtime"] = provider_runtime
     return provider_runtime

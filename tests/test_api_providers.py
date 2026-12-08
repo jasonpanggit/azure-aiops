@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import logging
+import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from threading import Event
@@ -23,6 +26,8 @@ from api.providers import (
     READY,
     STALE,
     UNAVAILABLE,
+    CacheKeyUnavailableError,
+    GenerationKeyCache,
     ProviderRuntime,
     ProviderSpec,
     ProviderUnavailableError,
@@ -718,3 +723,285 @@ def test_health_and_ready_initiate_no_loader_or_metadata_io(tmp_path, monkeypatc
             assert ready.json()["readiness"] == "degraded"
 
     assert calls == []
+
+
+class _Clock:
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def _keyed_runtime(count: int, cache: GenerationKeyCache, read, **kwargs):
+    owner = object()
+    return ProviderRuntime(
+        {
+            f"p{index}": ProviderSpec(
+                lambda: SnapshotProvider(version="v", freshness=""),
+                required=False,
+                cache_key=lambda: ("generation", cache.get(owner, read)),
+            )
+            for index in range(count)
+        },
+        generation_keys=cache,
+        **kwargs,
+    )
+
+
+def test_generation_key_is_read_once_per_cycle_for_all_providers() -> None:
+    reads: list[int] = []
+
+    def read() -> str:
+        reads.append(1)
+        return "g-1"
+
+    runtime = _keyed_runtime(14, GenerationKeyCache(), read)
+
+    runtime.refresh(force=True)
+
+    assert len(reads) == 1
+    assert runtime.health(refresh=False)["providers"]["p13"]["loaded"] is True
+
+
+def test_forced_refresh_reads_a_fresh_generation_key() -> None:
+    generation = {"value": "g-1"}
+    cache = GenerationKeyCache()
+    runtime = _keyed_runtime(2, cache, lambda: generation["value"])
+    runtime.refresh(force=True)
+    generation["value"] = "g-2"
+
+    runtime.refresh(force=True)
+
+    assert runtime._cache_keys["p0"] == ("generation", "g-2")
+
+
+def test_generation_key_serves_last_good_value_only_within_stale_window(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    clock = _Clock()
+    cache = GenerationKeyCache(
+        ttl_seconds=10, stale_window_seconds=120, monotonic=clock
+    )
+    owner = object()
+    outcome: dict[str, object] = {"value": "g-1"}
+    reads: list[int] = []
+
+    def read() -> str:
+        reads.append(1)
+        if isinstance(outcome["value"], Exception):
+            raise outcome["value"]
+        return str(outcome["value"])
+
+    assert cache.get(owner, read) == "g-1"
+    outcome["value"] = RuntimeError("File not found _delta_log")
+
+    with caplog.at_level(logging.WARNING, logger="api.providers"):
+        clock.now = 30
+        for _ in range(14):
+            assert cache.get(owner, read) == "g-1"
+        assert len(reads) == 2
+        assert caplog.text.count("generation_key_read_failed") == 1
+
+        clock.now = 119
+        assert cache.get(owner, read) == "g-1"
+        clock.now = 131
+        with pytest.raises(CacheKeyUnavailableError):
+            cache.get(owner, read)
+
+    outcome["value"] = "g-2"
+    clock.now = 145
+    assert cache.get(owner, read) == "g-2"
+
+
+def test_generation_key_failure_without_prior_value_surfaces_once_per_cycle(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    reads: list[int] = []
+
+    def read() -> str:
+        reads.append(1)
+        raise TimeoutError("retry_timeout")
+
+    runtime = _keyed_runtime(5, GenerationKeyCache(), read)
+
+    with caplog.at_level(logging.WARNING, logger="api.providers"):
+        runtime.refresh(force=True)
+
+    assert len(reads) == 1
+    assert caplog.text.count("generation_key_read_failed") == 1
+    assert caplog.text.count("provider_cache_key_unavailable") == 0
+
+
+def test_loader_budget_skips_slow_loader_and_next_providers_refresh() -> None:
+    release = threading.Event()
+    started = threading.Event()
+
+    def slow() -> SnapshotProvider:
+        started.set()
+        release.wait(10)
+        return SnapshotProvider(version="slow", freshness="")
+
+    runtime = ProviderRuntime(
+        {
+            "slow": ProviderSpec(slow, required=False),
+            "fast": ProviderSpec(
+                lambda: SnapshotProvider(version="fast", freshness=""),
+                required=False,
+            ),
+        },
+        loader_budget_seconds=0.2,
+    )
+
+    try:
+        health = runtime.refresh(force=True)
+
+        assert started.is_set()
+        assert health["providers"]["fast"]["state"] == READY
+        slow_state = health["providers"]["slow"]
+        assert slow_state["state"] == UNAVAILABLE
+        assert "loader budget" in slow_state["degraded_reason"]
+        assert slow_state["retry"]["attempts"] == 1
+        # No second loader for the same provider while one is still running.
+        runtime.refresh(force=True)
+        assert runtime.health(refresh=False)["providers"]["slow"]["retry"][
+            "attempts"
+        ] == 1
+    finally:
+        release.set()
+
+
+def _wait_until(predicate, timeout: float = 5.0) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return
+        time.sleep(0.01)
+    raise AssertionError("condition not met")
+
+
+def test_late_loader_result_is_published_when_still_valid() -> None:
+    release = threading.Event()
+
+    def slow() -> SnapshotProvider:
+        release.wait(10)
+        return SnapshotProvider(version="late", freshness="")
+
+    runtime = ProviderRuntime(
+        {"slow": ProviderSpec(slow, required=False, cache_key=lambda: "g-1")},
+        loader_budget_seconds=0.1,
+    )
+    runtime.refresh(force=True)
+    assert runtime.health(refresh=False)["providers"]["slow"]["state"] == UNAVAILABLE
+
+    release.set()
+    _wait_until(lambda: runtime.health(refresh=False)["providers"]["slow"]["loaded"])
+
+    assert runtime.get("slow").knowledge_version == "late"
+    assert runtime.health(refresh=False)["providers"]["slow"]["state"] == READY
+
+
+def test_late_loader_result_is_discarded_when_generation_changed() -> None:
+    release = threading.Event()
+    generation = {"value": "g-1"}
+
+    def slow() -> SnapshotProvider:
+        release.wait(10)
+        return SnapshotProvider(version="late", freshness="")
+
+    runtime = ProviderRuntime(
+        {
+            "slow": ProviderSpec(
+                slow, required=False, cache_key=lambda: generation["value"]
+            )
+        },
+        loader_budget_seconds=0.1,
+    )
+    runtime.refresh(force=True)
+    generation["value"] = "g-2"
+    release.set()
+    _wait_until(lambda: not runtime._in_flight)
+
+    assert runtime.get("slow", optional=True) is None
+    assert runtime.health(refresh=False)["providers"]["slow"]["state"] == UNAVAILABLE
+
+
+def test_late_loader_failure_does_not_touch_state() -> None:
+    release = threading.Event()
+
+    def slow() -> SnapshotProvider:
+        release.wait(10)
+        raise RuntimeError("late boom")
+
+    runtime = ProviderRuntime(
+        {"slow": ProviderSpec(slow, required=False)}, loader_budget_seconds=0.1
+    )
+    runtime.refresh(force=True)
+    release.set()
+    _wait_until(lambda: not runtime._in_flight)
+
+    state = runtime.health(refresh=False)["providers"]["slow"]
+    assert state["retry"]["attempts"] == 1
+    assert "loader budget" in state["degraded_reason"]
+
+
+def test_fast_loaders_are_unaffected_by_budget_and_disabled_budget_runs_inline() -> None:
+    for budget in (0.0, 5.0):
+        runtime = ProviderRuntime(
+            {"fast": ProviderSpec(lambda: SnapshotProvider(version="v", freshness=""))},
+            loader_budget_seconds=budget,
+        )
+        runtime.refresh(force=True)
+        assert runtime.get("fast").knowledge_version == "v"
+        assert not runtime._in_flight
+
+
+def test_health_responds_while_refresh_is_blocked_on_a_slow_loader(
+    tmp_path, monkeypatch
+) -> None:
+    import api.app as app_module
+    from api.auth import Principal, StaticTokenAuthenticator
+    from api.dependencies import ApiContext
+    from api.rbac import Authorizer, Grant
+    from api.telemetry import ApiTelemetry
+    from onboarding.service import SubscriptionOnboardingService
+
+    for starter in (
+        "_start_background_refresh",
+        "_start_remediation_planner_refresh",
+        "_start_verification_coordinator",
+    ):
+        monkeypatch.setattr(app_module, starter, lambda *_args, **_kwargs: None)
+    release = threading.Event()
+    started = threading.Event()
+
+    def slow() -> SnapshotProvider:
+        started.set()
+        release.wait(10)
+        return SnapshotProvider(version="v", freshness="")
+
+    runtime = ProviderRuntime({"slow": ProviderSpec(slow, required=False)})
+    worker = threading.Thread(target=lambda: runtime.refresh(force=True), daemon=True)
+    worker.start()
+    assert started.wait(5)
+    try:
+        assert runtime._refresh_lock.locked()
+        context = ApiContext(
+            onboarding=SubscriptionOnboardingService(tmp_path / "aiops"),
+            authenticator=StaticTokenAuthenticator(
+                {
+                    "probe-token-0123456789": Principal(
+                        subject="probe", grants=(Grant("reader"),)
+                    )
+                }
+            ),
+            authorizer=Authorizer(),
+            telemetry=ApiTelemetry(),
+            provider_runtime=runtime,
+        )
+        with TestClient(app_module.create_app(context)) as client:
+            assert client.get("/health").status_code == 200
+            assert client.get("/ready").status_code in {200, 503}
+    finally:
+        release.set()
+        worker.join(5)
