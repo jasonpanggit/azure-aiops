@@ -1069,14 +1069,13 @@ def test_deployed_publication_orders_observations_after_workload_checkpoint(
     assert table_names[checkpoint_index + 1] == EXPOSURE_OBSERVATIONS_TABLE
 
 
-@pytest.mark.parametrize("directory", ["exposure", "workload"])
 def test_workload_product_loader_retains_explicit_empty_not_missing(
-    tmp_path: Path, directory: str,
+    tmp_path: Path,
 ) -> None:
     service = _service(tmp_path)
     snapshot = Path(service._resolve_snapshot(""))
     assert service._load_workload_products(snapshot) == {}
-    products = snapshot / directory
+    products = snapshot / "exposure"
     products.mkdir(parents=True, exist_ok=True)
     (products / "workload_deployments.jsonl").write_text("")
 
@@ -1085,7 +1084,7 @@ def test_workload_product_loader_retains_explicit_empty_not_missing(
     }
 
 
-def test_workload_product_current_empty_does_not_restore_legacy_rows(
+def test_workload_products_ignore_retired_workload_directory(
     tmp_path: Path,
 ) -> None:
     service = _service(tmp_path)
