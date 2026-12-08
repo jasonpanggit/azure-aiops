@@ -26,6 +26,7 @@ from operations.copilot_canary_authorization import canary_authorization_health
 
 from .dependencies import ApiContext, OperatePrincipal
 from .errors import ApiError, ErrorCode, translate
+from .failure_log import FAILURES
 from .models import EnvelopeModel, ErrorModel
 from .routers import (
     changes,
@@ -187,13 +188,15 @@ def _start_background_refresh(app: FastAPI, context: ApiContext) -> None:
         # settles into the normal interval-based cadence.
         try:
             provider_runtime.refresh(force=True, blocking=True)
-        except Exception:
-            logger.exception("background_provider_refresh_failed")
+        except Exception as exc:  # noqa: BLE001 - logged via FAILURES
+            FAILURES.failure(logger, "background_provider_refresh_failed", exc)
         while not stop_event.wait(interval):
             try:
                 provider_runtime.refresh(blocking=True)
-            except Exception:
-                logger.exception("background_provider_refresh_failed")
+            except Exception as exc:  # noqa: BLE001 - logged via FAILURES
+                FAILURES.failure(logger, "background_provider_refresh_failed", exc)
+            else:
+                FAILURES.recovered(logger, "background_provider_refresh_failed")
 
     thread = threading.Thread(
         target=_loop, name="provider-refresh", daemon=True
@@ -243,8 +246,10 @@ def _start_remediation_planner_refresh(app: FastAPI, context: ApiContext) -> Non
             while not stop_event.wait(_REMEDIATION_PLANNER_REFRESH_INTERVAL_SECONDS):
                 try:
                     _refresh_remediation_planner(context)
-                except Exception:
-                    logger.exception("remediation_planner_refresh_failed")
+                except Exception as exc:  # noqa: BLE001 - logged via FAILURES
+                    FAILURES.failure(logger, "remediation_planner_refresh_failed", exc)
+                else:
+                    FAILURES.recovered(logger, "remediation_planner_refresh_failed")
 
         thread = threading.Thread(
             target=_loop, name="remediation-planner-refresh", daemon=True
@@ -299,13 +304,15 @@ def _start_verification_coordinator(app: FastAPI, context: ApiContext) -> None:
         # up already-due work), then settle into the normal cadence.
         try:
             coordinator.run_once()
-        except Exception:
-            logger.exception("remediation_verification_pass_failed")
+        except Exception as exc:  # noqa: BLE001 - logged via FAILURES
+            FAILURES.failure(logger, "remediation_verification_pass_failed", exc)
         while not stop_event.wait(interval):
             try:
                 coordinator.run_once()
-            except Exception:
-                logger.exception("remediation_verification_pass_failed")
+            except Exception as exc:  # noqa: BLE001 - logged via FAILURES
+                FAILURES.failure(logger, "remediation_verification_pass_failed", exc)
+            else:
+                FAILURES.recovered(logger, "remediation_verification_pass_failed")
 
     thread = threading.Thread(
         target=_loop, name="remediation-verification-coordinator", daemon=True
