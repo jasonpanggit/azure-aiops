@@ -26,6 +26,8 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
+from api.failure_log import FAILURES
+
 from .execution_store import ExecutionLockContended, is_submission_ambiguous
 
 _LOGGER = logging.getLogger("aiops.remediation.verification_coordinator")
@@ -106,11 +108,14 @@ class RemediationVerificationCoordinator:
                     "remediation_verification_pass_lock_contended",
                     extra={"execution_id": execution_id, "status": status},
                 )
-            except Exception:
+            except Exception as exc:  # noqa: BLE001 - logged via FAILURES
                 errored += 1
-                _LOGGER.exception(
+                FAILURES.failure(
+                    _LOGGER,
                     "remediation_verification_pass_failed",
-                    extra={"execution_id": execution_id, "status": status},
+                    exc,
+                    execution_id=execution_id,
+                    status=status,
                 )
         return {
             "processed": processed,

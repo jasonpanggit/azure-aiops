@@ -10,6 +10,8 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from .failure_log import FAILURES
+
 _LOGGER = logging.getLogger(__name__)
 
 READY = "ready"
@@ -79,14 +81,14 @@ class GenerationKeyCache:
             ):
                 try:
                     value = read()
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001 - logged via FAILURES
                     self._error = exc
                     self._attempted_at = self._monotonic()
-                    _LOGGER.warning(
-                        "generation_key_read_failed",
-                        exc_info=True,
+                    FAILURES.failure(
+                        _LOGGER, "generation_key_read_failed", exc, level=logging.WARNING
                     )
                 else:
+                    FAILURES.recovered(_LOGGER, "generation_key_read_failed")
                     self._error = None
                     self._good_value = value
                     self._good_at = self._monotonic()
@@ -296,14 +298,15 @@ class ProviderRuntime:
         if self.metadata_loader is not None:
             try:
                 metadata = dict(self.metadata_loader())
-            except Exception:
-                _LOGGER.exception("provider_metadata_refresh_failed")
+            except Exception as exc:  # noqa: BLE001 - logged via FAILURES
+                FAILURES.failure(_LOGGER, "provider_metadata_refresh_failed", exc)
                 with self._state_lock:
                     self._metadata = {
                         **self._metadata,
                         "degraded_reason": "runtime metadata refresh failed",
                     }
             else:
+                FAILURES.recovered(_LOGGER, "provider_metadata_refresh_failed")
                 with self._state_lock:
                     self._metadata = metadata
         return self.health(refresh=False)
@@ -494,6 +497,7 @@ class ProviderRuntime:
                 state.cache_key_stale = False
                 state.retry_attempts = 0
                 state.next_retry_at = ""
+            FAILURES.recovered(_LOGGER, "provider_refresh_failed", provider=name)
         except Exception as exc:
             with self._state_lock:
                 if attempt.abandoned:
@@ -518,7 +522,7 @@ class ProviderRuntime:
                     and cache_key_before is not _CACHE_KEY_UNAVAILABLE
                     and self._cache_keys.get(name) != cache_key_before
                 )
-            _LOGGER.exception("provider_refresh_failed provider=%s", name)
+            FAILURES.failure(_LOGGER, "provider_refresh_failed", exc, provider=name)
 
     @staticmethod
     def _read_cache_key(name: str, spec: ProviderSpec | None) -> Any:
