@@ -27,6 +27,7 @@ _RESOURCE_FIELDS = (
     "subscription_id", "resource_group", "location", "sku", "tier", "runtime",
     "provisioning_state", "os_name", "os_version", "observed_at", "query_version",
 )
+_QUERY_COLUMNS = ("resource_name", "resource_id", "resource_type")
 _SQL_FIELDS = (
     "family", "resource_id", "resource_name", "resource_type", "tenant_id",
     "subscription_id", "resource_group", "environment", "location", "sku", "tier",
@@ -791,6 +792,7 @@ class FabricSqlInventoryQueryAdapter:
         resource_type: str | None = None, resource_type_exact: str | None = None,
         resource_id: str | None = None, sku: str | None = None, tier: str | None = None,
         os_name_exact: str | None = None, os_version_exact: str | None = None,
+        query: str | None = None, resource_group: str | None = None,
         offset: int = 0, limit: int = 100,
     ) -> InventoryResourcePage:
         """Return a scoped exact count and at most ``limit`` projected rows."""
@@ -798,7 +800,7 @@ class FabricSqlInventoryQueryAdapter:
         _validate_page(offset, limit)
         for value in (
             family, resource_type, resource_type_exact, resource_id, sku, tier,
-            os_name_exact, os_version_exact,
+            os_name_exact, os_version_exact, query, resource_group,
         ):
             if value is not None and not isinstance(value, str):
                 raise TypeError("Inventory filters must be strings")
@@ -820,6 +822,11 @@ class FabricSqlInventoryQueryAdapter:
             raise InventoryQueryUnavailableError(
                 "Inventory SQL resource type cannot represent non-ASCII case folding"
             )
+        for value in (query, resource_group):
+            if value and (not value.isascii() or not value.isprintable()):
+                raise InventoryQueryUnavailableError(
+                    "Inventory SQL text filter cannot represent non-ASCII case folding"
+                )
         generation = _capture_generation(self._active_generation_provider)
         base, bound = self._base(scope, generation)
         conditions: list[str] = []
@@ -852,12 +859,31 @@ class FabricSqlInventoryQueryAdapter:
         if os_version_exact is not None:
             conditions.append(f"[os_version] COLLATE {_COLLATION} = ?")
             parameters.append(os_version_exact)
+        # Python casefolds these columns; SQL can only mirror that for ASCII text.
+        folded_columns: list[str] = []
+        if resource_type:
+            folded_columns.append("resource_type")
+        if resource_group:
+            conditions.append(f"LOWER([resource_group] COLLATE {_COLLATION}) = ?")
+            parameters.append(resource_group.casefold())
+            folded_columns.append("resource_group")
+        if query:
+            matches = " OR ".join(
+                f"CHARINDEX(?, LOWER([{column}] COLLATE {_COLLATION})) > 0"
+                for column in _QUERY_COLUMNS
+            )
+            conditions.append(f"({matches})")
+            parameters.extend(query.casefold() for _ in _QUERY_COLUMNS)
+            folded_columns.extend(_QUERY_COLUMNS)
         where = " WHERE " + " AND ".join(conditions) if conditions else ""
+        non_ascii = " OR ".join(
+            f"[{column}] COLLATE {_COLLATION} LIKE '%[^ -~]%'"
+            for column in dict.fromkeys(folded_columns)
+        )
         count_expression = (
-            f"CASE WHEN EXISTS (SELECT 1 FROM [scoped] WHERE [resource_type] "
-            f"COLLATE {_COLLATION} LIKE '%[^ -~]%') THEN CAST(-1 AS BIGINT) "
-            "ELSE COUNT_BIG(*) END"
-            if resource_type else "COUNT_BIG(*)"
+            f"CASE WHEN EXISTS (SELECT 1 FROM [scoped] WHERE {non_ascii}) "
+            "THEN CAST(-1 AS BIGINT) ELSE COUNT_BIG(*) END"
+            if folded_columns else "COUNT_BIG(*)"
         )
         count = self._query(
             "count",
@@ -867,9 +893,9 @@ class FabricSqlInventoryQueryAdapter:
         if len(count) != 1 or "total_count" not in count[0]:
             raise InventoryQueryUnavailableError("Inventory SQL count is unavailable")
         total = count[0]["total_count"]
-        if total == -1 and resource_type:
+        if total == -1 and folded_columns:
             raise InventoryQueryUnavailableError(
-                "Inventory SQL resource type cannot represent non-ASCII case folding"
+                "Inventory SQL text filter cannot represent non-ASCII case folding"
             )
         if isinstance(total, bool) or not isinstance(total, int) or total < 0:
             raise InventoryQueryUnavailableError("Inventory SQL count is invalid")

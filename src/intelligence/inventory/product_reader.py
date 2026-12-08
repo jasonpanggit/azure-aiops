@@ -39,12 +39,13 @@ class InventorySqlReadPort:
 
     def list_resources(self, scope: Any, **kwargs: Any) -> dict[str, Any]:
         """Return SQL rows only after exact same-generation main projection qualification."""
-        if kwargs.get("query") or kwargs.get("resource_group") or kwargs.get("limit", 100) is None:
+        if kwargs.get("limit", 100) is None:
             raise InventoryQueryUnavailableError("Inventory SQL page operation is unsupported")
         expected = self.source.list_resources(scope, **kwargs)
         try:
             page = self.adapter.list_resources(
                 scope, family=kwargs.get("family"), resource_type=kwargs.get("resource_type"),
+                query=kwargs.get("query"), resource_group=kwargs.get("resource_group"),
                 offset=kwargs.get("offset", 0), limit=kwargs.get("limit", 100),
             )
         except (AzureError, ProductReadError, OSError) as exc:
@@ -108,6 +109,25 @@ class InventorySqlReadPort:
             generation_id=self.source.service.generation_id,
             product_generation_id=page.generation_id,
         )
+
+    def get_resource(self, scope: Any, resource_id: str) -> dict[str, Any] | None:
+        """Return the exact authorized identity from SQL, qualified against the source."""
+        return self.resolve_asset(scope, resource_id).resource
+
+    def list_containment(self, scope: Any) -> list[dict[str, Any]]:
+        """Return SQL containment only when it equals the verified source projection."""
+        expected = self.source.list_containment(scope)
+        try:
+            containment = self.adapter.list_containment(scope)
+        except (AzureError, ProductReadError, OSError) as exc:
+            raise InventoryQueryUnavailableError(
+                "Inventory SQL containment is unavailable"
+            ) from exc
+        if containment != expected:
+            raise InventoryQueryUnavailableError(
+                "Inventory SQL containment differs from its verified source projection"
+            )
+        return containment
 
     def os_collection(
         self, scope: Any, *, offset: int = 0, limit: int = 100,
@@ -359,6 +379,7 @@ def inventory_product_provider(
             adapter=FabricSqlInventoryQueryAdapter(
                 reader=reader, generation=generation,
                 family_availability_provider=availability,
+                sql_generation_visibility_verifier=verifier,
                 resource_payload_provider=InventoryPayloadStore(authority.product_root).read,
             ),
             source=InventoryReadPort(source),
