@@ -6,6 +6,7 @@ import logging
 import threading
 import time
 from collections.abc import Callable, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -126,6 +127,9 @@ class ProviderSpec:
     required: bool = True
     cache_key: Callable[[], Any] | None = None
     scheduled: bool = True
+    # Providers whose loader reads another provider's loaded instance; they are
+    # refreshed only after those providers finish in the same cycle.
+    depends_on: tuple[str, ...] = ()
 
 
 @dataclass
@@ -203,6 +207,9 @@ class ProviderRuntime:
     # Per-provider wall-clock budget for one refresh attempt. 0 disables it and
     # runs every refresh inline on the calling thread.
     loader_budget_seconds: float = 0.0
+    # Providers refreshed at the same time within one cycle. 1 keeps the serial
+    # behaviour; a larger value stops one slow loader delaying all the others.
+    refresh_concurrency: int = 1
     # Shared generation-key memo used by this runtime's cache keys; a forced
     # refresh invalidates it so operator-initiated refreshes read fresh state.
     generation_keys: GenerationKeyCache | None = None
@@ -231,6 +238,8 @@ class ProviderRuntime:
             raise ValueError("Provider stale threshold must be positive")
         if self.loader_budget_seconds < 0:
             raise ValueError("Provider loader budget must not be negative")
+        if self.refresh_concurrency < 1:
+            raise ValueError("Provider refresh concurrency must be at least 1")
         self._states = {
             name: ProviderState(
                 name=name,
@@ -285,10 +294,13 @@ class ProviderRuntime:
             self.generation_keys.invalidate()
 
         for required in (True, False):
-            for name, spec in self.specs.items():
-                if not spec.scheduled or spec.required is not required:
-                    continue
-                self._refresh_provider(name, spec, now=now, now_iso=now_iso, force=force)
+            batch = [
+                (name, spec)
+                for name, spec in self.specs.items()
+                if spec.scheduled and spec.required is required
+            ]
+            for wave in self._waves(batch):
+                self._refresh_wave(wave, now=now, now_iso=now_iso, force=force)
         if self._skipped_this_cycle:
             _LOGGER.warning(
                 "provider_refresh_skipped_cache_key_unavailable providers=%s",
@@ -310,6 +322,44 @@ class ProviderRuntime:
                 with self._state_lock:
                     self._metadata = metadata
         return self.health(refresh=False)
+
+    @staticmethod
+    def _waves(
+        batch: list[tuple[str, ProviderSpec]],
+    ) -> list[list[tuple[str, ProviderSpec]]]:
+        """Order ``batch`` so every provider follows the ones it depends on."""
+        names = {name for name, _ in batch}
+        first = [(n, s) for n, s in batch if not names.intersection(s.depends_on)]
+        rest = [(n, s) for n, s in batch if names.intersection(s.depends_on)]
+        return [wave for wave in (first, rest) if wave]
+
+    def _refresh_wave(
+        self,
+        wave: list[tuple[str, ProviderSpec]],
+        *,
+        now: datetime,
+        now_iso: str,
+        force: bool,
+    ) -> None:
+        workers = min(self.refresh_concurrency, len(wave))
+        if workers <= 1:
+            for name, spec in wave:
+                self._refresh_provider(name, spec, now=now, now_iso=now_iso, force=force)
+            return
+        with ThreadPoolExecutor(
+            max_workers=workers, thread_name_prefix="provider-refresh-wave"
+        ) as pool:
+            futures = [
+                pool.submit(
+                    self._refresh_provider, name, spec,
+                    now=now, now_iso=now_iso, force=force,
+                )
+                for name, spec in wave
+            ]
+            for future in futures:
+                # _refresh_provider records its own failures; this only keeps
+                # an unexpected error from being lost in a worker thread.
+                future.result()
 
     def _refresh_provider(
         self,

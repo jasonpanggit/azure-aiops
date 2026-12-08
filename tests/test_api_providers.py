@@ -1005,3 +1005,71 @@ def test_health_responds_while_refresh_is_blocked_on_a_slow_loader(
     finally:
         release.set()
         worker.join(5)
+
+
+def _timed_runtime(concurrency: int, order: list[str], hold: float = 0.0):
+    def make(name: str):
+        def load():
+            order.append(f"start:{name}")
+            time.sleep(hold)
+            order.append(f"end:{name}")
+            return object()
+
+        return load
+
+    specs = {
+        "a": ProviderSpec(loader=make("a"), configured=True, required=False),
+        "b": ProviderSpec(loader=make("b"), configured=True, required=False),
+        "c": ProviderSpec(loader=make("c"), configured=True, required=False),
+        "dep": ProviderSpec(
+            loader=make("dep"), configured=True, required=False, depends_on=("a",)
+        ),
+    }
+    return ProviderRuntime(specs=specs, refresh_concurrency=concurrency)
+
+
+def test_refresh_is_serial_by_default() -> None:
+    order: list[str] = []
+    runtime = _timed_runtime(1, order, hold=0.01)
+    runtime.refresh(force=True)
+    starts = [i for i, item in enumerate(order) if item.startswith("start:")]
+    ends = [i for i, item in enumerate(order) if item.startswith("end:")]
+    # Serial: every provider ends before the next one starts.
+    assert all(end < start for end, start in zip(ends, starts[1:], strict=False))
+
+
+def test_concurrent_refresh_overlaps_slow_loaders_but_runs_dependents_last() -> None:
+    order: list[str] = []
+    runtime = _timed_runtime(4, order, hold=0.2)
+    started = time.monotonic()
+    runtime.refresh(force=True)
+    elapsed = time.monotonic() - started
+
+    # a, b and c overlap (~0.2 s), then dep runs after them (~0.2 s); a serial
+    # refresh would take ~0.8 s.
+    assert elapsed < 0.7
+    first_wave = {"start:a", "start:b", "start:c"}
+    assert first_wave <= set(order[:3]) or first_wave <= set(order[:6])
+    assert order.index("start:dep") > order.index("end:a")
+
+
+def test_one_failing_provider_does_not_stop_concurrent_siblings() -> None:
+    def boom():
+        raise OSError("onelake down")
+
+    runtime = ProviderRuntime(
+        specs={
+            "bad": ProviderSpec(loader=boom, configured=True, required=False),
+            "good": ProviderSpec(loader=lambda: object(), configured=True, required=False),
+        },
+        refresh_concurrency=2,
+    )
+    runtime.refresh(force=True)
+    health = runtime.health(refresh=False)["providers"]
+    assert health["good"]["state"] == "ready"
+    assert health["bad"]["state"] != "ready"
+
+
+def test_refresh_concurrency_must_be_positive() -> None:
+    with pytest.raises(ValueError):
+        ProviderRuntime(specs={}, refresh_concurrency=0)

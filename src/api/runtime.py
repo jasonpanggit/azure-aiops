@@ -200,6 +200,7 @@ ENV_FABRIC_CONFIG = "AIOPS_FABRIC_CONFIG"
 ENV_RUNTIME_MODE = "AIOPS_RUNTIME_MODE"
 ENV_PROVIDER_REFRESH_SECONDS = "AIOPS_PROVIDER_REFRESH_SECONDS"
 ENV_PROVIDER_STALE_HOURS = "AIOPS_PROVIDER_STALE_HOURS"
+ENV_PROVIDER_REFRESH_CONCURRENCY = "AIOPS_PROVIDER_REFRESH_CONCURRENCY"
 ENV_PROVIDER_LOADER_BUDGET_SECONDS = "AIOPS_PROVIDER_LOADER_BUDGET_SECONDS"
 _DEFAULT_PROVIDER_LOADER_BUDGET_SECONDS = "300"
 
@@ -3882,6 +3883,7 @@ def _build_provider_runtime(
         loader=load_inventory_read_port,
         configured=True,
         required=False,
+        depends_on=("inventory",),
         cache_key=(
             (lambda: fabric_provider_cache_key("inventory"))
             if use_fabric else None
@@ -3946,6 +3948,9 @@ def _build_provider_runtime(
                 ENV_PROVIDER_LOADER_BUDGET_SECONDS,
                 _DEFAULT_PROVIDER_LOADER_BUDGET_SECONDS,
             )
+        ),
+        refresh_concurrency=int(
+            os.environ.get(ENV_PROVIDER_REFRESH_CONCURRENCY, "1") or "1"
         ),
     )
     provider_holder["runtime"] = provider_runtime
