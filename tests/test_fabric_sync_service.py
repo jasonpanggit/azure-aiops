@@ -3969,10 +3969,12 @@ def test_status_propagates_second_missing_delta_log_failure(
         [RuntimeError(_MISSING_LOG), RuntimeError(_MISSING_LOG)],
     )
 
-    with pytest.raises(RuntimeError, match="File not found"):
+    with pytest.raises(RuntimeError, match="File not found") as raised:
         service.status()
 
     assert len(reads) == 2
+    # The traceback tells the operator this is usually a paused capacity.
+    assert any("capacity is paused" in note for note in raised.value.__notes__)
 
 
 @pytest.mark.parametrize(
@@ -3990,3 +3992,27 @@ def test_status_does_not_retry_other_errors(
         service.status()
 
     assert len(reads) == 1 and sleeps == []
+
+
+def test_metadata_state_writers_request_a_checkpoint_for_their_own_tables(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = _service(tmp_path)
+    requested: list[tuple[str, int]] = []
+    monkeypatch.setattr(service.delta, "write", lambda *a, **k: None)
+    monkeypatch.setattr(
+        service.delta,
+        "checkpoint_if_due",
+        lambda uri, interval: requested.append((str(uri), interval)) or False,
+        raising=False,
+    )
+
+    service._write_state({"resource_id": "r"})
+    service._write_quality_report("run", "source", [], "2026-12-08T00:00:00Z")
+
+    uris = [uri for uri, _ in requested]
+    assert uris == [
+        service.onelake.table_uri("metadata", "ingestion_state"),
+        service.onelake.table_uri("metadata", "quality_reports"),
+    ]
+    assert {interval for _, interval in requested} == {10}

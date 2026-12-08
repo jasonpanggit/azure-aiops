@@ -1616,3 +1616,65 @@ def test_delta_writer_overwrite_empty_removes_snapshot_rows(tmp_path: Path) -> N
 
     assert _rows(table) == []
     assert result.rows_removed == 1
+
+
+def _checkpoint_files(table: Path) -> list[str]:
+    return sorted(p.name for p in (table / "_delta_log").glob("*.checkpoint*.parquet"))
+
+
+def _commit_n(writer: DeltaWriter, table: Path, count: int) -> None:
+    """Create ``count`` commits (versions 0..count-1) the way the state writer does."""
+    schema = pa.schema([pa.field(column, pa.string()) for column in REQUIRED])
+    writer.write(table, [], mode=DeltaWriteMode.OVERWRITE, schema=schema)
+    for index in range(1, count):
+        writer.write(
+            table,
+            [{**REQUIRED, "resource_id": f"r{index}", "change_version": f"v{index}"}],
+            mode=DeltaWriteMode.MERGE,
+            key_columns=("resource_id",),
+            schema=schema,
+        )
+
+
+def test_checkpoint_if_due_writes_a_checkpoint_only_at_the_interval(tmp_path: Path) -> None:
+    table = tmp_path / "state"
+    writer = DeltaWriter()
+    _commit_n(writer, table, 10)  # versions 0..9
+    assert writer.version(table) == 9
+    assert writer.checkpoint_if_due(table, interval=10) is False
+    assert _checkpoint_files(table) == []
+
+    _commit_n(DeltaWriter(), tmp_path / "other", 1)  # unrelated table is unaffected
+    writer.write(
+        table,
+        [{**REQUIRED, "resource_id": "r10", "change_version": "v10"}],
+        mode=DeltaWriteMode.MERGE,
+        key_columns=("resource_id",),
+        schema=pa.schema([pa.field(column, pa.string()) for column in REQUIRED]),
+    )
+    assert writer.version(table) == 10
+    assert writer.checkpoint_if_due(table, interval=10) is True
+    assert len(_checkpoint_files(table)) == 1
+    # The table stays readable and unchanged with a checkpoint present.
+    assert len(writer.read(table)) == 10  # r1..r9 plus r10
+
+
+def test_checkpoint_if_due_ignores_missing_tables_and_never_raises(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    writer = DeltaWriter()
+    assert writer.checkpoint_if_due(tmp_path / "absent", interval=10) is False
+
+    table = tmp_path / "state"
+    _commit_n(writer, table, 11)
+    assert writer.version(table) == 10
+
+    def boom(self: DeltaTable) -> None:
+        raise OSError("onelake unavailable")
+
+    monkeypatch.setattr(DeltaTable, "create_checkpoint", boom)
+    assert writer.checkpoint_if_due(table, interval=10) is False
+    assert _checkpoint_files(table) == []
+
+    with pytest.raises(ValueError):
+        writer.checkpoint_if_due(table, interval=0)
