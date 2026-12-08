@@ -5,6 +5,7 @@ import hashlib
 import inspect
 import json
 import logging
+import random
 import re
 import time
 import uuid
@@ -92,6 +93,18 @@ if TYPE_CHECKING:
     from .projection_coordinator import ProjectedFabricProducts, ProjectionSource
 
 _LOGGER = logging.getLogger(__name__)
+_STATUS_RETRY_MAX_SECONDS = 1.5
+
+
+def _is_missing_delta_log(exc: BaseException) -> bool:
+    """Return whether ``exc`` is a Delta reader racing a removed log file."""
+    text = str(exc)
+    return "File not found" in text and "_delta_log" in text
+
+
+def _missing_delta_log_version(exc: BaseException) -> str:
+    match = re.search(r"_delta_log/(\d{20})\.json", str(exc))
+    return str(int(match.group(1))) if match else "unknown"
 
 
 class StaleProjectionError(RuntimeError):
@@ -2288,8 +2301,30 @@ class FabricSyncService:
             restored_version=restored_version,
         )
 
+    _status_retry_sleep: Callable[[float], None] = staticmethod(time.sleep)
+
     def status(self) -> list[dict[str, Any]]:
-        return self.delta.read(self.onelake.table_uri("metadata", "ingestion_state"))
+        uri = self.onelake.table_uri("metadata", "ingestion_state")
+        try:
+            return self.delta.read(uri)
+        except Exception as exc:
+            if not _is_missing_delta_log(exc):
+                raise
+            # A concurrent writer or log cleanup can remove a commit file between
+            # the reader resolving the log listing and fetching it. One short,
+            # jittered retry re-resolves the log; a second failure propagates.
+            delay = random.uniform(0.25, _STATUS_RETRY_MAX_SECONDS)
+            _LOGGER.warning(
+                "delta_log_file_missing_retrying table=%s uri=%s missing_version=%s "
+                "delay_seconds=%.2f error=%s",
+                "metadata_ingestion_state",
+                uri,
+                _missing_delta_log_version(exc),
+                delay,
+                exc,
+            )
+            self._status_retry_sleep(delay)
+            return self.delta.read(uri)
 
     def ontology_query(self, question: str, *, entity: str = "") -> dict[str, Any]:
         from ontology.graph_queries import OntologyQueryService
