@@ -208,9 +208,6 @@ def test_real_domain_sync_uses_independent_snapshot_and_exposure_pointer(
     monkeypatch.setattr(
         "intelligence.inventory.combine.publish_combined_inventory_product", forbidden
     )
-    monkeypatch.setattr(
-        "intelligence.inventory.combine.republish_combined_snapshot_to_fabric", forbidden
-    )
     graph = Mock(spec=["assert_ready", "refresh"])
     graph.refresh.return_value = {"status": "Completed"}
     for key, value in {

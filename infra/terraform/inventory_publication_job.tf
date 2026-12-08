@@ -53,20 +53,8 @@ variable "inventory_publication_native_registry_mapping" {
   nullable    = false
 }
 
-variable "inventory_publication_mode" {
-  description = "Publication path: product publishes the five-table inventory product then refreshes the broad domain; legacy_full_sync_rollback restores the discovery-first full sync."
-  type        = string
-  default     = "product"
-  nullable    = false
-
-  validation {
-    condition     = contains(["product", "legacy_full_sync_rollback"], var.inventory_publication_mode)
-    error_message = "inventory_publication_mode must be product or legacy_full_sync_rollback."
-  }
-}
-
 variable "inventory_publication_domain_bootstrap_source_generation" {
-  description = "Optional verified combined generation used once to bootstrap an empty broad-domain history (product mode only)."
+  description = "Optional verified combined generation used once to bootstrap an empty broad-domain history."
   type        = string
   default     = ""
   nullable    = false
@@ -104,10 +92,9 @@ locals {
       native_registry_mapping = var.inventory_publication_native_registry_mapping
     })
   }) : null
-  inventory_publication_mode_env = merge(
-    { AIOPS_INVENTORY_PUBLICATION_MODE = var.inventory_publication_mode },
-    var.inventory_publication_mode == "product" ? { AIOPS_IDENTITY_SOURCE = "inventory" } : {},
-    var.inventory_publication_mode == "product" && var.inventory_publication_domain_bootstrap_source_generation != "" ? {
+  inventory_publication_product_env = merge(
+    { AIOPS_IDENTITY_SOURCE = "inventory" },
+    var.inventory_publication_domain_bootstrap_source_generation != "" ? {
       AIOPS_DOMAIN_BOOTSTRAP_SOURCE_GENERATION = var.inventory_publication_domain_bootstrap_source_generation
     } : {},
   )
@@ -253,7 +240,7 @@ resource "azurerm_container_app_job" "inventory_publication" {
         value = "publisher"
       }
       dynamic "env" {
-        for_each = local.inventory_publication_mode_env
+        for_each = local.inventory_publication_product_env
         content {
           name  = env.key
           value = env.value

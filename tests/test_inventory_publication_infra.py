@@ -108,13 +108,12 @@ def test_api_dispatches_with_the_trigger_identity_only_when_the_job_exists():
     assert "local.inventory_job_dispatch_enabled" in api
 
 
-def test_publication_job_defaults_to_product_mode_with_inventory_identity():
-    mode = _variable("inventory_publication_mode")
-    assert 'default     = "product"' in mode
-    assert 'contains(["product", "legacy_full_sync_rollback"]' in mode
-    assert "AIOPS_INVENTORY_PUBLICATION_MODE" in SOURCE
+def test_publication_job_is_product_only_with_inventory_identity():
+    assert "inventory_publication_mode" not in SOURCE
+    assert "AIOPS_INVENTORY_PUBLICATION_MODE" not in SOURCE
+    assert "legacy_full_sync_rollback" not in SOURCE
     assert 'AIOPS_IDENTITY_SOURCE = "inventory"' in SOURCE
-    assert 'for_each = local.inventory_publication_mode_env' in SOURCE
+    assert 'for_each = local.inventory_publication_product_env' in SOURCE
     bootstrap = _variable("inventory_publication_domain_bootstrap_source_generation")
     assert 'default     = ""' in bootstrap and "can(regex(" in bootstrap
 
