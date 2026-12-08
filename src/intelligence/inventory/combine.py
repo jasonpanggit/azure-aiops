@@ -2,9 +2,8 @@
 
 Mirrors ``onboarding.activation.publish_combined_snapshot``'s dedupe-and-merge
 pattern, but for the inventory-owned datasets. Inventory remains the sole
-owner of these dataset names and of the ``InventoryFabricPublisher`` republish
-step, so this module -- not ``onboarding`` or ``onboarding`` --
-performs the merge and the final Fabric write. Missing source generations and all-empty primary
+owner of these dataset names, so this module performs the merge and the
+five-table inventory product publication. Missing source generations and all-empty primary
 inventory datasets fail closed by default so a transient source-resolution
 problem cannot replace a healthy canonical snapshot. ``allow_empty`` is
 reserved for explicitly authorized empty-subscription activation.
@@ -320,27 +319,6 @@ def publish_combined_inventory_snapshot(
     )
 
 
-def republish_combined_snapshot_to_fabric(
-    target_root: str | Path,
-    fabric_config_path: str,
-    *,
-    retain_raw_queries: bool = False,
-    source_run_id: str = "",
-    expected_manifest_hash: str | None = None,
-    assert_lock_held: Callable[[], None] | None = None,
-) -> dict[str, Any]:
-    """Publish inventory product and compatibility tables for the current writer."""
-    return _publish_combined_snapshot_to_fabric(
-        target_root,
-        fabric_config_path,
-        retain_raw_queries=retain_raw_queries,
-        source_run_id=source_run_id,
-        expected_manifest_hash=expected_manifest_hash,
-        assert_lock_held=assert_lock_held,
-        include_compatibility_tables=True,
-    )
-
-
 def publish_combined_inventory_product(
     target_root: str | Path,
     fabric_config_path: str,
@@ -358,7 +336,6 @@ def publish_combined_inventory_product(
         source_run_id=source_run_id,
         expected_manifest_hash=expected_manifest_hash,
         assert_lock_held=assert_lock_held,
-        include_compatibility_tables=False,
     )
 
 
@@ -370,7 +347,6 @@ def _publish_combined_snapshot_to_fabric(
     source_run_id: str,
     expected_manifest_hash: str | None,
     assert_lock_held: Callable[[], None] | None,
-    include_compatibility_tables: bool,
 ) -> dict[str, Any]:
     from fabric.config import FabricRuntimeConfig
     from fabric.deployment_bindings import validate_setup_fabric_runtime
@@ -445,34 +421,6 @@ def _publish_combined_snapshot_to_fabric(
             credential=credential,
             storage_options=storage_options,
         )
-    publication: dict[str, Any] = {}
-    if include_compatibility_tables:
-        from storage.delta_writer import DeltaWriter
-
-        from .fabric_publication import InventoryFabricPublisher
-        from .onelake_publication import InventoryOneLakePublisher
-
-        delta_writer = (
-            DeltaWriter(
-                storage_options=storage_options,
-                storage_options_provider=storage_options_provider,
-            )
-            if storage_options_provider is not None
-            else DeltaWriter()
-        )
-        legacy_publisher = InventoryFabricPublisher(
-            store,
-            onelake=InventoryOneLakePublisher(onelake, delta_writer=delta_writer),
-        )
-        publication = legacy_publisher.publish(
-            datasets,
-            run_metadata={"runId": manifest_run_id or "inventory-refresh"},
-            persist_compatibility=False,
-            **({"assert_lock_held": assert_lock_held} if assert_lock_held is not None else {}),
-        )
-        if assert_lock_held is not None:
-            assert_lock_held()
-
     from fabric.product_publisher import (
         FabricProductPublisher,
         ProductPublicationSafetyError,
@@ -575,16 +523,9 @@ def _publish_combined_snapshot_to_fabric(
     if promoted.pointer is None:
         raise RuntimeError("Inventory product publication returned no active pointer")
     return {
-        **publication,
-        **(
-            {
-                "status": "completed",
-                "sourceRunId": manifest_run_id,
-                "fabricTables": [table.physical_name for table in product.manifest.tables],
-            }
-            if not include_compatibility_tables
-            else {}
-        ),
+        "status": "completed",
+        "sourceRunId": manifest_run_id,
+        "fabricTables": [table.physical_name for table in product.manifest.tables],
         "inventoryProduct": {
             "status": "completed",
             "generationId": promoted.pointer.active_generation,
@@ -689,5 +630,4 @@ __all__ = [
     "publish_combined_inventory_product",
     "publish_combined_inventory_snapshot",
     "read_combined_inventory_snapshot",
-    "republish_combined_snapshot_to_fabric",
 ]
