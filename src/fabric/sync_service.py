@@ -2421,11 +2421,11 @@ class FabricSyncService:
         return watermark
 
     def semantic_snapshot(self) -> dict[str, Any]:
-        """Legacy compatibility projection for snapshot-based consumers.
+        """Project the published ontology rows into the intelligence snapshot.
 
         New API and modeler flows must use :meth:`semantic_graph_snapshot` and
-        request-time live providers; this method is retained for existing
-        intelligence providers during the migration.
+        request-time live providers; the intelligence providers in
+        ``api.runtime`` and ``fabric.runtime`` still consume this projection.
         """
 
         def read(layer: str, name: str) -> list[dict[str, Any]]:
@@ -3944,29 +3944,20 @@ class FabricSyncService:
         self,
         snapshot: Path | str,
     ) -> dict[str, list[dict[str, Any]]]:
-        """Read additive v1 products with a legacy path compatibility window."""
+        """Read additive v1 workload products from the ``exposure/`` snapshot paths."""
 
         products = {
-            "silver_workload_observations": (
-                "exposure/workload_observations",
-                "workload/workload_observations",
-            ),
-            "silver_workload_deployments": (
-                "exposure/workload_deployments",
-                "workload/workload_deployments",
-            ),
+            "silver_workload_observations": "exposure/workload_observations",
+            "silver_workload_deployments": "exposure/workload_deployments",
             "metadata_workload_source_checkpoints": (
-                "exposure/workload_source_checkpoints",
-                "workload/workload_source_checkpoints",
+                "exposure/workload_source_checkpoints"
             ),
         }
         loaded: dict[str, list[dict[str, Any]]] = {}
-        for table_name, paths in products.items():
-            for relative in paths:
-                exists, candidate = self._read_snapshot_jsonl(snapshot, relative)
-                if exists:
-                    loaded[table_name] = candidate
-                    break
+        for table_name, relative in products.items():
+            exists, rows = self._read_snapshot_jsonl(snapshot, relative)
+            if exists:
+                loaded[table_name] = rows
         return loaded
 
     def _load_source_partition_status(
