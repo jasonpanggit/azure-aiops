@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 import time
 import uuid
@@ -25,6 +26,7 @@ _PUBLICATION_OUTCOME_DIGEST = "fabric_publication_outcome_digest"
 _PUBLICATION_ROWS_PROCESSED = "fabric_publication_rows_processed"
 _PUBLICATION_HISTORY_LIMIT = 128
 _TIMESTAMP_HISTORY_LIMIT = 1_000
+_LOGGER = logging.getLogger(__name__)
 _NO_EXPECTED_VERSION = object()
 
 
@@ -761,6 +763,36 @@ class DeltaWriter:
         return DeltaTable.is_deltatable(
             str(table_uri), storage_options=self.storage_options
         )
+
+    def checkpoint_if_due(self, table_uri: str | Path, *, interval: int = 10) -> bool:
+        """Write a Delta checkpoint when the head version is a multiple of ``interval``.
+
+        Without checkpoints every read of a table's current state replays every
+        commit file one request at a time, so read time grows with each commit.
+        Best effort: a checkpoint is an optimisation, so any failure is logged
+        and never raised into the publication that just committed.
+        """
+        if interval < 1:
+            raise ValueError("checkpoint interval must be positive")
+        try:
+            self._refresh_storage_options()
+            if not self.exists(table_uri):
+                return False
+            table = DeltaTable(str(table_uri), storage_options=self.storage_options)
+            version = table.version()
+            if version < 1 or version % interval != 0:
+                return False
+            table.create_checkpoint()
+        except Exception as exc:  # noqa: BLE001 - best effort optimisation
+            _LOGGER.warning(
+                "delta_checkpoint_failed table=%s error=%s: %s",
+                table_uri,
+                type(exc).__name__,
+                str(exc)[:200],
+            )
+            return False
+        _LOGGER.info("delta_checkpoint_created table=%s version=%d", table_uri, version)
+        return True
 
     def version(self, table_uri: str | Path) -> int | None:
         self._refresh_storage_options()

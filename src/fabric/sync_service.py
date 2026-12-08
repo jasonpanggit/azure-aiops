@@ -96,6 +96,14 @@ _LOGGER = logging.getLogger(__name__)
 _STATUS_RETRY_MAX_SECONDS = 1.5
 
 
+_METADATA_CHECKPOINT_INTERVAL = 10
+_ONELAKE_UNAVAILABLE_HINT = (
+    "hint: OneLake reports existing _delta_log files as missing while the Fabric "
+    "capacity is paused or OneLake is unreachable; check the capacity state before "
+    "suspecting log loss"
+)
+
+
 def _is_missing_delta_log(exc: BaseException) -> bool:
     """Return whether ``exc`` is a Delta reader racing a removed log file."""
     text = str(exc)
@@ -2324,7 +2332,12 @@ class FabricSyncService:
                 exc,
             )
             self._status_retry_sleep(delay)
-            return self.delta.read(uri)
+            try:
+                return self.delta.read(uri)
+            except Exception as retry_exc:
+                if _is_missing_delta_log(retry_exc):
+                    retry_exc.add_note(_ONELAKE_UNAVAILABLE_HINT)
+                raise
 
     def ontology_query(self, question: str, *, entity: str = "") -> dict[str, Any]:
         from ontology.graph_queries import OntologyQueryService
@@ -3601,6 +3614,13 @@ class FabricSyncService:
             key_columns=("resource_id",),
             schema=schema_for("metadata_ingestion_state"),
         )
+        self._checkpoint_metadata("ingestion_state")
+
+    def _checkpoint_metadata(self, name: str) -> None:
+        """Keep the small metadata tables cheap to read (best effort)."""
+        checkpoint = getattr(self.delta, "checkpoint_if_due", None)
+        if checkpoint is not None:
+            checkpoint(self.onelake.table_uri("metadata", name), interval=_METADATA_CHECKPOINT_INTERVAL)
 
     def _write_quality_report(
         self,
@@ -3631,6 +3651,7 @@ class FabricSyncService:
             key_columns=("resource_id",),
             schema=schema_for("metadata_quality_reports"),
         )
+        self._checkpoint_metadata("quality_reports")
 
     def _resolve_snapshot(self, replay_source_run_id: str) -> Path | str:
         if self._source_root_is_remote:
