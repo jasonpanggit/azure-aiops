@@ -235,6 +235,13 @@ other inventory operations and unsupported connection/business scopes stay
 legacy. Do not retire compatibility readers until those consumers migrate and
 are qualified.
 
+Ontology-row providers (semantic, network, business context, reachability) read
+only the published product (`FabricSyncService.semantic_graph_snapshot`); the
+raw-generation compatibility reader and its `AIOPS_ONTOLOGY_ROWS_READER_STAGE`
+and `AIOPS_INVENTORY_COMPATIBILITY_READER_MODE` toggles are removed. Drop both
+variables from the live API after deploying; they are ignored. A runtime
+without Fabric reports those providers as not configured.
+
 ## Scheduling
 
 Use the existing AIOps script-only cron framework. Create a wrapper under `$AIOPS_HOME/scripts/fabric-inventory-sync.sh`:

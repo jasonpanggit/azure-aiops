@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import threading
-import time
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -1833,7 +1832,7 @@ def test_factory_with_no_context_serves_requests(monkeypatch):
     assert listed.json()["data"] == []
 
 
-def test_context_loads_local_seeded_snapshot(monkeypatch, tmp_path):
+def test_context_without_fabric_serves_no_local_snapshot_providers(monkeypatch, tmp_path):
     home = tmp_path / "aiops-local"
     seed_local_environment(root=home, fixture="tests/fixtures/mock_arg_responses.json")
     monkeypatch.setenv("AIOPS_HOME", str(home))
@@ -1843,12 +1842,14 @@ def test_context_loads_local_seeded_snapshot(monkeypatch, tmp_path):
 
     context = build_context()
 
-    assert context.semantic_provider is not None
     assert context.provider_runtime is not None
     context.provider_runtime.refresh(force=True)
-    assert context.semantic_provider() is not None
+    assert context.semantic_provider is not None
+    assert context.semantic_provider() is None
     assert context.network_provider is not None
-    assert context.network_provider() is not None
+    assert context.network_provider() is None
+    assert context.vulnerability_provider is not None
+    assert context.vulnerability_provider() is None
 
 
 def test_ttl_cached_value_reuses_within_ttl_and_rebuilds_after_expiry():
@@ -2746,140 +2747,18 @@ def test_verifier_routes_persisted_arm_and_sre_jobs_independent_of_write_mode(
     ]
 
 
-def _compat_env(monkeypatch, tmp_path, mode: str | None = None) -> None:
-    import api.runtime as runtime_module
-
-    monkeypatch.setenv("AIOPS_HOME", str(tmp_path / "aiops"))
-    if mode is None:
-        monkeypatch.delenv(
-            runtime_module.ENV_INVENTORY_COMPATIBILITY_READER_MODE, raising=False
-        )
-    else:
-        monkeypatch.setenv(
-            runtime_module.ENV_INVENTORY_COMPATIBILITY_READER_MODE, mode
-        )
-    runtime_module._snapshot_tables_cache.clear()
-
-
-def test_compatibility_mode_defaults_to_legacy_and_rejects_unknown(
-    monkeypatch, tmp_path
-) -> None:
-    import api.runtime as runtime_module
-
-    _compat_env(monkeypatch, tmp_path)
-    assert (
-        runtime_module._compatibility_reader_mode()
-        is runtime_module.CompatibilityReaderMode.LEGACY
-    )
-    for value in ("disabled", "local", "test", "rollback"):
-        monkeypatch.setenv(
-            runtime_module.ENV_INVENTORY_COMPATIBILITY_READER_MODE, value.upper()
-        )
-        assert runtime_module._compatibility_reader_mode().value == value
-    monkeypatch.setenv(
-        runtime_module.ENV_INVENTORY_COMPATIBILITY_READER_MODE, "production"
-    )
-    with pytest.raises(RuntimeError, match="must be one of"):
-        runtime_module._compatibility_reader_mode()
-    with pytest.raises(RuntimeError, match="must be one of"):
-        _build_provider_runtime(SimpleNamespace())
-
-
-def test_disabled_mode_blocks_every_direct_remap_even_when_cached(
-    monkeypatch, tmp_path
-) -> None:
-    import api.runtime as runtime_module
-
-    _compat_env(monkeypatch, tmp_path, "disabled")
-    runtime_module._snapshot_tables_cache[str(aiops_home())] = (
-        time.time(),
-        ([{"ontology_entities": [{"resource_id": "cached"}]}], "cached"),
-    )
-    monkeypatch.setattr(
-        runtime_module,
-        "_remap_snapshot_tables",
-        lambda _root: pytest.fail("a disabled compatibility reader remapped"),
-    )
-
-    for caller in (
-        runtime_module._load_snapshot_tables,
-        runtime_module._load_ontology_rows,
-        runtime_module._load_semantic_snapshot,
-        runtime_module._load_network_service,
-        runtime_module._load_vulnerability_service,
-    ):
-        with pytest.raises(runtime_module.CompatibilityReaderDisabledError):
-            caller()
-
-
-def test_each_actual_remap_emits_exactly_one_compatibility_event(
-    monkeypatch, tmp_path
-) -> None:
-    import api.runtime as runtime_module
-
-    events: list[tuple[str, str, str]] = []
-
-    class _Metrics:
-        def record_compatibility_reader_use(self, *, mode, provider, outcome):
-            events.append((mode, provider, outcome))
-
-    _compat_env(monkeypatch, tmp_path, "rollback")
-    monkeypatch.setattr(runtime_module, "_compatibility_metrics", lambda: _Metrics())
-    results = iter([([], "", False), ([], "", True)])
-    monkeypatch.setattr(
-        runtime_module, "_remap_snapshot_tables", lambda _root: next(results)
-    )
-
-    runtime_module._load_snapshot_tables()
-    runtime_module._load_snapshot_tables()  # served from the TTL cache: no remap
-    assert events == [("rollback", "snapshot", "success")]
-
-    runtime_module._snapshot_tables_cache.clear()
-    runtime_module._load_snapshot_tables()
-    assert events[-1] == ("rollback", "snapshot", "failure")
-
-    runtime_module._snapshot_tables_cache.clear()
-    monkeypatch.setattr(
-        runtime_module,
-        "_remap_snapshot_tables",
-        lambda _root: (_ for _ in ()).throw(OSError("sensitive-connection-id")),
-    )
-    with pytest.raises(OSError):
-        runtime_module._load_snapshot_tables()
-    assert events[-1] == ("rollback", "snapshot", "failure")
-    assert len(events) == 3
-    assert "sensitive" not in repr(events)
-
-
-def test_compatibility_metric_accepts_only_closed_dimensions() -> None:
-    from fabric.telemetry import FabricMetrics
-
-    metrics = FabricMetrics()
-    metrics.record_compatibility_reader_use(
-        mode="legacy", provider="snapshot", outcome="success"
-    )
-    for bad in (
-        {"mode": "conn-123", "provider": "snapshot", "outcome": "success"},
-        {"mode": "legacy", "provider": "/subscriptions/abc", "outcome": "success"},
-        {"mode": "legacy", "provider": "snapshot", "outcome": "boom: secret"},
-    ):
-        with pytest.raises(ValueError):
-            metrics.record_compatibility_reader_use(**bad)
-
-
 def test_publication_status_and_probes_never_rebuild_the_mapped_model(
     monkeypatch, tmp_path
 ) -> None:
     import api.runtime as runtime_module
 
-    _compat_env(monkeypatch, tmp_path)
+    monkeypatch.setenv("AIOPS_HOME", str(tmp_path / "aiops"))
 
     def forbidden(*_args, **_kwargs):
         raise AssertionError("status path rebuilt the mapped medallion model")
 
     monkeypatch.setattr(InventoryDatasetMapper, "load", forbidden)
-    monkeypatch.setattr(runtime_module, "_load_snapshot_tables", forbidden)
-    monkeypatch.setattr(runtime_module, "_remap_snapshot_tables", forbidden)
+    monkeypatch.setattr(runtime_module, "_load_ontology_rows", forbidden)
     monkeypatch.setattr(runtime_module, "_load_semantic_snapshot", forbidden)
     onboarding = SimpleNamespace(registry=SimpleNamespace(list=list))
 

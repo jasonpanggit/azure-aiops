@@ -15,7 +15,7 @@ that is deliberately tracked to prevent accidental reader drift.
 
 | Consumer ID | Family | File | Call site | Contract owner | Read path | Disposition | Rollback assertion |
 |---|---|---|---|---|---|---|---|
-| api-runtime-snapshot | api | `src/api/runtime.py` | `_load_snapshot_tables` | API runtime | DatasetStore pointer → GenerationResolver → mapper | resolver | Rollback re-resolves the prior immutable generation without mixed rows. |
+| api-runtime-snapshot | api | `src/api/runtime.py` | `_load_local_publication_status` | API runtime | DatasetStore pointer → GenerationResolver → manifest only | resolver | Rollback re-resolves the prior immutable generation without mixed rows. |
 | api-inventory-orchestration | api | `src/api/inventory_orchestration.py` | combined generation lookup | API inventory | combined store active pointer | indirect | Rollback re-resolves the prior immutable generation without mixed rows. |
 | api-context-router | api | `src/api/routers/context.py` | semantic context routes | API context | request semantic provider | indirect | Rollback re-resolves the prior immutable generation without mixed rows. |
 | api-copilot-router | api | `src/api/routers/copilot.py` | copilot context retrieval | API Copilot | request provider and evidence alias | indirect | Rollback re-resolves the prior immutable generation without mixed rows. |

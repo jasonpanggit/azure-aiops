@@ -1019,8 +1019,7 @@ SCHEMAS: dict[str, pa.Schema] = {
     # (active/dormant/retired) registry for generated ontology
     # projections (`ontology.publication_manifest.PublicationManifestStore`).
     # This is intentionally NOT an extension of the existing per-connection
-    # snapshot manifest (`manifest.json`, read by
-    # `api/runtime.py::_load_snapshot_tables()`) -- structurally distinct
+    # snapshot manifest (`manifest.json`) -- structurally distinct
     # table, distinct keys, distinct concept. See 10-RESEARCH.md's Pitfall #4.
     "metadata_publication_manifest": pa.schema(
         [

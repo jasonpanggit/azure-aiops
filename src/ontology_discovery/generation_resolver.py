@@ -88,7 +88,7 @@ def _entry(
 # This manifest is intentionally code, not an informal checklist.  The contract
 # test compares it with a repository scan and the companion document.
 CONSUMER_INVENTORY: tuple[ConsumerInventoryEntry, ...] = (
-    _entry("api-runtime-snapshot", "api", "src/api/runtime.py", "_load_snapshot_tables", "API runtime", "DatasetStore pointer -> GenerationResolver -> mapper", "resolver"),
+    _entry("api-runtime-snapshot", "api", "src/api/runtime.py", "_load_local_publication_status", "API runtime", "DatasetStore pointer -> GenerationResolver -> manifest only", "resolver"),
     _entry("api-inventory-orchestration", "api", "src/api/inventory_orchestration.py", "combined generation lookup", "API inventory", "combined store active pointer", "indirect"),
     _entry("api-context-router", "api", "src/api/routers/context.py", "semantic context routes", "API context", "request semantic provider", "indirect"),
     _entry("api-copilot-router", "api", "src/api/routers/copilot.py", "copilot context retrieval", "API Copilot", "request provider and evidence alias", "indirect"),

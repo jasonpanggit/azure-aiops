@@ -24,7 +24,6 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from enum import Enum
 from functools import cache
 from pathlib import Path
 from typing import Any
@@ -37,14 +36,13 @@ from fabric.config import (
     FabricRuntimeConfig,
     OntologyRuntimeConfig,
 )
-from fabric.dataset_mapper import ExposureOntologyMapper, InventoryDatasetMapper
+from fabric.dataset_mapper import ExposureOntologyMapper
 from fabric.gold_grounding_client import query_gold_grounding
 from fabric.runtime import FabricRuntime, build_runtime
 from fabric.sql_endpoint import require_exposure_ready
 from fabric_pipelines.gold_grounding_contract import parse_gold_grounded_findings
 from intelligence.governance import EnterpriseSettingsStore
 from intelligence.health.service import ResourceHealthService
-from intelligence.incident.incident_intelligence import IncidentIntelligence
 from intelligence.incidents.incident_engine import IncidentEngine
 from intelligence.vulnerability.connector import (
     EpssScoreConnector,
@@ -118,7 +116,6 @@ from onboarding.sync import _slug
 from ontology_discovery.evaluation_store import EvaluationSnapshotStore
 from ontology_discovery.generation_resolver import (
     GenerationResolver,
-    GenerationSelection,
 )
 from operations.autonomous_investigation import configure_ledger_store
 from operations.azure_mcp import AzureMcpClient
@@ -205,45 +202,10 @@ ENV_PROVIDER_REFRESH_SECONDS = "AIOPS_PROVIDER_REFRESH_SECONDS"
 ENV_PROVIDER_STALE_HOURS = "AIOPS_PROVIDER_STALE_HOURS"
 ENV_PROVIDER_LOADER_BUDGET_SECONDS = "AIOPS_PROVIDER_LOADER_BUDGET_SECONDS"
 _DEFAULT_PROVIDER_LOADER_BUDGET_SECONDS = "300"
-ENV_INVENTORY_COMPATIBILITY_READER_MODE = "AIOPS_INVENTORY_COMPATIBILITY_READER_MODE"
-ENV_ONTOLOGY_ROWS_READER_STAGE = "AIOPS_ONTOLOGY_ROWS_READER_STAGE"
-
-
-class CompatibilityReaderMode(str, Enum):
-    """Whether the raw-generation compatibility reader may remap datasets.
-
-    ``legacy`` (the unset default) preserves the historical behaviour; every
-    actual remap is metered. ``disabled`` fails closed once a deployment has
-    confirmed from that telemetry that nothing relies on the remap.
-    """
-
-    DISABLED = "disabled"
-    LEGACY = "legacy"
-    LOCAL = "local"
-    TEST = "test"
-    ROLLBACK = "rollback"
-
-
-class CompatibilityReaderDisabledError(RuntimeError):
-    """The compatibility reader was invoked while its mode is ``disabled``."""
-
-
-class PublishedReaderStage(str, Enum):
-    """Rollout stage for serving ontology rows from the published product.
-
-    ``off`` (the unset default) keeps the raw-generation compatibility reader
-    as the only source. ``shadow`` still serves that reader and compares the
-    published rows by count and identity only. ``on`` serves the published rows
-    and never calls the compatibility reader.
-    """
-
-    OFF = "off"
-    SHADOW = "shadow"
-    ON = "on"
 
 
 class PublishedReaderUnavailableError(RuntimeError):
-    """The published ontology product cannot be read in ``on`` stage."""
+    """The published ontology product cannot be read."""
 ENV_FOUNDRY_PROJECT_ENDPOINT = "FOUNDRY_PROJECT_ENDPOINT"
 ENV_APPROVED_SEARCH_API_ENDPOINT = "APPROVED_SEARCH_API_ENDPOINT"
 ENV_APPROVED_SEARCH_API_KEY = "APPROVED_SEARCH_API_KEY"
@@ -584,7 +546,7 @@ def _load_governance_generation_snapshot(
     return _ttl_cached_value(
         _governance_snapshot_cache,
         cache_key,
-        ttl_seconds=_SNAPSHOT_TABLES_CACHE_TTL_SECONDS,
+        ttl_seconds=_GOVERNANCE_SNAPSHOT_CACHE_TTL_SECONDS,
         now=time.time(),
         build=lambda: _build_governance_generation_snapshot(scope),
         completion_clock=time.time,
@@ -1061,68 +1023,57 @@ def _connection_dataset_dir(root: str, connection_id: str) -> str:
     return join_root(root, "connections", _slug(connection_id))
 
 
-def _ontology_rows_reader_stage() -> PublishedReaderStage:
-    """Parse the explicit stage; unset keeps ``off`` and unknown values fail."""
-    raw = os.environ.get(ENV_ONTOLOGY_ROWS_READER_STAGE, "").strip().casefold()
-    if not raw:
-        return PublishedReaderStage.OFF
-    try:
-        return PublishedReaderStage(raw)
-    except ValueError:
-        allowed = ", ".join(stage.value for stage in PublishedReaderStage)
-        raise RuntimeError(
-            f"{ENV_ONTOLOGY_ROWS_READER_STAGE} must be one of: {allowed}"
-        ) from None
-
-
 def _load_ontology_rows() -> tuple[list[dict], list[dict], str]:
-    """Return ``(entities, relationships, freshness)`` for the mapped providers.
+    """Return ``(entities, relationships, freshness)`` from the published product.
 
-    Selected by ``AIOPS_ONTOLOGY_ROWS_READER_STAGE``: ``off`` (default) reads the
-    raw-generation compatibility reader exactly as before; ``shadow`` serves it
-    and compares the published product; ``on`` serves the published product and
-    never reaches the compatibility reader.
+    The published ontology graph (``FabricSyncService.semantic_graph_snapshot``)
+    is the only source; there is no fallback to raw generations. Raises
+    ``PublishedReaderUnavailableError`` when no Fabric runtime is configured.
     """
-    stage = _ontology_rows_reader_stage()
-    if stage is PublishedReaderStage.ON:
-        return _load_published_ontology_rows()
-    legacy = _load_legacy_ontology_rows()
-    if stage is PublishedReaderStage.SHADOW:
-        _shadow_compare_ontology_rows(legacy)
-    return legacy
-
-
-def _load_legacy_ontology_rows() -> tuple[list[dict], list[dict], str]:
-    """Read every registered connection's ingested data and convert it to
-    ontology-shaped rows.
-
-    Each connection's `current/` dataset is ARG-shaped (camelCase fields such as
-    `entityType`/`id`) as written by `DatasetStore`. `InventoryDatasetMapper`
-    already knows how to read that layout and run it through
-    `EntityBuilder`/`RelationshipBuilder` to produce ontology-shaped rows
-    (`resource_id`, `entity_type`, `subject_id`/`object_id`, ...) that both
-    `SemanticEngine.from_rows` and `NetworkIntelligenceService.from_rows`
-    require.
-
-    Returns ``(entities, relationships, freshness)``; all empty/blank when no
-    connection has synced any data yet.
-    """
-    tables, freshness = _load_snapshot_tables()
-    entities: list[dict] = []
-    relationships: list[dict] = []
-    for table in tables:
-        entities.extend(table.get("ontology_entities") or [])
-        relationships.extend(table.get("ontology_relationships") or [])
-    return entities, relationships, freshness
+    entities, relationships, freshness = _ttl_cached_value(
+        _published_ontology_rows_cache,
+        (str(aiops_home()), ("ontology_rows",)),
+        ttl_seconds=_PUBLISHED_ROWS_CACHE_TTL_SECONDS,
+        now=time.time(),
+        build=_read_published_ontology_rows_once,
+        # A full graph read can outlast the TTL; stamp the entry when the read
+        # completes, otherwise every slow read is born expired and callers
+        # re-read the whole graph serially.
+        completion_clock=time.time,
+    )
+    return list(entities), list(relationships), freshness
 
 
 _PUBLISHED_ROWS_CACHE_TTL_SECONDS = 30
+_PUBLISHED_ROWS_FAILURE_BACKOFF_SECONDS = 30
 _published_ontology_rows_cache: dict[
     tuple[str, tuple[str, ...]], tuple[float, tuple[list[dict], list[dict], str]]
 ] = {}
-_published_shadow_cache: dict[
-    tuple[str, tuple[str, ...]], tuple[float, dict[str, int]]
-] = {}
+_published_rows_last_failure: dict[str, tuple[float, Exception]] = {}
+
+
+def _read_published_ontology_rows_once() -> tuple[list[dict], list[dict], str]:
+    """Read the published graph, failing fast for a short time after a failure.
+
+    Provider loaders run serially on one refresh thread, so repeating a slow
+    failing read for every caller within one provider build would starve every
+    provider scheduled after it.
+    """
+    key = str(aiops_home())
+    failed = _published_rows_last_failure.get(key)
+    if failed is not None and time.monotonic() - failed[0] < (
+        _PUBLISHED_ROWS_FAILURE_BACKOFF_SECONDS
+    ):
+        raise PublishedReaderUnavailableError(
+            "The published ontology product failed to load recently"
+        ) from failed[1]
+    try:
+        value = _read_published_ontology_rows()
+    except Exception as exc:
+        _published_rows_last_failure[key] = (time.monotonic(), exc)
+        raise
+    _published_rows_last_failure.pop(key, None)
+    return value
 _published_runtime_holder: dict[str, FabricRuntime] = {}
 _published_runtime_lock = threading.Lock()
 
@@ -1136,16 +1087,6 @@ def _published_reader_runtime() -> FabricRuntime | None:
                 return None
             _published_runtime_holder["runtime"] = runtime
         return _published_runtime_holder["runtime"]
-
-
-def _record_published_reader_use(stage: PublishedReaderStage, outcome: str) -> None:
-    """Meter one published-product read or comparison; never affects serving."""
-    try:
-        _compatibility_metrics().record_published_reader_use(
-            stage=stage.value, provider="ontology_rows", outcome=outcome
-        )
-    except Exception:  # noqa: BLE001 - observability must not affect serving.
-        _LOGGER.warning("published_reader_metric_failed")
 
 
 def _read_published_ontology_rows() -> tuple[list[dict], list[dict], str]:
@@ -1163,100 +1104,10 @@ def _read_published_ontology_rows() -> tuple[list[dict], list[dict], str]:
     )
 
 
-def _load_published_ontology_rows() -> tuple[list[dict], list[dict], str]:
-    """Serve ontology rows from the published product (stage ``on``)."""
-
-    def build() -> tuple[list[dict], list[dict], str]:
-        try:
-            value = _read_published_ontology_rows()
-        except Exception:
-            _record_published_reader_use(PublishedReaderStage.ON, "failure")
-            raise
-        _record_published_reader_use(PublishedReaderStage.ON, "success")
-        return value
-
-    entities, relationships, freshness = _ttl_cached_value(
-        _published_ontology_rows_cache,
-        (str(aiops_home()), ("ontology_rows",)),
-        ttl_seconds=_PUBLISHED_ROWS_CACHE_TTL_SECONDS,
-        now=time.time(),
-        build=build,
-    )
-    return list(entities), list(relationships), freshness
-
-
-def _ontology_row_identities(
-    entities: list[dict], relationships: list[dict]
-) -> tuple[set[str], set[tuple[str, str, str]]]:
-    return (
-        {str(row.get("resource_id") or "").casefold() for row in entities},
-        {
-            (
-                str(row.get("subject_id") or "").casefold(),
-                str(row.get("predicate") or "").casefold(),
-                str(row.get("object_id") or "").casefold(),
-            )
-            for row in relationships
-        },
-    )
-
-
-def _shadow_compare_ontology_rows(
-    legacy: tuple[list[dict], list[dict], str],
-) -> None:
-    """Compare published rows with the served legacy rows; counts only, never payloads."""
-
-    def build() -> dict[str, int]:
-        try:
-            published = _read_published_ontology_rows()
-        except Exception:  # noqa: BLE001 - a shadow read must never affect serving.
-            _LOGGER.warning("ontology_rows_shadow_unavailable")
-            _record_published_reader_use(PublishedReaderStage.SHADOW, "unavailable")
-            return {}
-        legacy_entities, legacy_edges = _ontology_row_identities(legacy[0], legacy[1])
-        published_entities, published_edges = _ontology_row_identities(
-            published[0], published[1]
-        )
-        summary = {
-            "legacy_entities": len(legacy_entities),
-            "published_entities": len(published_entities),
-            "entities_only_legacy": len(legacy_entities - published_entities),
-            "entities_only_published": len(published_entities - legacy_entities),
-            "legacy_relationships": len(legacy_edges),
-            "published_relationships": len(published_edges),
-            "relationships_only_legacy": len(legacy_edges - published_edges),
-            "relationships_only_published": len(published_edges - legacy_edges),
-        }
-        drift = any(value for key, value in summary.items() if "only" in key)
-        _LOGGER.info(
-            "ontology_rows_shadow outcome=%s %s",
-            "mismatch" if drift else "match",
-            " ".join(f"{key}={value}" for key, value in summary.items()),
-        )
-        _record_published_reader_use(
-            PublishedReaderStage.SHADOW, "mismatch" if drift else "match"
-        )
-        return summary
-
-    _ttl_cached_value(
-        _published_shadow_cache,
-        (str(aiops_home()), ("ontology_rows",)),
-        ttl_seconds=_PUBLISHED_ROWS_CACHE_TTL_SECONDS,
-        now=time.time(),
-        build=build,
-    )
-
-
-# `_load_snapshot_tables()` is the explicit raw-generation compatibility reader
-# (see `CompatibilityReaderMode`). It performs a real OneLake read (list
-# connections, open each manifest, map each dataset), so `/health` and `/ready`
-# never reach it: they serve only the last published provider state. The short
-# TTL cache below merely bounds repeated demo/rollback remaps and is not a
-# safety mechanism. The cache is keyed by the resolved `AIOPS_HOME` root, because
-# that root is resolved from the environment on every call and a value loaded
-# for one root must never be served for another.
-_SNAPSHOT_TABLES_CACHE_TTL_SECONDS = 30
-_snapshot_tables_cache: dict[str, tuple[float, tuple[list[dict[str, list[dict]]], str]]] = {}
+# Governance generation snapshots are TTL-cached per `AIOPS_HOME` root: the
+# root is resolved from the environment on every call, so a value loaded for
+# one root must never be served for another.
+_GOVERNANCE_SNAPSHOT_CACHE_TTL_SECONDS = 30
 _governance_snapshot_cache: dict[
     tuple[str, tuple[str, ...]],
     tuple[float, GovernanceSnapshot | None],
@@ -1401,266 +1252,6 @@ def _optional_configuration_data_rows(
         return []
 
 
-def _compatibility_reader_mode() -> CompatibilityReaderMode:
-    """Parse the explicit mode; unset keeps ``legacy`` and unknown values fail."""
-    raw = os.environ.get(ENV_INVENTORY_COMPATIBILITY_READER_MODE, "").strip().casefold()
-    if not raw:
-        return CompatibilityReaderMode.LEGACY
-    try:
-        return CompatibilityReaderMode(raw)
-    except ValueError:
-        allowed = ", ".join(mode.value for mode in CompatibilityReaderMode)
-        raise RuntimeError(
-            f"{ENV_INVENTORY_COMPATIBILITY_READER_MODE} must be one of: {allowed}"
-        ) from None
-
-
-def _require_snapshot_compatibility_mode() -> CompatibilityReaderMode:
-    """Return the active mode, refusing raw-generation remapping when disabled."""
-    mode = _compatibility_reader_mode()
-    if mode is CompatibilityReaderMode.DISABLED:
-        raise CompatibilityReaderDisabledError(
-            "The raw-generation compatibility reader is disabled by "
-            f"{ENV_INVENTORY_COMPATIBILITY_READER_MODE}"
-        )
-    return mode
-
-
-@cache
-def _compatibility_metrics() -> Any:
-    from fabric.telemetry import FabricMetrics
-
-    return FabricMetrics()
-
-
-def _record_compatibility_reader_use(
-    mode: CompatibilityReaderMode, provider: str, outcome: str
-) -> None:
-    """Meter one actual remap; telemetry never changes the reader outcome."""
-    try:
-        _compatibility_metrics().record_compatibility_reader_use(
-            mode=mode.value, provider=provider, outcome=outcome
-        )
-    except Exception:  # noqa: BLE001 - observability must not affect serving.
-        _LOGGER.warning("compatibility_reader_metric_failed")
-
-
-def _load_snapshot_tables() -> tuple[list[dict[str, list[dict]]], str]:
-    """Load the mapped datasets for every registered synced connection.
-
-    This is the explicit compatibility reader: the mode is enforced here so
-    no caller can bypass provider selection. Results are cached per
-    `AIOPS_HOME` root with a short TTL (see module docstring above) and every
-    actual remap (cache miss) emits one compatibility-use metric.
-    """
-    mode = _require_snapshot_compatibility_mode()
-    root = aiops_home()
-    cache_key = str(root)
-    now = time.time()
-    cached = _snapshot_tables_cache.get(cache_key)
-    if cached is not None:
-        cached_at, cached_value = cached
-        if now - cached_at < _SNAPSHOT_TABLES_CACHE_TTL_SECONDS:
-            return cached_value
-
-    outcome = "failure"
-    try:
-        tables_by_connection, freshness, degraded = _remap_snapshot_tables(root)
-        outcome = "failure" if degraded else "success"
-    finally:
-        _record_compatibility_reader_use(mode, "snapshot", outcome)
-    result = (tables_by_connection, freshness)
-    _snapshot_tables_cache[cache_key] = (now, result)
-    return result
-
-
-def _remap_snapshot_tables(
-    root: Path | str,
-) -> tuple[list[dict[str, list[dict]]], str, bool]:
-    """Map every registered connection; the bool reports any degraded connection."""
-    from storage.datasets import DatasetStore
-
-    connections = ConnectionRegistry(root).list()
-    mapper = InventoryDatasetMapper()
-    tables_by_connection: list[dict[str, list[dict]]] = []
-    freshness = ""
-    failure_freshness = ""
-    for connection in connections:
-        connection_root = _connection_dataset_dir(root, connection.connection_id)
-        store = DatasetStore(connection_root)
-        try:
-            selection = GenerationResolver(store).resolve()
-        except (LookupError, OSError, TypeError, ValueError):
-            continue  # connection registered but never synced
-        snapshot_dir = selection.active_generation
-        manifest_path = f"{snapshot_dir}/manifest.json"
-        if store.is_remote:
-            if not store.fs.exists(manifest_path):
-                failed_at = datetime.now(UTC).isoformat()
-                tables_by_connection.append(
-                    _snapshot_failure_table(
-                        connection,
-                        "Snapshot manifest is missing",
-                        failed_at,
-                    )
-                )
-                failure_freshness = max(failure_freshness, failed_at)
-                _LOGGER.warning(
-                    "Snapshot manifest missing for connection %s at %s",
-                    connection.connection_id,
-                    manifest_path,
-                )
-                continue
-            try:
-                with store.fs.open(manifest_path, "rt") as handle:
-                    manifest = json.loads(handle.read())
-            except (OSError, json.JSONDecodeError) as exc:
-                failed_at = datetime.now(UTC).isoformat()
-                tables_by_connection.append(
-                    _snapshot_failure_table(
-                        connection,
-                        "Snapshot manifest could not be read",
-                        failed_at,
-                    )
-                )
-                failure_freshness = max(failure_freshness, failed_at)
-                _LOGGER.warning(
-                    "Snapshot manifest read failed for connection %s: %s",
-                    connection.connection_id,
-                    exc,
-                )
-                continue
-        else:
-            manifest_file = Path(manifest_path)
-            if not manifest_file.exists():
-                failed_at = datetime.now(UTC).isoformat()
-                tables_by_connection.append(
-                    _snapshot_failure_table(
-                        connection,
-                        "Snapshot manifest is missing",
-                        failed_at,
-                    )
-                )
-                failure_freshness = max(failure_freshness, failed_at)
-                _LOGGER.warning(
-                    "Snapshot manifest missing for connection %s at %s",
-                    connection.connection_id,
-                    manifest_file,
-                )
-                continue
-            try:
-                manifest = json.loads(manifest_file.read_text())
-            except (OSError, json.JSONDecodeError) as exc:
-                failed_at = datetime.now(UTC).isoformat()
-                tables_by_connection.append(
-                    _snapshot_failure_table(
-                        connection,
-                        "Snapshot manifest could not be read",
-                        failed_at,
-                    )
-                )
-                failure_freshness = max(failure_freshness, failed_at)
-                _LOGGER.warning(
-                    "Snapshot manifest read failed for connection %s: %s",
-                    connection.connection_id,
-                    exc,
-                )
-                continue
-        run_id = str(manifest.get("runId") or connection.connection_id)
-        try:
-            tables, _selection = _load_generation_tables(
-                store,
-                mapper,
-                run_id,
-                selection=selection,
-            )
-        except Exception as exc:  # noqa: BLE001 - isolate malformed connection snapshots.
-            failed_at = datetime.now(UTC).isoformat()
-            tables_by_connection.append(
-                _snapshot_failure_table(
-                    connection,
-                    "Snapshot mapping failed",
-                    failed_at,
-                    run_id=run_id,
-                )
-            )
-            failure_freshness = max(failure_freshness, failed_at)
-            _LOGGER.warning(
-                "Snapshot mapping failed for connection %s run %s: %s",
-                connection.connection_id,
-                run_id,
-                exc,
-            )
-            continue
-        tables_by_connection.append(tables)
-        started_at = str(manifest.get("startedAt") or "")
-        freshness = max(freshness, started_at)
-    return tables_by_connection, freshness or failure_freshness, bool(failure_freshness)
-
-
-def _load_generation_tables(
-    store: Any,
-    mapper: InventoryDatasetMapper,
-    run_id: str,
-    *,
-    selection: GenerationSelection | None = None,
-) -> tuple[dict[str, list[dict]], GenerationSelection]:
-    """Map one pointer selection without re-reading it between table reads."""
-    selected = selection or GenerationResolver(store).resolve()
-    tables = mapper.load(
-        selected.active_generation,
-        run_id,
-        fs=store.fs if store.is_remote else None,
-    )
-    return tables, selected
-
-
-_DEFENDER_SOURCE_FAMILIES = (
-    "defender_assessments",
-    "defender_alerts",
-    "defender_attack_paths",
-    "defender_secure_scores",
-)
-
-
-def _snapshot_failure_table(
-    connection: Any,
-    error: str,
-    observed_at: str,
-    *,
-    run_id: str = "",
-) -> dict[str, list[dict[str, Any]]]:
-    """Represent one failed connection as degraded Defender source coverage."""
-    subscription_id = str(getattr(connection, "subscription_id", "") or "")
-    connection_id = str(getattr(connection, "connection_id", "") or "")
-    requested_scope = {"subscription": [subscription_id]} if subscription_id else {}
-    return {
-        "metadata_source_status": [
-            {
-                "source_family": family,
-                "run_id": run_id or connection_id,
-                "status": "failed",
-                "observed_at": observed_at,
-                "ingested_at": observed_at,
-                "requested_scope": requested_scope,
-                "requested_scope_json": json.dumps(requested_scope, sort_keys=True),
-                "subscription_id": subscription_id,
-                "subscription_connection": connection_id,
-                "provider_status": "failed",
-                "freshness": "unknown",
-                "availability": "unavailable",
-                "quality": "degraded",
-                "error": error,
-                # MED-03: an unreachable connection has no known row count
-                # (never `0` -- that would misread as `healthy-empty`).
-                "row_count": None,
-                "lineage_ref": "",
-            }
-            for family in _DEFENDER_SOURCE_FAMILIES
-        ]
-    }
-
-
 def _load_semantic_snapshot() -> SemanticEngine | None:
     root = aiops_home()
     entities, relationships, freshness = _load_ontology_rows()
@@ -1732,35 +1323,26 @@ def _load_network_service() -> NetworkIntelligenceService | None:
     )
 
 
-def _load_incident_engine() -> IncidentEngine | None:
-    semantic = _load_semantic_snapshot()
-    if semantic is None:
+def _published_semantic_or_none() -> SemanticEngine | None:
+    """Published-product semantic engine, or ``None`` when it cannot be read."""
+    try:
+        return _load_semantic_snapshot()
+    except (RuntimeError, OSError, TypeError, ValueError):
+        _LOGGER.warning("published_semantic_enrichment_unavailable", exc_info=True)
         return None
-    inventory = [
-        entity
-        for entity in _load_ontology_rows()[0]
-        if entity.get("entity_type")
-        in {"Resource", "VirtualMachine", "ArcServer", "KubernetesCluster"}
-    ]
-    intelligence = IncidentIntelligence.from_semantic_engine(
-        semantic,
-        inventory=inventory,
-        incidents=[],
-        alerts=[],
-        resource_changes=[],
-        patch_findings=[],
-        lifecycle_findings=[],
-        history=[],
-    )
-    return IncidentEngine.from_intelligence(
-        intelligence,
-        network_provider=_load_network_service,
-        vulnerability_provider=_load_vulnerability_service,
-    )
+
+
+def _published_network_or_none() -> NetworkIntelligenceService | None:
+    """Published-product network service, or ``None`` when it cannot be read."""
+    try:
+        return _load_network_service()
+    except (RuntimeError, OSError, TypeError, ValueError):
+        _LOGGER.warning("published_network_enrichment_unavailable", exc_info=True)
+        return None
 
 
 # KB->CVE (MSRC) and CVE->detail (NVD) lookups are best-effort external
-# enrichment. `_load_vulnerability_service()` is rebuilt on every request (see
+# enrichment. The Fabric vulnerability provider is rebuilt on every request (see
 # `build_context()` below), so results are memoized with a TTL to avoid an
 # external API call storm and to respect NVD's rate limits.
 #
@@ -2859,31 +2441,6 @@ def _earliest_finding_observation(rows: list[dict[str, Any]]) -> str:
     return min(invalid, key=str.casefold, default="")
 
 
-def _load_vulnerability_service() -> VulnerabilityIntelligenceService | None:
-    tables, freshness = _load_snapshot_tables()
-    return _build_vulnerability_service(
-        tables,
-        freshness,
-        use_temporal_projection=_temporal_exposure_reader_enabled(),
-    )
-
-
-def _temporal_exposure_reader_enabled() -> bool:
-    """Select projected serving only through the typed default-off flag."""
-    config_path = os.environ.get(ENV_FABRIC_CONFIG, "").strip()
-    if not config_path:
-        return False
-    exposure = FabricRuntimeConfig.load(config_path).exposure
-    rollout = exposure_rollout_from_environment(exposure.rollout)
-    return (
-        exposure.enabled
-        and not exposure.rollback_mode
-        and rollout.authorized
-        and rollout.read_stage
-        in {ExposureRolloutStage.CANARY, ExposureRolloutStage.ON}
-    )
-
-
 # Risk exceptions are user-submitted mutations that must survive both a
 # provider rebuild and a container restart, and must be consistent across
 # replicas. They are persisted as a single OneLake document whenever
@@ -3013,7 +2570,7 @@ def _attach_business_context(
     environment/criticality tags) for every observed resource, so this reuses
     it instead of re-deriving it from raw ontology rows.
     """
-    semantic = semantic or _load_semantic_snapshot()
+    semantic = semantic or _published_semantic_or_none()
     if semantic is None:
         return
     entities = semantic.indexes.entities
@@ -3166,7 +2723,7 @@ def _network_reachability_resolver(
     the same gap on a fully internal one. Findings whose server can't be
     resolved to an observed NIC are left indeterminate rather than guessed at.
     """
-    network = network or _load_network_service()
+    network = network or _published_network_or_none()
     if network is None:
         return None
 
@@ -4112,8 +3669,6 @@ def _build_provider_runtime(
     mode = (os.environ.get(ENV_RUNTIME_MODE) or "production").strip().casefold()
     if mode not in {"production", "demo"}:
         raise RuntimeError(f"{ENV_RUNTIME_MODE} must be 'production' or 'demo'")
-    _compatibility_reader_mode()  # Unknown values fail startup, not a request.
-    _ontology_rows_reader_stage()
     use_fabric = _fabric_is_configured()
     if mode == "production" and not use_fabric:
         _LOGGER.error(
@@ -4205,16 +3760,9 @@ def _build_provider_runtime(
             "remediation": lambda: with_fabric(_fabric_remediation_planner),
             "change": lambda: with_fabric(_fabric_change_intelligence),
         }
-    elif mode == "demo":
-        loaders = {
-            "semantic": _load_semantic_snapshot,
-            "network": _load_network_service,
-            "vulnerability": _load_vulnerability_service,
-            "incidents": _load_incident_engine,
-            "remediation": lambda: None,
-            "change": lambda: None,
-        }
     else:
+        # Without Fabric there is no published product to read: every
+        # intelligence provider is reported as not configured.
         loaders = {name: (lambda: None) for name in (
             "semantic",
             "network",
@@ -5111,9 +4659,6 @@ def _load_inventory_service() -> Any:
         mapping_repository=mapping_repository,
     )
     if service is not None:
-        _record_compatibility_reader_use(
-            _compatibility_reader_mode(), "inventory", "success"
-        )
         return service
 
     # Production refreshes publish governed inventory tables to OneLake while

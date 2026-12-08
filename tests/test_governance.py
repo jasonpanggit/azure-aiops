@@ -1436,10 +1436,8 @@ def test_governance_aggregate_reuses_bounded_scoped_reader_without_mapping(
         "_load_ontology_rows",
         lambda: pytest.fail("aggregate must not load the mapped ontology"),
     )
-    monkeypatch.setattr(
-        api_runtime,
-        "InventoryDatasetMapper",
-        lambda: pytest.fail("governance must not construct the full mapper"),
+    assert not hasattr(api_runtime, "InventoryDatasetMapper"), (
+        "governance must not be able to construct the full mapper"
     )
     scope = Scope({
         "subscription_connection": {"conn-a"},

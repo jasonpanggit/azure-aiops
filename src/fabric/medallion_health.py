@@ -2,7 +2,7 @@
 
 Generalizes the Defender-family-only freshness/status/quality pattern
 already proven in `VulnerabilityIntelligenceService._coverage_for_family()`
-and `src/api/runtime.py::_snapshot_failure_table()` into one canonical
+into one canonical
 health contract usable by every Bronze/Silver/Gold/metadata dataset --
 not just the Defender family.
 
