@@ -24,6 +24,86 @@ DEFERRED = "deferred"
 _CACHE_KEY_UNAVAILABLE = object()
 
 
+class CacheKeyUnavailableError(RuntimeError):
+    """A shared cache key could not be read; the failure was already logged."""
+
+
+class GenerationKeyCache:
+    """Share one expensive generation-key read across a refresh cycle.
+
+    Every keyed provider asks for the same generation key on each refresh. This
+    single-flight TTL memo makes that one read per ``ttl_seconds`` instead of
+    one per provider. When a read fails, the last good value keeps being served
+    for at most ``stale_window_seconds`` after it was read; beyond that the
+    failure surfaces so providers fall back to their "key unavailable" path.
+    A failed attempt is also memoized for ``ttl_seconds`` so a cycle logs and
+    retries the read once, not once per provider.
+    """
+
+    def __init__(
+        self,
+        *,
+        ttl_seconds: float = 10.0,
+        stale_window_seconds: float = 120.0,
+        monotonic: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._ttl = ttl_seconds
+        self._stale_window = stale_window_seconds
+        self._monotonic = monotonic
+        self._lock = threading.Lock()
+        self._owner: object | None = None
+        self._good_value: Any = None
+        self._good_at: float | None = None
+        self._attempted_at: float | None = None
+        self._error: Exception | None = None
+
+    def invalidate(self) -> None:
+        """Forget the memoized attempt so the next ``get`` reads fresh.
+
+        The last good value is kept for the bounded stale window.
+        """
+        with self._lock:
+            self._attempted_at = None
+
+    def get(self, owner: object, read: Callable[[], Any]) -> Any:
+        """Return the generation key for ``owner``, reading at most once per TTL."""
+        with self._lock:
+            if self._owner is not owner:
+                self._owner = owner
+                self._good_value = None
+                self._good_at = None
+                self._attempted_at = None
+                self._error = None
+            if self._attempted_at is None or (
+                self._monotonic() - self._attempted_at >= self._ttl
+            ):
+                try:
+                    value = read()
+                except Exception as exc:
+                    self._error = exc
+                    self._attempted_at = self._monotonic()
+                    _LOGGER.warning(
+                        "generation_key_read_failed",
+                        exc_info=True,
+                    )
+                else:
+                    self._error = None
+                    self._good_value = value
+                    self._good_at = self._monotonic()
+                    self._attempted_at = self._good_at
+            if self._error is None:
+                return self._good_value
+            if (
+                self._good_at is not None
+                and self._monotonic() - self._good_at <= self._stale_window
+            ):
+                return self._good_value
+            raise CacheKeyUnavailableError(
+                "generation key unavailable and last good value is outside "
+                "the stale window"
+            ) from self._error
+
+
 @dataclass(frozen=True)
 class ProviderValue:
     """A loaded provider plus optional lifecycle metadata."""
@@ -44,6 +124,15 @@ class ProviderSpec:
     required: bool = True
     cache_key: Callable[[], Any] | None = None
     scheduled: bool = True
+
+
+@dataclass
+class _RefreshAttempt:
+    """One provider refresh; flags are only mutated under ``_state_lock``."""
+
+    abandoned: bool = False
+    committed: bool = False
+    finished: bool = False
 
 
 @dataclass
@@ -109,6 +198,12 @@ class ProviderRuntime:
     metadata_loader: Callable[[], Mapping[str, Any]] | None = None
     refresh_interval_seconds: int = 30
     stale_after_hours: int = 24
+    # Per-provider wall-clock budget for one refresh attempt. 0 disables it and
+    # runs every refresh inline on the calling thread.
+    loader_budget_seconds: float = 0.0
+    # Shared generation-key memo used by this runtime's cache keys; a forced
+    # refresh invalidates it so operator-initiated refreshes read fresh state.
+    generation_keys: GenerationKeyCache | None = None
     clock: Callable[[], datetime] = lambda: datetime.now(UTC)
     monotonic: Callable[[], float] = time.monotonic
     _instances: dict[str, Any] = field(default_factory=dict, init=False, repr=False)
@@ -116,6 +211,8 @@ class ProviderRuntime:
     _cache_keys: dict[str, Any] = field(default_factory=dict, init=False, repr=False)
     _metadata: dict[str, Any] = field(default_factory=dict, init=False, repr=False)
     _last_refresh: float = field(default=float("-inf"), init=False, repr=False)
+    _skipped_this_cycle: list[str] = field(default_factory=list, init=False, repr=False)
+    _in_flight: dict[str, _RefreshAttempt] = field(default_factory=dict, init=False, repr=False)
     # `_state_lock` only ever guards in-memory dict/attribute mutation, never
     # loader I/O, so `health()`/`get()` reads can never block behind a slow
     # (or NVD-rate-limited) provider loader. `_refresh_lock` is a separate,
@@ -130,6 +227,8 @@ class ProviderRuntime:
             raise ValueError("Provider refresh interval must be positive")
         if self.stale_after_hours < 1:
             raise ValueError("Provider stale threshold must be positive")
+        if self.loader_budget_seconds < 0:
+            raise ValueError("Provider loader budget must not be negative")
         self._states = {
             name: ProviderState(
                 name=name,
@@ -179,12 +278,20 @@ class ProviderRuntime:
         self._last_refresh = now_mono
         now = self.clock().astimezone(UTC)
         now_iso = _iso(now)
+        self._skipped_this_cycle = []
+        if force and self.generation_keys is not None:
+            self.generation_keys.invalidate()
 
         for required in (True, False):
             for name, spec in self.specs.items():
                 if not spec.scheduled or spec.required is not required:
                     continue
                 self._refresh_provider(name, spec, now=now, now_iso=now_iso, force=force)
+        if self._skipped_this_cycle:
+            _LOGGER.warning(
+                "provider_refresh_skipped_cache_key_unavailable providers=%s",
+                ",".join(self._skipped_this_cycle),
+            )
 
         if self.metadata_loader is not None:
             try:
@@ -210,6 +317,78 @@ class ProviderRuntime:
         now_iso: str,
         force: bool,
     ) -> None:
+        """Refresh one provider, bounding how long it can hold up the cycle.
+
+        With a loader budget the refresh runs in a daemon worker. If it exceeds
+        the budget the provider is marked failed with backoff and the cycle moves
+        on; the worker is never killed. Its late result is published only when it
+        is still valid (see :meth:`_refresh_provider_attempt`), and no second
+        attempt for the same provider starts while one is still running.
+        """
+        budget = self.loader_budget_seconds
+        if budget <= 0:
+            self._refresh_provider_attempt(
+                name, spec, _RefreshAttempt(), now=now, now_iso=now_iso, force=force
+            )
+            return
+        attempt = _RefreshAttempt()
+        with self._state_lock:
+            if name in self._in_flight:
+                _LOGGER.warning(
+                    "provider_refresh_skipped_loader_in_flight provider=%s", name
+                )
+                return
+            self._in_flight[name] = attempt
+        done = threading.Event()
+
+        def run() -> None:
+            try:
+                self._refresh_provider_attempt(
+                    name, spec, attempt, now=now, now_iso=now_iso, force=force
+                )
+            except BaseException:
+                _LOGGER.exception("provider_refresh_worker_failed provider=%s", name)
+            finally:
+                with self._state_lock:
+                    attempt.finished = True
+                    if self._in_flight.get(name) is attempt:
+                        del self._in_flight[name]
+                done.set()
+
+        threading.Thread(
+            target=run, name=f"provider-refresh-{name}", daemon=True
+        ).start()
+        if done.wait(budget):
+            return
+        with self._state_lock:
+            if attempt.finished or attempt.committed:
+                return
+            attempt.abandoned = True
+            state = self._states[name]
+            state.retry_attempts += 1
+            delay = min(2 ** min(state.retry_attempts, 8), 300)
+            state.next_retry_at = _iso(now + timedelta(seconds=delay))
+            state.loaded = name in self._instances
+            state.state = DEGRADED if state.loaded else UNAVAILABLE
+            state.degraded_reason = (
+                f"{name} refresh exceeded the {budget:g}s loader budget"
+            )
+        _LOGGER.warning(
+            "provider_loader_budget_exceeded provider=%s budget_seconds=%g",
+            name,
+            budget,
+        )
+
+    def _refresh_provider_attempt(
+        self,
+        name: str,
+        spec: ProviderSpec,
+        attempt: _RefreshAttempt,
+        *,
+        now: datetime,
+        now_iso: str,
+        force: bool,
+    ) -> None:
         state = self._states[name]
         if not spec.configured:
             with self._state_lock:
@@ -225,10 +404,7 @@ class ProviderRuntime:
             with self._state_lock:
                 loaded = name in self._instances
             if loaded:
-                _LOGGER.warning(
-                    "provider_refresh_skipped_cache_key_unavailable provider=%s",
-                    name,
-                )
+                self._skipped_this_cycle.append(name)
                 return
         if not force and spec.cache_key is not None:
             with self._state_lock:
@@ -247,6 +423,13 @@ class ProviderRuntime:
             value = raw if isinstance(raw, ProviderValue) else ProviderValue(raw)
             if value.instance is None:
                 with self._state_lock:
+                    if attempt.abandoned:
+                        _LOGGER.warning(
+                            "provider_late_result_discarded provider=%s reason=empty",
+                            name,
+                        )
+                        return
+                    attempt.committed = True
                     state.retry_attempts += 1
                     delay = min(2 ** min(state.retry_attempts, 8), 300)
                     state.next_retry_at = _iso(now + timedelta(seconds=delay))
@@ -277,6 +460,22 @@ class ProviderRuntime:
                     )
                     return
             with self._state_lock:
+                if attempt.abandoned and (
+                    cache_key_after is _CACHE_KEY_UNAVAILABLE
+                    or cache_key_before is _CACHE_KEY_UNAVAILABLE
+                    or cache_key_before != cache_key_after
+                ):
+                    # The caller already gave up on this attempt, so it may only
+                    # publish when the data it loaded is provably still current.
+                    _LOGGER.warning(
+                        "provider_late_result_discarded provider=%s "
+                        "reason=generation_changed",
+                        name,
+                    )
+                    return
+                if attempt.abandoned:
+                    _LOGGER.info("provider_late_result_published provider=%s", name)
+                attempt.committed = True
                 self._instances[name] = value.instance
                 if spec.cache_key is not None:
                     if cache_key_before == cache_key_after:
@@ -297,6 +496,14 @@ class ProviderRuntime:
                 state.next_retry_at = ""
         except Exception as exc:
             with self._state_lock:
+                if attempt.abandoned:
+                    _LOGGER.warning(
+                        "provider_late_result_discarded provider=%s reason=failed",
+                        name,
+                        exc_info=True,
+                    )
+                    return
+                attempt.committed = True
                 state.retry_attempts += 1
                 delay = min(2 ** min(state.retry_attempts, 8), 300)
                 state.next_retry_at = _iso(now + timedelta(seconds=delay))
@@ -320,6 +527,10 @@ class ProviderRuntime:
             return None
         try:
             return spec.cache_key()
+        except CacheKeyUnavailableError:
+            # Shared key failures are logged once per read by the cache itself.
+            _LOGGER.debug("provider_cache_key_unavailable provider=%s", name)
+            return _CACHE_KEY_UNAVAILABLE
         except Exception:
             _LOGGER.warning(
                 "provider_cache_key_unavailable provider=%s",
@@ -474,6 +685,8 @@ __all__ = [
     "READY",
     "STALE",
     "UNAVAILABLE",
+    "CacheKeyUnavailableError",
+    "GenerationKeyCache",
     "ProviderRuntime",
     "ProviderSpec",
     "ProviderState",

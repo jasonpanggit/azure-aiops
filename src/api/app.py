@@ -555,8 +555,7 @@ def create_app(context: ApiContext | None = None, **kwargs: Any) -> FastAPI:
             status_code=error.status_code, content=_error_body(error, request), headers=headers
         )
 
-    @app.get("/health", tags=["meta"], summary="Liveness and provider state")
-    def health() -> dict[str, Any]:
+    def _health_body() -> dict[str, Any]:
         runtime_health = (
             context.provider_runtime.health(refresh=False)
             if context.provider_runtime is not None
@@ -594,14 +593,23 @@ def create_app(context: ApiContext | None = None, **kwargs: Any) -> FastAPI:
             **runtime_health,
         }
 
+    # Probes are `async def` so they run on the event loop instead of queueing
+    # for a worker thread behind slow sync handlers. That is only safe because
+    # `_health_body` does no blocking I/O: `health(refresh=False)` takes only the
+    # provider `_state_lock` (held solely around in-memory mutation, never
+    # loaders) and never the `_refresh_lock`.
+    @app.get("/health", tags=["meta"], summary="Liveness and provider state")
+    async def health() -> dict[str, Any]:
+        return _health_body()
+
     @app.get("/ready", tags=["meta"], summary="Provider readiness")
-    def readiness() -> JSONResponse:
+    async def readiness() -> JSONResponse:
         # Status-only: the background refresh thread is the sole owner of
         # provider loaders, metadata and Fabric/OneLake I/O. A probe must never
         # initiate a refresh (even a non-blocking one), because Container Apps
         # kills a container whose probe exceeds its timeout; it serves the last
         # known state instead.
-        body = health()
+        body = _health_body()
         ready = body["readiness"] in {"ready", "partial", "stale"}
         return JSONResponse(status_code=200 if ready else 503, content=body)
 

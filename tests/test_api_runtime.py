@@ -1033,6 +1033,8 @@ def test_fabric_inventory_runtime_reuses_one_generation_for_the_read_port(
     assert load_calls["count"] == 1
 
     generation["value"] = "semantic-generation-8"
+    # The generation key is memoized for a few seconds per refresh cycle.
+    providers.generation_keys.invalidate()
     providers._refresh_provider(
         "inventory",
         providers.specs["inventory"],
