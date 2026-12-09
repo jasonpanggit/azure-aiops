@@ -81,3 +81,27 @@ documented in the script's module docstring.
   `UNMEASURED` line goes to stderr when any gate is unmeasured, so check
   `passed`/`complete` for a full pass), 1 on any failure, 2 for unreadable
   evidence or a bad flag.
+
+### Drill-scoped rollback evidence
+
+The live product pointer is not moved to prove rollback. Instead the real
+`FabricProductPublisher.rollback` code may be exercised in an **isolated OneLake
+prefix inside the deployed lakehouse** (its own generations), producing a
+sanitized `rollback-drill/v1` report. The `rollback` section may cite it with
+`"drill_scope": "isolated_prefix"`, which additionally requires:
+
+- `drill_report_digest` (`sha256:<64 hex>` of the drill report),
+  `drill_root_kind: "onelake"` (a local-root drill is rejected) and
+  `drill_passed: true`;
+- the usual `moved` (selector/pointer only) and the six `preserved` categories
+  with `before == after` and `deleted == 0`;
+- an explicit `preserved.audit_records` entry `{"before": N, "after": M,
+  "deleted": 0}` with `M >= N` (rollback may add audit records, never remove
+  them).
+
+The drill has its own generations, so its four identity fields must be
+well-formed sanitized fingerprints but are **not** required to equal the
+identity of the other sections. Without `drill_scope` the section keeps the live
+rules (identity must match, counts equal). A drill-evidenced gate is never
+live-pointer proof: the report lists it in `drill_scope_gates` (`passed`
+semantics are unchanged) and the CLI prints `DRILL-SCOPED: rollback` to stderr.
