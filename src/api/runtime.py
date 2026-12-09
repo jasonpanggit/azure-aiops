@@ -3280,6 +3280,9 @@ def _fabric_vulnerability_service(
         }
         for row in defender.get("assessments") or []
     ]
+    container_image_exposures = list(
+        defender.get("container_image_exposure") or []
+    )
     exposure = getattr(runtime.config, "exposure", None)
     use_temporal_projection = bool(
         exposure is not None
@@ -3307,6 +3310,7 @@ def _fabric_vulnerability_service(
                     findings,
                     defender_findings,
                     defender_assessments,
+                    container_image_exposures,
                     *temporal_tables.values(),
                 )
                 for row in rows
@@ -3319,10 +3323,12 @@ def _fabric_vulnerability_service(
                 "silver_patch_findings": findings,
                 "silver_defender_findings": defender_findings,
                 "silver_defender_assessments": defender_assessments,
+                "silver_container_image_exposure": container_image_exposures,
                 **temporal_tables,
                 **{
                     f"silver_defender_{name}": rows
                     for name, rows in defender.items()
+                    if name != "container_image_exposure"
                 },
             }
         ],
