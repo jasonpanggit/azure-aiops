@@ -2810,6 +2810,7 @@ class FabricSyncService:
 
         return {
             "assessments": read("defender_assessments"),
+            "container_image_exposure": read("container_image_exposure"),
             "alerts": read("defender_alerts"),
             "attack_paths": read("defender_attack_paths"),
             "attack_path_nodes": read("defender_attack_path_nodes"),
