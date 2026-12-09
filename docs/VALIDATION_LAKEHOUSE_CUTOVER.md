@@ -105,3 +105,26 @@ identity of the other sections. Without `drill_scope` the section keeps the live
 rules (identity must match, counts equal). A drill-evidenced gate is never
 live-pointer proof: the report lists it in `drill_scope_gates` (`passed`
 semantics are unchanged) and the CLI prints `DRILL-SCOPED: rollback` to stderr.
+
+### Drill-scoped scale evidence
+
+`fabric_scale` may likewise be evidenced by a `scale-drill/v1` run that pushes
+the deterministic 25,001-row corpus through the real publisher/read path in an
+**isolated OneLake prefix inside the deployed lakehouse** (its own generation).
+The section cites it with `"drill_scope": "isolated_prefix"` and additionally
+requires `drill_report_digest` (`sha256:<64 hex>`), `drill_root_kind:
+"onelake"` (a local root is rejected), `drill_passed: true` and
+`corpus_kind: "deterministic_fabric_corpus"`.
+
+Every full-scale requirement is unchanged: `expected_total >= 25001`, exact
+unfiltered and filtered totals, a nonempty page at offset >= 10,000, a full
+scan pinned to the section's own `source_generation` with no duplicates or
+omissions, and ordered-id digest equality. A drill-scoped scale section is
+never `unmeasured` and must not carry `scale_target_met` (that label stays
+reserved for an undersized `authorized_estate`). Its four identity fields must
+be well-formed sanitized fingerprints but, like a rollback drill, are not
+required to equal the other sections' identity. When `rollback` and
+`fabric_scale` are both drill-scoped, `drill_scope_gates` lists both and the
+CLI prints `DRILL-SCOPED: ...` naming each on stderr. Unknown `drill_scope`
+values, a missing digest, `drill_passed: false`, a local root and secret-like
+keys remain rejected.

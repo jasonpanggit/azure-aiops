@@ -529,3 +529,91 @@ def test_cli_prints_drill_scoped_line(
     err = capsys.readouterr().err
     assert "DRILL-SCOPED" in err and "rollback" in err and "UNMEASURED" not in err
     assert json.loads(out.read_text())["drill_scope_gates"] == ["rollback"]
+
+
+def _scale_drill_evidence() -> dict:
+    evidence = _evidence()
+    scale = evidence["fabric_scale"]
+    scale.update(
+        DRILL_IDENTITY,
+        drill_scope="isolated_prefix",
+        drill_root_kind="onelake",
+        drill_passed=True,
+        drill_report_digest=FP,
+    )
+    scale["full_scan"]["pinned_generation"] = DRILL_IDENTITY["source_generation"]
+    return evidence
+
+
+def test_drill_scoped_scale_passes_and_is_listed() -> None:
+    report = validator.validate_cutover_evidence(_scale_drill_evidence())
+    assert report.passed and report.complete
+    assert _gate(report, "fabric_scale").status == validator.PASSED
+    assert report.drill_scope_gates == ("fabric_scale",)
+
+
+def test_both_drill_scoped_gates_are_listed() -> None:
+    evidence = _scale_drill_evidence()
+    evidence["rollback"] = _drill_evidence()["rollback"]
+    report = validator.validate_cutover_evidence(evidence)
+    assert report.passed
+    assert set(report.drill_scope_gates) == {"fabric_scale", "rollback"}
+
+
+def test_scale_identity_mismatch_is_tolerated_only_with_drill_scope() -> None:
+    evidence = _scale_drill_evidence()
+    del evidence["fabric_scale"]["drill_scope"]
+    failed = _failed(evidence)
+    assert "baseline_identity" in failed
+
+
+def test_scale_drill_identity_must_still_be_sanitized() -> None:
+    evidence = _scale_drill_evidence()
+    evidence["fabric_scale"]["deployment_id"] = "raw-subscription-guid"
+    assert "baseline_identity" in _failed(evidence)
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda s: s.update(drill_scope="live_pointer"),
+        lambda s: s.update(drill_root_kind="local"),
+        lambda s: s.update(drill_passed=False),
+        lambda s: s.pop("drill_report_digest"),
+        lambda s: s.update(drill_report_digest="not-a-digest"),
+        lambda s: s.update(corpus_kind="authorized_estate"),
+        lambda s: s.update(scale_target_met=False),
+        lambda s: s["unfiltered_total"].update(expected=25000, observed=25000),
+        lambda s: s["full_scan"].update(expected_total=25000),
+        lambda s: s["offset_page"].update(row_count=0),
+        lambda s: s["full_scan"].update(duplicate_count=1),
+        lambda s: s["full_scan"].update(unique_count=25000, omission_count=1),
+        lambda s: s["full_scan"].update(pinned_generation="gen-other"),
+        lambda s: s["full_scan"].update(ordered_id_digest="sha256:" + "b" * 64),
+    ],
+)
+def test_drill_scoped_scale_rejections(mutate) -> None:
+    evidence = _scale_drill_evidence()
+    mutate(evidence["fabric_scale"])
+    report = validator.validate_cutover_evidence(evidence)
+    assert "fabric_scale" in report.failed_gates
+    assert "fabric_scale" not in report.drill_scope_gates
+    assert "fabric_scale" not in report.unmeasured_gates
+
+
+def test_scale_without_drill_scope_is_unchanged() -> None:
+    assert validator.validate_cutover_evidence(_evidence()).drill_scope_gates == ()
+    report = validator.validate_cutover_evidence(_estate_evidence())
+    assert report.unmeasured_gates == ("fabric_scale",)
+    assert report.drill_scope_gates == ()
+
+
+def test_cli_drill_scoped_line_lists_scale(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = tmp_path / "scale-drill.json"
+    path.write_text(json.dumps(_scale_drill_evidence()))
+    assert validator.main([str(path)]) == 0
+    err = capsys.readouterr().err
+    assert "DRILL-SCOPED" in err and "fabric_scale" in err
+    assert "UNMEASURED" not in err

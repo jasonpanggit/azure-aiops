@@ -54,6 +54,11 @@ carries the same four identity fields, called ``<identity>`` below::
         "corpus_kind": "deterministic_fabric_corpus",   # or "authorized_estate"
         "scale_target_met": false,   # optional; ONLY with authorized_estate and an
                                      # expected_total below 25001 (see below)
+        "drill_scope": "isolated_prefix",   # optional drill-scoped variant (see below);
+        "drill_root_kind": "onelake",       # requires corpus_kind
+        "drill_passed": true,               # deterministic_fabric_corpus and is
+        "drill_report_digest": "sha256:<64 hex>",   # digest of the scale-drill/v1 report
+                                                    # incompatible with scale_target_met
         "unfiltered_total": {"expected": 25001, "observed": 25001},
         "filtered_total":   {"expected": 120,   "observed": 120},
         "offset_page": {"offset": 10000, "row_count": 1},
@@ -102,6 +107,19 @@ scan, duplicate and omission checks still run in full, the offset page may be
 empty, and the gate is ``unmeasured`` (never ``passed``) because the
 25,001-row/offset-10,000 requirement was not measured.
 
+``fabric_scale`` may be evidenced by a scale drill (``scale-drill/v1``) that runs
+the deterministic 25,001-row corpus through the real publisher/read path in an
+ISOLATED OneLake prefix inside the deployed lakehouse (its own generation).
+Such a section must say so with ``drill_scope: "isolated_prefix"`` and then
+additionally requires ``drill_report_digest``, ``drill_root_kind == "onelake"``,
+``drill_passed: true`` and ``corpus_kind == "deterministic_fabric_corpus"``.
+Every full-scale requirement is UNCHANGED: ``expected_total`` >= 25,001, exact
+unfiltered/filtered totals, a nonempty page at offset >= 10,000, a full scan
+pinned to the section's generation with no duplicates or omissions and digest
+equality. A drill-scoped section is never ``unmeasured`` and may not carry
+``scale_target_met``. Like a rollback drill, its four identity fields are only
+checked for sanitized form and are NOT required to equal the other sections'.
+
 ``rollback`` may be evidenced by a real rollback drill run with the production
 rollback code in an ISOLATED OneLake prefix inside the deployed lakehouse (its
 own generations; the live product pointer is not touched). Such a section must
@@ -115,7 +133,7 @@ are only checked for sanitized form and are NOT required to equal the identity
 of the other sections. Without ``drill_scope`` the section is held to the live
 rules: identity must match and every count must be equal. A drill-evidenced
 gate is never live-pointer proof: the report lists it in ``drill_scope_gates``
-and the CLI prints a prominent ``DRILL-SCOPED`` line to stderr.
+(``rollback`` and/or ``fabric_scale``) and the CLI prints a prominent ``DRILL-SCOPED`` line to stderr.
 
 ``<identity>`` is ``source_generation`` (safe generation id), plus
 ``deployment_id``, ``fabric_capacity_id`` and ``config_hash`` as sanitized
@@ -167,6 +185,7 @@ PRESERVED_CATEGORIES = (
 )
 DRILL_SCOPE = "isolated_prefix"
 DRILL_ROOT_KIND = "onelake"
+DRILL_EXEMPT_SETS = frozenset({"rollback", "fabric_scale"})
 AUDIT_CATEGORY = "audit_records"
 IDENTITY_FIELDS = (
     "source_generation",
@@ -393,7 +412,7 @@ def validate_baseline_identity(
             pattern = _GENERATION_RE if name == "source_generation" else _SHA256_RE
             if not isinstance(value, str) or not pattern.fullmatch(value):
                 reasons.append(f"{set_name}: {name} missing or not sanitized")
-            elif not (set_name == "rollback" and _is_drill_scoped(measurement)):
+            elif not (set_name in DRILL_EXEMPT_SETS and _is_drill_scoped(measurement)):
                 seen[name].add(value)
     for name, values in seen.items():
         if len(values) > 1:
@@ -494,6 +513,38 @@ def validate_fabric_scale(
     scale = _get(evidence, "fabric_scale")
     if not isinstance(scale, Mapping):
         return _gate("fabric_scale", ["fabric_scale section must be an object"])
+    details: dict[str, Any] = {}
+    drill = "drill_scope" in scale
+    if drill:
+        if scale["drill_scope"] != DRILL_SCOPE:
+            reasons.append(
+                f"fabric_scale.drill_scope must be '{DRILL_SCOPE}' when present"
+            )
+            drill = False
+        else:
+            details["drill_scope"] = DRILL_SCOPE
+            digest = scale.get("drill_report_digest")
+            if not isinstance(digest, str) or not _SHA256_RE.fullmatch(digest):
+                reasons.append(
+                    "fabric_scale.drill_report_digest missing or not a sha256 fingerprint"
+                )
+            if scale.get("drill_root_kind") != DRILL_ROOT_KIND:
+                reasons.append(
+                    f"fabric_scale.drill_root_kind must be '{DRILL_ROOT_KIND}'; "
+                    "a local-root drill is not deployed evidence"
+                )
+            if scale.get("drill_passed") is not True:
+                reasons.append("fabric_scale.drill_passed must be true")
+            if scale.get("corpus_kind") != "deterministic_fabric_corpus":
+                reasons.append(
+                    "fabric_scale.drill_scope requires corpus_kind "
+                    "deterministic_fabric_corpus"
+                )
+            if "scale_target_met" in scale:
+                reasons.append(
+                    "scale_target_met is not allowed with drill_scope; "
+                    "a drill measures the full scale"
+                )
     target_flag = scale.get("scale_target_met")
     if target_flag is not None and target_flag is not False:
         reasons.append("scale_target_met may only be the explicit label false")
@@ -599,7 +650,7 @@ def validate_fabric_scale(
             ),
             unmeasured_detail,
         )
-    return _gate("fabric_scale", reasons)
+    return _gate("fabric_scale", reasons, details)
 
 
 def validate_rollback(evidence: Mapping[str, Any]) -> GateResult:
