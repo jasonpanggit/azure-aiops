@@ -50,12 +50,34 @@ fingerprints only; no rows, secrets or raw Azure/Fabric identifiers):
 python scripts/validate_inventory_product_cutover.py evidence.json --output report.json
 ```
 
-The exit status is nonzero unless every gate passes: deployed qualification
+Gates are tri-state (`passed`, `failed`, `unmeasured`): deployed qualification
 (identical source generation, deployment, Fabric capacity and config identity;
-image digest and git sha provenance), five tables with product p95 at most 110%
-of the shadow-stage p95 (5 warmups, 20 measurements per arm), exact totals plus
+image digest and git sha provenance); five tables with the
+`inventory_product` arm measured (5 warmups, 20 measurements); exact totals plus
 a nonempty page after offset 10,000 and a generation-pinned complete scan of
-the 25,001-row corpus, pointer-only rollback with preserved authorities, and
+the 25,001-row corpus; pointer-only rollback with preserved authorities; and
 indistinguishable out-of-scope/absent lookups. There is no legacy baseline or
 alias gate; the legacy reader and aliases are retired. The evidence schema is
 documented in the script's module docstring.
+
+- `publication.arms.shadow_stage` is optional (the staged shadow reader no
+  longer exists in production). When present, the product p95 must be at most
+  110% of it (same warmup/measurement minimums). When absent, the product p95 is
+  recorded in the gate details as `record_only` with no ratio claim.
+- An entirely absent `fabric_scale` or `scope_isolation` section fails by
+  default. `--accept-unmeasured fabric_scale,scope_isolation` (only those names;
+  anything else exits 2) reports such a gate as `unmeasured`, never `passed`. A
+  present but invalid section always fails.
+- An `authorized_estate` smaller than 25,001 rows (the live estate has 145
+  resources) is accepted only with `"scale_target_met": false` in `fabric_scale`.
+  Totals, filtered total, full scan, duplicate and omission checks still run in
+  full and the offset-10,000 page may be empty, but the gate is `unmeasured`
+  because the 25,001-row/offset-10,000 requirement was not measured. The label
+  is rejected for a `deterministic_fabric_corpus` or an `expected_total` of
+  25,001 or more.
+- The report exposes `passed` (true only with no failed and no unmeasured
+  gate), `complete` (true only with nothing unmeasured), `failed_gates` and
+  `unmeasured_gates`. Exit status is 0 when no gate failed (a prominent
+  `UNMEASURED` line goes to stderr when any gate is unmeasured, so check
+  `passed`/`complete` for a full pass), 1 on any failure, 2 for unreadable
+  evidence or a bad flag.

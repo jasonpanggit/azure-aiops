@@ -13,8 +13,21 @@ Usage::
 
     python scripts/validate_inventory_product_cutover.py evidence.json [--output report.json]
 
-Exit status is 0 only when every gate passes, 1 when any gate fails, 2 when the
-evidence file cannot be read as a JSON object.
+    ... [--accept-unmeasured fabric_scale,scope_isolation]
+
+Gate status is tri-state: ``passed``, ``failed`` or ``unmeasured``. A gate whose
+whole evidence section is absent is ``failed`` unless its name is listed in
+``--accept-unmeasured`` (allowed: ``fabric_scale``, ``scope_isolation``), in
+which case it is reported ``unmeasured`` and never ``passed``. A present but
+invalid section always fails, with or without the flag. The report exposes
+``passed`` (true only with no failed AND no unmeasured gate), ``complete`` (true
+only when nothing is unmeasured), ``failed_gates`` and ``unmeasured_gates``, so
+an accepted-unmeasured result is distinguishable from a full pass.
+
+Exit status is 0 when no gate failed (a prominent UNMEASURED line is printed to
+stderr when any gate is unmeasured; check ``passed``/``complete`` in the report
+for a full pass), 1 when any gate failed, 2 when the evidence file cannot be
+read as a JSON object.
 
 Evidence schema (``inventory-cutover-evidence/v1``). Every measurement set
 (``publication.arms.*``, ``fabric_scale``, ``rollback``, ``scope_isolation``)
@@ -30,13 +43,17 @@ carries the same four identity fields, called ``<identity>`` below::
       "publication": {
         "tables": ["inventory_os_observations_product_v1", "... exactly five"],
         "arms": {
-          "shadow_stage":      {<identity>, "warmup_ms": [>=5], "measurement_ms": [>=20]},
-          "inventory_product": {<identity>, "warmup_ms": [>=5], "measurement_ms": [>=20]}
-        }
+          "inventory_product": {<identity>, "warmup_ms": [>=5], "measurement_ms": [>=20]},
+          "shadow_stage":      {<identity>, "warmup_ms": [>=5], "measurement_ms": [>=20]}
+        }       # shadow_stage is OPTIONAL (the staged shadow reader was retired):
+                # present -> product p95 must be <= 110% of it; absent -> the
+                # product p95 is only recorded ("record_only", no ratio claim)
       },
       "fabric_scale": {
         <identity>,
         "corpus_kind": "deterministic_fabric_corpus",   # or "authorized_estate"
+        "scale_target_met": false,   # optional; ONLY with authorized_estate and an
+                                     # expected_total below 25001 (see below)
         "unfiltered_total": {"expected": 25001, "observed": 25001},
         "filtered_total":   {"expected": 120,   "observed": 120},
         "offset_page": {"offset": 10000, "row_count": 1},
@@ -63,6 +80,13 @@ carries the same four identity fields, called ``<identity>`` below::
         "absent":       {"status": 404, "error_code": "RESOURCE_NOT_FOUND", "body_digest": "sha256:<64 hex>"}
       }
     }
+
+``fabric_scale`` normally requires the 25,001-row corpus and a nonempty page at
+offset 10,000. An ``authorized_estate`` smaller than 25,001 rows is accepted
+only when the section carries ``"scale_target_met": false``: the totals, full
+scan, duplicate and omission checks still run in full, the offset page may be
+empty, and the gate is ``unmeasured`` (never ``passed``) because the
+25,001-row/offset-10,000 requirement was not measured.
 
 ``<identity>`` is ``source_generation`` (safe generation id), plus
 ``deployment_id``, ``fabric_capacity_id`` and ``config_hash`` as sanitized
@@ -134,26 +158,52 @@ _SECRET_VALUE_RE = re.compile(
 )
 
 
+PASSED = "passed"
+FAILED = "failed"
+UNMEASURED = "unmeasured"
+ACCEPTABLE_UNMEASURED_GATES = frozenset({"fabric_scale", "scope_isolation"})
+
+
 @dataclass(frozen=True, slots=True)
 class GateResult:
     """Outcome of one validation gate; reasons are closed, value-free messages."""
 
     name: str
-    passed: bool
+    status: str
     reasons: tuple[str, ...] = ()
+    details: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def passed(self) -> bool:
+        return self.status == PASSED
 
 
 @dataclass(frozen=True, slots=True)
 class CutoverValidationReport:
-    """JSON-serializable overall verdict plus per-gate results."""
+    """JSON-serializable overall verdict plus per-gate results.
+
+    ``passed`` is true only when no gate failed and none is unmeasured;
+    ``complete`` is true only when nothing is unmeasured.
+    """
 
     passed: bool
+    complete: bool
+    failed_gates: tuple[str, ...] = ()
+    unmeasured_gates: tuple[str, ...] = ()
     gates: tuple[GateResult, ...] = field(default_factory=tuple)
     schema_version: str = SCHEMA_VERSION
 
     @classmethod
     def from_gates(cls, gates: Sequence[GateResult]) -> CutoverValidationReport:
-        return cls(passed=all(gate.passed for gate in gates), gates=tuple(gates))
+        failed = tuple(g.name for g in gates if g.status == FAILED)
+        unmeasured = tuple(g.name for g in gates if g.status == UNMEASURED)
+        return cls(
+            passed=not failed and not unmeasured,
+            complete=not unmeasured,
+            failed_gates=failed,
+            unmeasured_gates=unmeasured,
+            gates=tuple(gates),
+        )
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -162,8 +212,38 @@ class CutoverValidationReport:
         return json.dumps(self.to_dict(), indent=2, sort_keys=True)
 
 
-def _gate(name: str, reasons: list[str]) -> GateResult:
-    return GateResult(name=name, passed=not reasons, reasons=tuple(reasons))
+def _gate(
+    name: str, reasons: list[str], details: dict[str, Any] | None = None
+) -> GateResult:
+    return GateResult(
+        name=name,
+        status=FAILED if reasons else PASSED,
+        reasons=tuple(reasons),
+        details=details or {},
+    )
+
+
+def _absent_gate(
+    name: str, accept_unmeasured: frozenset[str], reason: str
+) -> GateResult:
+    """A wholly absent evidence section: failed, or unmeasured only if accepted."""
+    if name in accept_unmeasured:
+        return GateResult(
+            name,
+            UNMEASURED,
+            (f"{reason}; accepted as unmeasured, not a pass",),
+            {"accepted_unmeasured": True},
+        )
+    return GateResult(name, FAILED, (reason,))
+
+
+def _has(evidence: object, *path: str) -> bool:
+    current: object = evidence
+    for key in path:
+        if not isinstance(current, Mapping) or key not in current:
+            return False
+        current = current[key]
+    return True
 
 
 def _get(evidence: object, *path: str) -> object:
@@ -179,11 +259,10 @@ def _is_int(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
-def _measurement_sets(evidence: Mapping[str, Any]) -> dict[str, object]:
-    return {
-        "publication.arms.shadow_stage": _get(
-            evidence, "publication", "arms", "shadow_stage"
-        ),
+def _measurement_sets(
+    evidence: Mapping[str, Any], accept_unmeasured: frozenset[str] = frozenset()
+) -> dict[str, object]:
+    sets: dict[str, object] = {
         "publication.arms.inventory_product": _get(
             evidence, "publication", "arms", "inventory_product"
         ),
@@ -191,6 +270,14 @@ def _measurement_sets(evidence: Mapping[str, Any]) -> dict[str, object]:
         "rollback": _get(evidence, "rollback"),
         "scope_isolation": _get(evidence, "scope_isolation"),
     }
+    if _has(evidence, "publication", "arms", "shadow_stage"):
+        sets["publication.arms.shadow_stage"] = _get(
+            evidence, "publication", "arms", "shadow_stage"
+        )
+    for name in ACCEPTABLE_UNMEASURED_GATES & accept_unmeasured:
+        if not _has(evidence, name):
+            del sets[name]
+    return sets
 
 
 def _walk_keys(value: object, prefix: str = "") -> list[tuple[str, object]]:
@@ -224,7 +311,9 @@ def validate_sanitization(evidence: Mapping[str, Any]) -> GateResult:
     return _gate("sanitization", reasons)
 
 
-def validate_baseline_identity(evidence: Mapping[str, Any]) -> GateResult:
+def validate_baseline_identity(
+    evidence: Mapping[str, Any], accept_unmeasured: frozenset[str] = frozenset()
+) -> GateResult:
     """Qualify same-source, same-environment deployed evidence and provenance."""
     reasons: list[str] = []
     env = _get(evidence, "environment")
@@ -246,7 +335,7 @@ def validate_baseline_identity(evidence: Mapping[str, Any]) -> GateResult:
             "environment.implementation_commit missing or not a full git sha"
         )
 
-    sets = _measurement_sets(evidence)
+    sets = _measurement_sets(evidence, accept_unmeasured)
     seen: dict[str, set[str]] = {name: set() for name in IDENTITY_FIELDS}
     for set_name, measurement in sets.items():
         if not isinstance(measurement, Mapping):
@@ -298,8 +387,9 @@ def _arm_samples(arm: object, label: str, reasons: list[str]) -> list[float] | N
 
 
 def validate_publication_gates(evidence: Mapping[str, Any]) -> GateResult:
-    """Exactly five tables; product p95 <= 110% of shadow-stage p95."""
+    """Exactly five tables; product measured, compared to shadow-stage if present."""
     reasons: list[str] = []
+    details: dict[str, Any] = {}
     tables = _get(evidence, "publication", "tables")
     if not isinstance(tables, list) or len(tables) != len(EXPECTED_PRODUCT_TABLES):
         reasons.append(
@@ -309,19 +399,32 @@ def validate_publication_gates(evidence: Mapping[str, Any]) -> GateResult:
         reasons.append(
             "publication.tables do not match the five inventory product tables"
         )
-    shadow = _arm_samples(
-        _get(evidence, "publication", "arms", "shadow_stage"), "shadow_stage", reasons
+    has_shadow = _has(evidence, "publication", "arms", "shadow_stage")
+    shadow = (
+        _arm_samples(
+            _get(evidence, "publication", "arms", "shadow_stage"),
+            "shadow_stage",
+            reasons,
+        )
+        if has_shadow
+        else None
     )
     product = _arm_samples(
         _get(evidence, "publication", "arms", "inventory_product"),
         "inventory_product",
         reasons,
     )
+    if product is not None:
+        details["inventory_product_p95_ms"] = _p95(product)
+        if not has_shadow:
+            details["p95_comparison"] = "record_only"
     if shadow is not None and product is not None:
         shadow_p95, product_p95 = _p95(shadow), _p95(product)
+        details["shadow_stage_p95_ms"] = shadow_p95
+        details["p95_comparison"] = "compared"
         if product_p95 > shadow_p95 * P95_RATIO_LIMIT + 1e-9:
             reasons.append("inventory_product p95 exceeds 110% of shadow_stage p95")
-    return _gate("publication", reasons)
+    return _gate("publication", reasons, details)
 
 
 def _total_matches(section: object, label: str, reasons: list[str]) -> None:
@@ -332,17 +435,36 @@ def _total_matches(section: object, label: str, reasons: list[str]) -> None:
         reasons.append(f"{label}: observed total does not match expected")
 
 
-def validate_fabric_scale(evidence: Mapping[str, Any]) -> GateResult:
+def validate_fabric_scale(
+    evidence: Mapping[str, Any], accept_unmeasured: frozenset[str] = frozenset()
+) -> GateResult:
     """Exact totals, deep-offset page, and generation-pinned complete scan."""
     reasons: list[str] = []
+    if not _has(evidence, "fabric_scale"):
+        return _absent_gate(
+            "fabric_scale", accept_unmeasured, "fabric_scale section missing"
+        )
     scale = _get(evidence, "fabric_scale")
     if not isinstance(scale, Mapping):
-        return _gate("fabric_scale", ["fabric_scale section missing"])
+        return _gate("fabric_scale", ["fabric_scale section must be an object"])
+    target_flag = scale.get("scale_target_met")
+    if target_flag is not None and target_flag is not False:
+        reasons.append("scale_target_met may only be the explicit label false")
+    below_target = target_flag is False
     _total_matches(scale.get("unfiltered_total"), "unfiltered_total", reasons)
     _total_matches(scale.get("filtered_total"), "filtered_total", reasons)
     page = scale.get("offset_page")
     offset, rows = _get(page, "offset"), _get(page, "row_count")
-    if (
+    if below_target:
+        if (
+            not (_is_int(offset) and _is_int(rows))
+            or offset < OFFSET_PAGE_FLOOR
+            or rows < 0
+        ):
+            reasons.append(
+                f"offset_page must record offset >= {OFFSET_PAGE_FLOOR} and a row_count"
+            )
+    elif (
         not (_is_int(offset) and _is_int(rows))
         or offset < OFFSET_PAGE_FLOOR
         or rows <= 0
@@ -352,16 +474,36 @@ def validate_fabric_scale(evidence: Mapping[str, Any]) -> GateResult:
     if not isinstance(scan, Mapping):
         reasons.append("full_scan section missing")
         return _gate("fabric_scale", reasons)
+    unmeasured_detail: dict[str, Any] = {}
     total = scan.get("expected_total")
     kind = scale.get("corpus_kind")
     if kind == "deterministic_fabric_corpus":
+        if below_target:
+            reasons.append(
+                "scale_target_met false requires an authorized_estate corpus"
+            )
         if not _is_int(total) or total < MIN_CORPUS_ROWS:
             reasons.append(
                 f"deterministic corpus must contain at least {MIN_CORPUS_ROWS} rows"
             )
     elif kind == "authorized_estate":
-        if not _is_int(total) or total <= OFFSET_PAGE_FLOOR:
-            reasons.append(f"authorized estate total must exceed {OFFSET_PAGE_FLOOR}")
+        if below_target:
+            if not _is_int(total) or not 0 < total < MIN_CORPUS_ROWS:
+                reasons.append(
+                    f"scale_target_met false requires 0 < expected_total < {MIN_CORPUS_ROWS}"
+                )
+            else:
+                unmeasured_detail = {
+                    "scale_target_met": False,
+                    "observed_total": total,
+                    "required_total": MIN_CORPUS_ROWS,
+                    "required_offset_page": OFFSET_PAGE_FLOOR,
+                }
+        elif not _is_int(total) or total < MIN_CORPUS_ROWS:
+            reasons.append(
+                f"authorized estate below {MIN_CORPUS_ROWS} rows requires "
+                "scale_target_met false and is then unmeasured"
+            )
     else:
         reasons.append(
             "corpus_kind must be deterministic_fabric_corpus or authorized_estate"
@@ -396,6 +538,20 @@ def validate_fabric_scale(evidence: Mapping[str, Any]) -> GateResult:
         reasons.append("full_scan digests must be sha256 fingerprints")
     elif digest != expected_digest:
         reasons.append("full_scan ordered id digest does not match expected")
+    if not reasons and unmeasured_detail:
+        return GateResult(
+            "fabric_scale",
+            UNMEASURED,
+            (
+                (
+                    f"estate smaller than {MIN_CORPUS_ROWS} rows labelled "
+                    "scale_target_met false: scan checks passed but the "
+                    f"{MIN_CORPUS_ROWS}-row/offset-{OFFSET_PAGE_FLOOR} requirement "
+                    "is unmeasured"
+                ),
+            ),
+            unmeasured_detail,
+        )
     return _gate("fabric_scale", reasons)
 
 
@@ -428,12 +584,18 @@ def validate_rollback(evidence: Mapping[str, Any]) -> GateResult:
     return _gate("rollback", reasons)
 
 
-def validate_scope_isolation(evidence: Mapping[str, Any]) -> GateResult:
+def validate_scope_isolation(
+    evidence: Mapping[str, Any], accept_unmeasured: frozenset[str] = frozenset()
+) -> GateResult:
     """Out-of-scope and absent lookups must be indistinguishable."""
     reasons: list[str] = []
+    if not _has(evidence, "scope_isolation"):
+        return _absent_gate(
+            "scope_isolation", accept_unmeasured, "scope_isolation section missing"
+        )
     section = _get(evidence, "scope_isolation")
     if not isinstance(section, Mapping):
-        return _gate("scope_isolation", ["scope_isolation section missing"])
+        return _gate("scope_isolation", ["scope_isolation section must be an object"])
     out_of_scope, absent = section.get("out_of_scope"), section.get("absent")
     if not isinstance(out_of_scope, Mapping) or not isinstance(absent, Mapping):
         reasons.append("out_of_scope and absent lookup evidence are both required")
@@ -449,20 +611,32 @@ def validate_scope_isolation(evidence: Mapping[str, Any]) -> GateResult:
     return _gate("scope_isolation", reasons)
 
 
-def validate_cutover_evidence(evidence: object) -> CutoverValidationReport:
+def _accept_unmeasured_arg(value: str) -> frozenset[str]:
+    names = frozenset(part.strip() for part in value.split(",") if part.strip())
+    unknown = names - ACCEPTABLE_UNMEASURED_GATES
+    if unknown or not names:
+        raise argparse.ArgumentTypeError(
+            "allowed gates: " + ", ".join(sorted(ACCEPTABLE_UNMEASURED_GATES))
+        )
+    return names
+
+
+def validate_cutover_evidence(
+    evidence: object, accept_unmeasured: frozenset[str] = frozenset()
+) -> CutoverValidationReport:
     """Run every gate and return the overall report."""
     if not isinstance(evidence, Mapping):
         return CutoverValidationReport.from_gates(
-            [GateResult("sanitization", False, ("evidence must be a JSON object",))]
+            [GateResult("sanitization", FAILED, ("evidence must be a JSON object",))]
         )
     return CutoverValidationReport.from_gates(
         [
             validate_sanitization(evidence),
-            validate_baseline_identity(evidence),
+            validate_baseline_identity(evidence, accept_unmeasured),
             validate_publication_gates(evidence),
-            validate_fabric_scale(evidence),
+            validate_fabric_scale(evidence, accept_unmeasured),
             validate_rollback(evidence),
-            validate_scope_isolation(evidence),
+            validate_scope_isolation(evidence, accept_unmeasured),
         ]
     )
 
@@ -472,6 +646,16 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("evidence", type=Path, help="sanitized evidence JSON file")
     parser.add_argument(
         "--output", type=Path, help="write the report JSON to this path"
+    )
+    parser.add_argument(
+        "--accept-unmeasured",
+        type=_accept_unmeasured_arg,
+        default=frozenset(),
+        metavar="GATE[,GATE...]",
+        help=(
+            "report a wholly absent evidence section as 'unmeasured' instead of "
+            "failed; allowed: " + ", ".join(sorted(ACCEPTABLE_UNMEASURED_GATES))
+        ),
     )
     return parser
 
@@ -483,12 +667,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     except (OSError, ValueError) as exc:
         print(f"cannot read evidence: {type(exc).__name__}", file=sys.stderr)
         return 2
-    report = validate_cutover_evidence(evidence)
+    report = validate_cutover_evidence(evidence, args.accept_unmeasured)
     rendered = report.to_json()
     if args.output:
         args.output.write_text(rendered + "\n", encoding="utf-8")
     print(rendered)
-    return 0 if report.passed else 1
+    if report.unmeasured_gates:
+        print(
+            "UNMEASURED (not a full pass; complete=false): "
+            + ", ".join(report.unmeasured_gates),
+            file=sys.stderr,
+        )
+    return 1 if report.failed_gates else 0
 
 
 if __name__ == "__main__":
