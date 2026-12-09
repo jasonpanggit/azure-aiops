@@ -74,6 +74,20 @@ carries the same four identity fields, called ``<identity>`` below::
             # ontology_generations, ontology_audits,
             # exposure_gold_generations, page_snapshots
       },
+
+      # OPTIONAL drill-scoped variant of "rollback" (see below):
+      "rollback": {
+        <identity>,                              # well-formed, NOT cross-checked
+        "drill_scope": "isolated_prefix",        # the only allowed value
+        "drill_root_kind": "onelake",            # a local-root drill is rejected
+        "drill_passed": true,
+        "drill_report_digest": "sha256:<64 hex>",  # digest of the rollback-drill/v1 report
+        "moved": ["inventory_product_pointer"],
+        "preserved": {
+          "<six categories as above>": {"before": 3, "after": 3, "deleted": 0},
+          "audit_records": {"before": 4, "after": 5, "deleted": 0}   # after >= before
+        }
+      },
       "scope_isolation": {
         <identity>,
         "out_of_scope": {"status": 404, "error_code": "RESOURCE_NOT_FOUND", "body_digest": "sha256:<64 hex>"},
@@ -87,6 +101,21 @@ only when the section carries ``"scale_target_met": false``: the totals, full
 scan, duplicate and omission checks still run in full, the offset page may be
 empty, and the gate is ``unmeasured`` (never ``passed``) because the
 25,001-row/offset-10,000 requirement was not measured.
+
+``rollback`` may be evidenced by a real rollback drill run with the production
+rollback code in an ISOLATED OneLake prefix inside the deployed lakehouse (its
+own generations; the live product pointer is not touched). Such a section must
+say so with ``drill_scope: "isolated_prefix"`` and then additionally requires
+``drill_report_digest``, ``drill_root_kind == "onelake"``, ``drill_passed: true``
+and an explicit ``preserved.audit_records`` entry whose ``deleted`` is 0 and
+whose ``after`` is >= ``before`` (rollback may add audit records, never remove
+them). The six retained categories must still satisfy before == after,
+deleted == 0. Because a drill has its own generations, its four identity fields
+are only checked for sanitized form and are NOT required to equal the identity
+of the other sections. Without ``drill_scope`` the section is held to the live
+rules: identity must match and every count must be equal. A drill-evidenced
+gate is never live-pointer proof: the report lists it in ``drill_scope_gates``
+and the CLI prints a prominent ``DRILL-SCOPED`` line to stderr.
 
 ``<identity>`` is ``source_generation`` (safe generation id), plus
 ``deployment_id``, ``fabric_capacity_id`` and ``config_hash`` as sanitized
@@ -136,6 +165,9 @@ PRESERVED_CATEGORIES = (
     "exposure_gold_generations",
     "page_snapshots",
 )
+DRILL_SCOPE = "isolated_prefix"
+DRILL_ROOT_KIND = "onelake"
+AUDIT_CATEGORY = "audit_records"
 IDENTITY_FIELDS = (
     "source_generation",
     "deployment_id",
@@ -183,7 +215,9 @@ class CutoverValidationReport:
     """JSON-serializable overall verdict plus per-gate results.
 
     ``passed`` is true only when no gate failed and none is unmeasured;
-    ``complete`` is true only when nothing is unmeasured.
+    ``complete`` is true only when nothing is unmeasured. ``drill_scope_gates``
+    lists passed gates evidenced by an isolated drill rather than the live
+    deployment (never live-pointer proof).
     """
 
     passed: bool
@@ -191,6 +225,7 @@ class CutoverValidationReport:
     failed_gates: tuple[str, ...] = ()
     unmeasured_gates: tuple[str, ...] = ()
     gates: tuple[GateResult, ...] = field(default_factory=tuple)
+    drill_scope_gates: tuple[str, ...] = ()
     schema_version: str = SCHEMA_VERSION
 
     @classmethod
@@ -203,6 +238,11 @@ class CutoverValidationReport:
             failed_gates=failed,
             unmeasured_gates=unmeasured,
             gates=tuple(gates),
+            drill_scope_gates=tuple(
+                g.name
+                for g in gates
+                if g.status == PASSED and g.details.get("drill_scope") == DRILL_SCOPE
+            ),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -280,6 +320,13 @@ def _measurement_sets(
     return sets
 
 
+def _is_drill_scoped(measurement: object) -> bool:
+    return (
+        isinstance(measurement, Mapping)
+        and measurement.get("drill_scope") == DRILL_SCOPE
+    )
+
+
 def _walk_keys(value: object, prefix: str = "") -> list[tuple[str, object]]:
     found: list[tuple[str, object]] = []
     if isinstance(value, Mapping):
@@ -346,7 +393,7 @@ def validate_baseline_identity(
             pattern = _GENERATION_RE if name == "source_generation" else _SHA256_RE
             if not isinstance(value, str) or not pattern.fullmatch(value):
                 reasons.append(f"{set_name}: {name} missing or not sanitized")
-            else:
+            elif not (set_name == "rollback" and _is_drill_scoped(measurement)):
                 seen[name].add(value)
     for name, values in seen.items():
         if len(values) > 1:
@@ -561,6 +608,26 @@ def validate_rollback(evidence: Mapping[str, Any]) -> GateResult:
     rollback = _get(evidence, "rollback")
     if not isinstance(rollback, Mapping):
         return _gate("rollback", ["rollback section missing"])
+    details: dict[str, Any] = {}
+    drill = "drill_scope" in rollback
+    if drill:
+        if rollback["drill_scope"] != DRILL_SCOPE:
+            reasons.append(f"rollback.drill_scope must be '{DRILL_SCOPE}' when present")
+            drill = False
+        else:
+            details["drill_scope"] = DRILL_SCOPE
+            digest = rollback.get("drill_report_digest")
+            if not isinstance(digest, str) or not _SHA256_RE.fullmatch(digest):
+                reasons.append(
+                    "rollback.drill_report_digest missing or not a sha256 fingerprint"
+                )
+            if rollback.get("drill_root_kind") != DRILL_ROOT_KIND:
+                reasons.append(
+                    f"rollback.drill_root_kind must be '{DRILL_ROOT_KIND}'; "
+                    "a local-root drill is not deployed evidence"
+                )
+            if rollback.get("drill_passed") is not True:
+                reasons.append("rollback.drill_passed must be true")
     moved = rollback.get("moved")
     if not isinstance(moved, list) or not moved:
         reasons.append("rollback.moved must list the moved selector/pointer")
@@ -581,7 +648,16 @@ def validate_rollback(evidence: Mapping[str, Any]) -> GateResult:
             reasons.append(f"{category}: before/after/deleted counts missing")
         elif deleted != 0 or before != after:
             reasons.append(f"{category}: not preserved by rollback")
-    return _gate("rollback", reasons)
+    if drill:
+        entry = preserved.get(AUDIT_CATEGORY)
+        before, after, deleted = (
+            _get(entry, k) for k in ("before", "after", "deleted")
+        )
+        if not all(_is_int(v) and v >= 0 for v in (before, after, deleted)):
+            reasons.append(f"{AUDIT_CATEGORY}: before/after/deleted counts missing")
+        elif deleted != 0 or after < before:
+            reasons.append(f"{AUDIT_CATEGORY}: audit records were removed by rollback")
+    return _gate("rollback", reasons, details)
 
 
 def validate_scope_isolation(
@@ -676,6 +752,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(
             "UNMEASURED (not a full pass; complete=false): "
             + ", ".join(report.unmeasured_gates),
+            file=sys.stderr,
+        )
+    if report.drill_scope_gates:
+        print(
+            "DRILL-SCOPED (isolated-prefix drill, not live-pointer proof): "
+            + ", ".join(report.drill_scope_gates),
             file=sys.stderr,
         )
     return 1 if report.failed_gates else 0

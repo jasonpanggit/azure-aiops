@@ -433,3 +433,99 @@ def test_cli_unknown_accept_unmeasured_name_exits_2(tmp_path: Path, value: str) 
     with pytest.raises(SystemExit) as exc:
         validator.main([str(path), "--accept-unmeasured", value])
     assert exc.value.code == 2
+
+
+DRILL_IDENTITY = {
+    "source_generation": "drill-gen-0001",
+    "deployment_id": "sha256:" + "6" * 64,
+    "fabric_capacity_id": "sha256:" + "7" * 64,
+    "config_hash": "sha256:" + "8" * 64,
+}
+
+
+def _drill_evidence() -> dict:
+    evidence = _evidence()
+    rollback = evidence["rollback"]
+    rollback.update(
+        DRILL_IDENTITY,
+        drill_scope="isolated_prefix",
+        drill_root_kind="onelake",
+        drill_passed=True,
+        drill_report_digest=FP,
+    )
+    rollback["preserved"]["audit_records"] = {"before": 4, "after": 5, "deleted": 0}
+    return evidence
+
+
+def test_drill_scoped_rollback_passes_and_is_listed() -> None:
+    report = validator.validate_cutover_evidence(_drill_evidence())
+    assert report.passed and report.drill_scope_gates == ("rollback",)
+    assert report.to_dict()["drill_scope_gates"] == ("rollback",)
+    assert validator.validate_cutover_evidence(_evidence()).drill_scope_gates == ()
+
+
+def test_identity_mismatch_is_tolerated_only_for_drill_scope() -> None:
+    evidence = _drill_evidence()
+    del evidence["rollback"]["drill_scope"]
+    assert "baseline_identity" in _failed(evidence)
+
+
+def test_drill_identity_must_still_be_sanitized() -> None:
+    evidence = _drill_evidence()
+    evidence["rollback"]["fabric_capacity_id"] = "raw-capacity-guid"
+    assert "baseline_identity" in _failed(evidence)
+
+
+def test_drill_does_not_excuse_identity_drift_in_other_sections() -> None:
+    evidence = _drill_evidence()
+    evidence["scope_isolation"]["config_hash"] = "sha256:" + "9" * 64
+    assert "baseline_identity" in _failed(evidence)
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda r: r.update(drill_scope="live_pointer"),
+        lambda r: r.update(drill_root_kind="local"),
+        lambda r: r.update(drill_passed=False),
+        lambda r: r.pop("drill_report_digest"),
+        lambda r: r.update(drill_report_digest="not-a-digest"),
+        lambda r: r["preserved"].pop("audit_records"),
+        lambda r: r["preserved"]["audit_records"].update(after=3),
+        lambda r: r["preserved"]["audit_records"].update(deleted=1),
+        lambda r: r["preserved"]["page_snapshots"].update(after=8),
+        lambda r: r["preserved"]["product_history"].update(deleted=1),
+        lambda r: r["preserved"]["ontology_audits"].update(after=8),
+    ],
+)
+def test_drill_scoped_rollback_rejections(mutate) -> None:
+    evidence = _drill_evidence()
+    mutate(evidence["rollback"])
+    report = validator.validate_cutover_evidence(evidence)
+    assert "rollback" in report.failed_gates
+    assert report.drill_scope_gates == ()
+
+
+def test_non_drill_rollback_is_unchanged_and_ignores_audit_records() -> None:
+    evidence = _evidence()
+    assert validator.validate_cutover_evidence(evidence).passed
+    evidence["rollback"]["preserved"]["audit_records"] = {
+        "before": 4,
+        "after": 3,
+        "deleted": 1,
+    }
+    assert validator.validate_cutover_evidence(evidence).passed
+    evidence["rollback"]["preserved"]["ontology_audits"]["after"] = 8
+    assert "rollback" in _failed(evidence)
+
+
+def test_cli_prints_drill_scoped_line(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = tmp_path / "drill.json"
+    path.write_text(json.dumps(_drill_evidence()))
+    out = tmp_path / "report.json"
+    assert validator.main([str(path), "--output", str(out)]) == 0
+    err = capsys.readouterr().err
+    assert "DRILL-SCOPED" in err and "rollback" in err and "UNMEASURED" not in err
+    assert json.loads(out.read_text())["drill_scope_gates"] == ["rollback"]
