@@ -89,7 +89,29 @@ def _evidence() -> dict:
 def _failed(evidence: dict) -> dict[str, tuple[str, ...]]:
     report = validator.validate_cutover_evidence(evidence)
     assert not report.passed
-    return {gate.name: gate.reasons for gate in report.gates if not gate.passed}
+    return {
+        gate.name: gate.reasons
+        for gate in report.gates
+        if gate.status == validator.FAILED
+    }
+
+
+def _estate_evidence(total: int = 145) -> dict:
+    evidence = _evidence()
+    scale = evidence["fabric_scale"]
+    scale.update(corpus_kind="authorized_estate", scale_target_met=False)
+    scale["unfiltered_total"] = {"expected": total, "observed": total}
+    scale["offset_page"] = {"offset": 10000, "row_count": 0}
+    scale["full_scan"].update(
+        expected_total=total,
+        scan_count=total,
+        unique_count=total,
+    )
+    return evidence
+
+
+def _gate(report, name: str):
+    return next(g for g in report.gates if g.name == name)
 
 
 def test_five_tables_match_product_contracts() -> None:
@@ -106,7 +128,10 @@ def test_five_tables_match_product_contracts() -> None:
 def test_happy_path_is_json_serializable() -> None:
     report = validator.validate_cutover_evidence(_evidence())
     assert report.passed, report.to_json()
-    assert json.loads(report.to_json())["passed"] is True
+    payload = json.loads(report.to_json())
+    assert payload["passed"] is True and payload["complete"] is True
+    assert payload["failed_gates"] == [] and payload["unmeasured_gates"] == []
+    assert _gate(report, "publication").details["p95_comparison"] == "compared"
     assert {g.name for g in report.gates} == {
         "sanitization",
         "baseline_identity",
@@ -263,3 +288,148 @@ def test_cli_exit_codes_and_output(tmp_path: Path) -> None:
     assert json.loads(out.read_text())["passed"] is True
     assert validator.main([str(bad)]) == 1
     assert validator.main([str(tmp_path / "missing.json")]) == 2
+
+
+def test_shadow_arm_absent_records_product_p95_without_ratio() -> None:
+    evidence = _evidence()
+    del evidence["publication"]["arms"]["shadow_stage"]
+    gate = validator.validate_publication_gates(evidence)
+    assert gate.passed, gate.reasons
+    assert gate.details["p95_comparison"] == "record_only"
+    assert "inventory_product_p95_ms" in gate.details
+    assert "shadow_stage_p95_ms" not in gate.details
+    assert validator.validate_cutover_evidence(evidence).passed
+
+
+def test_shadow_arm_absent_still_requires_product_samples() -> None:
+    evidence = _evidence()
+    del evidence["publication"]["arms"]["shadow_stage"]
+    evidence["publication"]["arms"]["inventory_product"]["warmup_ms"] = [1.0] * 4
+    assert "publication" in _failed(evidence)
+
+
+def test_shadow_arm_present_over_limit_still_fails() -> None:
+    evidence = _evidence()
+    evidence["publication"]["arms"]["inventory_product"]["measurement_ms"] = [
+        150.0
+    ] * 20
+    assert "exceeds 110%" in " ".join(_failed(evidence)["publication"])
+
+
+@pytest.mark.parametrize("section", ["fabric_scale", "scope_isolation"])
+def test_absent_section_fails_without_flag_and_is_unmeasured_with_it(
+    section: str,
+) -> None:
+    evidence = _evidence()
+    del evidence[section]
+    assert section in _failed(evidence)
+    report = validator.validate_cutover_evidence(evidence, frozenset({section}))
+    assert _gate(report, section).status == validator.UNMEASURED
+    assert report.unmeasured_gates == (section,)
+    assert report.failed_gates == ()
+    assert not report.passed and not report.complete
+
+
+def test_both_sections_unmeasured_when_both_accepted() -> None:
+    evidence = _evidence()
+    del evidence["fabric_scale"], evidence["scope_isolation"]
+    report = validator.validate_cutover_evidence(
+        evidence, validator.ACCEPTABLE_UNMEASURED_GATES
+    )
+    assert set(report.unmeasured_gates) == {"fabric_scale", "scope_isolation"}
+    assert not report.failed_gates
+
+
+@pytest.mark.parametrize("section", ["fabric_scale", "scope_isolation"])
+def test_invalid_present_section_fails_even_with_flag(section: str) -> None:
+    evidence = _evidence()
+    if section == "fabric_scale":
+        evidence[section]["full_scan"]["omission_count"] = 1
+    else:
+        evidence[section]["out_of_scope"]["status"] = 403
+    report = validator.validate_cutover_evidence(evidence, frozenset({section}))
+    assert section in report.failed_gates and not report.passed
+    evidence[section] = "not-an-object"
+    report = validator.validate_cutover_evidence(evidence, frozenset({section}))
+    assert section in report.failed_gates
+
+
+def test_estate_scan_below_target_is_unmeasured_not_passed() -> None:
+    report = validator.validate_cutover_evidence(_estate_evidence())
+    gate = _gate(report, "fabric_scale")
+    assert gate.status == validator.UNMEASURED
+    assert gate.details["observed_total"] == 145
+    assert report.unmeasured_gates == ("fabric_scale",)
+    assert not report.failed_gates
+    assert not report.passed and not report.complete
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda s: s["full_scan"].update(scan_count=146, duplicate_count=1),
+        lambda s: s["full_scan"].update(
+            scan_count=144, unique_count=144, omission_count=1
+        ),
+        lambda s: s["filtered_total"].update(observed=119),
+        lambda s: s["unfiltered_total"].update(observed=144),
+        lambda s: s["full_scan"].update(
+            expected_ordered_id_digest="sha256:" + "b" * 64
+        ),
+    ],
+)
+def test_estate_scan_integrity_failures_still_fail(mutate) -> None:
+    evidence = _estate_evidence()
+    mutate(evidence["fabric_scale"])
+    assert "fabric_scale" in _failed(evidence)
+
+
+def test_estate_below_target_requires_explicit_false_label() -> None:
+    evidence = _estate_evidence()
+    del evidence["fabric_scale"]["scale_target_met"]
+    assert "fabric_scale" in _failed(evidence)
+    evidence["fabric_scale"]["scale_target_met"] = True
+    assert "fabric_scale" in _failed(evidence)
+
+
+def test_scale_target_met_false_rejected_for_corpus_or_large_estate() -> None:
+    evidence = _evidence()
+    evidence["fabric_scale"]["scale_target_met"] = False
+    assert "fabric_scale" in _failed(evidence)
+    large = _estate_evidence(25001)
+    large["fabric_scale"]["offset_page"]["row_count"] = 1
+    assert "fabric_scale" in _failed(large)
+    large["fabric_scale"].pop("scale_target_met")
+    assert validator.validate_cutover_evidence(large).passed
+
+
+def test_cli_unmeasured_exits_zero_with_stderr_line(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = tmp_path / "estate.json"
+    path.write_text(json.dumps(_estate_evidence()))
+    out = tmp_path / "report.json"
+    assert validator.main([str(path), "--output", str(out)]) == 0
+    captured = capsys.readouterr()
+    assert "UNMEASURED" in captured.err and "fabric_scale" in captured.err
+    report = json.loads(out.read_text())
+    assert report["passed"] is False and report["complete"] is False
+    assert report["unmeasured_gates"] == ["fabric_scale"]
+
+
+def test_cli_accept_unmeasured_flag(tmp_path: Path) -> None:
+    evidence = _evidence()
+    del evidence["fabric_scale"]
+    path = tmp_path / "e.json"
+    path.write_text(json.dumps(evidence))
+    assert validator.main([str(path)]) == 1
+    assert validator.main([str(path), "--accept-unmeasured", "fabric_scale"]) == 0
+
+
+@pytest.mark.parametrize("value", ["rollback", "fabric_scale,publication", ""])
+def test_cli_unknown_accept_unmeasured_name_exits_2(tmp_path: Path, value: str) -> None:
+    path = tmp_path / "e.json"
+    path.write_text(json.dumps(_evidence()))
+    with pytest.raises(SystemExit) as exc:
+        validator.main([str(path), "--accept-unmeasured", value])
+    assert exc.value.code == 2
