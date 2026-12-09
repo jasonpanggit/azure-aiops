@@ -39,3 +39,23 @@ not exist, and write Fabric tables.
 
 Do not run the lakehouse deletion script as part of this test. Production Fabric
 items are retained for rollback and comparison.
+
+## Inventory product cutover evidence
+
+Deployed evidence for the five-table inventory product is checked offline by a
+machine-readable validator that consumes sanitized JSON (counts, digests and
+fingerprints only; no rows, secrets or raw Azure/Fabric identifiers):
+
+```bash
+python scripts/validate_inventory_product_cutover.py evidence.json --output report.json
+```
+
+The exit status is nonzero unless every gate passes: deployed qualification
+(identical source generation, deployment, Fabric capacity and config identity;
+image digest and git sha provenance), five tables with product p95 at most 110%
+of the shadow-stage p95 (5 warmups, 20 measurements per arm), exact totals plus
+a nonempty page after offset 10,000 and a generation-pinned complete scan of
+the 25,001-row corpus, pointer-only rollback with preserved authorities, and
+indistinguishable out-of-scope/absent lookups. There is no legacy baseline or
+alias gate; the legacy reader and aliases are retired. The evidence schema is
+documented in the script's module docstring.
