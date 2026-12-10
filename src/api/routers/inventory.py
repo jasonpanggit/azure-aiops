@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import hmac
+import logging
 import os
 import re
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
@@ -45,6 +46,7 @@ from storage.renewing_run import renewing_run_lock
 from ..dependencies import Context, CurrentPrincipal, OperatePrincipal, Page, ReadScope
 from ..errors import ApiError, ErrorCode
 from ..evidence import Evidence, envelope
+from ..failure_log import FAILURES
 from ..models import (
     EOLConfirmationRequest,
     SoftwareMappingDecisionRequest,
@@ -54,6 +56,68 @@ from ..models import (
 router = APIRouter(prefix="/api/v1", tags=["inventory"])
 _GROUP_KEY = re.compile(r"^[^|/\\]{1,120}\|[^|/\\]{1,120}$")
 _PAAS_GROUP_KEY = re.compile(r"^[^|/\\]{1,160}\|[^|/\\]{1,120}\|[^|/\\]{1,120}$")
+
+_LOGGER = logging.getLogger(__name__)
+_SQLSTATE = re.compile(r"^[0-9A-Z]{5}$")
+_SAFE_ERROR_CODE = re.compile(r"^[A-Za-z0-9_.\-]{1,64}$")
+_SAFE_REASON = re.compile(r"^[A-Za-z0-9 ]{1,120}$")
+_CAUSE_DEPTH = 5
+
+
+def _cause_chain(exc: BaseException) -> list[BaseException]:
+    chain: list[BaseException] = []
+    seen = {id(exc)}
+    current = exc.__cause__ or exc.__context__
+    while current is not None and len(chain) < _CAUSE_DEPTH and id(current) not in seen:
+        chain.append(current)
+        seen.add(id(current))
+        current = current.__cause__ or current.__context__
+    return chain
+
+
+def _qualified_name(exc: BaseException) -> str:
+    cls = type(exc)
+    return f"{cls.__module__}.{cls.__qualname__}"
+
+
+def _sql_unavailable_diagnostics(route: str, exc: BaseException) -> dict[str, object]:
+    """Describe an unavailable failure using class names and short codes only."""
+    reason = str(exc)
+    fields: dict[str, object] = {
+        "route": route,
+        "error": type(exc).__name__,
+        "reason": reason.lower().replace(" ", "_") if _SAFE_REASON.fullmatch(reason) else "unsafe",
+    }
+    chain = _cause_chain(exc)
+    fields["cause"] = ">".join(_qualified_name(item) for item in chain) or "none"
+    for item in chain:
+        module = type(item).__module__
+        if module.split(".")[0] == "pyodbc" and "sqlstate" not in fields:
+            first = item.args[0] if item.args else None
+            if isinstance(first, str) and _SQLSTATE.fullmatch(first):
+                fields["sqlstate"] = first
+        if module.split(".")[0] == "azure":
+            code = getattr(item, "error_code", None)
+            if isinstance(code, str) and _SAFE_ERROR_CODE.fullmatch(code) and "error_code" not in fields:
+                fields["error_code"] = code
+            status = getattr(item, "status_code", None)
+            if isinstance(status, int) and not isinstance(status, bool) and "status_code" not in fields:
+                fields["status_code"] = status
+    return fields
+
+
+def _sql_unavailable(route: str, exc: BaseException, message: str) -> ApiError:
+    """Build the sanitized 503 and log a throttled, identifier-free diagnostic line."""
+    # Diagnostics must never change the response.
+    with suppress(Exception):
+        FAILURES.failure(
+            _LOGGER, "inventory_sql_unavailable", None,
+            level=logging.WARNING, **_sql_unavailable_diagnostics(route, exc),
+        )
+    return ApiError(
+        ErrorCode.PROVIDER_UNAVAILABLE, message,
+        {"capability": "inventory", "provider_state": "unavailable"},
+    )
 
 
 _REFRESH_RUN_PREFIX = "refresh-"
@@ -536,10 +600,7 @@ def os_inventory(
     try:
         result = port.os_collection(scope, **options)
     except InventoryQueryUnavailableError as exc:
-        raise ApiError(
-            ErrorCode.PROVIDER_UNAVAILABLE, "The selected inventory SQL OS collection is unavailable",
-            {"capability": "inventory", "provider_state": "unavailable"},
-        ) from exc
+        raise _sql_unavailable("os_collection", exc, "The selected inventory SQL OS collection is unavailable") from exc
     data = result["data"]
     if "product_generation_id" in result:
         data = {**data, "product_generation_id": result["product_generation_id"]}
@@ -655,10 +716,7 @@ def os_inventory_detail(
     try:
         result = port.os_detail(group_key, scope, offset=page.offset, limit=page.limit)
     except InventoryQueryUnavailableError as exc:
-        raise ApiError(
-            ErrorCode.PROVIDER_UNAVAILABLE, "The selected inventory SQL OS detail is unavailable",
-            {"capability": "inventory", "provider_state": "unavailable"},
-        ) from exc
+        raise _sql_unavailable("os_detail", exc, "The selected inventory SQL OS detail is unavailable") from exc
     if result is None:
         raise ApiError(
             ErrorCode.NOT_FOUND, "No OS inventory group matches this scope",
@@ -715,11 +773,7 @@ def software_inventory(
             if reader is not None else None
         )
     except InventoryQueryUnavailableError as exc:
-        raise ApiError(
-            ErrorCode.PROVIDER_UNAVAILABLE,
-            "The inventory SQL software groups are unavailable",
-            {"capability": "inventory", "provider_state": "unavailable"},
-        ) from exc
+        raise _sql_unavailable("software_groups", exc, "The inventory SQL software groups are unavailable") from exc
     if result is not None:
         data = {**result["data"], "product_generation_id": result["product_generation_id"]}
         return envelope(
@@ -782,10 +836,7 @@ def paas_inventory(
     try:
         result = port.paas_collection(scope, **options)
     except InventoryQueryUnavailableError as exc:
-        raise ApiError(
-            ErrorCode.PROVIDER_UNAVAILABLE, "The selected inventory SQL PaaS collection is unavailable",
-            {"capability": "inventory", "provider_state": "unavailable"},
-        ) from exc
+        raise _sql_unavailable("paas_collection", exc, "The selected inventory SQL PaaS collection is unavailable") from exc
     data = result["data"]
     if "product_generation_id" in result:
         data = {**data, "product_generation_id": result["product_generation_id"]}
@@ -828,10 +879,7 @@ def paas_inventory_detail(
     try:
         result = port.paas_detail(group_key, scope, offset=page.offset, limit=page.limit)
     except InventoryQueryUnavailableError as exc:
-        raise ApiError(
-            ErrorCode.PROVIDER_UNAVAILABLE, "The selected inventory SQL PaaS detail is unavailable",
-            {"capability": "inventory", "provider_state": "unavailable"},
-        ) from exc
+        raise _sql_unavailable("paas_detail", exc, "The selected inventory SQL PaaS detail is unavailable") from exc
     if result is None:
         raise ApiError(
             ErrorCode.NOT_FOUND, "No PaaS inventory group matches this scope",
@@ -895,10 +943,7 @@ def inventory_resources(
             query=q,
         )
     except InventoryQueryUnavailableError as exc:
-        raise ApiError(
-            ErrorCode.PROVIDER_UNAVAILABLE, "The selected inventory SQL page is unavailable",
-            {"capability": "inventory", "provider_state": "unavailable"},
-        ) from exc
+        raise _sql_unavailable("list_resources", exc, "The selected inventory SQL page is unavailable") from exc
     family_counts = {item["value"]: item["count"] for item in result["facets"]["family"]}
     resource_evidence = Evidence(
         source_engine=result.get("source_engine", "intelligence.inventory.InventoryService"),
@@ -957,10 +1002,7 @@ def inventory_asset(
     try:
         result = port.resolve_asset(scope, resource_id)
     except InventoryQueryUnavailableError as exc:
-        raise ApiError(
-            ErrorCode.PROVIDER_UNAVAILABLE, "The selected inventory SQL identity is unavailable",
-            {"capability": "inventory", "provider_state": "unavailable"},
-        ) from exc
+        raise _sql_unavailable("resolve_asset", exc, "The selected inventory SQL identity is unavailable") from exc
     row = result.resource
     if row is None:
         raise ApiError(
@@ -1019,10 +1061,7 @@ def _export_capture(context: Context, scope: ReadScope) -> Any:
     try:
         return port.export_rows(scope)
     except InventoryQueryUnavailableError as exc:
-        raise ApiError(
-            ErrorCode.PROVIDER_UNAVAILABLE, "The selected inventory SQL export is unavailable",
-            {"capability": "inventory", "provider_state": "unavailable"},
-        ) from exc
+        raise _sql_unavailable("export_capture", exc, "The selected inventory SQL export is unavailable") from exc
 
 
 def _export_envelope(data: dict[str, Any], scope: ReadScope) -> dict[str, Any]:
@@ -1298,11 +1337,7 @@ def software_inventory_detail(
             software_name, software_version, scope, offset=page.offset, limit=page.limit
         )
     except InventoryQueryUnavailableError as exc:
-        raise ApiError(
-            ErrorCode.PROVIDER_UNAVAILABLE,
-            "The selected inventory SQL software detail is unavailable",
-            {"capability": "inventory", "provider_state": "unavailable"},
-        ) from exc
+        raise _sql_unavailable("software_detail", exc, "The selected inventory SQL software detail is unavailable") from exc
     if result is None:
         raise ApiError(
             ErrorCode.NOT_FOUND,
