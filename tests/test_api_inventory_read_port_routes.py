@@ -208,3 +208,50 @@ def test_export_without_stage_keeps_legacy_generation_guard(readers, export_stor
         json={"expected_generation_id": readers.legacy.generation_id}, headers=HEADERS,
     )
     assert created.status_code == 201, created.text
+
+
+SECRET = "Password=hunter2;Server=tcp:secret-host.example;/subscriptions/sub-secret/rg/vm1"
+
+
+class _UnavailablePort:
+    def list_resources(self, scope, **options):
+        from intelligence.inventory.query_adapter import InventoryQueryUnavailableError
+
+        pyodbc_error = type("OperationalError", (Exception,), {"__module__": "pyodbc"})
+        azure_error = type(
+            "ServiceRequestError", (Exception,), {"__module__": "azure.core.exceptions"}
+        )
+        try:
+            try:
+                raise pyodbc_error("08S01", f"[08S01] connection reset {SECRET}")
+            except Exception as inner:
+                failure = azure_error(f"token {SECRET}")
+                failure.error_code = "Throttled"
+                failure.status_code = 429
+                raise failure from inner
+        except Exception as exc:
+            raise InventoryQueryUnavailableError("Inventory SQL page is unavailable") from exc
+
+
+def test_unavailable_page_logs_cause_classes_without_messages_or_identifiers(readers, caplog):
+    from api.failure_log import FAILURES
+
+    FAILURES._entries.clear()
+    client = _client(readers, _UnavailablePort(), legacy="missing")
+    with caplog.at_level("WARNING", logger="api.routers.inventory"):
+        response = client.get(
+            "/api/v1/inventory/resources", params={"subscription": "sub-a", "q": SECRET},
+            headers=HEADERS,
+        )
+    assert response.status_code == 503
+    assert response.json()["error"]["message"] == "The selected inventory SQL page is unavailable"
+    lines = [r.getMessage() for r in caplog.records if r.name == "api.routers.inventory"]
+    assert lines == [(
+        "inventory_sql_unavailable route=list_resources error=InventoryQueryUnavailableError "
+        "reason=inventory_sql_page_is_unavailable "
+        "cause=azure.core.exceptions.ServiceRequestError>pyodbc.OperationalError "
+        "error_code=Throttled status_code=429 sqlstate=08S01"
+    )]
+    assert all(r.exc_info is None for r in caplog.records)
+    for secret in ("hunter2", "secret-host", "sub-secret", "connection reset", "token"):
+        assert secret not in lines[0]
