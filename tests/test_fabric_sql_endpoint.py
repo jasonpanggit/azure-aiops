@@ -18,6 +18,7 @@ from types import SimpleNamespace
 import pytest
 
 import fabric.runtime as fabric_runtime
+from fabric import sql_endpoint
 from fabric.config import FabricRuntimeConfig
 from fabric.sql_endpoint import (
     REQUIRED_EXPOSURE_SCHEMA,
@@ -841,10 +842,90 @@ def test_broken_reused_connection_is_discarded_and_retried_once():
     assert reader._idle[0].connection is factory.connections[1]
 
 
-def test_retry_is_single_and_not_attempted_for_fresh_connection_failures():
+class _Sleeps:
+    def __init__(self):
+        self.calls: list[float] = []
+
+    def __call__(self, seconds):
+        self.calls.append(seconds)
+
+
+class _FailingExitConnection(_PoolConnection):
+    """Rolling back a dead link raises from ``__exit__``, as pyodbc does."""
+
+    exit_error = None
+
+    def __exit__(self, *exc):
+        if exc[0] is not None and self.exit_error is not None:
+            raise self.exit_error
+        return False
+
+
+class _FailingExitFactory(_Factory):
+    def __init__(self, exit_error, first_error):
+        super().__init__()
+        self.exit_error = exit_error
+        self.first_error = first_error
+
+    def __call__(self):
+        connection = _FailingExitConnection(self)
+        connection.exit_error = self.exit_error
+        if not self.connections:
+            connection.fail_with = self.first_error
+        self.connections.append(connection)
+        return connection
+
+
+def _retrying(factory, **kwargs):
+    sleeps = _Sleeps()
+    return _pooled(factory, sleep=sleeps, **kwargs), sleeps
+
+
+@pytest.fixture(autouse=True)
+def _fresh_retry_log_throttle(monkeypatch):
+    monkeypatch.setattr(sql_endpoint, "_RETRY_LOG_THROTTLE", sql_endpoint._RetryLogThrottle())
+
+
+def test_cold_connection_link_failure_is_retried_once_with_backoff(caplog):
     factory = _Factory()
-    reader = _pooled(factory)
-    reader.query("SELECT 1")
+    reader, sleeps = _retrying(factory)
+    original_open = reader._open
+    opened = []
+
+    def open_first_failing():
+        pooled = original_open()
+        if not opened:
+            pooled.connection.fail_with = _ConnectionLost("08S01")
+        opened.append(pooled)
+        return pooled
+
+    reader._open = open_first_failing
+    with caplog.at_level("INFO", logger="fabric.sql_endpoint"):
+        assert reader.query("SELECT 1") == [{"v": 1}]
+
+    assert len(factory.connections) == 2
+    assert factory.connections[0].closed and not factory.connections[1].closed
+    assert sleeps.calls == [0.25]
+    assert reader._idle[0].connection is factory.connections[1]
+    lines = [r.getMessage() for r in caplog.records if "fabric_sql_connection_retry" in r.getMessage()]
+    assert lines == ["fabric_sql_connection_retry reused=false sqlstate=08S01 cause=OperationalError"]
+
+
+def test_retry_diagnostic_is_throttled_and_carries_no_message(caplog):
+    factory = _Factory()
+    reader, _ = _retrying(factory)
+    with caplog.at_level("INFO", logger="fabric.sql_endpoint"):
+        for _ in range(3):
+            reader.query("SELECT 1")
+            factory.connections[-1].fail_with = _ConnectionLost("08S01")
+    lines = [r.getMessage() for r in caplog.records if "fabric_sql_connection_retry" in r.getMessage()]
+    assert len(lines) == 1
+    assert "communication link failure" not in lines[0] and "SELECT" not in lines[0]
+
+
+def test_second_connection_failure_is_raised_without_a_further_retry():
+    factory = _Factory()
+    reader, sleeps = _retrying(factory)
     original_open = reader._open
 
     def failing_open():
@@ -852,22 +933,75 @@ def test_retry_is_single_and_not_attempted_for_fresh_connection_failures():
         pooled.connection.fail_with = _ConnectionLost()
         return pooled
 
-    factory.connections[0].fail_with = _ConnectionLost()
     reader._open = failing_open
     with pytest.raises(_ConnectionLost):
         reader.query("SELECT 1")
     assert len(factory.connections) == 2 and all(c.closed for c in factory.connections)
-    assert reader._idle == []
+    assert reader._idle == [] and sleeps.calls == [0.25]
 
-    # A brand-new connection that fails is a real outage: no retry.
+
+def test_reused_connection_failure_drops_idle_siblings_and_retries():
     factory = _Factory()
-    reader = _pooled(factory)
-    fresh_connection = reader._open()
-    fresh_connection.connection.fail_with = _ConnectionLost()
-    reader._open = lambda: fresh_connection
-    with pytest.raises(_ConnectionLost):
+    reader, sleeps = _retrying(factory)
+    first = reader._checkout()[0]
+    second = reader._checkout()[0]
+    third = reader._checkout()[0]
+    for pooled in (first, second, third):
+        reader._checkin(pooled)
+    assert len(reader._idle) == 3
+    third.connection.fail_with = _ConnectionLost("08S01")  # last idle is reused first
+
+    assert reader.query("SELECT 1") == [{"v": 1}]
+    assert len(factory.connections) == 4
+    assert all(c.closed for c in factory.connections[:3])
+    assert [p.connection for p in reader._idle] == [factory.connections[3]]
+    assert sleeps.calls == [0.25]
+
+
+def test_fresh_and_unpooled_queries_are_not_retried():
+    for kwargs, query_kwargs in (({}, {"fresh": True}), ({"pool_size": 0}, {})):
+        factory = _Factory()
+        reader, sleeps = _retrying(factory, **kwargs)
+        original_open = reader._open
+
+        def failing_open(original_open=original_open):
+            pooled = original_open()
+            pooled.connection.fail_with = _ConnectionLost()
+            return pooled
+
+        reader._open = failing_open
+        with pytest.raises(_ConnectionLost):
+            reader.query("SELECT 1", **query_kwargs)
+        assert len(factory.connections) == 1 and factory.connections[0].closed
+        assert sleeps.calls == []
+
+
+def test_failing_rollback_cannot_turn_a_timeout_into_a_retry():
+    timeout = _ConnectionLost("HYT00")
+    factory = _FailingExitFactory(_ConnectionLost("08S01"), timeout)
+    reader, sleeps = _retrying(factory)
+
+    with pytest.raises(_ConnectionLost) as raised:
         reader.query("SELECT 1")
-    assert len(factory.connections) == 1
+    assert raised.value is timeout
+    assert len(factory.connections) == 1 and sleeps.calls == []
+
+
+def test_failing_rollback_does_not_mask_the_original_connection_error():
+    link_lost = _ConnectionLost("08S01")
+    factory = _FailingExitFactory(RuntimeError("rollback exploded"), link_lost)
+    reader, sleeps = _retrying(factory)
+
+    assert reader.query("SELECT 1") == [{"v": 1}]
+    assert len(factory.connections) == 2 and sleeps.calls == [0.25]
+
+    # A non-connection query error still surfaces as itself, not the rollback's.
+    syntax = _SyntaxFailure()
+    factory = _FailingExitFactory(_ConnectionLost("08S01"), syntax)
+    reader, _ = _retrying(factory)
+    with pytest.raises(_SyntaxFailure) as raised:
+        reader.query("SELECT 1")
+    assert raised.value is syntax
 
 
 @pytest.mark.parametrize("error", [_SyntaxFailure(), _ConnectionLost("HYT00"), RuntimeError("x")])
