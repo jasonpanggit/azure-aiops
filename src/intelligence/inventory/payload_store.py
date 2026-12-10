@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import re
+import threading
+from collections import OrderedDict
 from collections.abc import Callable
 from pathlib import Path
 
@@ -23,13 +25,51 @@ class InventoryPayloadUnavailableError(ProductReadError):
 class InventoryPayloadStore:
     """Recover exact JSON strings; it never writes."""
 
-    def __init__(self, product_root: Path | str, *, max_bytes: int = 4 * 1024 * 1024) -> None:
+    def __init__(
+        self,
+        product_root: Path | str,
+        *,
+        max_bytes: int = 4 * 1024 * 1024,
+        cache_entries: int = 0,
+        cache_bytes: int = 0,
+    ) -> None:
         self._documents = BoundedProductDocuments(product_root, max_document_bytes=max_bytes)
+        # Payloads are content-addressed and verified before insertion, so a
+        # bounded LRU of them can never serve content that differs from its digest.
+        self._cache_entries = cache_entries
+        self._cache_bytes = cache_bytes
+        self._cache: OrderedDict[str, tuple[str, str, int]] = OrderedDict()
+        self._cached_bytes = 0
+        self._lock = threading.Lock()
 
     def read(self, digest: str) -> tuple[str, str]:
         """Return both exact strings only after their content identity is verified."""
         if not isinstance(digest, str) or not _DIGEST.fullmatch(digest):
             raise InventoryPayloadUnavailableError("Invalid inventory payload digest")
+        if self._cache_entries > 0:
+            with self._lock:
+                hit = self._cache.get(digest)
+                if hit is not None:
+                    self._cache.move_to_end(digest)
+                    return hit[0], hit[1]
+        tags, payload = self._read_verified(digest)
+        self._remember(digest, tags, payload)
+        return tags, payload
+
+    def _remember(self, digest: str, tags: str, payload: str) -> None:
+        size = len(tags.encode("utf-8")) + len(payload.encode("utf-8"))
+        if self._cache_entries <= 0 or size > self._cache_bytes:
+            return
+        with self._lock:
+            if digest in self._cache:
+                return
+            self._cache[digest] = (tags, payload, size)
+            self._cached_bytes += size
+            while len(self._cache) > self._cache_entries or self._cached_bytes > self._cache_bytes:
+                _, (_, _, evicted) = self._cache.popitem(last=False)
+                self._cached_bytes -= evicted
+
+    def _read_verified(self, digest: str) -> tuple[str, str]:
         try:
             snapshot = self._documents.read_snapshot(f"payloads/{digest}.json")
             if not snapshot.exists:
