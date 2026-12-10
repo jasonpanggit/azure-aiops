@@ -138,6 +138,10 @@ DEFAULT_POOL_SIZE = 4
 TOKEN_EXPIRY_MARGIN_SECONDS = 300.0
 MAX_CONNECTION_AGE_SECONDS = 600.0
 MAX_IDLE_SECONDS = 120.0
+# Fixed pause before the single retry on a new connection, so a gateway that
+# just dropped a link is not hit again within the same instant.
+RETRY_BACKOFF_SECONDS = 0.25
+RETRY_LOG_INTERVAL_SECONDS = 60.0
 # SQLSTATEs that identify a timeout rather than a lost connection.
 _TIMEOUT_SQLSTATES = frozenset({"HYT00", "HYT01"})
 
@@ -286,6 +290,49 @@ def _is_connection_error(error: BaseException) -> bool:
     return type(error).__name__ in {"OperationalError", "InterfaceError"}
 
 
+def _sqlstate(error: BaseException) -> str:
+    """The error's SQLSTATE token, or ``unknown``; never any message text."""
+    args = getattr(error, "args", ())
+    state = str(args[0]) if args else ""
+    if len(state) == 5 and state.isalnum() and state.isascii():
+        return state.upper()
+    return "unknown"
+
+
+def _cause_chain(error: BaseException) -> str:
+    names: list[str] = []
+    current: BaseException | None = error
+    while current is not None and len(names) < 4:
+        names.append(type(current).__name__)
+        current = current.__cause__ or current.__context__
+    return ">".join(names)
+
+
+class _RetryLogThrottle:
+    """Allows at most one retry diagnostic per interval per process."""
+
+    def __init__(
+        self,
+        interval_seconds: float = RETRY_LOG_INTERVAL_SECONDS,
+        monotonic: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._interval = interval_seconds
+        self._monotonic = monotonic
+        self._lock = threading.Lock()
+        self._last: float | None = None
+
+    def allow(self) -> bool:
+        now = self._monotonic()
+        with self._lock:
+            if self._last is not None and now - self._last < self._interval:
+                return False
+            self._last = now
+            return True
+
+
+_RETRY_LOG_THROTTLE = _RetryLogThrottle()
+
+
 class FabricSqlReader:
     """Executes read-only queries against the Lakehouse SQL endpoint.
 
@@ -307,6 +354,8 @@ class FabricSqlReader:
         connect: Any | None = None,
         pool_size: int | None = None,
         clock: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], None] = time.sleep,
+        retry_backoff_seconds: float = RETRY_BACKOFF_SECONDS,
     ) -> None:
         self.endpoint = endpoint
         self.credential = credential
@@ -315,6 +364,8 @@ class FabricSqlReader:
         self._connect = connect
         self._pool_size = _resolve_pool_size(pool_size)
         self._clock = clock
+        self._sleep = sleep
+        self._retry_backoff_seconds = retry_backoff_seconds
         self._lock = threading.Lock()
         self._idle: list[_PooledConnection] = []
         self._closed = False
@@ -395,6 +446,12 @@ class FabricSqlReader:
         for pooled in idle:
             _close_quietly(pooled.connection)
 
+    def _drop_idle(self) -> None:
+        with self._lock:
+            idle, self._idle[:] = list(self._idle), []
+        for pooled in idle:
+            _close_quietly(pooled.connection)
+
     def __enter__(self) -> Self:
         return self
 
@@ -406,21 +463,38 @@ class FabricSqlReader:
     ) -> list[dict[str, Any]]:
         # Entering the connection commits (or rolls back) on exit, ending the
         # transaction so a reused connection never pins an old snapshot.
-        with pooled.connection as connection:
-            cursor = connection.cursor()
-            if hasattr(cursor, "timeout"):
-                cursor.timeout = self.timeout_seconds
-            cursor.execute(sql, *parameters)
-            columns = [column[0] for column in cursor.description or []]
-            if max_rows is None:
-                rows = cursor.fetchall()
-            else:
-                rows = cursor.fetchmany(max_rows + 1)
-                if len(rows) > max_rows:
-                    raise FabricSqlQueryLimitError(
-                        f"Fabric SQL query exceeded the {max_rows}-row limit"
-                    )
-            return [dict(zip(columns, row, strict=False)) for row in rows]
+        # Rolling back a dead link can itself raise from ``__exit__``; that
+        # secondary error must not replace the query error callers classify.
+        original: BaseException | None = None
+        try:
+            with pooled.connection as connection:
+                try:
+                    return self._execute(connection, sql, parameters, max_rows)
+                except BaseException as error:
+                    original = error
+                    raise
+        except BaseException as outer:
+            if original is None or outer is original:
+                raise
+        raise original
+
+    def _execute(
+        self, connection: Any, sql: str, parameters: Iterable[Any], max_rows: int | None
+    ) -> list[dict[str, Any]]:
+        cursor = connection.cursor()
+        if hasattr(cursor, "timeout"):
+            cursor.timeout = self.timeout_seconds
+        cursor.execute(sql, *parameters)
+        columns = [column[0] for column in cursor.description or []]
+        if max_rows is None:
+            rows = cursor.fetchall()
+        else:
+            rows = cursor.fetchmany(max_rows + 1)
+            if len(rows) > max_rows:
+                raise FabricSqlQueryLimitError(
+                    f"Fabric SQL query exceeded the {max_rows}-row limit"
+                )
+        return [dict(zip(columns, row, strict=False)) for row in rows]
 
     def query(
         self,
@@ -437,7 +511,8 @@ class FabricSqlReader:
         materialize the full table in the API process.
 
         ``fresh=True`` bypasses the pool: the query runs on a brand-new
-        connection that is closed afterwards, with no retry.
+        connection that is closed afterwards, with no retry. Pooled queries
+        retry once on a new connection after a connection-level failure.
         """
         if max_rows is not None and (
             isinstance(max_rows, bool)
@@ -458,10 +533,15 @@ class FabricSqlReader:
         except Exception as error:
             # Never return a connection that raised to the pool.
             _close_quietly(pooled.connection)
-            if not (reused and _is_connection_error(error)):
+            if not _is_connection_error(error):
                 raise
-            # A reused connection may have been dropped server-side; retry
-            # the read-only query exactly once on a new connection.
+            # The link was lost, whether the connection was reused or a cold
+            # one the gateway dropped on first use. Retry the read-only query
+            # exactly once on a brand-new connection after a short pause.
+            if reused:
+                self._drop_idle()
+            self._log_retry(error, reused)
+            self._sleep(self._retry_backoff_seconds)
             pooled = self._open()
             try:
                 rows = self._run(pooled, sql, parameters, max_rows)
@@ -470,6 +550,16 @@ class FabricSqlReader:
                 raise
         self._checkin(pooled)
         return rows
+
+    def _log_retry(self, error: BaseException, reused: bool) -> None:
+        if not _RETRY_LOG_THROTTLE.allow():
+            return
+        _LOGGER.warning(
+            "fabric_sql_connection_retry reused=%s sqlstate=%s cause=%s",
+            str(reused).lower(),
+            _sqlstate(error),
+            _cause_chain(error),
+        )
 
     def table_exists(self, table: str, *, fresh: bool = False) -> bool:
         rows = self.query(
