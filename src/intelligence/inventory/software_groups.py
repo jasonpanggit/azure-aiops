@@ -21,7 +21,9 @@ from .fabric_contracts import generation_qualified_inventory_contracts
 from .models import InventorySourceStatus
 from .query_adapter import (
     _COLLATION,
+    SOFTWARE_SQL_FIELDS,
     InventoryQueryUnavailableError,
+    InventorySoftwarePage,
     InventorySqlReader,
     _identifier,
     _validate_page,
@@ -63,6 +65,25 @@ class _Fact:
 
 def _text(value: Any) -> str:
     return "" if value is None else str(value)
+
+
+def matching_mapping(
+    raw_name: str, raw_version: str, publisher: str, subscription_id: str, environment: str,
+    mappings: Sequence[Any],
+) -> Any | None:
+    """Return the first mapping for a raw identity whose scope overlaps the row's scope."""
+    row_scope = Scope.from_mapping({
+        "subscription": [subscription_id] if subscription_id else [],
+        "environment": [environment] if environment else [],
+    })
+    for mapping in mappings:
+        if (
+            mapping.raw_name == raw_name and mapping.raw_version == raw_version
+            and mapping.publisher == publisher
+            and scopes_overlap(row_scope, Scope.from_mapping(mapping.scope_predicate))
+        ):
+            return mapping
+    return None
 
 
 def _scope_predicate(scope: Scope, parameters: list[Any]) -> str:
@@ -221,20 +242,15 @@ class SqlSoftwareGroupReader:
         return {item.source_type: {**item.to_dict(), "row_count": installs} for item in statuses}
 
     def _effective(self, fact: _Fact, mappings: Sequence[Any]) -> tuple[str, str] | None:
-        row_scope = Scope.from_mapping({
-            "subscription": [fact.subscription_id] if fact.subscription_id else [],
-            "environment": [fact.environment] if fact.environment else [],
-        })
-        for mapping in mappings:
-            if (
-                mapping.raw_name == fact.raw_name and mapping.raw_version == fact.raw_version
-                and mapping.publisher == fact.publisher
-                and scopes_overlap(row_scope, Scope.from_mapping(mapping.scope_predicate))
-            ):
-                if mapping.status != "approved":
-                    return None
-                return mapping.canonical_name, mapping.canonical_version
-        return fact.software_name, fact.software_version
+        mapping = matching_mapping(
+            fact.raw_name, fact.raw_version, fact.publisher, fact.subscription_id,
+            fact.environment, mappings,
+        )
+        if mapping is None:
+            return fact.software_name, fact.software_version
+        if mapping.status != "approved":
+            return None
+        return mapping.canonical_name, mapping.canonical_version
 
     def collection(
         self, scope: Scope, *, offset: int = 0, limit: int = 100, query: str = "",
@@ -297,4 +313,164 @@ class SqlSoftwareGroupReader:
         }
 
 
-__all__ = ["SOFTWARE_GROUP_ENGINE", "SoftwareReadMetadata", "SqlSoftwareGroupReader"]
+_DETAIL_FACT_ROWS = 10_000
+_DETAIL_MAPPED_CELLS = 100
+_CELL_COLUMNS = (
+    "software_name", "software_version", "raw_software_name", "raw_software_version",
+    "publisher", "subscription_id", "environment",
+)
+
+
+def _equals(columns: Sequence[str]) -> str:
+    return " AND ".join(f"[{column}] COLLATE {_COLLATION} = ?" for column in columns)
+
+
+def _sql_text_values(values: Sequence[str]) -> bool:
+    return all(value.isascii() and value.isprintable() for value in values)
+
+
+def list_software_with_mappings(
+    reader: InventorySqlReader, generation: str, scope: Scope, *, name: str, version: str,
+    mappings: Sequence[Any], offset: int = 0, limit: int = 100,
+) -> InventorySoftwarePage:
+    """Read one effective software group from SQL, applying live mapping decisions.
+
+    A mapping depends only on columns of the group-by grain (raw identity,
+    publisher, subscription, environment), so one bounded aggregate decides
+    which cells belong to the group; the exact observation page is then read
+    with a predicate built from the few mapping-affected cells. Rows whose
+    first matching mapping is not approved are hidden, as in the legacy service.
+    """
+    _validate_page(offset, limit)
+    if not all(
+        isinstance(value, str) and value and value.isascii() and value.isprintable()
+        for value in (name, version)
+    ):
+        raise InventoryQueryUnavailableError("SQL cannot represent this software group")
+    triples = sorted({
+        (item.raw_name, item.raw_version, item.publisher) for item in mappings
+        if item.status == "approved" and item.canonical_name == name
+        and item.canonical_version == version
+    })
+    if len(triples) > _DETAIL_MAPPED_CELLS or not all(_sql_text_values(t) for t in triples):
+        raise InventoryQueryUnavailableError("SQL cannot represent these software mappings")
+    contract = generation_qualified_inventory_contracts()["inventory/software_observations"]
+    table = f"{_identifier(reader.endpoint.schema or 'dbo')}.{_identifier(contract.table_name)}"
+
+    parameters: list[Any] = [generation]
+    scoped = f"[product_generation_id] COLLATE {_COLLATION} = ? AND {_scope_predicate(scope, parameters)}"
+    base = _equals(("software_name", "software_version"))
+    candidates = [f"({base})"]
+    parameters.extend((name, version))
+    for triple in triples:
+        candidates.append(f"({_equals(('raw_software_name', 'raw_software_version', 'publisher'))})")
+        parameters.extend(triple)
+    columns = ", ".join(f"[{column}]" for column in _CELL_COLUMNS)
+    cells = reader.query(
+        f"SELECT {columns}, COUNT_BIG(*) AS [install_count] FROM {table} "
+        f"WHERE {scoped} AND ({' OR '.join(candidates)}) GROUP BY {columns}",
+        tuple(parameters), max_rows=_DETAIL_FACT_ROWS,
+    )
+
+    expected_total = 0
+    hidden: list[tuple[str, ...]] = []
+    remapped: list[tuple[str, ...]] = []
+    for cell in cells:
+        count = cell.get("install_count")
+        if type(count) is not int or count < 0:
+            raise InventoryQueryUnavailableError("Inventory SQL software count is invalid")
+        values = tuple(_text(cell[column]) for column in _CELL_COLUMNS)
+        base_name, base_version, raw_name, raw_version, publisher, subscription, environment = values
+        mapping = matching_mapping(
+            raw_name, raw_version, publisher, subscription, environment, mappings
+        )
+        if mapping is None:
+            effective = (base_name, base_version)
+        elif mapping.status != "approved":
+            effective = None
+        else:
+            effective = (mapping.canonical_name, mapping.canonical_version)
+        if mapping is not None:
+            if not _sql_text_values(values):
+                raise InventoryQueryUnavailableError("SQL cannot represent these software rows")
+            if (base_name, base_version) == (name, version):
+                hidden.append(values[2:])
+            if effective == (name, version):
+                remapped.append(values)
+        if effective == (name, version):
+            expected_total += count
+    if len(hidden) + len(remapped) > _DETAIL_MAPPED_CELLS:
+        raise InventoryQueryUnavailableError("SQL cannot represent these software mappings")
+    if not expected_total:
+        return InventorySoftwarePage([], 0, generation)
+
+    parameters = [generation]
+    scoped = f"[product_generation_id] COLLATE {_COLLATION} = ? AND {_scope_predicate(scope, parameters)}"
+    included = f"({base})"
+    parameters.extend((name, version))
+    if hidden:
+        raw_cell = _equals(_CELL_COLUMNS[2:])
+        included += f" AND NOT ({' OR '.join(f'({raw_cell})' for _ in hidden)})"
+        for values in hidden:
+            parameters.extend(values)
+    included = f"({included})"
+    if remapped:
+        full_cell = _equals(_CELL_COLUMNS)
+        included += f" OR {' OR '.join(f'({full_cell})' for _ in remapped)}"
+        for values in remapped:
+            parameters.extend(values)
+    where = f" WHERE {scoped} AND ({included})"
+    count_rows = reader.query(
+        f"SELECT COUNT_BIG(*) AS [total_count] FROM {table}{where}",
+        tuple(parameters), max_rows=1,
+    )
+    total = count_rows[0].get("total_count") if len(count_rows) == 1 else None
+    if type(total) is not int or total < 0:
+        raise InventoryQueryUnavailableError("Inventory SQL software count is invalid")
+    if total != expected_total:
+        raise InventoryQueryUnavailableError("Inventory SQL software mapped cells do not match the count")
+    projection = ", ".join(f"[{field}]" for field in SOFTWARE_SQL_FIELDS)
+    rows = reader.query(
+        f"SELECT {projection} FROM {table}{where} "
+        f"ORDER BY LOWER([resource_id]) COLLATE {_COLLATION}, "
+        f"LOWER([machine_name]) COLLATE {_COLLATION} "
+        "OFFSET ? ROWS FETCH NEXT ? ROWS ONLY",
+        (*parameters, offset, limit + 1), max_rows=limit + 1,
+    )
+    if len(rows) != min(limit + 1, max(0, total - offset)):
+        raise InventoryQueryUnavailableError("Inventory SQL software page does not match captured count")
+    return InventorySoftwarePage(
+        [_apply_mapping(row, name, version, mappings) for row in rows[:limit]], total, generation
+    )
+
+
+def _apply_mapping(
+    row: dict[str, Any], name: str, version: str, mappings: Sequence[Any]
+) -> dict[str, Any]:
+    mapping = matching_mapping(
+        _text(row["raw_software_name"]), _text(row["raw_software_version"]),
+        _text(row["publisher"]), _text(row["subscription_id"]), _text(row["environment"]),
+        mappings,
+    )
+    if mapping is None:
+        projected = dict(row)
+    elif mapping.status != "approved":
+        raise InventoryQueryUnavailableError("Inventory SQL software row is hidden by a mapping")
+    else:
+        projected = {
+            **row, "software_name": mapping.canonical_name,
+            "software_version": mapping.canonical_version,
+            "canonical_identity": mapping.canonical_identity, "mapping_id": mapping.mapping_id,
+            "mapping_status": mapping.status, "mapping_revision": mapping.revision,
+            "mapping_method": mapping.method, "mapping_confidence": mapping.confidence,
+            "mapping_source_timestamp": mapping.source_timestamp,
+        }
+    if (projected["software_name"], projected["software_version"]) != (name, version):
+        raise InventoryQueryUnavailableError("Inventory SQL software row is outside the group")
+    return projected
+
+
+__all__ = [
+    "SOFTWARE_GROUP_ENGINE", "SoftwareReadMetadata", "SqlSoftwareGroupReader",
+    "list_software_with_mappings", "matching_mapping",
+]

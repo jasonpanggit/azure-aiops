@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 import time
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
@@ -1355,11 +1355,22 @@ class FabricSqlInventoryQueryAdapter:
         return resource
 
     def list_software(
-        self, scope: Scope, *, name: str, version: str, offset: int = 0, limit: int = 100
+        self, scope: Scope, *, name: str, version: str, offset: int = 0, limit: int = 100,
+        mappings: Sequence[Any] = (),
     ) -> InventorySoftwarePage:
-        """Read an exact software group, scoped and bounded before pagination."""
+        """Read an exact software group, scoped and bounded before pagination.
+
+        Any supplied mapping repository state is applied in SQL at group grain.
+        """
         _require_scope(scope)
         _validate_page(offset, limit)
+        if mappings:
+            from .software_groups import list_software_with_mappings
+
+            return list_software_with_mappings(
+                self._reader, self.generation, scope, name=name, version=version,
+                mappings=mappings, offset=offset, limit=limit,
+            )
         if not all(
             isinstance(value, str) and value and value.isascii() and value.isprintable()
             for value in (name, version)
