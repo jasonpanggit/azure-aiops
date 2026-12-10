@@ -24,7 +24,7 @@ from .query_adapter import (
     InventoryQueryUnavailableError,
     InventorySqlReader,
 )
-from .read_port import InventoryAssetRead, InventoryReadPort
+from .read_port import InventoryAssetRead, InventoryExportRead, InventoryReadPort
 from .service import InventoryService
 from .sql_availability import FabricSqlInventoryAvailability
 from .sql_generation import FabricSqlInventoryGenerationVerifier
@@ -95,6 +95,7 @@ class InventorySqlReadPort:
                 observed_at=self.source.service.observed_at,
                 generation_id=self.source.service.generation_id,
                 product_generation_id=page.generation_id,
+                query_version=self.source.service.query_version,
             )
         expected_row = {key: value for key, value in expected.items() if key != "containment"}
         selected = next((row for row in page.resources if row == expected_row), None)
@@ -109,7 +110,12 @@ class InventorySqlReadPort:
             observed_at=self.source.service.observed_at,
             generation_id=self.source.service.generation_id,
             product_generation_id=page.generation_id,
+            query_version=self.source.service.query_version,
         )
+
+    def export_rows(self, scope: Any) -> InventoryExportRead:
+        """Capture from the pinned source generation that SQL pages are qualified against."""
+        return self.source.export_rows(scope)
 
     def get_resource(self, scope: Any, resource_id: str) -> dict[str, Any] | None:
         """Return the exact authorized identity from SQL, qualified against the source."""
