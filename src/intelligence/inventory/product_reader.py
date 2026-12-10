@@ -287,26 +287,26 @@ class InventorySqlReadPort:
 
     def software_detail(
         self, name: str, version: str, scope: Any, *, offset: int = 0,
-        limit: int = 100, mapping_revision: int,
+        limit: int = 100,
     ) -> dict[str, Any] | None:
-        """Return a software detail page when SQL matches the unmapped source projection."""
+        """Return a software detail page with live mapping decisions applied in SQL."""
         repository = self.source.service.mapping_repository
         mapping = repository.read()
-        if mapping.repository_revision != mapping_revision or mapping.mappings:
-            raise InventoryQueryUnavailableError("Inventory software mappings changed")
+        mapping_revision = mapping.repository_revision
         expected = self.source.service.software_detail(
             name, version, scope, offset=offset, limit=limit
         )
         try:
             page = self.adapter.list_software(
-                scope, name=name, version=version, offset=offset, limit=limit
+                scope, name=name, version=version, offset=offset, limit=limit,
+                mappings=mapping.mappings,
             )
         except (AzureError, ProductReadError, OSError) as exc:
             raise InventoryQueryUnavailableError(
                 "Inventory SQL software detail is unavailable"
             ) from exc
         current = repository.read()
-        if current.repository_revision != mapping_revision or current.mappings:
+        if current.repository_revision != mapping_revision:
             raise InventoryQueryUnavailableError("Inventory software mappings changed")
         if expected is None:
             if page.total:

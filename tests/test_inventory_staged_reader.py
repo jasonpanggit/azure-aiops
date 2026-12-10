@@ -131,10 +131,22 @@ def readers(product, tmp_path, request):
             )
         if (
             table.logical_name == "inventory/software_observations"
-            and getattr(request, "param", None) == "software"
+            and getattr(request, "param", None) in {"software", "software-mixed"}
         ):
             rows = []
-            for subscription, machine in (("sub-a", "one"), ("sub-a", "two"), ("sub-b", "three")):
+            specs = [
+                ("sub-a", "one", "Example App", "1.0", "Example", "prod"),
+                ("sub-a", "two", "Example App", "1.0", "Example", "prod"),
+                ("sub-b", "three", "Example App", "1.0", "Example", "prod"),
+            ]
+            if request.param == "software-mixed":
+                specs += [
+                    ("sub-a", "four", "Example App", "1.0", "Other", "prod"),
+                    ("sub-a", "five", "Example App", "1.0", "Example", "dev"),
+                    ("sub-a", "six", "Other App", "3.0", "Other", "prod"),
+                    ("sub-b", "seven", "Other App", "3.0", "Other", "prod"),
+                ]
+            for subscription, machine, sw_name, sw_version, publisher, environment in specs:
                 row = {
                     field.name: (
                         "" if pa.types.is_string(field.type)
@@ -148,18 +160,18 @@ def readers(product, tmp_path, request):
                     product_generation_id=product.generation,
                     subscription_scope_key=subscription,
                     subscription_id=subscription,
-                    software_name="Example App", software_version="1.0",
-                    canonical_name="Example App", canonical_version="1.0",
-                    canonical_identity="Example App|1.0",
-                    raw_software_name="Example App", raw_software_version="v1.0",
+                    software_name=sw_name, software_version=sw_version,
+                    canonical_name=sw_name, canonical_version=sw_version,
+                    canonical_identity=f"{sw_name}|{sw_version}",
+                    raw_software_name=sw_name, raw_software_version=f"v{sw_version}",
                     resource_id=f"/subscriptions/{subscription}/machines/{machine}",
                     machine_name=machine, computer=machine,
                     source_computer_id=machine, source_type="arc",
                     join_status="linked", resource_join_status="linked",
-                    resource_group="rg", environment="prod", publisher="Example",
+                    resource_group="rg", environment=environment, publisher=publisher,
                     observed_at="2026-12-01T14:30:40+00:00",
                     time_generated="2026-12-01T14:30:40+00:00",
-                    raw_identity={"name": "Example App", "version": "v1.0"},
+                    raw_identity={"name": sw_name, "version": f"v{sw_version}"},
                     evidence=[{
                         "source_engine": "logs", "source_table": "ConfigurationData",
                         "observed_at": "2026-12-01T14:30:40+00:00",
@@ -445,53 +457,193 @@ def test_software_detail_parameterizes_group_identity(readers):
     assert all(name not in sql for sql, _, _ in queries)
 
 
-@pytest.mark.parametrize("readers", ["software"], indirect=True)
-def test_software_detail_preserves_approved_mapping_on_legacy(readers):
+def _decide(readers, raw_name, raw_version, publisher, canonical, decision, scope=None):
     repository = readers.legacy.mapping_repository
     mapping = repository.suggest(
-        raw_name="Example App", raw_version="v1.0", publisher="Example",
-        canonical_name="Renamed App", canonical_version="2.0",
+        raw_name=raw_name, raw_version=raw_version, publisher=publisher,
+        canonical_name=canonical[0], canonical_version=canonical[1],
         method="operator", confidence=1.0, source_timestamp="2026-12-01T14:30:40+00:00",
+        scope_predicate=scope,
     )
-    repository.decide(
-        mapping.mapping_id, decision="approved", expected_revision=mapping.revision,
-        actor="test", scope_snapshot={},
-    )
-
-    def forbidden():
-        raise AssertionError("Mapped software reached the SQL product")
-
-    result = _staged(readers, provider=forbidden).software_detail(
-        "Renamed App", "2.0", SCOPE
-    )
-    assert result == readers.legacy.software_detail("Renamed App", "2.0", SCOPE)
-    assert result["total"] == 2
-    assert not readers.sql.calls
-
-
-@pytest.mark.parametrize("readers", ["software"], indirect=True)
-@pytest.mark.parametrize("decision", ["suggested", "rejected"])
-def test_software_detail_keeps_nonapproved_mappings_on_legacy(readers, decision):
-    repository = readers.legacy.mapping_repository
-    mapping = repository.suggest(
-        raw_name="Example App", raw_version="v1.0", publisher="Example",
-        canonical_name="Renamed App", canonical_version="2.0",
-        source_timestamp="2026-12-01T14:30:40+00:00",
-    )
-    if decision == "rejected":
+    if decision != "suggested":
         repository.decide(
-            mapping.mapping_id, decision="rejected", expected_revision=mapping.revision,
+            mapping.mapping_id, decision=decision, expected_revision=mapping.revision,
             actor="test", scope_snapshot={},
         )
+    return mapping
 
-    def forbidden():
-        raise AssertionError("Mapped software reached the SQL product")
 
-    result = _staged(readers, provider=forbidden).software_detail(
-        "Example App", "1.0", SCOPE
+def _assert_sql_parity(readers, key, scope=SCOPE, stage=InventoryReaderStage.CANARY):
+    name, version = key.split("|")
+    port = _staged(readers, stage=stage)
+    expected_all = readers.legacy.software_detail(name, version, scope, offset=0, limit=100)
+    total = expected_all["total"] if expected_all else 0
+    for limit in (1, 2, 100):
+        for offset in range(0, total + 1, limit):
+            result = port.software_detail(name, version, scope, offset=offset, limit=limit)
+            expected = readers.legacy.software_detail(
+                name, version, scope, offset=offset, limit=limit
+            )
+            if expected is None:
+                assert result is None
+                continue
+            assert result["data"] == expected["data"]
+            assert result["total"] == expected["total"]
+            assert result["evidence"] == expected["evidence"]
+            assert result["warnings"] == expected["warnings"]
+            assert result["product_generation_id"] == readers.product.generation
+            assert result["source_table"].startswith("inventory_software_observations")
+    if expected_all is None:
+        assert port.software_detail(name, version, scope) is None
+    return total
+
+
+EXAMPLE = ("Example App", "v1.0", "Example")
+RENAMED = ("Renamed App", "2.0")
+
+
+@pytest.mark.parametrize("readers", ["software-mixed"], indirect=True)
+@pytest.mark.parametrize(("decisions", "keys"), [
+    ([], ["Example App|1.0", "Other App|3.0", "Missing|1.0"]),
+    ([(EXAMPLE, RENAMED, "approved", None)],
+     ["Renamed App|2.0", "Example App|1.0", "Other App|3.0"]),
+    ([(EXAMPLE, RENAMED, "rejected", None)], ["Renamed App|2.0", "Example App|1.0"]),
+    ([(EXAMPLE, RENAMED, "suggested", None)], ["Renamed App|2.0", "Example App|1.0"]),
+    ([(EXAMPLE, ("Example App", "1.0"), "approved", None)], ["Example App|1.0"]),
+    ([(("Other App", "v3.0", "Other"), ("Example App", "1.0"), "approved", None)],
+     ["Example App|1.0", "Other App|3.0"]),
+    ([
+        (EXAMPLE, RENAMED, "approved", None),
+        (("Example App", "v1.0", "Other"), RENAMED, "suggested", None),
+        (("Other App", "v3.0", "Other"), ("Example App", "1.0"), "rejected", None),
+    ], ["Renamed App|2.0", "Example App|1.0", "Other App|3.0"]),
+    ([(EXAMPLE, RENAMED, "approved", {"environment": ["dev"]})],
+     ["Renamed App|2.0", "Example App|1.0"]),
+    ([(EXAMPLE, RENAMED, "approved", {"subscription": ["sub-b"]})],
+     ["Renamed App|2.0", "Example App|1.0"]),
+], ids=[
+    "none", "approved", "rejected", "suggested", "approved-to-same-canonical",
+    "approved-merge", "mixed", "environment-scoped", "other-subscription-scoped",
+])
+def test_software_detail_sql_matches_legacy_in_every_mapping_state(readers, decisions, keys):
+    for raw, canonical, decision, scope in decisions:
+        _decide(readers, *raw, canonical, decision, scope)
+    for key in keys:
+        _assert_sql_parity(readers, key)
+
+
+@pytest.mark.parametrize("readers", ["software-mixed"], indirect=True)
+def test_software_detail_mapping_scope_overlap_edges(readers):
+    _decide(readers, *EXAMPLE, RENAMED, "approved", {"subscription": ["sub-b"]})
+    # A mapping scoped to another subscription never applies to sub-a.
+    assert _assert_sql_parity(readers, "Renamed App|2.0") == 0
+    assert _assert_sql_parity(readers, "Example App|1.0") == 4
+    both = Scope.from_mapping({"subscription": ["sub-a", "sub-b"]})
+    selector = InventoryReaderSelector(InventoryReaderStage.DEFAULT_ON)
+    port = StagedInventoryReadPort(selector, readers.local, readers.provider, lambda: None)
+    sub_b = Scope.from_mapping({"subscription": ["sub-b"]})
+    for scope in (sub_b, both):
+        for key in ("Renamed App|2.0", "Example App|1.0"):
+            name, version = key.split("|")
+            result = port.software_detail(name, version, scope)
+            expected = readers.legacy.software_detail(name, version, scope)
+            assert (result and result["data"]) == (expected and expected["data"])
+            assert (result and result["total"]) == (expected and expected["total"])
+    assert port.software_detail("Renamed App", "2.0", sub_b)["total"] == 1
+
+
+@pytest.mark.parametrize("readers", ["software-mixed"], indirect=True)
+def test_staged_port_serves_software_detail_from_sql_when_mappings_exist(readers):
+    _decide(readers, *EXAMPLE, RENAMED, "approved")
+    _decide(readers, "Other App", "v3.0", "Other", ("Other App", "9"), "rejected")
+    calls = []
+
+    class NoLegacy(InventoryReadPort):
+        def software_detail(self, *args, **kwargs):
+            raise AssertionError("Mapped software fell back to the legacy service")
+
+    port = StagedInventoryReadPort(
+        InventoryReaderSelector(InventoryReaderStage.DEFAULT_ON), NoLegacy(readers.legacy),
+        lambda: calls.append(1) or readers.provider(), lambda: None,
     )
-    assert result == readers.legacy.software_detail("Example App", "1.0", SCOPE) is None
-    assert not readers.sql.calls
+    readers.provider()
+    readers.sql.calls.clear()
+    result = port.software_detail("Renamed App", "2.0", SCOPE)
+    assert result["total"] == 3 and calls
+    queries = [
+        sql for sql, _, _ in readers.sql.calls if "inventory_software_observations" in sql
+    ]
+    # One group-grain aggregate, one count and one page.
+    assert len(queries) == 3 and len(readers.sql.calls) == 3
+    assert any("GROUP BY" in sql for sql in queries)
+    assert all(rows <= 10_000 for _, _, rows in readers.sql.calls)
+
+
+@pytest.mark.parametrize("readers", ["software-mixed"], indirect=True)
+def test_software_detail_unmapped_group_keeps_two_sql_queries(readers):
+    readers.provider()
+    readers.sql.calls.clear()
+    _staged(readers).software_detail("Example App", "1.0", SCOPE)
+    assert len(readers.sql.calls) == 2
+
+
+@pytest.mark.parametrize("readers", ["software-mixed"], indirect=True)
+def test_software_detail_fails_closed_on_non_ascii_mapping_or_cell(readers):
+    _decide(readers, "Éxample App", "v1.0", "Example", RENAMED, "approved")
+    with pytest.raises(InventoryQueryUnavailableError):
+        _staged(readers).software_detail("Renamed App", "2.0", SCOPE)
+
+
+@pytest.mark.parametrize("readers", ["software-mixed"], indirect=True)
+def test_software_detail_fails_closed_on_non_ascii_mapped_cell(readers):
+    _decide(readers, *EXAMPLE, RENAMED, "approved")
+    table = next(
+        table.physical_name for table in readers.product.tables
+        if table.logical_name == "inventory/software_observations"
+    )
+    readers.sql.connection.execute(
+        f'UPDATE dbo."{table}" SET environment = ? WHERE machine_name = ?', ("pród", "one")
+    )
+    with pytest.raises(InventoryQueryUnavailableError):
+        _staged(readers).software_detail("Renamed App", "2.0", SCOPE)
+
+
+@pytest.mark.parametrize("readers", ["software-mixed"], indirect=True)
+@pytest.mark.parametrize("column", ["machine_name", "software_type"])
+def test_software_detail_mapped_mismatch_is_unavailable(readers, column):
+    _decide(readers, *EXAMPLE, RENAMED, "approved")
+    table = next(
+        table.physical_name for table in readers.product.tables
+        if table.logical_name == "inventory/software_observations"
+    )
+    readers.sql.connection.execute(
+        f'UPDATE dbo."{table}" SET {column} = ? WHERE machine_name = ?', ("tampered", "two")
+    )
+    with pytest.raises(InventoryQueryUnavailableError, match="differs"):
+        _staged(readers).software_detail("Renamed App", "2.0", SCOPE)
+
+
+@pytest.mark.parametrize("readers", ["software-mixed"], indirect=True)
+def test_software_detail_mapped_count_mismatch_is_unavailable(readers):
+    _decide(readers, *EXAMPLE, RENAMED, "approved")
+    table = next(
+        table.physical_name for table in readers.product.tables
+        if table.logical_name == "inventory/software_observations"
+    )
+    readers.sql.connection.execute(
+        f'DELETE FROM dbo."{table}" WHERE machine_name = ?', ("one",)
+    )
+    with pytest.raises(InventoryQueryUnavailableError):
+        _staged(readers).software_detail("Renamed App", "2.0", SCOPE)
+
+
+@pytest.mark.parametrize("readers", ["software-mixed"], indirect=True)
+def test_software_detail_mapped_parameterizes_every_value(readers):
+    _decide(readers, "Example App' OR 1=1 --", "v1.0", "Ex'ample", RENAMED, "approved")
+    _decide(readers, *EXAMPLE, RENAMED, "approved")
+    _staged(readers).software_detail("Renamed App", "2.0", SCOPE)
+    sql_text = " ".join(sql for sql, _, _ in readers.sql.calls)
+    assert "OR 1=1" not in sql_text and "Ex'ample" not in sql_text
 
 
 @pytest.mark.parametrize("readers", ["software"], indirect=True)
