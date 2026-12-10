@@ -402,6 +402,8 @@ def _publish_combined_snapshot_to_fabric(
             build_sql_reader(
                 _inventory_sql_endpoint(lakehouse, fabric_config),
                 credential,
+                # Visibility polling must observe each query on a fresh connection.
+                pool_size=0,
             )
             if fabric_config.sql_endpoint_enabled
             else None

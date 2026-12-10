@@ -635,3 +635,261 @@ def test_runtime_default_exposure_reader_blocks_when_readiness_is_incomplete(
             credential,
         )
     ]
+
+
+# --- connection pool -------------------------------------------------------
+
+
+class _ConnectionLost(Exception):
+    """Stands in for pyodbc.OperationalError (a connection-level failure)."""
+
+    __module__ = "pyodbc"
+
+    def __init__(self, state="08S01"):
+        super().__init__(state, "communication link failure")
+
+
+_ConnectionLost.__name__ = "OperationalError"
+
+
+class _SyntaxFailure(Exception):
+    __module__ = "pyodbc"
+
+    def __init__(self):
+        super().__init__("42000", "syntax error")
+
+
+_SyntaxFailure.__name__ = "ProgrammingError"
+
+
+class _PoolConnection:
+    def __init__(self, factory):
+        self.factory = factory
+        self.closed = False
+        self.active = 0
+        self.max_active = 0
+        self.fail_with = None
+
+    def cursor(self):
+        return self
+
+    @property
+    def description(self):
+        return [("v",)]
+
+    def execute(self, sql, *parameters):
+        self.active += 1
+        self.max_active = max(self.max_active, self.active)
+        self.factory.on_execute(self)
+        try:
+            if self.fail_with is not None:
+                raise self.fail_with
+        finally:
+            self.active -= 1
+
+    def fetchall(self):
+        return [(1,)]
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def close(self):
+        self.closed = True
+
+
+class _Factory:
+    def __init__(self):
+        self.connections: list[_PoolConnection] = []
+        self.on_execute = lambda connection: None
+
+    def __call__(self):
+        connection = _PoolConnection(self)
+        self.connections.append(connection)
+        return connection
+
+
+class _Clock:
+    def __init__(self):
+        self.now = 1000.0
+
+    def __call__(self):
+        return self.now
+
+
+def _pooled(factory, **kwargs):
+    return FabricSqlReader(
+        ENDPOINT, credential=None, connect=factory, clock=kwargs.pop("clock", _Clock()), **kwargs
+    )
+
+
+def test_sequential_queries_reuse_one_connection():
+    factory = _Factory()
+    reader = _pooled(factory)
+
+    for _ in range(3):
+        assert reader.query("SELECT 1") == [{"v": 1}]
+
+    assert len(factory.connections) == 1
+
+
+def test_pool_size_zero_and_fresh_open_a_new_connection_each_time():
+    factory = _Factory()
+    _pooled(factory, pool_size=0).query("SELECT 1")
+    _pooled(factory, pool_size=0).query("SELECT 1")
+    assert len(factory.connections) == 2 and all(c.closed for c in factory.connections)
+
+    factory = _Factory()
+    reader = _pooled(factory)
+    reader.query("SELECT 1")
+    reader.query("SELECT 1", fresh=True)
+    reader.query("SELECT 1")
+    assert len(factory.connections) == 2
+    assert factory.connections[1].closed and not factory.connections[0].closed
+
+
+def test_pool_size_env_override(monkeypatch):
+    monkeypatch.setenv("AIOPS_FABRIC_SQL_POOL_SIZE", "0")
+    factory = _Factory()
+    _pooled(factory).query("SELECT 1")
+    assert factory.connections[0].closed
+
+    monkeypatch.setenv("AIOPS_FABRIC_SQL_POOL_SIZE", "junk")
+    assert _pooled(_Factory())._pool_size == 4
+
+
+def test_concurrent_queries_never_share_a_connection_and_pool_is_bounded():
+    import threading
+
+    factory = _Factory()
+    barrier = threading.Barrier(6)
+
+    def on_execute(connection):
+        barrier.wait(timeout=5)
+
+    factory.on_execute = on_execute
+    reader = _pooled(factory, pool_size=2)
+    threads = [threading.Thread(target=reader.query, args=("SELECT 1",)) for _ in range(6)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert len(factory.connections) == 6
+    assert all(connection.max_active == 1 for connection in factory.connections)
+    assert sum(not connection.closed for connection in factory.connections) == 2
+    assert len(reader._idle) == 2
+
+
+def test_connections_are_retired_by_age_idle_and_token_expiry():
+    clock = _Clock()
+    factory = _Factory()
+    reader = _pooled(factory, clock=clock)
+    reader.query("SELECT 1")
+    clock.now += 601  # beyond max age
+    reader.query("SELECT 1")
+    assert len(factory.connections) == 2 and factory.connections[0].closed
+
+    clock.now += 121  # beyond idle timeout
+    reader.query("SELECT 1")
+    assert len(factory.connections) == 3 and factory.connections[1].closed
+
+    reader._idle[0].token_deadline = clock.now + 5  # token about to expire
+    clock.now += 10
+    reader.query("SELECT 1")
+    assert len(factory.connections) == 4 and factory.connections[2].closed
+
+
+def test_token_expiry_margin_sets_connection_deadline(monkeypatch):
+    import sys
+    import time
+
+    opened = []
+
+    class _Pyodbc:
+        @staticmethod
+        def connect(connection_string, **kwargs):
+            opened.append((connection_string, kwargs))
+            return _Factory()()
+
+    monkeypatch.setitem(sys.modules, "pyodbc", _Pyodbc)
+    clock = _Clock()
+    expires_on = time.time() + 3600
+    credential = SimpleNamespace(
+        get_token=lambda scope: SimpleNamespace(token="tok", expires_on=expires_on)
+    )
+    reader = FabricSqlReader(ENDPOINT, credential, clock=clock, timeout_seconds=7)
+    pooled = reader._open()
+
+    assert 3290 < pooled.token_deadline - clock.now < 3300  # 3600s minus 300s margin
+    connection_string, kwargs = opened[0]
+    assert "Encrypt=Yes;TrustServerCertificate=No;" in connection_string
+    assert kwargs["timeout"] == 7 and 1256 in kwargs["attrs_before"]
+
+
+def test_broken_reused_connection_is_discarded_and_retried_once():
+    factory = _Factory()
+    reader = _pooled(factory)
+    reader.query("SELECT 1")
+    factory.connections[0].fail_with = _ConnectionLost()
+
+    assert reader.query("SELECT 1") == [{"v": 1}]
+    assert len(factory.connections) == 2
+    assert factory.connections[0].closed and not factory.connections[1].closed
+    assert reader._idle[0].connection is factory.connections[1]
+
+
+def test_retry_is_single_and_not_attempted_for_fresh_connection_failures():
+    factory = _Factory()
+    reader = _pooled(factory)
+    reader.query("SELECT 1")
+    original_open = reader._open
+
+    def failing_open():
+        pooled = original_open()
+        pooled.connection.fail_with = _ConnectionLost()
+        return pooled
+
+    factory.connections[0].fail_with = _ConnectionLost()
+    reader._open = failing_open
+    with pytest.raises(_ConnectionLost):
+        reader.query("SELECT 1")
+    assert len(factory.connections) == 2 and all(c.closed for c in factory.connections)
+    assert reader._idle == []
+
+    # A brand-new connection that fails is a real outage: no retry.
+    factory = _Factory()
+    reader = _pooled(factory)
+    fresh_connection = reader._open()
+    fresh_connection.connection.fail_with = _ConnectionLost()
+    reader._open = lambda: fresh_connection
+    with pytest.raises(_ConnectionLost):
+        reader.query("SELECT 1")
+    assert len(factory.connections) == 1
+
+
+@pytest.mark.parametrize("error", [_SyntaxFailure(), _ConnectionLost("HYT00"), RuntimeError("x")])
+def test_non_connection_errors_are_not_retried_but_discard_the_connection(error):
+    factory = _Factory()
+    reader = _pooled(factory)
+    reader.query("SELECT 1")
+    factory.connections[0].fail_with = error
+
+    with pytest.raises(type(error)):
+        reader.query("SELECT 1")
+    assert len(factory.connections) == 1
+    assert factory.connections[0].closed and reader._idle == []
+
+
+def test_close_closes_all_and_context_manager_closes():
+    factory = _Factory()
+    with _pooled(factory) as reader:
+        reader.query("SELECT 1")
+        reader.query("SELECT 1", fresh=True)
+    assert all(connection.closed for connection in factory.connections)
+    assert reader._idle == []
+
+    reader.query("SELECT 1")  # still works, unpooled
+    assert factory.connections[-1].closed
