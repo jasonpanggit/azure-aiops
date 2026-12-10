@@ -191,6 +191,10 @@ class SqliteInventorySqlReader:
         self.connection = sqlite3.connect(":memory:", check_same_thread=False)
         self.connection.row_factory = sqlite3.Row
         self.connection.execute("ATTACH DATABASE ':memory:' AS dbo")
+        self.connection.create_function(
+            "ISNONASCII", 1,
+            lambda value: int(value is not None and any(not " " <= c <= "~" for c in value)),
+        )
         self.calls: list[SqlCall] = []
         self._ordered: dict[tuple[str, tuple[Any, ...]], list[dict[str, Any]]] = {}
         contracts = generation_qualified_inventory_contracts()
@@ -241,6 +245,9 @@ class SqliteInventorySqlReader:
             sql.replace("COUNT_BIG(", "COUNT(")
             .replace("DATALENGTH(", "LENGTH(")
             .replace("COLLATE Latin1_General_100_BIN2_UTF8", "COLLATE BINARY")
+        )
+        translated = re.sub(
+            r"(\[\w+\]) COLLATE BINARY LIKE '%\[\^ -~\]%'", r"ISNONASCII(\1)", translated
         )
         if "OFFSET ? ROWS FETCH NEXT ? ROWS ONLY" in translated:
             # Page the ordered result in Python so a scan runs its ordering

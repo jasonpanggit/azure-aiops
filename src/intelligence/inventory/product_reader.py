@@ -30,6 +30,8 @@ from .sql_availability import FabricSqlInventoryAvailability
 from .sql_generation import FabricSqlInventoryGenerationVerifier
 from .status_store import InventoryStatusStore
 
+_SQL_ENGINE = "intelligence.inventory.FabricSqlInventoryQueryAdapter"
+
 
 @dataclass(frozen=True)
 class InventorySqlReadPort:
@@ -38,8 +40,8 @@ class InventorySqlReadPort:
     adapter: FabricSqlInventoryQueryAdapter
     source: InventoryReadPort
 
-    def list_resources(self, scope: Any, **kwargs: Any) -> dict[str, Any]:
-        """Return SQL rows only after exact same-generation main projection qualification."""
+    def _qualified_page(self, scope: Any, **kwargs: Any) -> tuple[dict[str, Any], Any]:
+        """Run the source projection and the SQL page, failing closed on any difference."""
         if kwargs.get("limit", 100) is None:
             raise InventoryQueryUnavailableError("Inventory SQL page operation is unsupported")
         expected = self.source.list_resources(scope, **kwargs)
@@ -59,12 +61,46 @@ class InventorySqlReadPort:
             raise InventoryQueryUnavailableError(
                 "Inventory SQL page differs from its verified source projection"
             )
+        return expected, page
+
+    def list_resources(self, scope: Any, **kwargs: Any) -> dict[str, Any]:
+        """Return SQL rows, facets and PaaS groups only after exact source qualification."""
+        expected, page = self._qualified_page(scope, **kwargs)
+        try:
+            facets = self.adapter.resource_facets(scope)
+            paas_groups = (
+                self.adapter.list_paas_groups(scope) if kwargs.get("family") == "paas" else None
+            )
+        except (AzureError, ProductReadError, OSError) as exc:
+            raise InventoryQueryUnavailableError("Inventory SQL facets are unavailable") from exc
+        groups, group_total = expected["groups"], expected["group_total"]
+        if paas_groups is not None:
+            groups = paas_groups.data["groups"]
+            if kwargs.get("resource_type"):
+                wanted = kwargs["resource_type"].casefold()
+                groups = [
+                    group for group in groups
+                    if str(group.get("resource_type") or "").casefold() == wanted
+                ]
+            group_total = len(groups)
+        if (
+            facets.generation_id != page.generation_id
+            or (paas_groups is not None and paas_groups.generation_id != page.generation_id)
+            or facets.facets != expected["facets"]
+            or facets.represented_count != expected["represented_count"]
+            or groups != expected["groups"] or group_total != expected["group_total"]
+        ):
+            raise InventoryQueryUnavailableError(
+                "Inventory SQL aggregates differ from their verified source projection"
+            )
         contracts = generation_qualified_inventory_contracts()
         return {
             **expected, "resources": page.resources, "total": page.total,
+            "facets": facets.facets, "represented_count": facets.represented_count,
+            "groups": groups, "group_total": group_total,
             "generation_id": self.source.service.generation_id,
             "product_generation_id": page.generation_id,
-            "source_engine": "intelligence.inventory.FabricSqlInventoryQueryAdapter",
+            "source_engine": _SQL_ENGINE,
             "source_table": ",".join(contracts[name].table_name for name in (
                 "inventory/os_observations", "inventory/resource_observations"
             )),
@@ -145,14 +181,14 @@ class InventorySqlReadPort:
             raise InventoryQueryUnavailableError(
                 "Inventory SQL OS collection filters are unsupported"
             )
-        page = self.list_resources(scope, family="os", offset=offset, limit=limit)
+        _expected, sql_page = self._qualified_page(scope, family="os", offset=offset, limit=limit)
         result = self.source.service.collection(
             scope, offset=offset, limit=limit, query=query, filters=filters
         )
         return {
             **result,
-            "product_generation_id": page["product_generation_id"],
-            "source_engine": page["source_engine"],
+            "product_generation_id": sql_page.generation_id,
+            "source_engine": _SQL_ENGINE,
             "source_table": self._source_table({"family": "os"}),
         }
 
@@ -165,14 +201,34 @@ class InventorySqlReadPort:
             raise InventoryQueryUnavailableError(
                 "Inventory SQL PaaS collection filters are unsupported"
             )
-        page = self.list_resources(scope, family="paas", offset=offset, limit=limit)
+        _expected, sql_page = self._qualified_page(
+            scope, family="paas", offset=offset, limit=limit
+        )
         result = self.source.service.paas_collection(
             scope, offset=offset, limit=limit, query=query, filters=filters
         )
+        try:
+            sql_groups = self.adapter.list_paas_groups(scope, offset=offset, limit=limit)
+        except (AzureError, ProductReadError, OSError) as exc:
+            raise InventoryQueryUnavailableError(
+                "Inventory SQL PaaS groups are unavailable"
+            ) from exc
+        source_data = result["data"]
+        if (
+            sql_groups.generation_id != sql_page.generation_id
+            or sql_groups.total != result["total"]
+            or sql_groups.row_count != source_data["source_status"]["paas"]["row_count"]
+            or any(sql_groups.data[key] != source_data[key] for key in sql_groups.data)
+        ):
+            raise InventoryQueryUnavailableError(
+                "Inventory SQL PaaS groups differ from their verified source projection"
+            )
         return {
             **result,
-            "product_generation_id": page["product_generation_id"],
-            "source_engine": page["source_engine"],
+            "data": {**source_data, **sql_groups.data},
+            "total": sql_groups.total,
+            "product_generation_id": sql_page.generation_id,
+            "source_engine": _SQL_ENGINE,
             "source_table": self._source_table({"family": "paas"}),
         }
 

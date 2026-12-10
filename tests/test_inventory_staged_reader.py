@@ -1236,8 +1236,8 @@ def test_repeat_requests_reuse_the_qualified_pointer_and_availability_counts(rea
     assert second == first
     assert authority.pointer_reads == reads_after_first
     assert authority.probes == 2
-    # count + page only; the three scoped availability counts are cached.
-    assert len(readers.sql.calls) - first_queries == 2
+    # count + page + one facets aggregate; the scoped availability counts are cached.
+    assert len(readers.sql.calls) - first_queries == 3
 
 
 def test_pointer_change_is_never_served_from_the_cache(readers):
@@ -1269,8 +1269,8 @@ def test_cached_availability_never_widens_scope_and_is_keyed_by_exact_scope(read
     assert result["resources"] == []
     assert any("sub-b" in params for _, params, _ in readers.sql.calls)
     assert not any("sub-a" in params for _, params, _ in readers.sql.calls)
-    # The new scope paid for its own availability queries (2 page + 3 counts).
-    assert len(readers.sql.calls) == 5
+    # The new scope paid for its own availability queries (2 page + 3 counts + 1 facets).
+    assert len(readers.sql.calls) == 6
 
 
 def test_sql_page_drift_after_warm_cache_still_fails_closed(readers):
@@ -1356,3 +1356,87 @@ def test_probe_etag_matches_the_snapshot_identity_and_reports_absence(readers):
     documents = BoundedProductDocuments(readers.product.root)
     assert documents.probe_etag("current.json") == documents.read_snapshot("current.json").etag
     assert documents.probe_etag("missing.json") is None
+
+
+def _aggregate_queries(readers, marker):
+    return [call for call in readers.sql.calls if marker in call[0]]
+
+
+def test_selected_paas_groups_and_facets_are_sql_derived_with_bounded_queries(readers):
+    expected = readers.legacy.paas_collection(SCOPE, offset=0, limit=10)
+    _staged(readers).list_resources(SCOPE, limit=1)  # warm the cached availability counts
+    readers.sql.calls.clear()
+    result = _staged(readers).paas_collection(
+        SCOPE, offset=0, limit=10, query="", filters={}
+    )
+    assert result["data"] == expected["data"] and result["total"] == expected["total"]
+    assert len(_aggregate_queries(readers, "[paas] AS")) == 1
+    assert len(readers.sql.calls) == 3  # page count, page rows, groups
+
+    readers.sql.calls.clear()
+    resources = _staged(readers).list_resources(SCOPE, family="paas", limit=10)
+    local = readers.local.list_resources(SCOPE, family="paas", limit=10)
+    for key in ("facets", "represented_count", "groups", "group_total"):
+        assert resources[key] == local[key]
+    assert len(_aggregate_queries(readers, "[facet_source] AS")) == 1
+    assert len(readers.sql.calls) == 4  # count, page, facets, groups
+    readers.sql.calls.clear()
+    _staged(readers).list_resources(SCOPE, family="os", limit=10)
+    assert len(readers.sql.calls) == 3
+
+
+@pytest.mark.parametrize(("method", "call"), [
+    ("resource_facets", lambda port: port.list_resources(SCOPE, limit=10)),
+    ("list_paas_groups", lambda port: port.list_resources(SCOPE, family="paas", limit=10)),
+    ("list_paas_groups", lambda port: port.paas_collection(SCOPE, offset=0, limit=10)),
+])
+def test_aggregate_mismatch_with_the_source_projection_fails_closed(
+    readers, monkeypatch, method, call
+):
+    from dataclasses import replace
+
+    from intelligence.inventory.query_adapter import FabricSqlInventoryQueryAdapter
+
+    original = getattr(FabricSqlInventoryQueryAdapter, method)
+
+    def drifted(self, *args, **kwargs):
+        value = original(self, *args, **kwargs)
+        if method == "resource_facets":
+            return replace(value, represented_count=value.represented_count + 1)
+        groups = [{**group, "resource_count": group["resource_count"] + 1}
+                  for group in value.data["groups"]]
+        return replace(value, data={**value.data, "groups": groups})
+
+    monkeypatch.setattr(FabricSqlInventoryQueryAdapter, method, drifted)
+    with pytest.raises(InventoryQueryUnavailableError):
+        call(_staged(readers))
+
+
+def test_paas_collection_route_returns_503_when_sql_groups_drift(readers, monkeypatch):
+    from dataclasses import replace
+
+    from intelligence.inventory.query_adapter import FabricSqlInventoryQueryAdapter
+
+    original = FabricSqlInventoryQueryAdapter.list_paas_groups
+    monkeypatch.setattr(
+        FabricSqlInventoryQueryAdapter, "list_paas_groups",
+        lambda self, *a, **k: replace(original(self, *a, **k), row_count=99),
+    )
+    response = _client(readers, _staged(readers)).get(
+        "/api/v1/inventory/paas?subscription=sub-a",
+        headers={"Authorization": f"Bearer {TOKEN}"},
+    )
+    assert response.status_code == 503
+    assert "differ" not in response.text
+
+
+def test_default_on_serves_groups_and_facets_for_unrestricted_scope(readers):
+    port = _staged(readers, stage=InventoryReaderStage.DEFAULT_ON)
+    everything = Scope.unrestricted()
+    result = port.paas_collection(everything, offset=0, limit=10, query="", filters={})
+    assert result["data"] == readers.legacy.paas_collection(everything, limit=10)["data"]
+    listed = port.list_resources(everything, family="paas", limit=10)
+    local = readers.local.list_resources(everything, family="paas", limit=10)
+    assert {key: listed[key] for key in ("facets", "represented_count", "groups")} == {
+        key: local[key] for key in ("facets", "represented_count", "groups")
+    }

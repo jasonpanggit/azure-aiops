@@ -18,6 +18,9 @@ if TYPE_CHECKING:
 _IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _COLLATION = "Latin1_General_100_BIN2_UTF8"
 _MAX_SOFTWARE_ROWS = 50_000
+_MAX_FACET_ROWS = 50_000
+_MAX_GROUP_ROWS = 10_000
+_FACET_COLUMNS = ("family", "resource_type", "resource_group")
 _OS_FIELDS = (
     "family", "resource_id", "resource_name", "resource_type", "subscription_id",
     "resource_group", "environment", "observed_at", "os_name", "os_version",
@@ -99,6 +102,25 @@ class InventoryResourcePage:
     has_more: bool
     family_availability: Mapping[str, Any] | None = None
     warnings: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class InventoryFacetsPage:
+    """Whole-scope facet counts and represented rows from one product generation."""
+
+    facets: dict[str, list[dict[str, Any]]]
+    represented_count: int
+    generation_id: str
+
+
+@dataclass(frozen=True)
+class InventoryPaasGroupPage:
+    """A page of PaaS groups with whole-scope facets and summary."""
+
+    data: dict[str, Any]
+    total: int
+    row_count: int
+    generation_id: str
 
 
 @dataclass(frozen=True)
@@ -447,6 +469,12 @@ def _identifier(value: str) -> str:
     if not isinstance(value, str) or not _IDENTIFIER.fullmatch(value):
         raise ValueError("Invalid inventory SQL identifier")
     return f"[{value}]"
+
+
+def _unsafe_text(column: str, *, padding: bool = True) -> str:
+    """Predicate for values SQL grouping cannot mirror: non-ASCII or trailing spaces."""
+    predicate = f"[{column}] COLLATE {_COLLATION} LIKE '%[^ -~]%'"
+    return f"({predicate} OR [{column}] LIKE '% ')" if padding else predicate
 
 
 def _require_scope(scope: Scope) -> None:
@@ -950,6 +978,143 @@ class FabricSqlInventoryQueryAdapter:
             has_more=len(rows) > limit,
             family_availability=availability,
             warnings=warnings,
+        )
+
+    def resource_facets(self, scope: Scope) -> InventoryFacetsPage:
+        """Count family, resource type and resource group over the whole scoped generation.
+
+        Grouping is exact (binary collation, one round trip). SQL ignores trailing
+        spaces when grouping and only ASCII is safe to mirror, so any such value
+        in a grouped column fails closed instead of returning a different count.
+        """
+        _require_scope(scope)
+        generation = _capture_generation(self._active_generation_provider)
+        base, parameters = self._base(scope, generation)
+        columns = _FACET_COLUMNS
+        source = ", ".join(
+            f"COALESCE([{column}], '') COLLATE {_COLLATION} AS [{column}]" for column in columns
+        )
+        branches = " UNION ALL ".join(
+            f"SELECT '{column}' AS [facet], [{column}] AS [value], "
+            "COUNT_BIG(*) AS [row_count], "
+            f"MAX(CASE WHEN {_unsafe_text(column)} THEN 1 ELSE 0 END) AS [unsafe] "
+            f"FROM [facet_source] GROUP BY [{column}]"
+            for column in columns
+        )
+        rows = self._query(
+            "facets",
+            f"{base}, [facet_source] AS (SELECT {source} FROM [scoped]) {branches}",
+            parameters, max_rows=_MAX_FACET_ROWS,
+        )
+        counts: dict[str, dict[str, int]] = {column: {} for column in columns}
+        for row in rows:
+            facet, value, count = row.get("facet"), row.get("value"), row.get("row_count")
+            if (
+                facet not in counts or not isinstance(value, str)
+                or type(count) is not int or count < 1 or value in counts[facet]
+            ):
+                raise InventoryQueryUnavailableError("Inventory SQL facets are invalid")
+            if row.get("unsafe"):
+                raise InventoryQueryUnavailableError(
+                    "Inventory SQL facets cannot represent non-ASCII or padded values"
+                )
+            counts[facet][value] = count
+        totals = {sum(values.values()) for values in counts.values()}
+        if len(totals) != 1:
+            raise InventoryQueryUnavailableError("Inventory SQL facet totals disagree")
+        return InventoryFacetsPage(
+            facets={
+                column: [
+                    {"value": value, "count": count}
+                    for value, count in sorted(counts[column].items()) if value
+                ]
+                for column in columns
+            },
+            represented_count=totals.pop(),
+            generation_id=generation,
+        )
+
+    def list_paas_groups(
+        self, scope: Scope, *, offset: int = 0, limit: int | None = None
+    ) -> InventoryPaasGroupPage:
+        """Group scoped PaaS rows by resource type, SKU and tier with one aggregate query.
+
+        The group page, facets and summary come from the service's own grouping
+        code, so ordering, ``Unknown`` defaults and counts follow ``paas_collection``.
+        """
+        from .service import _group_page
+
+        _require_scope(scope)
+        if limit is None:
+            if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
+                raise ValueError("offset must be a nonnegative integer")
+        else:
+            _validate_page(offset, limit)
+        generation = _capture_generation(self._active_generation_provider)
+        base, bound = self._base(scope, generation)
+        unsafe = " OR ".join(_unsafe_text(column) for column in ("resource_type", "sku", "tier"))
+        rows = self._query(
+            "paas_groups",
+            f"{base}, [paas] AS (SELECT [resource_type] COLLATE {_COLLATION} AS [resource_type], "
+            f"[sku] COLLATE {_COLLATION} AS [sku], [tier] COLLATE {_COLLATION} AS [tier], "
+            f"[resource_id] COLLATE {_COLLATION} AS [resource_id] FROM [scoped] "
+            f"WHERE [family] COLLATE {_COLLATION} = ?) "
+            "SELECT [resource_type], [sku], [tier], COUNT_BIG(*) AS [row_count], "
+            f"MIN(LOWER([resource_id])) AS [first_id], "
+            f"MAX(CASE WHEN {_unsafe_text('resource_id', padding=False)} THEN 1 ELSE 0 END) "
+            "AS [id_unsafe], "
+            f"MAX(CASE WHEN {unsafe} THEN 1 ELSE 0 END) AS [unsafe] "
+            "FROM [paas] GROUP BY [resource_type], [sku], [tier]",
+            (*bound, "paas"), max_rows=_MAX_GROUP_ROWS,
+        )
+        merged: dict[str, list[dict[str, Any]]] = {}
+        for row in rows:
+            resource_type, count = row.get("resource_type"), row.get("row_count")
+            sku, tier = row.get("sku"), row.get("tier")
+            if (
+                not isinstance(resource_type, str) or type(count) is not int or count < 1
+                or not isinstance(row.get("first_id"), str)
+                or any(value is not None and not isinstance(value, str) for value in (sku, tier))
+            ):
+                raise InventoryQueryUnavailableError("Inventory SQL PaaS group is invalid")
+            if row.get("unsafe"):
+                raise InventoryQueryUnavailableError(
+                    "Inventory SQL PaaS groups cannot represent non-ASCII or padded values"
+                )
+            key = f"{resource_type.replace('/', ':')}|{sku or 'Unknown'}|{tier or 'Unknown'}"
+            merged.setdefault(key, []).append(row)
+        # The in-memory service takes a group's descriptive fields from its first row
+        # by casefolded resource id and orders keys by casefold with first-seen ties;
+        # SQL LOWER only mirrors that for ASCII identities.
+        folded: dict[str, int] = {}
+        for key in merged:
+            folded[key.casefold()] = folded.get(key.casefold(), 0) + 1
+        groups: list[tuple[str, str, dict[str, Any]]] = []
+        for key, parts in merged.items():
+            first = min(parts, key=lambda part: part["first_id"])
+            if (len(parts) > 1 or folded[key.casefold()] > 1) and any(
+                part.get("id_unsafe") for part in parts
+            ):
+                raise InventoryQueryUnavailableError(
+                    "Inventory SQL PaaS group ordering cannot represent non-ASCII identities"
+                )
+            groups.append((key, first["first_id"], {
+                "key": key,
+                "resource_type": first["resource_type"],
+                "sku": first["sku"] or "",
+                "tier": first["tier"] or "",
+                "resource_count": sum(part["row_count"] for part in parts),
+            }))
+        groups.sort(key=lambda item: (item[0].casefold(), item[1]))
+        ordered = [group for _key, _first, group in groups]
+        page = _group_page(
+            ordered, offset, limit, "", {},
+            ("provider", "resource_type", "sku_tier"), ("resource_type", "sku", "tier"),
+        )
+        return InventoryPaasGroupPage(
+            data=page["data"], total=page["total"],
+            row_count=sum(group["resource_count"] for group in ordered),
+            generation_id=generation,
         )
 
     def list_software_groups(
