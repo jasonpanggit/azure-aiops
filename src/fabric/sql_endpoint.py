@@ -20,10 +20,14 @@ from __future__ import annotations
 
 import importlib
 import logging
+import os
 import struct
-from collections.abc import Iterable, Mapping
+import threading
+import time
+import weakref
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Self
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -127,6 +131,16 @@ REQUIRED_EXPOSURE_SCHEMA: dict[str, frozenset[str]] = {
 }
 _SQL_COPT_SS_ACCESS_TOKEN = 1256
 
+POOL_SIZE_ENV = "AIOPS_FABRIC_SQL_POOL_SIZE"
+DEFAULT_POOL_SIZE = 4
+# Connections are retired this long before the Entra token they were opened
+# with expires, so a pooled connection never outlives its credential.
+TOKEN_EXPIRY_MARGIN_SECONDS = 300.0
+MAX_CONNECTION_AGE_SECONDS = 600.0
+MAX_IDLE_SECONDS = 120.0
+# SQLSTATEs that identify a timeout rather than a lost connection.
+_TIMEOUT_SQLSTATES = frozenset({"HYT00", "HYT01"})
+
 _IDENTIFIER_ALLOWED = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")
 
 
@@ -220,8 +234,68 @@ class FabricSqlQueryLimitError(RuntimeError):
     """Raised before a query can materialize more rows than its contract."""
 
 
+def _resolve_pool_size(pool_size: int | None) -> int:
+    if pool_size is None:
+        raw = os.environ.get(POOL_SIZE_ENV, "").strip()
+        try:
+            pool_size = int(raw) if raw else DEFAULT_POOL_SIZE
+        except ValueError:
+            pool_size = DEFAULT_POOL_SIZE
+    if isinstance(pool_size, bool) or not isinstance(pool_size, int) or pool_size < 0:
+        raise ValueError("pool_size must be a non-negative integer")
+    return pool_size
+
+
+@dataclass
+class _PooledConnection:
+    connection: Any
+    created_at: float
+    # Monotonic deadline derived from the token expiry; ``None`` when unknown.
+    token_deadline: float | None
+    last_used_at: float
+
+
+def _close_quietly(connection: Any) -> None:
+    close = getattr(connection, "close", None)
+    if close is None:
+        return
+    try:
+        close()
+    except Exception:  # closing a broken connection must not mask the caller
+        _LOGGER.debug("Fabric SQL connection close failed", exc_info=True)
+
+
+def _close_idle(idle: list[_PooledConnection]) -> None:
+    while idle:
+        _close_quietly(idle.pop().connection)
+
+
+def _is_connection_error(error: BaseException) -> bool:
+    """Whether ``error`` is a pyodbc failure of the connection itself.
+
+    Query failures (syntax, permissions, timeouts) are never retried.
+    """
+    if type(error).__module__.split(".")[0] != "pyodbc":
+        return False
+    args = getattr(error, "args", ())
+    state = str(args[0]) if args else ""
+    if state in _TIMEOUT_SQLSTATES:
+        return False
+    if state.startswith("08") or state == "01002":
+        return True
+    return type(error).__name__ in {"OperationalError", "InterfaceError"}
+
+
 class FabricSqlReader:
-    """Executes read-only queries against the Lakehouse SQL endpoint."""
+    """Executes read-only queries against the Lakehouse SQL endpoint.
+
+    Up to ``pool_size`` idle connections are retained and reused across
+    queries and threads; a connection serves one query at a time. Callers
+    beyond the pool simply open a short-lived connection, exactly as before.
+    ``pool_size=0`` (or ``fresh=True`` per call) disables reuse. The pool is
+    private to this reader, so it is keyed by this reader's endpoint,
+    database and credential.
+    """
 
     def __init__(
         self,
@@ -231,16 +305,26 @@ class FabricSqlReader:
         driver: str = "ODBC Driver 18 for SQL Server",
         timeout_seconds: int = 30,
         connect: Any | None = None,
+        pool_size: int | None = None,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.endpoint = endpoint
         self.credential = credential
         self.driver = driver
         self.timeout_seconds = timeout_seconds
         self._connect = connect
+        self._pool_size = _resolve_pool_size(pool_size)
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._idle: list[_PooledConnection] = []
+        self._closed = False
+        # Close pooled connections on GC and at interpreter exit.
+        self._finalizer = weakref.finalize(self, _close_idle, self._idle)
 
-    def _connection(self):
+    def _open(self) -> _PooledConnection:
+        now = self._clock()
         if self._connect is not None:
-            return self._connect()
+            return _PooledConnection(self._connect(), now, None, now)
         import pyodbc
 
         connection_string = (
@@ -249,36 +333,80 @@ class FabricSqlReader:
             f"Database={self.endpoint.database};"
             "Encrypt=Yes;TrustServerCertificate=No;"
         )
-        token = self.credential.get_token(SQL_SCOPE).token.encode("utf-16-le")
+        access_token = self.credential.get_token(SQL_SCOPE)
+        token = access_token.token.encode("utf-16-le")
         # The ODBC access-token attribute expects a length-prefixed UTF-16
         # buffer rather than a plain string.
         packed = struct.pack("<I", len(token)) + token
-        return pyodbc.connect(
+        expires_on = getattr(access_token, "expires_on", None)
+        deadline = None
+        if isinstance(expires_on, (int, float)) and not isinstance(expires_on, bool):
+            deadline = now + (expires_on - time.time()) - TOKEN_EXPIRY_MARGIN_SECONDS
+        connection = pyodbc.connect(
             connection_string,
             timeout=self.timeout_seconds,
             attrs_before={_SQL_COPT_SS_ACCESS_TOKEN: packed},
         )
+        return _PooledConnection(connection, now, deadline, now)
 
-    def query(
-        self,
-        sql: str,
-        parameters: Iterable[Any] = (),
-        *,
-        max_rows: int | None = None,
+    def _usable(self, pooled: _PooledConnection, now: float) -> bool:
+        return (
+            now - pooled.created_at < MAX_CONNECTION_AGE_SECONDS
+            and now - pooled.last_used_at < MAX_IDLE_SECONDS
+            and (pooled.token_deadline is None or now < pooled.token_deadline)
+        )
+
+    def _checkout(self) -> tuple[_PooledConnection, bool]:
+        """Return ``(connection, reused)``; the caller has exclusive use."""
+        stale: list[_PooledConnection] = []
+        pooled: _PooledConnection | None = None
+        now = self._clock()
+        with self._lock:
+            while self._idle and pooled is None:
+                candidate = self._idle.pop()
+                if self._usable(candidate, now):
+                    pooled = candidate
+                else:
+                    stale.append(candidate)
+        for item in stale:
+            _close_quietly(item.connection)
+        if pooled is not None:
+            return pooled, True
+        return self._open(), False
+
+    def _checkin(self, pooled: _PooledConnection) -> None:
+        now = self._clock()
+        pooled.last_used_at = now
+        with self._lock:
+            if (
+                not self._closed
+                and len(self._idle) < self._pool_size
+                and self._usable(pooled, now)
+            ):
+                self._idle.append(pooled)
+                return
+        _close_quietly(pooled.connection)
+
+    def close(self) -> None:
+        """Close every pooled connection; in-flight ones close on return."""
+        with self._lock:
+            self._closed = True
+            idle, self._idle[:] = list(self._idle), []
+        for pooled in idle:
+            _close_quietly(pooled.connection)
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+    def _run(
+        self, pooled: _PooledConnection, sql: str, parameters: Iterable[Any], max_rows: int | None
     ) -> list[dict[str, Any]]:
-        """Run ``sql`` and return rows as dicts.
-
-        Values are always bound.  Production query paths additionally provide
-        ``max_rows`` so an accidentally broadened SQL statement cannot
-        materialize the full table in the API process.
-        """
-        if max_rows is not None and (
-            isinstance(max_rows, bool)
-            or not isinstance(max_rows, int)
-            or max_rows < 1
-        ):
-            raise ValueError("max_rows must be a positive integer")
-        with self._connection() as connection:
+        # Entering the connection commits (or rolls back) on exit, ending the
+        # transaction so a reused connection never pins an old snapshot.
+        with pooled.connection as connection:
             cursor = connection.cursor()
             if hasattr(cursor, "timeout"):
                 cursor.timeout = self.timeout_seconds
@@ -294,15 +422,67 @@ class FabricSqlReader:
                     )
             return [dict(zip(columns, row, strict=False)) for row in rows]
 
-    def table_exists(self, table: str) -> bool:
+    def query(
+        self,
+        sql: str,
+        parameters: Iterable[Any] = (),
+        *,
+        max_rows: int | None = None,
+        fresh: bool = False,
+    ) -> list[dict[str, Any]]:
+        """Run ``sql`` and return rows as dicts.
+
+        Values are always bound.  Production query paths additionally provide
+        ``max_rows`` so an accidentally broadened SQL statement cannot
+        materialize the full table in the API process.
+
+        ``fresh=True`` bypasses the pool: the query runs on a brand-new
+        connection that is closed afterwards, with no retry.
+        """
+        if max_rows is not None and (
+            isinstance(max_rows, bool)
+            or not isinstance(max_rows, int)
+            or max_rows < 1
+        ):
+            raise ValueError("max_rows must be a positive integer")
+        parameters = tuple(parameters)
+        if fresh or self._pool_size == 0:
+            pooled = self._open()
+            try:
+                return self._run(pooled, sql, parameters, max_rows)
+            finally:
+                _close_quietly(pooled.connection)
+        pooled, reused = self._checkout()
+        try:
+            rows = self._run(pooled, sql, parameters, max_rows)
+        except Exception as error:
+            # Never return a connection that raised to the pool.
+            _close_quietly(pooled.connection)
+            if not (reused and _is_connection_error(error)):
+                raise
+            # A reused connection may have been dropped server-side; retry
+            # the read-only query exactly once on a new connection.
+            pooled = self._open()
+            try:
+                rows = self._run(pooled, sql, parameters, max_rows)
+            except Exception:
+                _close_quietly(pooled.connection)
+                raise
+        self._checkin(pooled)
+        return rows
+
+    def table_exists(self, table: str, *, fresh: bool = False) -> bool:
         rows = self.query(
             "SELECT 1 FROM INFORMATION_SCHEMA.TABLES "
             "WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?",
             (self.endpoint.schema, table),
+            fresh=fresh,
         )
         return bool(rows)
 
-    def max_timestamp(self, table: str, columns: Iterable[str]) -> str:
+    def max_timestamp(
+        self, table: str, columns: Iterable[str], *, fresh: bool = False
+    ) -> str:
         """Return the greatest value across ``columns`` in ``table``.
 
         This is the SQL replacement for downloading a whole table to compute
@@ -312,7 +492,7 @@ class FabricSqlReader:
         tables and columns yield ``""`` so the caller can treat an
         unpublished table as "no watermark", matching the Delta path.
         """
-        present = self.column_names(table)
+        present = self.column_names(table, fresh=fresh)
         selected = [column for column in columns if column in present]
         if not selected:
             return ""
@@ -324,16 +504,17 @@ class FabricSqlReader:
             f"SELECT {projection} FROM "
             f"{_quote_identifier(self.endpoint.schema)}.{_quote_identifier(table)}"
         )
-        rows = self.query(sql)
+        rows = self.query(sql, fresh=fresh)
         if not rows:
             return ""
         return max((str(value or "") for value in rows[0].values()), default="")
 
-    def column_names(self, table: str) -> set[str]:
+    def column_names(self, table: str, *, fresh: bool = False) -> set[str]:
         rows = self.query(
             "SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS "
             "WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?",
             (self.endpoint.schema, table),
+            fresh=fresh,
         )
         return {str(row["COLUMN_NAME"]) for row in rows}
 
@@ -343,6 +524,7 @@ class FabricSqlReader:
         *,
         columns: Iterable[str] | None = None,
         limit: int | None = None,
+        fresh: bool = False,
     ) -> list[dict[str, Any]]:
         """Read ``table``, optionally projecting columns and capping rows.
 
@@ -357,7 +539,7 @@ class FabricSqlReader:
             f"SELECT {top}{projection} FROM "
             f"{_quote_identifier(self.endpoint.schema)}.{_quote_identifier(table)}"
         )
-        return self.query(sql)
+        return self.query(sql, fresh=fresh)
 
 
 def build_sql_reader(
