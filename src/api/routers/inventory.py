@@ -33,7 +33,7 @@ from intelligence.inventory.public_projection import (
     public_inventory_asset as _public_asset,
 )
 from intelligence.inventory.read_port import InventoryReadPort
-from intelligence.inventory.service import InventoryService
+from intelligence.inventory.service import InventoryService, qualify_scope
 from storage.locking import RunLock, RunLockContended
 from storage.onelake_documents import (
     DocumentConflictError,
@@ -92,8 +92,8 @@ def _save_dispatch_state(
     )
 
 
-def _scope_error_details(service: InventoryService, scope: ReadScope) -> dict[str, str]:
-    qualification = service.scope_qualification(scope)
+def _scope_error_details(scope: ReadScope) -> dict[str, str]:
+    qualification = qualify_scope(scope)
     return {
         "scope_qualification": qualification["status"],
         "scope_qualification_reason": qualification.get("reason", ""),
@@ -111,29 +111,81 @@ def _service(context: Context) -> InventoryService:
     return service
 
 
-def _evidence(service: InventoryService) -> Evidence:
+# Each helper below marks one capability that still needs the in-memory
+# InventoryService because the read port has no equivalent yet. Later work swaps
+# them one at a time; routes served entirely by the read port never call them.
+
+
+def _service_for_os_lifecycle(context: Context) -> InventoryService:
+    return _service(context)
+
+
+def _service_for_software_groups(context: Context) -> InventoryService:
+    return _service(context)
+
+
+def _service_for_software_mappings(context: Context) -> InventoryService:
+    return _service(context)
+
+
+def _service_for_narrative(context: Context) -> InventoryService:
+    return _service(context)
+
+
+def _read_port_configured(context: Context) -> bool:
+    return (
+        context.provider_runtime is not None
+        or context.inventory_read_port_provider is not None
+    )
+
+
+def _inventory_read_port(context: Context) -> Any:
+    """Resolve the read port that answers a request without the in-memory service.
+
+    Only an unconfigured deployment (no provider runtime or port provider) falls
+    back to wrapping the legacy service. When the configured port cannot be
+    resolved the legacy provider error still takes precedence, as before.
+    """
+    if not _read_port_configured(context):
+        return InventoryReadPort(_service(context))
+    try:
+        port = context.inventory_read_port()
+    except ApiError:
+        _service(context)
+        raise
+    if port is None:
+        _service(context)
+        raise ApiError(
+            ErrorCode.PROVIDER_UNAVAILABLE,
+            "The configured inventory read port is unavailable",
+            {"capability": "inventory", "provider_state": "unavailable"},
+        )
+    return port
+
+
+def _evidence(observed_at: str) -> Evidence:
     return Evidence(
         source_engine="intelligence.inventory.InventoryService",
         source_table="inventory/os_observations",
-        timestamp=service.observed_at,
+        timestamp=observed_at,
         confidence="high",
     )
 
 
-def _software_evidence(service: InventoryService) -> Evidence:
+def _software_evidence(observed_at: str) -> Evidence:
     return Evidence(
         source_engine="intelligence.inventory.InventoryService",
         source_table="inventory/software_observations",
-        timestamp=service.observed_at,
+        timestamp=observed_at,
         confidence="high",
     )
 
 
-def _resource_evidence(service: InventoryService) -> Evidence:
+def _resource_evidence(observed_at: str) -> Evidence:
     return Evidence(
         source_engine="intelligence.inventory.InventoryService",
         source_table="inventory/resource_observations",
-        timestamp=service.observed_at,
+        timestamp=observed_at,
         confidence="high",
     )
 
@@ -161,11 +213,11 @@ def _refresh_execution_view(execution: dict[str, str]) -> dict[str, Any]:
     return view
 
 
-def _lifecycle_evidence(service: InventoryService) -> Evidence:
+def _lifecycle_evidence(observed_at: str) -> Evidence:
     return Evidence(
         source_engine="intelligence.inventory.EOLReviewService",
         source_table="inventory/lifecycle_reviews",
-        timestamp=service.observed_at,
+        timestamp=observed_at,
         confidence="high",
     )
 
@@ -472,7 +524,6 @@ def os_inventory(
     lifecycle: str = Query("", pattern=r"^(|expired|expiring|supported|review)$"),
 ) -> dict[str, Any]:
     """Return server-filtered scoped OS groups with complete group facets."""
-    service = _service(context)
     from intelligence.inventory.query_adapter import InventoryQueryUnavailableError
 
     options = {
@@ -481,22 +532,9 @@ def os_inventory(
             "source_type": source_type, "lifecycle": lifecycle,
         },
     }
-    port_configured = (
-        context.provider_runtime is not None or context.inventory_read_port_provider is not None
-    )
-    port = context.inventory_read_port() if port_configured else None
-    if port_configured and port is None:
-        raise ApiError(
-            ErrorCode.PROVIDER_UNAVAILABLE,
-            "The configured inventory read port is unavailable",
-            {"capability": "inventory", "provider_state": "unavailable"},
-        )
+    port = _inventory_read_port(context)
     try:
-        result = (
-            port.os_collection(scope, **options)
-            if port_configured
-            else service.collection(scope, **options)
-        )
+        result = port.os_collection(scope, **options)
     except InventoryQueryUnavailableError as exc:
         raise ApiError(
             ErrorCode.PROVIDER_UNAVAILABLE, "The selected inventory SQL OS collection is unavailable",
@@ -521,7 +559,7 @@ def os_inventory(
             ),
         ]
     else:
-        evidence = _evidence(service)
+        evidence = _evidence(str(data["observed_at"]))
     return envelope(
         data,
         evidence=evidence,
@@ -541,13 +579,13 @@ def os_lifecycle_review(
 ) -> dict[str, Any]:
     if not _GROUP_KEY.fullmatch(group_key):
         raise ApiError(ErrorCode.INVALID_REQUEST, "Invalid OS inventory group key")
-    service = _service(context)
+    service = _service_for_os_lifecycle(context)
     result = service.lifecycle_review(group_key, scope)
     if result is None:
         raise ApiError(ErrorCode.NOT_FOUND, "No OS inventory group matches this scope")
     return envelope(
         result,
-        evidence=_lifecycle_evidence(service),
+        evidence=_lifecycle_evidence(service.observed_at),
         scope=scope.to_dict(),
         knowledge_version=str(result.get("catalog_revision", "")),
     )
@@ -567,7 +605,7 @@ def confirm_os_lifecycle(
     if not _GROUP_KEY.fullmatch(group_key):
         raise ApiError(ErrorCode.INVALID_REQUEST, "Invalid OS inventory group key")
     operate_scope = context.authorizer.effective_scope(principal, "operate", scope)
-    service = _service(context)
+    service = _service_for_os_lifecycle(context)
     detail = service.detail(group_key, operate_scope)
     if detail is None:
         raise ApiError(ErrorCode.NOT_FOUND, "No OS inventory group matches this scope")
@@ -599,7 +637,7 @@ def confirm_os_lifecycle(
         raise ApiError(ErrorCode.CONFLICT, str(exc)) from exc
     return envelope(
         result.to_dict(),
-        evidence=_lifecycle_evidence(service),
+        evidence=_lifecycle_evidence(service.observed_at),
         scope=operate_scope.to_dict(),
         knowledge_version=str(result.catalog_revision),
     )
@@ -611,25 +649,11 @@ def os_inventory_detail(
 ) -> dict[str, Any]:
     if not _GROUP_KEY.fullmatch(group_key):
         raise ApiError(ErrorCode.INVALID_REQUEST, "Invalid OS inventory group key")
-    service = _service(context)
     from intelligence.inventory.query_adapter import InventoryQueryUnavailableError
 
-    port_configured = (
-        context.provider_runtime is not None or context.inventory_read_port_provider is not None
-    )
-    port = context.inventory_read_port() if port_configured else None
-    if port_configured and port is None:
-        raise ApiError(
-            ErrorCode.PROVIDER_UNAVAILABLE,
-            "The configured inventory read port is unavailable",
-            {"capability": "inventory", "provider_state": "unavailable"},
-        )
+    port = _inventory_read_port(context)
     try:
-        result = (
-            port.os_detail(group_key, scope, offset=page.offset, limit=page.limit)
-            if port_configured
-            else service.detail(group_key, scope, offset=page.offset, limit=page.limit)
-        )
+        result = port.os_detail(group_key, scope, offset=page.offset, limit=page.limit)
     except InventoryQueryUnavailableError as exc:
         raise ApiError(
             ErrorCode.PROVIDER_UNAVAILABLE, "The selected inventory SQL OS detail is unavailable",
@@ -638,7 +662,7 @@ def os_inventory_detail(
     if result is None:
         raise ApiError(
             ErrorCode.NOT_FOUND, "No OS inventory group matches this scope",
-            _scope_error_details(service, scope),
+            _scope_error_details(scope),
         )
     data = result["data"]
     if "product_generation_id" in result:
@@ -659,7 +683,7 @@ def os_inventory_detail(
             ),
         ]
     else:
-        evidence = _evidence(service)
+        evidence = _evidence(str(data["observed_at"]))
     return envelope(
         data,
         evidence=evidence,
@@ -709,11 +733,11 @@ def software_inventory(
             warnings=result["warnings"],
             pagination=page.to_dict(result["total"]),
         )
-    service = _service(context)
+    service = _service_for_software_groups(context)
     result = service.software_collection(scope, offset=page.offset, limit=page.limit, query=q, filters=filters)
     return envelope(
         result["data"],
-        evidence=_software_evidence(service),
+        evidence=_software_evidence(service.observed_at),
         scope=scope.to_dict(),
         knowledge_version=result["data"]["query_version"],
         warnings=result["warnings"],
@@ -727,11 +751,11 @@ def software_inventory(
 )
 def inventory_narrative(context: Context, scope: ReadScope) -> dict[str, Any]:
     """Return deterministic inventory facts plus optional Foundry narration."""
-    service = _service(context)
+    service = _service_for_narrative(context)
     result = build_inventory_narrative(service, scope, context.foundry_agent())
     return envelope(
         result["data"],
-        evidence=_evidence(service),
+        evidence=_evidence(service.observed_at),
         scope=scope.to_dict(),
         knowledge_version=service.query_version,
         warnings=result["warnings"],
@@ -747,7 +771,6 @@ def paas_inventory(
     sku_tier: str = Query("", max_length=256),
 ) -> dict[str, Any]:
     """Return authorized type/SKU/tier groups, facets and matched summaries."""
-    service = _service(context)
     from intelligence.inventory.query_adapter import InventoryQueryUnavailableError
 
     options = {
@@ -755,22 +778,9 @@ def paas_inventory(
             "provider": provider, "resource_type": resource_type, "sku_tier": sku_tier,
         },
     }
-    port_configured = (
-        context.provider_runtime is not None or context.inventory_read_port_provider is not None
-    )
-    port = context.inventory_read_port() if port_configured else None
-    if port_configured and port is None:
-        raise ApiError(
-            ErrorCode.PROVIDER_UNAVAILABLE,
-            "The configured inventory read port is unavailable",
-            {"capability": "inventory", "provider_state": "unavailable"},
-        )
+    port = _inventory_read_port(context)
     try:
-        result = (
-            port.paas_collection(scope, **options)
-            if port_configured
-            else service.paas_collection(scope, **options)
-        )
+        result = port.paas_collection(scope, **options)
     except InventoryQueryUnavailableError as exc:
         raise ApiError(
             ErrorCode.PROVIDER_UNAVAILABLE, "The selected inventory SQL PaaS collection is unavailable",
@@ -795,7 +805,7 @@ def paas_inventory(
             ),
         ]
     else:
-        evidence = _resource_evidence(service)
+        evidence = _resource_evidence(str(data["observed_at"]))
     return envelope(
         data,
         evidence=evidence,
@@ -812,27 +822,11 @@ def paas_inventory_detail(
 ) -> dict[str, Any]:
     if not _PAAS_GROUP_KEY.fullmatch(group_key):
         raise ApiError(ErrorCode.INVALID_REQUEST, "Invalid PaaS inventory group key")
-    service = _service(context)
     from intelligence.inventory.query_adapter import InventoryQueryUnavailableError
 
-    port_configured = (
-        context.provider_runtime is not None or context.inventory_read_port_provider is not None
-    )
-    port = context.inventory_read_port() if port_configured else None
-    if port_configured and port is None:
-        raise ApiError(
-            ErrorCode.PROVIDER_UNAVAILABLE,
-            "The configured inventory read port is unavailable",
-            {"capability": "inventory", "provider_state": "unavailable"},
-        )
+    port = _inventory_read_port(context)
     try:
-        result = (
-            port.paas_detail(group_key, scope, offset=page.offset, limit=page.limit)
-            if port_configured
-            else service.paas_detail(
-                group_key, scope, offset=page.offset, limit=page.limit
-            )
-        )
+        result = port.paas_detail(group_key, scope, offset=page.offset, limit=page.limit)
     except InventoryQueryUnavailableError as exc:
         raise ApiError(
             ErrorCode.PROVIDER_UNAVAILABLE, "The selected inventory SQL PaaS detail is unavailable",
@@ -841,7 +835,7 @@ def paas_inventory_detail(
     if result is None:
         raise ApiError(
             ErrorCode.NOT_FOUND, "No PaaS inventory group matches this scope",
-            _scope_error_details(service, scope),
+            _scope_error_details(scope),
         )
     data = result["data"]
     if "product_generation_id" in result:
@@ -862,7 +856,7 @@ def paas_inventory_detail(
             ),
         ]
     else:
-        evidence = _resource_evidence(service)
+        evidence = _resource_evidence(str(data["observed_at"]))
     return envelope(
         {
             **data,
@@ -887,14 +881,9 @@ def inventory_resources(
     q: str | None = Query(None, max_length=256),
 ) -> dict[str, Any]:
     """Filter the complete authorized published projection before pagination."""
-    service = _service(context)
     from intelligence.inventory.query_adapter import InventoryQueryUnavailableError
 
-    port = (
-        context.inventory_read_port()
-        if context.provider_runtime is not None or context.inventory_read_port_provider is not None
-        else InventoryReadPort(service)
-    )
+    port = _inventory_read_port(context)
     try:
         result = port.list_resources(
             scope,
@@ -914,7 +903,7 @@ def inventory_resources(
     resource_evidence = Evidence(
         source_engine=result.get("source_engine", "intelligence.inventory.InventoryService"),
         source_table=result.get("source_table", "inventory/resource_observations"),
-        timestamp=result.get("observed_at", service.observed_at),
+        timestamp=result["observed_at"],
         confidence="high",
     )
     evidence: Evidence | list[Evidence] = resource_evidence
@@ -937,8 +926,8 @@ def inventory_resources(
             },
             "requested_scope": scope.to_dict(),
             "scope_qualification": result["scope_qualification"],
-            "query_version": result.get("query_version", service.query_version),
-            "generation_id": result.get("generation_id", service.generation_id),
+            "query_version": result["query_version"],
+            "generation_id": result["generation_id"],
             **({"product_generation_id": result["product_generation_id"]}
                if "product_generation_id" in result else {}),
             "facets": result["facets"],
@@ -947,7 +936,7 @@ def inventory_resources(
         },
         evidence=evidence,
         scope=scope.to_dict(),
-        knowledge_version=result.get("query_version", service.query_version),
+        knowledge_version=result["query_version"],
         warnings=result["warnings"],
         pagination=page.to_dict(result["total"]),
     )
@@ -962,14 +951,9 @@ def inventory_asset(
     """Expose only normalized inventory fields, not raw provider payloads."""
     if any(ord(char) < 32 or ord(char) == 127 for char in resource_id):
         raise ApiError(ErrorCode.INVALID_REQUEST, "Invalid resource identity")
-    service = _service(context)
     from intelligence.inventory.query_adapter import InventoryQueryUnavailableError
 
-    port = (
-        context.inventory_read_port()
-        if context.provider_runtime is not None or context.inventory_read_port_provider is not None
-        else InventoryReadPort(service)
-    )
+    port = _inventory_read_port(context)
     try:
         result = port.resolve_asset(scope, resource_id)
     except InventoryQueryUnavailableError as exc:
@@ -981,12 +965,12 @@ def inventory_asset(
     if row is None:
         raise ApiError(
             ErrorCode.NOT_FOUND, "No inventory asset matches this scope",
-            _scope_error_details(service, scope),
+            _scope_error_details(scope),
         )
     data = {
         "resource": _public_asset(row),
         "generation_id": result.generation_id,
-        "query_version": service.query_version,
+        "query_version": result.query_version,
     }
     if result.product_generation_id:
         data["product_generation_id"] = result.product_generation_id
@@ -1005,11 +989,11 @@ def inventory_asset(
             ),
         ]
     else:
-        evidence = _resource_evidence(service)
+        evidence = _resource_evidence(result.observed_at)
     return envelope(
         data, evidence=evidence,
         scope=scope.to_dict(),
-        knowledge_version=service.query_version,
+        knowledge_version=result.query_version,
     )
 
 
@@ -1025,6 +1009,20 @@ def _export_store(context: Context) -> Iterator[InventoryExportStore]:
         yield store
     except DocumentConflictError as exc:
         raise ApiError(ErrorCode.CONFLICT, str(exc)) from exc
+
+
+def _export_capture(context: Context, scope: ReadScope) -> Any:
+    """Read rows and the pinned generation from the same read-port source the pages report."""
+    from intelligence.inventory.query_adapter import InventoryQueryUnavailableError
+
+    port = _inventory_read_port(context)
+    try:
+        return port.export_rows(scope)
+    except InventoryQueryUnavailableError as exc:
+        raise ApiError(
+            ErrorCode.PROVIDER_UNAVAILABLE, "The selected inventory SQL export is unavailable",
+            {"capability": "inventory", "provider_state": "unavailable"},
+        ) from exc
 
 
 def _export_envelope(data: dict[str, Any], scope: ReadScope) -> dict[str, Any]:
@@ -1055,23 +1053,22 @@ def create_inventory_export(
 ) -> dict[str, Any]:
     """Capture one authorized provider instance, with no background job or live-page mixing."""
     with _export_store(context) as store:
-        service = _service(context)
+        capture = _export_capture(context, scope)
         if (
-            not service.generation_id
-            or service.generation_id != payload.expected_generation_id
+            not capture.generation_id
+            or capture.generation_id != payload.expected_generation_id
         ):
             raise ApiError(
                 ErrorCode.CONFLICT,
                 "Inventory generation changed or is unreported; reload before capturing",
             )
-        rows = service.resources(scope, limit=None)["data"]["resources"]
         manifest = store.create(
             principal.subject,
             scope.to_dict(),
-            generation_id=service.generation_id,
-            query_version=service.query_version,
-            observed_at=service.observed_at,
-            rows=rows,
+            generation_id=capture.generation_id,
+            query_version=capture.query_version,
+            observed_at=capture.observed_at,
+            rows=capture.rows,
         )
     return _export_envelope({"export": manifest}, scope)
 
@@ -1132,11 +1129,11 @@ def cancel_inventory_export(
 def software_mapping_list(
     context: Context, scope: ReadScope, page: Page
 ) -> dict[str, Any]:
-    service = _service(context)
+    service = _service_for_software_mappings(context)
     result = service.mapping_collection(scope, offset=page.offset, limit=page.limit)
     return envelope(
         result["data"],
-        evidence=_software_evidence(service),
+        evidence=_software_evidence(service.observed_at),
         scope=scope.to_dict(),
         knowledge_version=str(result["data"]["repository_revision"]),
         warnings=result["warnings"],
@@ -1151,13 +1148,13 @@ def software_mapping_list(
 def software_mapping_detail(
     mapping_id: str, context: Context, scope: ReadScope
 ) -> dict[str, Any]:
-    service = _service(context)
+    service = _service_for_software_mappings(context)
     result = service.mapping_detail(mapping_id, scope)
     if result is None:
         raise ApiError(ErrorCode.NOT_FOUND, "No software mapping matches this scope")
     return envelope(
         result["data"],
-        evidence=_software_evidence(service),
+        evidence=_software_evidence(service.observed_at),
         scope=scope.to_dict(),
         knowledge_version=str(result["data"]["mapping"]["revision"]),
         warnings=result["warnings"],
@@ -1172,7 +1169,7 @@ def _decide_mapping(
     principal: OperatePrincipal,
 ) -> dict[str, Any]:
     operate_scope = context.authorizer.effective_scope(principal, "operate", scope)
-    service = _service(context)
+    service = _service_for_software_mappings(context)
     # The visibility check is deliberately before mutation so an operator
     # cannot probe or mutate a mapping outside the effective scope.
     if service.mapping_detail(payload.mapping_id, operate_scope) is None:
@@ -1198,7 +1195,7 @@ def _decide_mapping(
         raise ApiError(ErrorCode.NOT_FOUND, "No software mapping matches this scope") from exc
     return envelope(
         mapping.to_dict(),
-        evidence=_software_evidence(service),
+        evidence=_software_evidence(service.observed_at),
         scope=operate_scope.to_dict(),
         knowledge_version=str(mapping.revision),
     )
@@ -1293,28 +1290,12 @@ def software_inventory_detail(
     if not _GROUP_KEY.fullmatch(software_key):
         raise ApiError(ErrorCode.INVALID_REQUEST, "Invalid software inventory key")
     software_name, software_version = software_key.split("|", 1)
-    service = _service(context)
     from intelligence.inventory.query_adapter import InventoryQueryUnavailableError
 
-    port_configured = (
-        context.provider_runtime is not None or context.inventory_read_port_provider is not None
-    )
-    port = context.inventory_read_port() if port_configured else None
-    if port_configured and port is None:
-        raise ApiError(
-            ErrorCode.PROVIDER_UNAVAILABLE,
-            "The configured inventory read port is unavailable",
-            {"capability": "inventory", "provider_state": "unavailable"},
-        )
+    port = _inventory_read_port(context)
     try:
-        result = (
-            port.software_detail(
-                software_name, software_version, scope, offset=page.offset, limit=page.limit
-            )
-            if port_configured
-            else service.software_detail(
-                software_name, software_version, scope, offset=page.offset, limit=page.limit
-            )
+        result = port.software_detail(
+            software_name, software_version, scope, offset=page.offset, limit=page.limit
         )
     except InventoryQueryUnavailableError as exc:
         raise ApiError(
@@ -1326,7 +1307,7 @@ def software_inventory_detail(
         raise ApiError(
             ErrorCode.NOT_FOUND,
             "No installed software and version matches this scope",
-            _scope_error_details(service, scope),
+            _scope_error_details(scope),
         )
     data = result["data"]
     if "product_generation_id" in result:
@@ -1344,7 +1325,7 @@ def software_inventory_detail(
             ),
         ]
     else:
-        evidence = _software_evidence(service)
+        evidence = _software_evidence(str(data["observed_at"]))
     return envelope(
         data,
         evidence=evidence,

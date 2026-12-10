@@ -14,7 +14,7 @@ from api.scope import Scope
 
 from .product_reader import InventorySqlReadPort
 from .query_adapter import InventoryQueryUnavailableError
-from .read_port import InventoryAssetRead, InventoryReadPort
+from .read_port import InventoryAssetRead, InventoryExportRead, InventoryReadPort
 
 _SHADOW_ADMISSION = threading.Lock()
 
@@ -209,6 +209,14 @@ class StagedInventoryReadPort:
         if selected and inventory_sql_asset_eligible(scope, resource_id):
             return self.product_provider().resolve_asset(scope, resource_id)
         return self.local.resolve_asset(scope, resource_id)
+
+    def export_rows(self, scope: Scope) -> InventoryExportRead:
+        """Pin exports to the generation the selected SQL pages report, else legacy's."""
+        if self._selected(scope) and inventory_sql_page_eligible(
+            scope, {"limit": 1, "offset": 0}
+        ):
+            return self.product_provider().export_rows(scope)
+        return self.local.export_rows(scope)
 
     def os_collection(self, scope: Scope, **kwargs: Any) -> dict[str, Any]:
         """Use SQL for eligible unfiltered OS collections in selected stages."""

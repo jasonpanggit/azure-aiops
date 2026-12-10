@@ -22,6 +22,17 @@ class InventoryAssetRead:
     observed_at: str = ""
     generation_id: str = ""
     product_generation_id: str | None = None
+    query_version: str = ""
+
+
+@dataclass(frozen=True)
+class InventoryExportRead:
+    """Complete scoped rows with the generation metadata the export is pinned to."""
+
+    rows: list[dict[str, Any]]
+    generation_id: str
+    query_version: str
+    observed_at: str
 
 
 @dataclass(frozen=True)
@@ -111,6 +122,7 @@ class InventoryReadPort:
             "scope_qualification": result["data"]["scope_qualification"],
             "observed_at": self.service.observed_at,
             "query_version": self.service.query_version,
+            "generation_id": self.service.generation_id,
             "warnings": result["warnings"],
             "facets": facets,
             "represented_count": represented_count,
@@ -135,6 +147,17 @@ class InventoryReadPort:
             resource=self.get_resource(scope, resource_id),
             observed_at=self.service.observed_at,
             generation_id=self.service.generation_id,
+            query_version=self.service.query_version,
+        )
+
+    def export_rows(self, scope: Any) -> InventoryExportRead:
+        """Return every authorized row with the generation the capture is pinned to."""
+        _require_scope(scope)
+        return InventoryExportRead(
+            rows=self.service.resources(scope, limit=None)["data"]["resources"],
+            generation_id=self.service.generation_id,
+            query_version=self.service.query_version,
+            observed_at=self.service.observed_at,
         )
 
     def os_collection(
@@ -242,4 +265,4 @@ def _require_scope(scope: Any) -> None:
         raise TypeError("InventoryReadPort requires a server-derived effective scope")
 
 
-__all__ = ["InventoryAssetRead", "InventoryReadPort"]
+__all__ = ["InventoryAssetRead", "InventoryExportRead", "InventoryReadPort"]

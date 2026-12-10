@@ -33,6 +33,17 @@ from .software_normalization import (
 )
 
 
+def qualify_scope(scope: Scope) -> dict[str, Any]:
+    """Qualify count semantics without inferring unpublished connection attribution."""
+    if scope.values("subscription_connection"):
+        return {
+            "status": "unsupported",
+            "unsupported_dimensions": ["subscription_connection"],
+            "reason": "connection_attribution_unavailable",
+        }
+    return {"status": "supported", "unsupported_dimensions": []}
+
+
 def _group_lifecycle(group: dict[str, Any]) -> str:
     status = str(group.get("lifecycle_status") or "").casefold()
     if group.get("review_required") or status == "unknown":
@@ -394,13 +405,7 @@ class InventoryService:
 
     def scope_qualification(self, scope: Scope) -> dict[str, Any]:
         """Qualify count semantics without inferring unpublished connection attribution."""
-        if scope.values("subscription_connection"):
-            return {
-                "status": "unsupported",
-                "unsupported_dimensions": ["subscription_connection"],
-                "reason": "connection_attribution_unavailable",
-            }
-        return {"status": "supported", "unsupported_dimensions": []}
+        return qualify_scope(scope)
 
     def _scope_warnings(self, scope: Scope) -> list[str]:
         if self.scope_qualification(scope)["status"] == "unsupported":
