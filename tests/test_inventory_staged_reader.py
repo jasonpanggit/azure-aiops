@@ -1200,3 +1200,159 @@ def test_unrestricted_and_multi_subscription_scopes_match_local_under_default_on
     assert readers.sql.calls
     assert _page(result) == _page(readers.local.list_resources(scope))
     assert port.list_containment(scope) == readers.local.list_containment(scope)
+
+
+class _CountingAuthority(InventoryProductAuthority):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.pointer_reads = 0
+        self.probes = 0
+
+    def read_pointer(self):
+        self.pointer_reads += 1
+        return super().read_pointer()
+
+    def probe_pointer_etag(self):
+        self.probes += 1
+        return super().probe_pointer_etag()
+
+
+def _latency_provider(readers, **kwargs):
+    authority = _CountingAuthority(readers.product.root)
+    clock = SimpleNamespace(now=0.0)
+    provider = inventory_product_provider(
+        authority, readers.sql, source_root=readers.source_root, legacy=readers.legacy,
+        monotonic=lambda: clock.now, **kwargs,
+    )
+    return authority, clock, provider
+
+
+def test_repeat_requests_reuse_the_qualified_pointer_and_availability_counts(readers):
+    authority, _, provider = _latency_provider(readers)
+    first = provider().list_resources(SCOPE, limit=50)
+    first_queries = len(readers.sql.calls)
+    reads_after_first = authority.pointer_reads
+    second = provider().list_resources(SCOPE, limit=50)
+    assert second == first
+    assert authority.pointer_reads == reads_after_first
+    assert authority.probes == 2
+    # count + page only; the three scoped availability counts are cached.
+    assert len(readers.sql.calls) - first_queries == 2
+
+
+def test_pointer_change_is_never_served_from_the_cache(readers):
+    authority, _, provider = _latency_provider(readers)
+    provider().list_resources(SCOPE, limit=50)
+    path = readers.product.root / "current.json"
+    path.write_text(path.read_text() + "\n")
+    with pytest.raises(InventoryQueryUnavailableError):
+        provider()
+    assert authority.pointer_reads == 2
+
+
+def test_pointer_cache_expires_and_requalifies(readers):
+    authority, clock, provider = _latency_provider(readers, pointer_ttl_seconds=30.0)
+    provider()
+    provider()
+    assert authority.pointer_reads == 1
+    clock.now = 31.0
+    provider()
+    assert authority.pointer_reads == 2
+
+
+def test_cached_availability_never_widens_scope_and_is_keyed_by_exact_scope(readers):
+    _, _, provider = _latency_provider(readers)
+    other = Scope.from_mapping({"subscription": ["sub-b"]})
+    provider().list_resources(SCOPE, limit=50)
+    readers.sql.calls.clear()
+    result = provider().list_resources(other, limit=50)
+    assert result["resources"] == []
+    assert any("sub-b" in params for _, params, _ in readers.sql.calls)
+    assert not any("sub-a" in params for _, params, _ in readers.sql.calls)
+    # The new scope paid for its own availability queries (2 page + 3 counts).
+    assert len(readers.sql.calls) == 5
+
+
+def test_sql_page_drift_after_warm_cache_still_fails_closed(readers):
+    _, _, provider = _latency_provider(readers)
+    provider().list_resources(SCOPE, limit=50)
+    resource_table = next(
+        table.physical_name for table in readers.product.tables
+        if table.logical_name == "inventory/resource_observations"
+    )
+    readers.sql.connection.execute(f'DELETE FROM dbo."{resource_table}"')
+    with pytest.raises(InventoryQueryUnavailableError):
+        provider().list_resources(SCOPE, limit=50)
+
+
+def test_cached_availability_is_compared_every_request_and_evicted_on_mismatch(readers):
+    from intelligence.inventory.sql_availability import FabricSqlInventoryAvailability
+
+    source = readers.provider().source.service
+    availability = FabricSqlInventoryAvailability(
+        reader=readers.provider().adapter._reader, generation=readers.product.generation,
+        source=source,
+    )
+    generation = readers.product.generation
+    availability(SCOPE, generation)
+    original = source._scoped_software
+    source._scoped_software = lambda scope: [*original(scope), {}]
+    readers.sql.calls.clear()
+    with pytest.raises(InventoryQueryUnavailableError):
+        availability(SCOPE, generation)
+    assert not readers.sql.calls  # judged against the cached SQL counts
+    with pytest.raises(InventoryQueryUnavailableError):
+        availability(SCOPE, generation)
+    assert len(readers.sql.calls) == 3  # the failing entry was evicted and re-queried
+
+
+def test_availability_cache_is_bounded_and_expires(readers):
+    from intelligence.inventory.sql_availability import FabricSqlInventoryAvailability
+
+    source = readers.provider().source.service
+    clock = SimpleNamespace(now=0.0)
+    availability = FabricSqlInventoryAvailability(
+        reader=readers.provider().adapter._reader, generation=readers.product.generation,
+        source=source, max_entries=2, ttl_seconds=10.0, monotonic=lambda: clock.now,
+    )
+    for name in ("sub-a", "sub-b", "sub-c"):
+        availability(Scope.from_mapping({"subscription": [name]}), readers.product.generation)
+    assert len(availability._counts) == 2
+    readers.sql.calls.clear()
+    availability(Scope.from_mapping({"subscription": ["sub-c"]}), readers.product.generation)
+    assert not readers.sql.calls
+    clock.now = 11.0
+    availability(Scope.from_mapping({"subscription": ["sub-c"]}), readers.product.generation)
+    assert len(readers.sql.calls) == 3
+
+
+def test_payload_cache_is_bounded_and_serves_only_verified_content(tmp_path, monkeypatch):
+    from intelligence.inventory.models import resource_payload_hash
+    from intelligence.inventory.payload_store import InventoryPayloadStore
+
+    store = InventoryPayloadStore(tmp_path, cache_entries=2, cache_bytes=64)
+    reads = []
+    payloads = {}
+    for index in range(3):
+        tags, body = "{}", json.dumps({"n": index})
+        payloads[resource_payload_hash(tags, body)] = (tags, body)
+
+    def fake_read(digest):
+        reads.append(digest)
+        return payloads[digest]
+
+    monkeypatch.setattr(store, "_read_verified", fake_read)
+    digests = list(payloads)
+    for digest in (*digests, digests[2], digests[1], digests[0]):
+        assert store.read(digest) == payloads[digest]
+    # 2 entries max: the last two stay cached, the first was evicted and re-read.
+    assert reads == [*digests, digests[0]]
+    assert len(store._cache) == 2
+
+
+def test_probe_etag_matches_the_snapshot_identity_and_reports_absence(readers):
+    from storage.product_reads import BoundedProductDocuments
+
+    documents = BoundedProductDocuments(readers.product.root)
+    assert documents.probe_etag("current.json") == documents.read_snapshot("current.json").etag
+    assert documents.probe_etag("missing.json") is None

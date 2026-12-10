@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import lru_cache
@@ -331,13 +332,38 @@ def inventory_product_provider(
     *,
     source_root: Path | str,
     legacy: InventoryService,
+    pointer_ttl_seconds: float = 30.0,
+    monotonic: Callable[[], float] = time.monotonic,
 ) -> Callable[[], InventorySqlReadPort]:
-    """Cache two verified immutable products, never pointer or initialization failures."""
+    """Cache two verified immutable products, never pointer or initialization failures.
+
+    A qualified pointer is reused only while ``current.json`` still has the ETag it
+    was qualified with (one metadata read per request) and for at most
+    ``pointer_ttl_seconds``; any change or expiry re-reads and re-qualifies it.
+    """
     if raw_reader is None:
         raise InventoryQueryUnavailableError("Inventory SQL endpoint is unavailable")
     reader = InventorySqlReader(raw_reader)
     verifier = FabricSqlInventoryGenerationVerifier(reader=reader, authority=authority)
     lock = threading.Lock()
+    pointer_memo: list[tuple[str, float, Any]] = []
+    probe_etag = getattr(authority, "probe_pointer_etag", None)
+
+    def read_pointer() -> Any:
+        if callable(probe_etag) and pointer_ttl_seconds > 0:
+            etag = probe_etag()
+            with lock:
+                if (
+                    etag is not None and pointer_memo and pointer_memo[0][0] == etag
+                    and monotonic() - pointer_memo[0][1] < pointer_ttl_seconds
+                ):
+                    return pointer_memo[0][2]
+        snapshot = authority.read_pointer()
+        with lock:
+            pointer_memo.clear()
+            if snapshot.pointer is not None and snapshot.etag:
+                pointer_memo.append((snapshot.etag, monotonic(), snapshot.pointer))
+        return snapshot.pointer
 
     @lru_cache(maxsize=2)
     def load(generation: str) -> InventorySqlReadPort:
@@ -375,19 +401,22 @@ def inventory_product_provider(
         availability = FabricSqlInventoryAvailability(
             reader=reader, generation=generation, source=source
         )
+        payloads = InventoryPayloadStore(
+            authority.product_root, cache_entries=256, cache_bytes=16 * 1024 * 1024
+        )
         return InventorySqlReadPort(
             adapter=FabricSqlInventoryQueryAdapter(
                 reader=reader, generation=generation,
                 family_availability_provider=availability,
                 sql_generation_visibility_verifier=verifier,
-                resource_payload_provider=InventoryPayloadStore(authority.product_root).read,
+                resource_payload_provider=payloads.read,
             ),
             source=InventoryReadPort(source),
         )
 
     def get() -> InventorySqlReadPort:
         try:
-            pointer = authority.read_pointer().pointer
+            pointer = read_pointer()
             if pointer is None:
                 raise InventoryQueryUnavailableError("No active inventory product")
             with lock:

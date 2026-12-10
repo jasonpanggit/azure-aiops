@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import threading
+import time
+from collections import OrderedDict
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from api.scope import Scope
@@ -27,11 +30,27 @@ class FabricSqlInventoryAvailability:
     """
 
     def __init__(
-        self, *, reader: InventorySqlReader, generation: str, source: InventoryService
+        self,
+        *,
+        reader: InventorySqlReader,
+        generation: str,
+        source: InventoryService,
+        ttl_seconds: float = 60.0,
+        max_entries: int = 128,
+        monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
         self._reader = reader
         self._generation = generation
         self._source = source
+        # SQL counts of an immutable generation per exact scope; the comparison
+        # with the in-memory source is still made on every request.
+        self._ttl = ttl_seconds
+        self._max_entries = max_entries
+        self._monotonic = monotonic
+        self._counts: OrderedDict[tuple[bool, tuple[str, ...]], tuple[float, tuple[int, ...]]] = (
+            OrderedDict()
+        )
+        self._lock = threading.Lock()
 
     def __call__(self, scope: Scope, generation: str) -> Mapping[str, Any]:
         """Reject scoped count mismatches; return main's unchanged family state contract."""
@@ -43,13 +62,50 @@ class FabricSqlInventoryAvailability:
             len(self._source._scoped_software(scope)),
             len(self._source._scoped_resources(scope, family="paas")),
         )
+        key = (scope.is_satisfiable(), tuple(sorted(scope.values("subscription"))))
+        cached = self._cached_counts(key)
+        actual = cached if cached is not None else self._query_counts(scope)
+        if actual != expected:
+            # Never keep a failing entry: the next request re-queries SQL.
+            self._forget_counts(key)
+            raise InventoryQueryUnavailableError("Inventory scoped family count mismatch")
+        if cached is None:
+            self._remember_counts(key, actual)
+        return self._source.family_availability()
+
+    def _cached_counts(self, key: tuple[bool, tuple[str, ...]]) -> tuple[int, ...] | None:
+        with self._lock:
+            hit = self._counts.get(key)
+            if hit is None:
+                return None
+            if self._monotonic() - hit[0] >= self._ttl:
+                del self._counts[key]
+                return None
+            self._counts.move_to_end(key)
+            return hit[1]
+
+    def _remember_counts(self, key: tuple[bool, tuple[str, ...]], counts: tuple[int, ...]) -> None:
+        if self._max_entries <= 0 or self._ttl <= 0:
+            return
+        with self._lock:
+            self._counts[key] = (self._monotonic(), counts)
+            self._counts.move_to_end(key)
+            while len(self._counts) > self._max_entries:
+                self._counts.popitem(last=False)
+
+    def _forget_counts(self, key: tuple[bool, tuple[str, ...]]) -> None:
+        with self._lock:
+            self._counts.pop(key, None)
+
+    def _query_counts(self, scope: Scope) -> tuple[int, ...]:
         schema = _identifier(self._reader.endpoint.schema or "dbo")
         contracts = generation_qualified_inventory_contracts()
-        for name, count in zip((
+        counts: list[int] = []
+        for name in (
             "inventory/os_observations", "inventory/software_observations",
             "inventory/resource_observations",
-        ), expected, strict=True):
-            parameters: list[Any] = [generation]
+        ):
+            parameters: list[Any] = [self._generation]
             conditions = [f"[product_generation_id] COLLATE {_COLLATION} = ?"]
             if name == "inventory/resource_observations":
                 conditions.append(f"[family] COLLATE {_COLLATION} = ?")
@@ -69,6 +125,7 @@ class FabricSqlInventoryAvailability:
                 tuple(parameters), max_rows=1,
             )
             actual = rows[0].get("total_count") if len(rows) == 1 else None
-            if type(actual) is not int or actual != count:
+            if type(actual) is not int:
                 raise InventoryQueryUnavailableError("Inventory scoped family count mismatch")
-        return self._source.family_availability()
+            counts.append(actual)
+        return tuple(counts)

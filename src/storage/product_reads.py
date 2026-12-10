@@ -77,6 +77,32 @@ class BoundedProductDocuments:
             etag = f'"sha256:{hashlib.sha256(body).hexdigest()}"'
         return body, etag
 
+    def probe_etag(self, name: str) -> str | None:
+        """Return the document's current ETag without downloading it; ``None`` if absent.
+
+        The value is the same identity ``read_bytes`` reports, so an unchanged
+        ETag proves the previously read content is still current.
+        """
+        if self._store.is_remote:
+            if not name or name.startswith("/") or "\\" in name or any(
+                part in {".", ".."} for part in name.split("/")
+            ):
+                raise ProductReadError("Invalid product document path")
+            client = self._store._client().get_file_client(self._store._path(name))
+            try:
+                etag = client.get_file_properties().etag
+            except ResourceNotFoundError as exc:
+                if getattr(exc, "error_code", None) not in {"PathNotFound", "BlobNotFound"}:
+                    raise
+                return None
+            if not isinstance(etag, str) or not etag.strip() or etag.strip() == "*":
+                raise ProductReadError("Product document metadata is unavailable")
+            return etag
+        try:
+            return self.read_bytes(name)[1]
+        except FileNotFoundError:
+            return None
+
     def read_snapshot(self, name: str) -> DocumentSnapshot:
         """Read one bounded JSON object; only genuinely missing files are absent."""
         try:

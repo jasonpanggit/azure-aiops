@@ -169,6 +169,17 @@ class InventoryProductAuthority:
             raise ProductReadError("Inventory product generation mismatch")
         return manifest
 
+    def probe_pointer_etag(self) -> str | None:
+        """Return ``current.json``'s ETag from one metadata read; ``None`` if absent.
+
+        A pointer snapshot read earlier with this same ETag is still the active
+        pointer, so callers may skip re-reading its manifest and receipt.
+        """
+        try:
+            return self._documents.probe_etag("current.json")
+        except _READ_ERRORS as exc:
+            raise ProductReadError("Inventory product pointer is unavailable") from exc
+
     def read_pointer(self) -> GenerationPointerSnapshot:
         """Return only a pointer bound to its exact qualified promotion receipt."""
         try:
