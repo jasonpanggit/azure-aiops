@@ -27,17 +27,21 @@ from .query_adapter import (
 from .read_port import (
     InventoryAssetRead,
     InventoryExportRead,
+    InventoryNarrativeRead,
     InventoryOsGroupRead,
     InventoryOsLifecycleRead,
     InventoryReadPort,
 )
-from .service import InventoryService
+from .service import InventoryService, _group_lifecycle
+from .software_groups import SoftwareReadMetadata, SqlSoftwareGroupReader
 from .sql_availability import FabricSqlInventoryAvailability
 from .sql_generation import FabricSqlInventoryGenerationVerifier
 from .status_store import InventoryStatusStore
 
 _SQL_ENGINE = "intelligence.inventory.FabricSqlInventoryQueryAdapter"
 _SCAN_BATCH_SIZE = 2_000
+_NARRATIVE_TOP_GROUPS = 12
+_NARRATIVE_SOFTWARE_GROUPS = 10_000
 
 
 @dataclass(frozen=True)
@@ -412,6 +416,129 @@ class InventorySqlReadPort:
             return None
         review = self.source.eol_review.review(group.os_name, group.os_version)
         return InventoryOsLifecycleRead(review=review.to_dict(), observed_at=group.observed_at)
+
+    def evidence_observed_at(self, scope: Any) -> str:
+        """The published source generation's observation time, from its verified manifest."""
+        return self.source.service.observed_at
+
+    def narrative(self, scope: Any) -> InventoryNarrativeRead:
+        """Derive the narrative aggregates from SQL group queries over one product generation.
+
+        OS identities, counts and review flags, software groups (with live mapping
+        decisions) and the PaaS count come from SQL. Lifecycle is classified from the
+        live operator catalog at request time. Row-level citations are not held in
+        any SQL group, so they and the source metadata stay with the verified source
+        projection, which every derived aggregate must also equal exactly.
+        """
+        service = self.source.service
+        repository = service.mapping_repository
+        mapping = repository.read()
+        expected = service.narrative_aggregates(scope)
+        try:
+            os_page = self.adapter.list_os_narrative_groups(scope)
+            paas = self.adapter.list_paas_groups(scope)
+            software = SqlSoftwareGroupReader(
+                reader=self.adapter.sql_reader, generation=os_page.generation_id,
+                metadata=lambda: SoftwareReadMetadata(
+                    service.generation_id, service.observed_at, service.query_version
+                ),
+                mappings=lambda: mapping.mappings,
+            ).collection(scope, offset=0, limit=_NARRATIVE_SOFTWARE_GROUPS)
+        except (AzureError, ProductReadError, OSError) as exc:
+            raise InventoryQueryUnavailableError(
+                "Inventory SQL narrative aggregates are unavailable"
+            ) from exc
+        if repository.read().repository_revision != mapping.repository_revision:
+            raise InventoryQueryUnavailableError("Inventory software mappings changed")
+        if (
+            paas.generation_id != os_page.generation_id
+            or software["product_generation_id"] != os_page.generation_id
+            or software["total"] > _NARRATIVE_SOFTWARE_GROUPS
+        ):
+            raise InventoryQueryUnavailableError(
+                "Inventory SQL narrative aggregates span different generations"
+            )
+        derived = self._derived_narrative(service, os_page, paas, software)
+        if set(derived) != set(expected) - {"evidence"} or any(
+            derived[name] != expected[name] for name in derived
+        ):
+            raise InventoryQueryUnavailableError(
+                "Inventory SQL narrative differs from its verified source projection"
+            )
+        return InventoryNarrativeRead(
+            aggregates={**derived, "evidence": expected["evidence"]},
+            observed_at=service.observed_at, query_version=service.query_version,
+        )
+
+    @staticmethod
+    def _derived_narrative(
+        service: InventoryService, os_page: Any, paas: Any, software: dict[str, Any]
+    ) -> dict[str, Any]:
+        from .models import group_key
+
+        identities: dict[str, dict[str, Any]] = {}
+        source_counts: dict[str, int] = {}
+        for row in os_page.groups:
+            key = group_key(row["os_name"], row["os_version"])
+            group = identities.setdefault(key, {
+                "os_name": row["os_name"], "os_version": row["os_version"],
+                "machine_count": 0, "source_types": set(), "flagged": False,
+            })
+            if (group["os_name"], group["os_version"]) != (row["os_name"], row["os_version"]):
+                raise InventoryQueryUnavailableError("Inventory SQL OS group key is ambiguous")
+            group["machine_count"] += row["machine_count"]
+            group["source_types"].add(row["source_type"])
+            group["flagged"] = group["flagged"] or row["review_required"]
+            source_counts[row["source_type"]] = (
+                source_counts.get(row["source_type"], 0) + row["machine_count"]
+            )
+        os_groups: list[dict[str, Any]] = []
+        lifecycle_counts: dict[str, int] = {}
+        for key, group in identities.items():
+            lifecycle = service.os_identity_lifecycle(group["os_name"], group["os_version"])
+            entry = {
+                "key": key, "os_name": group["os_name"], "os_version": group["os_version"],
+                "machine_count": group["machine_count"],
+                "source_types": sorted(group["source_types"]),
+                "lifecycle_status": lifecycle["lifecycle_status"],
+                "support_end": lifecycle["support_end"],
+                "days_remaining": lifecycle["days_remaining"],
+                "review_required": lifecycle["unknown"] or group["flagged"],
+                "support_channel": lifecycle["support_channel"],
+                "lifecycle_evidence": lifecycle["lifecycle_evidence"],
+            }
+            os_groups.append(entry)
+            bucket = _group_lifecycle(entry)
+            lifecycle_counts[bucket] = lifecycle_counts.get(bucket, 0) + entry["machine_count"]
+        os_groups.sort(key=lambda item: (-item["machine_count"], item["key"].casefold(), item["key"]))
+        software_groups = software["data"]["groups"]
+        if any(
+            not (name.isascii() and name.isprintable())
+            for group in software_groups
+            for name in (group["software_name"], group["software_version"])
+        ):
+            raise InventoryQueryUnavailableError(
+                "Inventory SQL software groups cannot represent non-ASCII values"
+            )
+        ordered_software = sorted(
+            software_groups,
+            key=lambda item: (-item["install_count"], item["key"].casefold(), item["key"]),
+        )
+        os_status = service.source_status_for_counts(source_counts)
+        software_status = software["data"]["source_status"]
+        return {
+            "os_groups": os_groups[:_NARRATIVE_TOP_GROUPS],
+            "software_groups": ordered_software[:_NARRATIVE_TOP_GROUPS],
+            "os_machine_count": sum(source_counts.values()),
+            "os_group_count": len(os_groups),
+            "software_install_count": sum(item["install_count"] for item in software_groups),
+            "software_group_count": len(software_groups),
+            "lifecycle_counts": lifecycle_counts,
+            "paas_resource_count": paas.row_count,
+            "os_source_status": os_status,
+            "software_source_status": software_status,
+            "source_status": {**os_status, **software_status},
+        }
 
     def software_detail(
         self, name: str, version: str, scope: Any, *, offset: int = 0,

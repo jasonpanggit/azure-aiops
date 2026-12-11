@@ -30,7 +30,7 @@ from intelligence.inventory.mapping_repository import (
     MappingStatusConflict,
 )
 from intelligence.inventory.mapping_service import MappingReadService
-from intelligence.inventory.narrative import build_inventory_narrative
+from intelligence.inventory.narrative import narrate_aggregates
 from intelligence.inventory.public_projection import (
     public_inventory_asset as _public_asset,
 )
@@ -197,8 +197,24 @@ def _mapping_service(context: Context) -> MappingReadService:
     return _service(context).mapping_service
 
 
-def _service_for_narrative(context: Context) -> InventoryService:
-    return _service(context)
+def _mapping_evidence_observed_at(context: Context, service: MappingReadService, scope: ReadScope) -> str:
+    """Observation time mapping evidence cites: the published generation's, as before.
+
+    The read port reports the same generation timestamp every inventory route
+    cites, so mapping freshness no longer depends on when the mapping document
+    changed. Without a resolvable port the service's own timestamp is cited.
+    """
+    if _read_port_configured(context):
+        from intelligence.inventory.query_adapter import InventoryQueryUnavailableError
+
+        try:
+            port = context.inventory_read_port()
+            resolve = getattr(port, "evidence_observed_at", None)
+            if callable(resolve):
+                return str(resolve(scope))
+        except (ApiError, InventoryQueryUnavailableError):
+            pass
+    return service.observed_at
 
 
 def _read_port_configured(context: Context) -> bool:
@@ -825,13 +841,21 @@ def software_inventory(
 )
 def inventory_narrative(context: Context, scope: ReadScope) -> dict[str, Any]:
     """Return deterministic inventory facts plus optional Foundry narration."""
-    service = _service_for_narrative(context)
-    result = build_inventory_narrative(service, scope, context.foundry_agent())
+    from intelligence.inventory.query_adapter import InventoryQueryUnavailableError
+
+    port = _inventory_read_port(context)
+    try:
+        read = port.narrative(scope)
+    except InventoryQueryUnavailableError as exc:
+        raise _sql_unavailable(
+            "narrative", exc, "The selected inventory SQL narrative is unavailable"
+        ) from exc
+    result = narrate_aggregates(read.aggregates, scope, context.foundry_agent())
     return envelope(
         result["data"],
-        evidence=_evidence(service.observed_at),
+        evidence=_evidence(read.observed_at),
         scope=scope.to_dict(),
-        knowledge_version=service.query_version,
+        knowledge_version=read.query_version,
         warnings=result["warnings"],
     )
 
@@ -1192,7 +1216,7 @@ def software_mapping_list(
     result = service.mapping_collection(scope, offset=page.offset, limit=page.limit)
     return envelope(
         result["data"],
-        evidence=_software_evidence(service.observed_at),
+        evidence=_software_evidence(_mapping_evidence_observed_at(context, service, scope)),
         scope=scope.to_dict(),
         knowledge_version=str(result["data"]["repository_revision"]),
         warnings=result["warnings"],
@@ -1213,7 +1237,7 @@ def software_mapping_detail(
         raise ApiError(ErrorCode.NOT_FOUND, "No software mapping matches this scope")
     return envelope(
         result["data"],
-        evidence=_software_evidence(service.observed_at),
+        evidence=_software_evidence(_mapping_evidence_observed_at(context, service, scope)),
         scope=scope.to_dict(),
         knowledge_version=str(result["data"]["mapping"]["revision"]),
         warnings=result["warnings"],
@@ -1250,7 +1274,9 @@ def _decide_mapping(
         raise ApiError(ErrorCode.NOT_FOUND, "No software mapping matches this scope") from exc
     return envelope(
         mapping.to_dict(),
-        evidence=_software_evidence(service.observed_at),
+        evidence=_software_evidence(
+            _mapping_evidence_observed_at(context, service, operate_scope)
+        ),
         scope=operate_scope.to_dict(),
         knowledge_version=str(mapping.revision),
     )

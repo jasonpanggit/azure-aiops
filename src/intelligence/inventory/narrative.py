@@ -45,7 +45,15 @@ def build_inventory_narrative(
     foundry_agent: Any | None = None,
 ) -> dict[str, Any]:
     """Build facts and, when available, a bounded grounded model summary."""
-    aggregates = service.narrative_aggregates(scope)
+    return narrate_aggregates(service.narrative_aggregates(scope), scope, foundry_agent)
+
+
+def narrate_aggregates(
+    aggregates: dict[str, Any],
+    scope: Scope,
+    foundry_agent: Any | None = None,
+) -> dict[str, Any]:
+    """Turn already scope-filtered aggregates into facts and optional narration."""
     os_groups = list(aggregates["os_groups"])
     software_groups = list(aggregates["software_groups"])
     statuses = _safe_source_status(aggregates["source_status"])
@@ -240,4 +248,4 @@ def _source_warnings(statuses: dict[str, dict[str, Any]]) -> list[str]:
     ]
 
 
-__all__ = ["build_inventory_narrative"]
+__all__ = ["build_inventory_narrative", "narrate_aggregates"]

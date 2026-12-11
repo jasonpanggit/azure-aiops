@@ -133,6 +133,14 @@ class InventoryOsGroupPage:
 
 
 @dataclass(frozen=True)
+class InventoryOsNarrativePage:
+    """Scoped OS machine counts by name, version, source type and review flag."""
+
+    groups: list[dict[str, Any]]
+    generation_id: str
+
+
+@dataclass(frozen=True)
 class InventorySoftwareGroupPage:
     """A bounded page of canonical software groups from one product generation."""
 
@@ -1191,6 +1199,75 @@ class FabricSqlInventoryQueryAdapter:
             groups=sorted(groups.values(), key=lambda group: group["key"]),
             generation_id=generation,
         )
+
+    def list_os_narrative_groups(self, scope: Scope) -> InventoryOsNarrativePage:
+        """Count scoped OS machines by identity, source type and review flag in one query.
+
+        Narration needs each group's source types and stored review flag, which the
+        listing projection does not carry, so this reads the OS product table
+        directly under the same generation and subscription predicate. Padded or
+        non-ASCII identities fail closed because SQL grouping cannot mirror them.
+        """
+        _require_scope(scope)
+        generation = _capture_generation(self._active_generation_provider)
+        contract = generation_qualified_inventory_contracts()["inventory/os_observations"]
+        table = (
+            f"{_identifier(getattr(getattr(self._reader, 'endpoint', None), 'schema', 'dbo'))}."
+            f"{_identifier(contract.table_name)}"
+        )
+        parameters: list[Any] = [generation]
+        conditions = [f"[product_generation_id] COLLATE {_COLLATION} = ?"]
+        if not scope.is_satisfiable():
+            conditions.append("1 = 0")
+        elif subscriptions := sorted(scope.values("subscription")):
+            conditions.append(
+                f"[subscription_scope_key] COLLATE {_COLLATION} IN "
+                f"({', '.join('?' for _ in subscriptions)})"
+            )
+            parameters.extend(subscriptions)
+        unsafe = " OR ".join(
+            f"{_unsafe_text(column)} OR [{column}] LIKE ' %'"
+            for column in ("os_name", "os_version")
+        )
+        rows = self._query(
+            "os_narrative_groups",
+            f"SELECT [os_name] COLLATE {_COLLATION} AS [os_name], "
+            f"[os_version] COLLATE {_COLLATION} AS [os_version], "
+            f"[source_type] COLLATE {_COLLATION} AS [source_type], "
+            "CASE WHEN [review_required] = 1 THEN 1 ELSE 0 END AS [review], "
+            "COUNT_BIG(*) AS [row_count], "
+            f"MAX(CASE WHEN {unsafe} THEN 1 ELSE 0 END) AS [unsafe] "
+            f"FROM {table} WHERE {' AND '.join(conditions)} "
+            f"GROUP BY [os_name] COLLATE {_COLLATION}, [os_version] COLLATE {_COLLATION}, "
+            f"[source_type] COLLATE {_COLLATION}, "
+            "CASE WHEN [review_required] = 1 THEN 1 ELSE 0 END",
+            tuple(parameters), max_rows=_MAX_GROUP_ROWS,
+        )
+        groups: list[dict[str, Any]] = []
+        for row in rows:
+            name, version = row.get("os_name"), row.get("os_version")
+            source_type, count = row.get("source_type"), row.get("row_count")
+            if (
+                any(value is not None and not isinstance(value, str) for value in (name, version))
+                or not isinstance(source_type, str) or not source_type
+                or type(count) is not int or count < 1 or row.get("review") not in (0, 1)
+            ):
+                raise InventoryQueryUnavailableError("Inventory SQL OS narrative group is invalid")
+            if row.get("unsafe"):
+                raise InventoryQueryUnavailableError(
+                    "Inventory SQL OS groups cannot represent non-ASCII or padded values"
+                )
+            groups.append({
+                "os_name": name or "Unknown OS", "os_version": version or "Unknown",
+                "source_type": source_type, "review_required": bool(row["review"]),
+                "machine_count": count,
+            })
+        return InventoryOsNarrativePage(groups=groups, generation_id=generation)
+
+    @property
+    def sql_reader(self) -> Any:
+        """The bound SQL reader, for aggregate readers that share this adapter's endpoint."""
+        return self._reader
 
     def list_software_groups(
         self, scope: Scope, *, offset: int = 0, limit: int = 100
