@@ -38,10 +38,14 @@ class FabricSqlInventoryAvailability:
         ttl_seconds: float = 60.0,
         max_entries: int = 128,
         monotonic: Callable[[], float] = time.monotonic,
+        published_software_counts: bool = False,
     ) -> None:
         self._reader = reader
         self._generation = generation
         self._source = source
+        # Published software rows are mapping-independent; the mapped projection drops
+        # rejected and suggested rows, so it is only comparable when mappings are empty.
+        self._published_software = published_software_counts
         # SQL counts of an immutable generation per exact scope; the comparison
         # with the in-memory source is still made on every request.
         self._ttl = ttl_seconds
@@ -59,7 +63,7 @@ class FabricSqlInventoryAvailability:
             raise InventoryQueryUnavailableError("Inventory availability generation mismatch")
         expected = (
             len(self._source._scoped(scope)),
-            len(self._source._scoped_software(scope)),
+            self._expected_software_count(scope),
             len(self._source._scoped_resources(scope, family="paas")),
         )
         key = (scope.is_satisfiable(), tuple(sorted(scope.values("subscription"))))
@@ -72,6 +76,20 @@ class FabricSqlInventoryAvailability:
         if cached is None:
             self._remember_counts(key, actual)
         return self._source.family_availability()
+
+    def _expected_software_count(self, scope: Scope) -> int:
+        if not self._published_software:
+            return len(self._source._scoped_software(scope))
+        from api.scope import scope_attributes
+
+        return sum(
+            1 for row in self._source.snapshot.software_observations
+            if scope.matches(scope_attributes({
+                "subscription_id": row.subscription_id,
+                "environment": row.environment,
+                "resource_group": row.resource_group,
+            }))
+        )
 
     def _cached_counts(self, key: tuple[bool, tuple[str, ...]]) -> tuple[int, ...] | None:
         with self._lock:

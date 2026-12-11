@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import copy
 import threading
 import time
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections import OrderedDict
+from collections.abc import Callable, Hashable
+from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -16,6 +18,7 @@ from fabric.product_publisher import ProductPublicationSafetyError
 from storage.product_reads import ProductReadError, read_bounded_verified_generation
 
 from .fabric_contracts import generation_qualified_inventory_contracts
+from .generation_reconcile import GenerationReconciler, reconcile_generation
 from .payload_store import InventoryPayloadStore
 from .product_authority import InventoryProductAuthority
 from .query_adapter import (
@@ -31,8 +34,9 @@ from .read_port import (
     InventoryOsGroupRead,
     InventoryOsLifecycleRead,
     InventoryReadPort,
+    facets_for_rows,
 )
-from .service import InventoryService, _group_lifecycle
+from .service import InventoryService, _group_lifecycle, _status_warnings
 from .software_groups import SoftwareReadMetadata, SqlSoftwareGroupReader
 from .sql_availability import FabricSqlInventoryAvailability
 from .sql_generation import FabricSqlInventoryGenerationVerifier
@@ -643,6 +647,367 @@ class InventorySqlReadPort:
         return contracts[dataset].table_name
 
 
+def _scope_key(scope: Any) -> tuple[Any, ...]:
+    """Identify a scope by every dimension so a memo can never answer for a wider one."""
+    return (
+        scope.is_satisfiable(),
+        tuple(sorted((name, tuple(sorted(values))) for name, values in scope.dimensions.items())),
+    )
+
+
+class _ScopedMemo:
+    """Short-lived, bounded memo of scoped SQL aggregates of one reconciled generation."""
+
+    def __init__(
+        self, *, ttl_seconds: float = 60.0, max_entries: int = 128,
+        monotonic: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._ttl = ttl_seconds
+        self._max_entries = max_entries
+        self._monotonic = monotonic
+        self._entries: OrderedDict[Hashable, tuple[float, Any]] = OrderedDict()
+        self._lock = threading.Lock()
+
+    def get(self, key: Hashable, load: Callable[[], Any], *, deep: bool = True) -> Any:
+        with self._lock:
+            hit = self._entries.get(key)
+            if hit is not None and self._monotonic() - hit[0] < self._ttl:
+                self._entries.move_to_end(key)
+                return copy.deepcopy(hit[1]) if deep else hit[1]
+            self._entries.pop(key, None)
+        value = load()
+        if self._ttl > 0 and self._max_entries > 0:
+            with self._lock:
+                self._entries[key] = (self._monotonic(), value)
+                self._entries.move_to_end(key)
+                while len(self._entries) > self._max_entries:
+                    self._entries.popitem(last=False)
+        return copy.deepcopy(value) if deep else value
+
+
+@dataclass(frozen=True)
+class ReconciledInventorySqlReadPort(InventorySqlReadPort):
+    """Serve SQL results of a generation whose full reconciliation already passed.
+
+    Nothing here recomputes or compares a verified source projection per request.
+    Where a response field is the in-memory source's own output (lifecycle-classified
+    OS groups, group details, row citations) it is read from the cached source object.
+    """
+
+    memo: _ScopedMemo = field(default_factory=_ScopedMemo)
+
+    def _sql(self, message: str, call: Callable[[], Any]) -> Any:
+        try:
+            return call()
+        except (AzureError, ProductReadError, OSError) as exc:
+            raise InventoryQueryUnavailableError(message) from exc
+
+    def _aggregate(self, kind: str, scope: Any, message: str, call: Callable[[], Any]) -> Any:
+        return self._sql(message, lambda: self.memo.get((kind, _scope_key(scope)), call))
+
+    def _source_fields(self, scope: Any) -> dict[str, Any]:
+        service = self.source.service
+        return {
+            "scope_qualification": service.scope_qualification(scope),
+            "observed_at": service.observed_at,
+            "query_version": service.query_version,
+            "generation_id": service.generation_id,
+        }
+
+    def list_resources(self, scope: Any, **kwargs: Any) -> dict[str, Any]:
+        """Return the SQL page, facets and PaaS groups with the source's metadata."""
+        if kwargs.get("limit", 100) is None:
+            raise InventoryQueryUnavailableError("Inventory SQL page operation is unsupported")
+        service = self.source.service
+        family, resource_type = kwargs.get("family"), kwargs.get("resource_type")
+        page = self._sql("Inventory SQL page is unavailable", lambda: self.adapter.list_resources(
+            scope, family=family, resource_type=resource_type,
+            query=kwargs.get("query"), resource_group=kwargs.get("resource_group"),
+            offset=kwargs.get("offset", 0), limit=kwargs.get("limit", 100),
+        ))
+        facets = self._aggregate(
+            "facets", scope, "Inventory SQL facets are unavailable",
+            lambda: self.adapter.resource_facets(scope),
+        )
+        groups: list[dict[str, Any]] = []
+        group_total = None
+        if family in {"os", "software", "paas"}:
+            if family == "paas":
+                paas = self._aggregate(
+                    "paas_groups", scope, "Inventory SQL facets are unavailable",
+                    lambda: self.adapter.list_paas_groups(scope),
+                )
+                if paas.generation_id != page.generation_id:
+                    raise InventoryQueryUnavailableError(
+                        "Inventory SQL aggregates span different generations"
+                    )
+                groups = paas.data["groups"]
+            else:
+                grouped = (
+                    service.collection(scope, offset=0, limit=None) if family == "os"
+                    else service.software_collection(scope, offset=0, limit=None)
+                )
+                groups = list(grouped["data"]["groups"])
+            if resource_type:
+                wanted = resource_type.casefold()
+                groups = [
+                    group for group in groups
+                    if str(group.get("resource_type") or "").casefold() == wanted
+                ]
+            group_total = len(groups)
+        if facets.generation_id != page.generation_id:
+            raise InventoryQueryUnavailableError("Inventory SQL aggregates span different generations")
+        contracts = generation_qualified_inventory_contracts()
+        return {
+            "resources": page.resources, "total": page.total,
+            "groups": groups, "group_total": group_total,
+            "family_availability": page.family_availability,
+            **self._source_fields(scope),
+            "warnings": [*page.warnings, *service._scope_warnings(scope)],
+            "facets": facets.facets, "represented_count": facets.represented_count,
+            "product_generation_id": page.generation_id,
+            "source_engine": _SQL_ENGINE,
+            "source_table": ",".join(contracts[name].table_name for name in (
+                "inventory/os_observations", "inventory/resource_observations"
+            )),
+        }
+
+    def resolve_asset(self, scope: Any, resource_id: str) -> InventoryAssetRead:
+        """Resolve an exact identity from SQL; containment derives from the row itself."""
+        service = self.source.service
+        page = self._sql("Inventory SQL identity is unavailable", lambda: self.adapter.list_resources(
+            scope, resource_id=resource_id, offset=0, limit=10_000
+        ))
+        if page.has_more:
+            raise InventoryQueryUnavailableError(
+                "Inventory SQL identity has too many matching observations"
+            )
+        common = {
+            "observed_at": service.observed_at, "generation_id": service.generation_id,
+            "product_generation_id": page.generation_id, "query_version": service.query_version,
+        }
+        if not page.resources:
+            return InventoryAssetRead(
+                resource=None, source_engine=_SQL_ENGINE, source_table="", **common
+            )
+        selected = page.resources[0]
+        return InventoryAssetRead(
+            resource={**selected, "containment": self.source._containment_for(selected)},
+            source_engine=_SQL_ENGINE, source_table=self._source_table(selected), **common,
+        )
+
+    def export_rows(self, scope: Any) -> InventoryExportRead:
+        """Capture the generation-pinned SQL scan under the source generation pin."""
+        rows, _generation = self._scan_listing(scope)
+        service = self.source.service
+        return InventoryExportRead(
+            rows=rows, generation_id=service.generation_id,
+            query_version=service.query_version, observed_at=service.observed_at,
+        )
+
+    def list_all_resources(self, scope: Any) -> dict[str, Any]:
+        """Return the complete scoped listing from one generation-pinned SQL scan."""
+        service = self.source.service
+        rows, generation = self._scan_listing(scope)
+        availability = service.family_availability()
+        contracts = generation_qualified_inventory_contracts()
+        return {
+            "resources": rows, "total": len(rows), "groups": [], "group_total": None,
+            "family_availability": availability,
+            **self._source_fields(scope),
+            "warnings": [*_status_warnings(availability), *service._scope_warnings(scope)],
+            "facets": facets_for_rows(rows), "represented_count": len(rows),
+            "product_generation_id": generation,
+            "source_engine": _SQL_ENGINE,
+            "source_table": ",".join(contracts[name].table_name for name in (
+                "inventory/os_observations", "inventory/resource_observations"
+            )),
+        }
+
+    def list_containment(self, scope: Any) -> list[dict[str, Any]]:
+        """Return SQL containment for a reconciled generation."""
+        return self._sql(
+            "Inventory SQL containment is unavailable", lambda: self.adapter.list_containment(scope)
+        )
+
+    def os_collection(
+        self, scope: Any, *, offset: int = 0, limit: int = 100,
+        query: str = "", filters: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        """Return the grouped OS projection of the cached, reconciled source."""
+        if query or any((filters or {}).values()):
+            raise InventoryQueryUnavailableError(
+                "Inventory SQL OS collection filters are unsupported"
+            )
+        generation = self._sql(
+            "Inventory SQL generation is unavailable", self.adapter.confirm_generation_visible
+        )
+        result = self.source.service.collection(
+            scope, offset=offset, limit=limit, query=query, filters=filters
+        )
+        return {
+            **result, "product_generation_id": generation, "source_engine": _SQL_ENGINE,
+            "source_table": self._source_table({"family": "os"}),
+        }
+
+    def paas_collection(
+        self, scope: Any, *, offset: int = 0, limit: int = 100,
+        query: str = "", filters: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        """Return SQL PaaS groups with the source's metadata and warnings."""
+        if query or any((filters or {}).values()):
+            raise InventoryQueryUnavailableError(
+                "Inventory SQL PaaS collection filters are unsupported"
+            )
+        service = self.source.service
+        groups = self._sql("Inventory SQL PaaS groups are unavailable", lambda: self.memo.get(
+            ("paas_groups", _scope_key(scope), offset, limit),
+            lambda: self.adapter.list_paas_groups(scope, offset=offset, limit=limit),
+        ))
+        source_status = {"paas": {**service.family_availability()["paas"], "row_count": groups.row_count}}
+        return {
+            "data": {
+                **groups.data, "source_status": source_status,
+                "observed_at": service.observed_at, "query_version": service.query_version,
+                "generation_id": service.generation_id, "requested_scope": scope.to_dict(),
+                "scope_qualification": service.scope_qualification(scope),
+            },
+            "total": groups.total,
+            "warnings": [*_status_warnings(source_status), *service._scope_warnings(scope)],
+            "product_generation_id": groups.generation_id,
+            "source_engine": _SQL_ENGINE,
+            "source_table": self._source_table({"family": "paas"}),
+        }
+
+    def os_detail(
+        self, key: str, scope: Any, *, offset: int = 0, limit: int = 100
+    ) -> dict[str, Any] | None:
+        """Return an OS group detail page from the cached, reconciled source."""
+        if len(key.split("|")) != 2:
+            raise InventoryQueryUnavailableError("Inventory SQL OS group key is invalid")
+        return self._source_detail(
+            self.source.service.detail(key, scope, offset=offset, limit=limit), "os"
+        )
+
+    def paas_detail(
+        self, key: str, scope: Any, *, offset: int = 0, limit: int = 100
+    ) -> dict[str, Any] | None:
+        """Return a PaaS group detail page from the cached, reconciled source."""
+        if len(key.split("|")) != 3:
+            raise InventoryQueryUnavailableError("Inventory SQL PaaS group key is invalid")
+        return self._source_detail(
+            self.source.service.paas_detail(key, scope, offset=offset, limit=limit), "paas"
+        )
+
+    def software_detail(
+        self, name: str, version: str, scope: Any, *, offset: int = 0, limit: int = 100,
+    ) -> dict[str, Any] | None:
+        """Return a software detail page with live mapping decisions from the cached source."""
+        result = self.source.service.software_detail(
+            name, version, scope, offset=offset, limit=limit
+        )
+        if result is None:
+            return None
+        return {
+            **result,
+            "product_generation_id": self._sql(
+                "Inventory SQL generation is unavailable", self.adapter.confirm_generation_visible
+            ),
+            "source_engine": _SQL_ENGINE,
+            "source_table": generation_qualified_inventory_contracts()[
+                "inventory/software_observations"
+            ].table_name,
+        }
+
+    def _source_detail(self, result: dict[str, Any] | None, family: str) -> dict[str, Any] | None:
+        if result is None:
+            return None
+        return {
+            **result,
+            "product_generation_id": self._sql(
+                "Inventory SQL generation is unavailable", self.adapter.confirm_generation_visible
+            ),
+            "source_engine": _SQL_ENGINE,
+            "source_table": self._source_table({"family": family}),
+        }
+
+    def _qualified_os_group(self, key: str, scope: Any) -> InventoryOsGroupRead | None:
+        """Resolve a scoped OS group from the SQL aggregate of a reconciled generation."""
+        if len(key.split("|")) != 2:
+            raise InventoryQueryUnavailableError("Inventory SQL OS group key is invalid")
+        page = self._aggregate(
+            "os_groups", scope, "Inventory SQL OS groups are unavailable",
+            lambda: self.adapter.list_os_groups(scope),
+        )
+        group = next((item for item in page.groups if item["key"] == key), None)
+        if group is None:
+            return None
+        return InventoryOsGroupRead(
+            os_name=group["os_name"], os_version=group["os_version"],
+            machine_count=group["machine_count"],
+            observed_at=self.source.service.observed_at,
+        )
+
+    def narrative(self, scope: Any) -> InventoryNarrativeRead:
+        """Derive the narrative from SQL group queries; citations come from the cached source."""
+        service = self.source.service
+        repository = service.mapping_repository
+        mapping = repository.read()
+        try:
+            os_page = self._aggregate(
+                "os_narrative", scope, "Inventory SQL narrative aggregates are unavailable",
+                lambda: self.adapter.list_os_narrative_groups(scope),
+            )
+            paas = self._aggregate(
+                "paas_groups", scope, "Inventory SQL narrative aggregates are unavailable",
+                lambda: self.adapter.list_paas_groups(scope),
+            )
+            software = SqlSoftwareGroupReader(
+                reader=self.adapter.sql_reader, generation=os_page.generation_id,
+                metadata=lambda: SoftwareReadMetadata(
+                    service.generation_id, service.observed_at, service.query_version
+                ),
+                mappings=lambda: mapping.mappings,
+            ).collection(scope, offset=0, limit=_NARRATIVE_SOFTWARE_GROUPS)
+        except (AzureError, ProductReadError, OSError) as exc:
+            raise InventoryQueryUnavailableError(
+                "Inventory SQL narrative aggregates are unavailable"
+            ) from exc
+        if repository.read().repository_revision != mapping.repository_revision:
+            raise InventoryQueryUnavailableError("Inventory software mappings changed")
+        if (
+            paas.generation_id != os_page.generation_id
+            or software["product_generation_id"] != os_page.generation_id
+            or software["total"] > _NARRATIVE_SOFTWARE_GROUPS
+        ):
+            raise InventoryQueryUnavailableError(
+                "Inventory SQL narrative aggregates span different generations"
+            )
+        derived = self._derived_narrative(service, os_page, paas, software)
+        evidence = self.memo.get(
+            ("evidence", _scope_key(scope), mapping.repository_revision),
+            lambda: [
+                *service._evidence(service._scoped(scope)),
+                *service._software_evidence(service._scoped_software(scope)),
+                *service._resource_evidence(service._scoped_resources(scope, family="paas")),
+            ],
+            deep=False,
+        )
+        return InventoryNarrativeRead(
+            aggregates={**derived, "evidence": list(evidence)},
+            observed_at=service.observed_at, query_version=service.query_version,
+        )
+
+
+@dataclass(frozen=True)
+class _LoadedProduct:
+    """One verified generation: the checked reference port, the served port and its identity."""
+
+    checked: InventorySqlReadPort
+    served: ReconciledInventorySqlReadPort
+    manifest_hash: str
+
+
 def inventory_product_provider(
     authority: InventoryProductAuthority,
     raw_reader: Any,
@@ -651,12 +1016,20 @@ def inventory_product_provider(
     legacy: InventoryService,
     pointer_ttl_seconds: float = 30.0,
     monotonic: Callable[[], float] = time.monotonic,
-) -> Callable[[], InventorySqlReadPort]:
+    reconciler: GenerationReconciler | None = None,
+    reconcile_deadline_seconds: float = 300.0,
+) -> Callable[[], ReconciledInventorySqlReadPort]:
     """Cache two verified immutable products, never pointer or initialization failures.
 
     A qualified pointer is reused only while ``current.json`` still has the ETag it
     was qualified with (one metadata read per request) and for at most
     ``pointer_ttl_seconds``; any change or expiry re-reads and re-qualifies it.
+
+    A generation is served only after one full reconciliation of its SQL projection
+    against the in-memory source built from the same verified generation. The outcome
+    is keyed by generation, manifest hash and pointer ETag, so any pointer change
+    reconciles again before serving; a failed generation never serves and is retried
+    only after the reconciler's failure TTL.
     """
     if raw_reader is None:
         raise InventoryQueryUnavailableError("Inventory SQL endpoint is unavailable")
@@ -665,8 +1038,9 @@ def inventory_product_provider(
     lock = threading.Lock()
     pointer_memo: list[tuple[str, float, Any]] = []
     probe_etag = getattr(authority, "probe_pointer_etag", None)
+    reconciler = reconciler if reconciler is not None else GenerationReconciler(monotonic=monotonic)
 
-    def read_pointer() -> Any:
+    def read_pointer() -> tuple[Any, str | None]:
         if callable(probe_etag) and pointer_ttl_seconds > 0:
             etag = probe_etag()
             with lock:
@@ -674,16 +1048,16 @@ def inventory_product_provider(
                     etag is not None and pointer_memo and pointer_memo[0][0] == etag
                     and monotonic() - pointer_memo[0][1] < pointer_ttl_seconds
                 ):
-                    return pointer_memo[0][2]
+                    return pointer_memo[0][2], etag
         snapshot = authority.read_pointer()
         with lock:
             pointer_memo.clear()
             if snapshot.pointer is not None and snapshot.etag:
                 pointer_memo.append((snapshot.etag, monotonic(), snapshot.pointer))
-        return snapshot.pointer
+        return snapshot.pointer, snapshot.etag
 
     @lru_cache(maxsize=2)
-    def load(generation: str) -> InventorySqlReadPort:
+    def load(generation: str) -> _LoadedProduct:
         manifest = verifier.manifest_for(generation)
         source_manifest, datasets = read_bounded_verified_generation(
             source_root, manifest.source_generation, max_total_bytes=128 * 1024 * 1024,
@@ -715,35 +1089,62 @@ def inventory_product_provider(
         )
         if not source.observed_at:
             raise InventoryQueryUnavailableError("Inventory source timestamp is missing")
-        availability = FabricSqlInventoryAvailability(
-            reader=reader, generation=generation, source=source
-        )
         payloads = InventoryPayloadStore(
             authority.product_root, cache_entries=256, cache_bytes=16 * 1024 * 1024
         )
-        return InventorySqlReadPort(
-            adapter=FabricSqlInventoryQueryAdapter(
+
+        def adapter(availability: Callable[[Any, str], Any]) -> FabricSqlInventoryQueryAdapter:
+            return FabricSqlInventoryQueryAdapter(
                 reader=reader, generation=generation,
                 family_availability_provider=availability,
                 sql_generation_visibility_verifier=verifier,
                 resource_payload_provider=payloads.read,
+            )
+
+        def served_availability(_scope: Any, requested: str) -> Any:
+            if requested != generation:
+                raise InventoryQueryUnavailableError("Inventory availability generation mismatch")
+            return source.family_availability()
+
+        # The checked port compares scoped counts and every projection on each call;
+        # only the reconciliation runs it. The served port trusts the reconciliation.
+        return _LoadedProduct(
+            checked=InventorySqlReadPort(
+                adapter=adapter(
+                    FabricSqlInventoryAvailability(
+                        reader=reader, generation=generation, source=source,
+                        published_software_counts=True,
+                    )
+                ),
+                source=InventoryReadPort(source),
             ),
-            source=InventoryReadPort(source),
+            served=ReconciledInventorySqlReadPort(
+                adapter=adapter(served_availability), source=InventoryReadPort(source)
+            ),
+            manifest_hash=manifest.product_hash,
         )
 
-    def get() -> InventorySqlReadPort:
+    def get() -> ReconciledInventorySqlReadPort:
         try:
-            pointer = read_pointer()
+            pointer, etag = read_pointer()
             if pointer is None:
                 raise InventoryQueryUnavailableError("No active inventory product")
             with lock:
                 product = load(pointer.active_generation)
-            if product.source.service.generation_id != pointer.source_generation:
+            if product.served.source.service.generation_id != pointer.source_generation:
                 raise InventoryQueryUnavailableError("Inventory pointer source changed")
-            return product
         except (ProductReadError, AzureError, OSError, ValueError, TypeError) as exc:
             raise InventoryQueryUnavailableError("Inventory product evidence is unavailable") from exc
+        reconciler.ensure(
+            (pointer.active_generation, product.manifest_hash, etag),
+            lambda: reconcile_generation(
+                product.checked, deadline_seconds=reconcile_deadline_seconds,
+                monotonic=monotonic,
+            ),
+        )
+        return product.served
 
+    get.reconciler = reconciler  # type: ignore[attr-defined]
     return get
 
 

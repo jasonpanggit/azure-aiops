@@ -24,6 +24,7 @@ from intelligence.inventory.exports import (
     ExportCreate,
     InventoryExportStore,
 )
+from intelligence.inventory.generation_reconcile import InventoryReconciliationError
 from intelligence.inventory.mapping_repository import (
     MappingNotFound,
     MappingRevisionConflict,
@@ -85,10 +86,12 @@ def _sql_unavailable_diagnostics(route: str, exc: BaseException) -> dict[str, ob
     """Describe an unavailable failure using class names and short codes only."""
     reason = str(exc)
     fields: dict[str, object] = {
-        "route": route,
+        "route": "generation_reconcile" if isinstance(exc, InventoryReconciliationError) else route,
         "error": type(exc).__name__,
         "reason": reason.lower().replace(" ", "_") if _SAFE_REASON.fullmatch(reason) else "unsafe",
     }
+    if isinstance(exc, InventoryReconciliationError):
+        fields["request_route"] = route
     chain = _cause_chain(exc)
     fields["cause"] = ">".join(_qualified_name(item) for item in chain) or "none"
     for item in chain:

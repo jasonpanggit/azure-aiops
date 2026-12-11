@@ -118,16 +118,7 @@ class InventoryReadPort:
         _require_scope(scope)
         result = self.service.resources(scope, offset=0, limit=None)
         rows = list(result["data"]["resources"])
-        facets = {
-            key: [
-                {"value": value, "count": count}
-                for value, count in sorted(
-                    Counter(str(row.get(key) or "") for row in rows).items()
-                )
-                if value
-            ]
-            for key in ("family", "resource_type", "resource_group")
-        }
+        facets = facets_for_rows(rows)
         represented_count = len(rows)
         if family:
             rows = [row for row in rows if row.get("family") == family]
@@ -324,6 +315,20 @@ class InventoryReadPort:
             "subscription_id": subscription_key or None,
             "resource_group_id": resource_group_key or None,
         }
+
+
+def facets_for_rows(rows: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
+    """Count family, resource type and resource group over a complete scoped listing."""
+    return {
+        key: [
+            {"value": value, "count": count}
+            for value, count in sorted(
+                Counter(str(row.get(key) or "") for row in rows).items()
+            )
+            if value
+        ]
+        for key in ("family", "resource_type", "resource_group")
+    }
 
 
 def _require_scope(scope: Any) -> None:

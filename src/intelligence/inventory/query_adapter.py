@@ -731,6 +731,12 @@ class FabricSqlInventoryQueryAdapter:
             )
         return status
 
+    def confirm_generation_visible(self) -> str:
+        """Return the pinned generation after the independent visibility verifier accepts it."""
+        generation = _capture_generation(self._active_generation_provider)
+        self._require_visible_generation(generation)
+        return generation
+
     def _require_visible_generation(self, generation: str) -> None:
         verifier = self._sql_generation_visibility_verifier
         if verifier is None or verifier(generation) is not True:
