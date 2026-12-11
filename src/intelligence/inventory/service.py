@@ -17,7 +17,8 @@ from intelligence.lifecycle import EOLCatalog
 from storage.datasets import DatasetStore
 
 from .eol_review import EOLReviewService
-from .mapping_repository import SoftwareMapping, SoftwareMappingRepository
+from .mapping_repository import SoftwareMappingRepository
+from .mapping_service import MappingReadService
 from .models import (
     InventorySourceStatus,
     MachineObservation,
@@ -583,57 +584,20 @@ class InventoryService:
             )
         )
 
-    def _visible_mappings(self, scope: Scope) -> tuple[SoftwareMapping, ...]:
-        from .software_normalization import scopes_overlap
-
-        return tuple(
-            sorted(
-                (
-                    item
-                    for item in self.mapping_repository.read().mappings
-                    if scopes_overlap(scope, _scope_from_mapping(item.scope_predicate))
-                ),
-                key=lambda item: (item.status, item.raw_name.casefold(), item.mapping_id),
-            )
+    @property
+    def mapping_service(self) -> MappingReadService:
+        """Mapping review over this service's repository, citing this snapshot."""
+        return MappingReadService(
+            self.mapping_repository, observed_at=lambda: self.observed_at
         )
 
     def mapping_collection(
         self, scope: Scope, *, offset: int = 0, limit: int = 100
     ) -> dict[str, Any]:
-        snapshot = self.mapping_repository.read()
-        mappings = self._visible_mappings(scope)
-        warnings = [
-            "One or more mapping suggestions failed validation."
-            for item in mappings
-            if item.provenance.get("validation_error")
-        ]
-        return {
-            "data": {
-                "mappings": [item.to_dict() for item in mappings[offset : offset + limit]],
-                "repository_revision": snapshot.repository_revision,
-                "requested_scope": scope.to_dict(),
-            },
-            "total": len(mappings),
-            "warnings": list(dict.fromkeys(warnings)),
-        }
+        return self.mapping_service.mapping_collection(scope, offset=offset, limit=limit)
 
     def mapping_detail(self, mapping_id: str, scope: Scope) -> dict[str, Any] | None:
-        item = next(
-            (candidate for candidate in self._visible_mappings(scope)
-             if candidate.mapping_id == mapping_id),
-            None,
-        )
-        if item is None:
-            return None
-        return {
-            "data": {"mapping": item.to_dict(), "requested_scope": scope.to_dict()},
-            "total": 1,
-            "warnings": (
-                ["Mapping suggestion failed validation."]
-                if item.provenance.get("validation_error")
-                else []
-            ),
-        }
+        return self.mapping_service.mapping_detail(mapping_id, scope)
 
     def _persist_mapping_suggestions(self) -> None:
         from .software_normalization import suggestion_from_model_output
@@ -1023,12 +987,6 @@ def _scope_row(row: MachineObservation) -> dict[str, str]:
         "environment": row.environment,
         "resource_group": row.resource_group,
     }
-
-
-def _scope_from_mapping(values: dict[str, Any]):
-    from api.scope import Scope
-
-    return Scope.from_mapping(values)
 
 
 def resource_group_key(row: ResourceObservation) -> str:
