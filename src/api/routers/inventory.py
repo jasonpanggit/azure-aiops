@@ -29,6 +29,7 @@ from intelligence.inventory.mapping_repository import (
     MappingRevisionConflict,
     MappingStatusConflict,
 )
+from intelligence.inventory.mapping_service import MappingReadService
 from intelligence.inventory.narrative import build_inventory_narrative
 from intelligence.inventory.public_projection import (
     public_inventory_asset as _public_asset,
@@ -184,8 +185,16 @@ def _service_for_software_groups(context: Context) -> InventoryService:
     return _service(context)
 
 
-def _service_for_software_mappings(context: Context) -> InventoryService:
-    return _service(context)
+def _mapping_service(context: Context) -> MappingReadService:
+    """Resolve mapping review without the inventory snapshot when it is wired.
+
+    Only a context with no mapping provider falls back to the in-memory service,
+    which wraps the same repository.
+    """
+    service = context.software_mapping_service()
+    if service is not None:
+        return service
+    return _service(context).mapping_service
 
 
 def _service_for_narrative(context: Context) -> InventoryService:
@@ -1179,7 +1188,7 @@ def cancel_inventory_export(
 def software_mapping_list(
     context: Context, scope: ReadScope, page: Page
 ) -> dict[str, Any]:
-    service = _service_for_software_mappings(context)
+    service = _mapping_service(context)
     result = service.mapping_collection(scope, offset=page.offset, limit=page.limit)
     return envelope(
         result["data"],
@@ -1198,7 +1207,7 @@ def software_mapping_list(
 def software_mapping_detail(
     mapping_id: str, context: Context, scope: ReadScope
 ) -> dict[str, Any]:
-    service = _service_for_software_mappings(context)
+    service = _mapping_service(context)
     result = service.mapping_detail(mapping_id, scope)
     if result is None:
         raise ApiError(ErrorCode.NOT_FOUND, "No software mapping matches this scope")
@@ -1219,18 +1228,14 @@ def _decide_mapping(
     principal: OperatePrincipal,
 ) -> dict[str, Any]:
     operate_scope = context.authorizer.effective_scope(principal, "operate", scope)
-    service = _service_for_software_mappings(context)
-    # The visibility check is deliberately before mutation so an operator
-    # cannot probe or mutate a mapping outside the effective scope.
-    if service.mapping_detail(payload.mapping_id, operate_scope) is None:
-        raise ApiError(ErrorCode.NOT_FOUND, "No software mapping matches this scope")
+    service = _mapping_service(context)
     try:
-        mapping = service.mapping_repository.decide(
+        mapping = service.decide(
             payload.mapping_id,
+            operate_scope,
             decision=decision,
             expected_revision=payload.expected_revision,
             actor=principal.subject,
-            scope_snapshot=operate_scope.to_dict(),
             reason=payload.reason,
         )
     except MappingRevisionConflict as exc:

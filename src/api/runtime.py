@@ -4807,6 +4807,25 @@ def _load_inventory_read_port(
     )
 
 
+def _software_mapping_provider() -> Callable[[], Any]:
+    """Serve mapping review from the mapping document alone; no inventory snapshot loads."""
+    from functools import cache
+
+    from intelligence.inventory.mapping_repository import SoftwareMappingRepository
+    from intelligence.inventory.mapping_service import MappingReadService
+
+    @cache
+    def service() -> MappingReadService:
+        return MappingReadService(
+            SoftwareMappingRepository(
+                document_store=OneLakeDocumentStore(str(aiops_home())),
+                document_name="state/software_mappings.json",
+            )
+        )
+
+    return service
+
+
 def _software_group_reader(providers: ProviderRuntime) -> Any:
     """Resolve the SQL-native software reader for the active generation, or None when off."""
     from intelligence.inventory.query_adapter import InventoryQueryUnavailableError
@@ -5990,6 +6009,7 @@ def build_context() -> ApiContext:
             "inventory_read_port", optional=True
         ),
         software_group_provider=lambda: _software_group_reader(providers),
+        software_mapping_provider=_software_mapping_provider(),
         incident_history_read_port_provider=lambda: ArmIncidentHistoryReader(
             lambda: onboarding.registry.list(include_disabled=False),
             lambda connection: build_connection_credential(connection, onboarding.resolver),
