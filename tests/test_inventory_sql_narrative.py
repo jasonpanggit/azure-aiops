@@ -32,12 +32,8 @@ from intelligence.inventory.query_adapter import (
     InventoryQueryUnavailableError,
 )
 from intelligence.inventory.read_port import InventoryReadPort
-from intelligence.inventory.rollout import (
-    InventoryReaderSelector,
-    InventoryReaderStage,
-    StagedInventoryReadPort,
-)
 from intelligence.inventory.service import InventoryService
+from intelligence.inventory.sql_routing import SqlRoutedInventoryReadPort
 from onboarding.service import SubscriptionOnboardingService
 
 BOTH = Scope.from_mapping({"subscription": ["sub-a", "sub-b"]})
@@ -188,9 +184,8 @@ def _load_software(sql: SqliteInventorySqlReader, generation: str, rows: list[di
     )
 
 
-def _env(tmp_path: Path, os_rows=None, software=None, *, stage=InventoryReaderStage.DEFAULT_ON,
-         canary=frozenset()) -> SimpleNamespace:
-    """A selected SQL stage whose legacy snapshot is empty, beside an in-memory baseline."""
+def _env(tmp_path: Path, os_rows=None, software=None) -> SimpleNamespace:
+    """A SQL-routed port whose legacy snapshot is empty, beside an in-memory baseline."""
     if os_rows is None and software is None:
         os_rows, software = _sample()
     os_rows, software = os_rows or [], software or []
@@ -207,9 +202,7 @@ def _env(tmp_path: Path, os_rows=None, software=None, *, stage=InventoryReaderSt
     )
     product = InventorySqlReadPort(adapter=adapter, source=InventoryReadPort(source))
     empty = InventoryReadPort(InventoryService({"observations": []}, eol_review=review))
-    staged = StagedInventoryReadPort(
-        InventoryReaderSelector(stage, canary), empty, lambda: product, lambda: None
-    )
+    staged = SqlRoutedInventoryReadPort(empty, lambda: product)
     return SimpleNamespace(
         source=source, baseline=InventoryReadPort(source), sql=sql, spy=spy, staged=staged,
         empty=empty, mappings=mappings, tmp_path=tmp_path, review=review,
@@ -323,13 +316,13 @@ def test_ineligible_scopes_stay_on_the_in_memory_reader(tmp_path, scope) -> None
     assert env.spy.calls == []
 
 
-def test_canary_serves_only_canary_subscriptions_from_sql(tmp_path) -> None:
-    env = _env(tmp_path, stage=InventoryReaderStage.CANARY, canary=frozenset({"sub-a"}))
+def test_every_subscription_is_served_from_sql_without_a_canary_list(tmp_path) -> None:
+    env = _env(tmp_path)
     assert env.staged.narrative(SUB_A).aggregates == env.baseline.narrative(SUB_A).aggregates
     queries = len(env.spy.calls)
     assert queries == 4
-    assert env.staged.narrative(SUB_B) == env.empty.narrative(SUB_B)
-    assert len(env.spy.calls) == queries
+    assert env.staged.narrative(SUB_B).aggregates == env.baseline.narrative(SUB_B).aggregates
+    assert len(env.spy.calls) > queries
 
 
 @pytest.mark.parametrize("name", ["Débian", "Debian ", " Debian"])

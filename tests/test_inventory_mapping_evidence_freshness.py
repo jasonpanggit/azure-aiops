@@ -8,8 +8,8 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 from test_inventory_mapping_service import _seeded
-from test_inventory_staged_reader import SCOPE as STAGED_SCOPE
-from test_inventory_staged_reader import (  # noqa: F401  (fixtures)
+from test_inventory_sql_routing import SCOPE as STAGED_SCOPE
+from test_inventory_sql_routing import (  # noqa: F401  (fixtures)
     _staged,
     product,
     readers,
@@ -26,11 +26,7 @@ from intelligence.inventory import InventoryService
 from intelligence.inventory.mapping_service import MappingReadService
 from intelligence.inventory.query_adapter import InventoryQueryUnavailableError
 from intelligence.inventory.read_port import InventoryReadPort
-from intelligence.inventory.rollout import (
-    InventoryReaderSelector,
-    InventoryReaderStage,
-    StagedInventoryReadPort,
-)
+from intelligence.inventory.sql_routing import SqlRoutedInventoryReadPort
 from onboarding.service import SubscriptionOnboardingService
 
 TOKEN = "mapping-evidence-admin-token"
@@ -124,8 +120,7 @@ def test_unresolvable_port_falls_back_instead_of_failing_the_route(tmp_path) -> 
 
 def test_selected_scope_cites_the_published_generation_not_the_loaded_snapshot(readers, tmp_path) -> None:  # noqa: F811
     stale = InventoryService(replace(readers.legacy.snapshot, observed_at="2020-01-01T00:00:00+00:00"))
-    selector = InventoryReaderSelector(InventoryReaderStage.DEFAULT_ON)
-    port = StagedInventoryReadPort(selector, InventoryReadPort(stale), readers.provider, lambda: None)
+    port = SqlRoutedInventoryReadPort(InventoryReadPort(stale), readers.provider)
     repository = _seeded()
     client = _client(_context(tmp_path, repository, snapshot=False, port=port))
 
@@ -136,28 +131,19 @@ def test_selected_scope_cites_the_published_generation_not_the_loaded_snapshot(r
     assert port.evidence_observed_at(STAGED_SCOPE) == SNAPSHOT_OBSERVED_AT
 
 
-def test_unselected_and_ineligible_scopes_cite_the_local_reader(readers) -> None:  # noqa: F811
+def test_ineligible_scopes_cite_the_local_reader(readers) -> None:  # noqa: F811
     stale = InventoryReadPort(InventoryService(
         replace(readers.legacy.snapshot, observed_at="2020-01-01T00:00:00+00:00")
     ))
-    canary = StagedInventoryReadPort(
-        InventoryReaderSelector(InventoryReaderStage.CANARY, frozenset({"sub-a"})),
-        stale, readers.provider, lambda: None,
-    )
-    assert canary.evidence_observed_at(STAGED_SCOPE) == SNAPSHOT_OBSERVED_AT
-    assert canary.evidence_observed_at(Scope.from_mapping({"subscription": ["sub-b"]})) == (
-        "2020-01-01T00:00:00+00:00"
-    )
-    default_on = _staged(readers, InventoryReaderStage.DEFAULT_ON)
+    port = SqlRoutedInventoryReadPort(stale, readers.provider)
+    assert port.evidence_observed_at(STAGED_SCOPE) == SNAPSHOT_OBSERVED_AT
     environment = Scope.from_mapping({"subscription": ["sub-a"], "environment": ["prod"]})
-    assert default_on.evidence_observed_at(environment) == readers.legacy.observed_at
+    assert port.evidence_observed_at(environment) == "2020-01-01T00:00:00+00:00"
 
 
 def test_unavailable_product_cites_the_local_reader(readers) -> None:  # noqa: F811
     def broken():
         raise InventoryQueryUnavailableError("No active inventory product")
 
-    port = StagedInventoryReadPort(
-        InventoryReaderSelector(InventoryReaderStage.DEFAULT_ON), readers.local, broken, lambda: None
-    )
+    port = SqlRoutedInventoryReadPort(readers.local, broken)
     assert port.evidence_observed_at(STAGED_SCOPE) == readers.legacy.observed_at

@@ -138,12 +138,17 @@ def test_api_declares_the_inventory_reader_environment():
     variables = (INFRA / "variables.tf").read_text(encoding="utf-8")
     for name, var in (
         ("AIOPS_INVENTORY_SOFTWARE_READER", "api_inventory_software_reader"),
-        ("AIOPS_INVENTORY_READER_STAGE", "api_inventory_reader_stage"),
-        ("AIOPS_INVENTORY_CANARY_SCOPES", "api_inventory_canary_scopes"),
     ):
         assert f'name  = "{name}"' in apps
         assert f'variable "{var}"' in variables
     assert 'contains(["", "sql"], var.api_inventory_software_reader)' in variables
+    # Inventory identity reads are SQL-native whenever Fabric SQL is configured: the
+    # reader stage and canary settings were retired and are no longer Terraform inputs.
+    for retired in ("AIOPS_INVENTORY_READER_STAGE", "AIOPS_INVENTORY_CANARY_SCOPES"):
+        assert retired not in apps
+    for retired in ("api_inventory_reader_stage", "api_inventory_canary_scopes"):
+        assert retired not in variables
+        assert retired not in apps
     # The staged ontology-rows reader toggle was cut over to the published product.
     assert "ONTOLOGY_ROWS_READER_STAGE" not in apps
     assert "ontology_rows_reader_stage" not in variables

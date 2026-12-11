@@ -4731,46 +4731,36 @@ def _load_inventory_service() -> Any:
     )
 
 
-def _inventory_reader_selector() -> Any:
-    """Parse only the existing deployment-owned inventory stage and canary settings."""
-    from intelligence.inventory.rollout import (
-        InventoryReaderSelector,
-        InventoryReaderStage,
-    )
+def _inventory_sql_configured() -> bool:
+    """Whether Fabric SQL product reading is configured for this runtime.
 
-    stage = InventoryReaderStage(
-        os.environ.get("AIOPS_INVENTORY_READER_STAGE", "default-off").strip().casefold()
-    )
-    raw = os.environ.get("AIOPS_INVENTORY_CANARY_SCOPES", "").strip()
-    values = json.loads(raw) if raw else []
-    if not isinstance(values, list) or any(
-        not isinstance(value, str) or not value.strip() or value.strip() == "*"
-        for value in values
-    ):
-        raise ValueError("AIOPS_INVENTORY_CANARY_SCOPES must contain subscription IDs")
-    subscriptions = frozenset(value.strip().casefold() for value in values)
-    if stage is InventoryReaderStage.CANARY and not subscriptions:
-        raise ValueError("AIOPS_INVENTORY_CANARY_SCOPES is required for canary")
-    return InventoryReaderSelector(stage=stage, canary_subscriptions=subscriptions)
+    Only production-shaped runtimes (Fabric configured, OneLake-backed home) read
+    inventory from SQL. Local, dev and test runtimes have no Fabric SQL endpoint
+    and legitimately keep serving the in-memory inventory port.
+    """
+    from storage.fs import is_onelake_uri
+
+    return _fabric_is_configured() and is_onelake_uri(aiops_home())
 
 
 def _load_inventory_read_port(
     service: Any, *, runtime_provider: Callable[[], FabricRuntime | None] | None = None
 ) -> Any:
-    """Build staged identity reads without eagerly initializing Fabric when default-off."""
+    """Build SQL-routed inventory reads, initializing Fabric lazily on first use.
+
+    The retired ``AIOPS_INVENTORY_READER_STAGE`` / ``AIOPS_INVENTORY_CANARY_SCOPES``
+    settings are deliberately never read: a revision that still carries them (or
+    carries malformed values) behaves identically and starts normally.
+    """
     from functools import cache
 
     from intelligence.inventory.read_port import InventoryReadPort
-    from intelligence.inventory.rollout import (
-        InventoryReaderStage,
-        StagedInventoryReadPort,
-    )
+    from intelligence.inventory.sql_routing import SqlRoutedInventoryReadPort
 
     if service is None:
         return None
     local = InventoryReadPort(service)
-    selector = _inventory_reader_selector()
-    if selector.stage is InventoryReaderStage.DEFAULT_OFF:
+    if not _inventory_sql_configured():
         return local
 
     @cache
@@ -4800,10 +4790,8 @@ def _load_inventory_read_port(
             authority, runtime.service.sql_reader, source_root=root, legacy=service
         )
 
-    return StagedInventoryReadPort(
-        selector=selector, local=local,
-        product_provider=lambda: initialize()(),
-        report_unavailable=lambda: _LOGGER.warning("Inventory shadow comparison is unavailable"),
+    return SqlRoutedInventoryReadPort(
+        local=local, product_provider=lambda: initialize()(),
     )
 
 

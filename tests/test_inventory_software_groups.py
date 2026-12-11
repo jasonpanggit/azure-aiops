@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 from fastapi.testclient import TestClient
-from test_inventory_staged_reader import (  # noqa: F401  (fixtures)
+from test_inventory_sql_routing import (  # noqa: F401  (fixtures)
     SCOPE,
     TOKEN,
     product,

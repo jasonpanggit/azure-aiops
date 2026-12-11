@@ -15,7 +15,7 @@ from inventory_query_scenario import (
     inventory_query_rows,
 )
 from test_inventory_sql_narrative import _load_software, _payload
-from test_inventory_staged_reader import (  # noqa: F401 - fixtures
+from test_inventory_sql_routing import (  # noqa: F401 - fixtures
     SCOPE,
     TOKEN,
     _client,
