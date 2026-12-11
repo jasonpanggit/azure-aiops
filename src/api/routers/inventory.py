@@ -180,10 +180,6 @@ def _service(context: Context) -> InventoryService:
 # them one at a time; routes served entirely by the read port never call them.
 
 
-def _service_for_os_lifecycle(context: Context) -> InventoryService:
-    return _service(context)
-
-
 def _service_for_software_groups(context: Context) -> InventoryService:
     return _service(context)
 
@@ -640,13 +636,22 @@ def os_lifecycle_review(
 ) -> dict[str, Any]:
     if not _GROUP_KEY.fullmatch(group_key):
         raise ApiError(ErrorCode.INVALID_REQUEST, "Invalid OS inventory group key")
-    service = _service_for_os_lifecycle(context)
-    result = service.lifecycle_review(group_key, scope)
-    if result is None:
+    from intelligence.inventory.query_adapter import InventoryQueryUnavailableError
+
+    port = _inventory_read_port(context)
+    try:
+        read = port.os_lifecycle_review(group_key, scope)
+    except InventoryQueryUnavailableError as exc:
+        raise _sql_unavailable(
+            "os_lifecycle_review", exc,
+            "The selected inventory SQL OS lifecycle review is unavailable",
+        ) from exc
+    if read is None:
         raise ApiError(ErrorCode.NOT_FOUND, "No OS inventory group matches this scope")
+    result = read.review
     return envelope(
         result,
-        evidence=_lifecycle_evidence(service.observed_at),
+        evidence=_lifecycle_evidence(read.observed_at),
         scope=scope.to_dict(),
         knowledge_version=str(result.get("catalog_revision", "")),
     )
@@ -666,21 +671,28 @@ def confirm_os_lifecycle(
     if not _GROUP_KEY.fullmatch(group_key):
         raise ApiError(ErrorCode.INVALID_REQUEST, "Invalid OS inventory group key")
     operate_scope = context.authorizer.effective_scope(principal, "operate", scope)
-    service = _service_for_os_lifecycle(context)
-    detail = service.detail(group_key, operate_scope)
-    if detail is None:
+    from intelligence.inventory.query_adapter import InventoryQueryUnavailableError
+
+    port = _inventory_read_port(context)
+    try:
+        group = port.os_lifecycle_group(group_key, operate_scope)
+    except InventoryQueryUnavailableError as exc:
+        raise _sql_unavailable(
+            "os_lifecycle_confirm", exc,
+            "The selected inventory SQL OS lifecycle group is unavailable",
+        ) from exc
+    if group is None:
         raise ApiError(ErrorCode.NOT_FOUND, "No OS inventory group matches this scope")
-    group = detail["data"]["group"]
-    expected_key = normalize_os_key(group["os_name"], group["os_version"])
+    expected_key = normalize_os_key(group.os_name, group.os_version)
     if payload.normalized_os_key != expected_key:
         raise ApiError(
             ErrorCode.INVALID_REQUEST,
             "normalized_os_key must exactly match the reviewed OS",
         )
     try:
-        result = service.eol_review.confirm(
-            os_name=group["os_name"],
-            os_version=group["os_version"],
+        result = port.eol_review.confirm(
+            os_name=group.os_name,
+            os_version=group.os_version,
             normalized_os_key=payload.normalized_os_key,
             expected_revision=payload.expected_revision,
             reviewer=principal.subject,
@@ -698,8 +710,7 @@ def confirm_os_lifecycle(
         raise ApiError(ErrorCode.CONFLICT, str(exc)) from exc
     return envelope(
         result.to_dict(),
-        evidence=_lifecycle_evidence(service.observed_at),
-        scope=operate_scope.to_dict(),
+        evidence=_lifecycle_evidence(group.observed_at),
         knowledge_version=str(result.catalog_revision),
     )
 

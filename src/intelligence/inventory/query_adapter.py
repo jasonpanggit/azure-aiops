@@ -125,6 +125,14 @@ class InventoryPaasGroupPage:
 
 
 @dataclass(frozen=True)
+class InventoryOsGroupPage:
+    """Every scoped OS group (key, names, machine count, latest observation)."""
+
+    groups: list[dict[str, Any]]
+    generation_id: str
+
+
+@dataclass(frozen=True)
 class InventorySoftwareGroupPage:
     """A bounded page of canonical software groups from one product generation."""
 
@@ -1115,6 +1123,72 @@ class FabricSqlInventoryQueryAdapter:
         return InventoryPaasGroupPage(
             data=page["data"], total=page["total"],
             row_count=sum(group["resource_count"] for group in ordered),
+            generation_id=generation,
+        )
+
+    def list_os_groups(self, scope: Scope) -> InventoryOsGroupPage:
+        """Group scoped OS machines by name and version with one aggregate query.
+
+        Keys follow ``group_key`` exactly. Lifecycle depends only on a group's
+        name and version, so no per-machine row is read. SQL ignores trailing
+        spaces when grouping and only ASCII is safe to mirror, so any padded or
+        non-ASCII name or version fails closed.
+        """
+        from .models import group_key
+
+        _require_scope(scope)
+        generation = _capture_generation(self._active_generation_provider)
+        base, bound = self._base(scope, generation)
+        unsafe = " OR ".join(
+            f"{_unsafe_text(column)} OR [{column}] LIKE ' %'"
+            for column in ("os_name", "os_version")
+        )
+        rows = self._query(
+            "os_groups",
+            f"{base}, [os] AS (SELECT [os_name] COLLATE {_COLLATION} AS [os_name], "
+            f"[os_version] COLLATE {_COLLATION} AS [os_version], "
+            f"[observed_at] COLLATE {_COLLATION} AS [observed_at] FROM [scoped] "
+            f"WHERE [family] COLLATE {_COLLATION} = ?) "
+            "SELECT [os_name], [os_version], COUNT_BIG(*) AS [row_count], "
+            "MAX([observed_at]) AS [latest_observed_at], "
+            f"MAX(CASE WHEN {unsafe} THEN 1 ELSE 0 END) AS [unsafe] "
+            "FROM [os] GROUP BY [os_name], [os_version]",
+            (*bound, "os"), max_rows=_MAX_GROUP_ROWS,
+        )
+        merged: dict[tuple[str, str], dict[str, Any]] = {}
+        for row in rows:
+            name, version = row.get("os_name"), row.get("os_version")
+            count, latest = row.get("row_count"), row.get("latest_observed_at")
+            if (
+                any(value is not None and not isinstance(value, str) for value in (name, version))
+                or type(count) is not int or count < 1
+                or not isinstance(latest, str)
+            ):
+                raise InventoryQueryUnavailableError("Inventory SQL OS group is invalid")
+            if row.get("unsafe"):
+                raise InventoryQueryUnavailableError(
+                    "Inventory SQL OS groups cannot represent non-ASCII or padded values"
+                )
+            identity = (name or "Unknown OS", version or "Unknown")
+            existing = merged.get(identity)
+            if existing is None:
+                merged[identity] = {
+                    "os_name": identity[0], "os_version": identity[1],
+                    "machine_count": count, "observed_at": latest,
+                }
+            else:
+                existing["machine_count"] += count
+                existing["observed_at"] = max(existing["observed_at"], latest)
+        groups: dict[str, dict[str, Any]] = {}
+        for group in merged.values():
+            key = group_key(group["os_name"], group["os_version"])
+            if key in groups:
+                raise InventoryQueryUnavailableError(
+                    "Inventory SQL OS group key is ambiguous"
+                )
+            groups[key] = {"key": key, **group}
+        return InventoryOsGroupPage(
+            groups=sorted(groups.values(), key=lambda group: group["key"]),
             generation_id=generation,
         )
 

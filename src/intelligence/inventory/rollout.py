@@ -14,7 +14,13 @@ from api.scope import Scope
 
 from .product_reader import InventorySqlReadPort
 from .query_adapter import InventoryQueryUnavailableError
-from .read_port import InventoryAssetRead, InventoryExportRead, InventoryReadPort
+from .read_port import (
+    InventoryAssetRead,
+    InventoryExportRead,
+    InventoryOsGroupRead,
+    InventoryOsLifecycleRead,
+    InventoryReadPort,
+)
 
 _SHADOW_ADMISSION = threading.Lock()
 
@@ -291,6 +297,29 @@ class StagedInventoryReadPort:
                 key, scope, offset=offset, limit=limit
             )
         return self.local.service.paas_detail(key, scope, offset=offset, limit=limit)
+
+    @property
+    def eol_review(self) -> Any:
+        """The operator-owned lifecycle catalog service shared by every reader."""
+        return self.local.eol_review
+
+    def os_lifecycle_group(self, key: str, scope: Scope) -> InventoryOsGroupRead | None:
+        """Resolve a lifecycle target group from SQL for selected, representable scopes."""
+        if self._selected(scope) and inventory_sql_os_detail_eligible(
+            scope, key, {"offset": 0, "limit": 1}
+        ):
+            return self.product_provider().os_lifecycle_group(key, scope)
+        return self.local.os_lifecycle_group(key, scope)
+
+    def os_lifecycle_review(
+        self, key: str, scope: Scope
+    ) -> InventoryOsLifecycleRead | None:
+        """Review lifecycle from the SQL group aggregate for selected, representable scopes."""
+        if self._selected(scope) and inventory_sql_os_detail_eligible(
+            scope, key, {"offset": 0, "limit": 1}
+        ):
+            return self.product_provider().os_lifecycle_review(key, scope)
+        return self.local.os_lifecycle_review(key, scope)
 
     def list_containment(self, scope: Scope) -> list[dict[str, Any]]:
         """Serve containment from SQL for selected subscription-only scopes."""
