@@ -213,6 +213,21 @@ OS/software group endpoints remain explicitly legacy. Shadow keeps legacy
 authoritative and admits only one nonblocking comparison per process. Never
 drop scope constraints to use SQL.
 
+Source qualification runs once per product generation, not per request. The
+first request for a generation (and the first after the active pointer's ETag
+or manifest hash changes) runs one single-flight reconciliation of the whole
+generation: the complete listing scan and paged listing, family totals, facets,
+PaaS and OS groups, narrative aggregates, containment and per-subscription
+scope checks must equal the same-generation source projection. Any difference
+(or a wait over 30 seconds) returns the sanitized 503 for every selected route
+(`inventory_sql_unavailable` with `route=generation_reconcile`; class names
+only), is remembered for 30 seconds without re-querying SQL, and is retried
+only after that. After it passes, selected requests run only their page/count
+queries (aggregates are memoized for 60 seconds per exact scope) and no longer
+compare against the in-memory projection. Published generations are immutable,
+so SQL drift inside a generation is detected at the next reconciliation, not
+per request.
+
 The SQL reader is layered on the same in-memory inventory snapshot: grouping,
 EOL lifecycle classification, software mappings, facets and exports come from
 the verified source projection, so the local snapshot reader cannot be retired

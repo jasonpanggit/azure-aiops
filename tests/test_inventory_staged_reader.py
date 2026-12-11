@@ -24,6 +24,7 @@ from api.runtime import _inventory_reader_selector, _load_inventory_read_port
 from api.scope import Scope
 from api.telemetry import ApiTelemetry
 from fabric.product_manifest import ProductTable
+from intelligence.inventory.generation_reconcile import InventoryReconciliationError
 from intelligence.inventory.product_authority import InventoryProductAuthority
 from intelligence.inventory.product_reader import inventory_product_provider
 from intelligence.inventory.query_adapter import InventoryQueryUnavailableError
@@ -358,18 +359,18 @@ def test_unselected_os_collection_keeps_legacy_without_loading_product(readers, 
 def test_selected_os_detail_uses_exact_sql_group_and_qualifies_not_found(readers):
     group_key = readers.legacy.collection(SCOPE)["data"]["groups"][0]["key"]
     expected = readers.legacy.detail(group_key, SCOPE, offset=0, limit=1)
+    readers.provider()
+    readers.sql.calls.clear()
     result = _staged(readers).os_detail(group_key, SCOPE, offset=0, limit=1)
     assert result["data"] == expected["data"]
     assert result["total"] == expected["total"]
     assert result["product_generation_id"] == readers.product.generation
     assert result["source_engine"].endswith("FabricSqlInventoryQueryAdapter")
-    assert any(
-        all(value in parameters for value in group_key.split("|"))
-        for _, parameters, _ in readers.sql.calls
-    )
 
     missing = _staged(readers).os_detail("Missing|Missing", SCOPE, offset=0, limit=1)
     assert missing is None
+    # A reconciled generation serves group details with no per-request SQL.
+    assert not readers.sql.calls
 
 
 @pytest.mark.parametrize("readers", [True], indirect=True)
@@ -392,8 +393,9 @@ def test_selected_os_detail_mismatch_does_not_fall_back(readers):
         f'UPDATE dbo."{table}" SET os_version = ? WHERE subscription_id = ?',
         ("Tampered", "sub-a"),
     )
-    with pytest.raises(InventoryQueryUnavailableError, match="differs"):
+    with pytest.raises(InventoryReconciliationError, match="failed reconciliation") as failure:
         _staged(readers).os_detail(group_key, SCOPE, offset=0, limit=10)
+    assert "differ" in str(failure.value.__cause__)
 
 
 def test_os_detail_sql_eligibility_preserves_unrepresentable_requests():
@@ -432,6 +434,8 @@ def test_unselected_os_detail_keeps_legacy_without_loading_product(readers):
 @pytest.mark.parametrize("readers", ["software"], indirect=True)
 def test_selected_software_detail_preserves_scoped_pages_and_missing_groups(readers):
     port = _staged(readers)
+    readers.provider()
+    readers.sql.calls.clear()
     for offset in (0, 1, 2):
         result = port.software_detail("Example App", "1.0", SCOPE, offset=offset, limit=1)
         expected = readers.legacy.software_detail(
@@ -441,17 +445,19 @@ def test_selected_software_detail_preserves_scoped_pages_and_missing_groups(read
         assert result["total"] == expected["total"] == 2
         assert result["product_generation_id"] == readers.product.generation
         assert result["source_table"].startswith("inventory_software_observations")
-    assert any(
-        "Example App" in params and "1.0" in params and "sub-a" in params
-        for _, params, _ in readers.sql.calls
-    )
     assert port.software_detail("Missing", "1.0", SCOPE) is None
+    assert not readers.sql.calls
 
 
 @pytest.mark.parametrize("readers", ["software"], indirect=True)
 def test_software_detail_parameterizes_group_identity(readers):
     name = "Example' OR 1=1 --"
+    port = readers.provider()
+    readers.sql.calls.clear()
     assert _staged(readers).software_detail(name, "1.0", SCOPE) is None
+    assert not readers.sql.calls
+    # The group-identity SQL stays parameterized for the checked path and the adapter.
+    assert port.adapter.list_software(SCOPE, name=name, version="1.0").total == 0
     queries = [call for call in readers.sql.calls if name in call[1]]
     assert len(queries) == 2
     assert all(name not in sql for sql, _, _ in queries)
@@ -570,32 +576,34 @@ def test_staged_port_serves_software_detail_from_sql_when_mappings_exist(readers
     readers.sql.calls.clear()
     result = port.software_detail("Renamed App", "2.0", SCOPE)
     assert result["total"] == 3 and calls
-    queries = [
-        sql for sql, _, _ in readers.sql.calls if "inventory_software_observations" in sql
-    ]
-    # One group-grain aggregate, one count and one page.
-    assert len(queries) == 3 and len(readers.sql.calls) == 3
-    assert any("GROUP BY" in sql for sql in queries)
-    assert all(rows <= 10_000 for _, _, rows in readers.sql.calls)
+    assert result == {
+        **readers.legacy.software_detail("Renamed App", "2.0", SCOPE),
+        "product_generation_id": readers.product.generation,
+        "source_engine": result["source_engine"], "source_table": result["source_table"],
+    }
+    # A reconciled generation serves the mapped group from the cached source: no SQL.
+    assert not readers.sql.calls
 
 
 @pytest.mark.parametrize("readers", ["software-mixed"], indirect=True)
-def test_software_detail_unmapped_group_keeps_two_sql_queries(readers):
+def test_software_detail_after_reconciliation_makes_no_sql_queries(readers):
     readers.provider()
     readers.sql.calls.clear()
     _staged(readers).software_detail("Example App", "1.0", SCOPE)
-    assert len(readers.sql.calls) == 2
+    assert not readers.sql.calls
 
 
 @pytest.mark.parametrize("readers", ["software-mixed"], indirect=True)
-def test_software_detail_fails_closed_on_non_ascii_mapping_or_cell(readers):
+def test_software_detail_non_ascii_mapping_is_served_from_the_source(readers):
     _decide(readers, "Éxample App", "v1.0", "Example", RENAMED, "approved")
-    with pytest.raises(InventoryQueryUnavailableError):
-        _staged(readers).software_detail("Renamed App", "2.0", SCOPE)
+    result = _staged(readers).software_detail("Example App", "1.0", SCOPE)
+    assert result["data"] == readers.legacy.software_detail("Example App", "1.0", SCOPE)["data"]
 
 
 @pytest.mark.parametrize("readers", ["software-mixed"], indirect=True)
-def test_software_detail_fails_closed_on_non_ascii_mapped_cell(readers):
+def test_software_detail_unrepresentable_sql_cell_does_not_affect_the_source_served_detail(
+    readers,
+):
     _decide(readers, *EXAMPLE, RENAMED, "approved")
     table = next(
         table.physical_name for table in readers.product.tables
@@ -604,13 +612,13 @@ def test_software_detail_fails_closed_on_non_ascii_mapped_cell(readers):
     readers.sql.connection.execute(
         f'UPDATE dbo."{table}" SET environment = ? WHERE machine_name = ?', ("pród", "one")
     )
-    with pytest.raises(InventoryQueryUnavailableError):
-        _staged(readers).software_detail("Renamed App", "2.0", SCOPE)
+    result = _staged(readers).software_detail("Renamed App", "2.0", SCOPE)
+    assert result["data"] == readers.legacy.software_detail("Renamed App", "2.0", SCOPE)["data"]
 
 
 @pytest.mark.parametrize("readers", ["software-mixed"], indirect=True)
-@pytest.mark.parametrize("column", ["machine_name", "software_type"])
-def test_software_detail_mapped_mismatch_is_unavailable(readers, column):
+@pytest.mark.parametrize("column", ["publisher", "source_type"])
+def test_software_detail_mapped_mismatch_is_unavailable_at_reconciliation(readers, column):
     _decide(readers, *EXAMPLE, RENAMED, "approved")
     table = next(
         table.physical_name for table in readers.product.tables
@@ -619,8 +627,9 @@ def test_software_detail_mapped_mismatch_is_unavailable(readers, column):
     readers.sql.connection.execute(
         f'UPDATE dbo."{table}" SET {column} = ? WHERE machine_name = ?', ("tampered", "two")
     )
-    with pytest.raises(InventoryQueryUnavailableError, match="differs"):
+    with pytest.raises(InventoryReconciliationError, match="failed reconciliation") as failure:
         _staged(readers).software_detail("Renamed App", "2.0", SCOPE)
+    assert "differ" in str(failure.value.__cause__)
 
 
 @pytest.mark.parametrize("readers", ["software-mixed"], indirect=True)
@@ -665,14 +674,16 @@ def test_software_detail_default_off_and_noncanary_use_legacy(readers):
 @pytest.mark.parametrize("readers", ["software"], indirect=True)
 def test_software_detail_rejects_mapping_change_during_sql_query(readers):
     port = _staged(readers)
-    readers.provider()
     original = readers.sql.query
     changed = False
 
     def change_mapping(sql, parameters=(), *, max_rows=None):
         nonlocal changed
         rows = original(sql, parameters, max_rows=max_rows)
-        if "inventory_software_observations_product_v1" in sql and not changed:
+        if (
+            "inventory_software_observations_product_v1" in sql and "GROUP BY" in sql
+            and not changed
+        ):
             readers.legacy.mapping_repository.suggest(
                 raw_name="Example App", raw_version="v1.0", publisher="Example",
                 canonical_name="Renamed App", canonical_version="2.0",
@@ -682,8 +693,9 @@ def test_software_detail_rejects_mapping_change_during_sql_query(readers):
         return rows
 
     readers.sql.query = change_mapping
-    with pytest.raises(InventoryQueryUnavailableError, match="mappings changed"):
+    with pytest.raises(InventoryReconciliationError) as failure:
         port.software_detail("Example App", "1.0", SCOPE)
+    assert "mappings changed" in str(failure.value.__cause__)
 
 
 @pytest.mark.parametrize("readers", ["software"], indirect=True)
@@ -697,8 +709,9 @@ def test_software_detail_rejects_sql_mismatch_and_keeps_ineligible_scopes_legacy
         f'UPDATE dbo."{table}" SET publisher = ? WHERE subscription_id = ?',
         ("Tampered", "sub-a"),
     )
-    with pytest.raises(InventoryQueryUnavailableError, match="differs"):
+    with pytest.raises(InventoryReconciliationError, match="failed reconciliation") as failure:
         port.software_detail("Example App", "1.0", SCOPE)
+    assert "differ" in str(failure.value.__cause__)
     readers.sql.calls.clear()
     scope = Scope.from_mapping({
         "subscription": ["sub-a"], "subscription_connection": ["demo"]
@@ -727,17 +740,19 @@ def test_selected_paas_collection_sql_failure_does_not_fall_back(readers):
 def test_selected_paas_detail_uses_exact_sql_group_and_qualifies_not_found(readers):
     group_key = readers.legacy.paas_collection(SCOPE)["data"]["groups"][0]["key"]
     expected = readers.legacy.paas_detail(group_key, SCOPE, offset=0, limit=1)
+    readers.provider()
+    readers.sql.calls.clear()
     result = _staged(readers).paas_detail(group_key, SCOPE, offset=0, limit=1)
     assert result["data"] == expected["data"]
     assert result["total"] == expected["total"]
     assert result["product_generation_id"] == readers.product.generation
     assert result["source_engine"].endswith("FabricSqlInventoryQueryAdapter")
-    assert any(group_key.split("|")[1] in parameters for _, parameters, _ in readers.sql.calls)
 
     missing = _staged(readers).paas_detail(
         "microsoft.web:sites|Missing|Missing", SCOPE, offset=0, limit=1
     )
     assert missing is None
+    assert not readers.sql.calls
 
 
 def test_default_on_eligible_page_uses_selected_source_metadata_not_stale_legacy(readers):
@@ -988,7 +1003,7 @@ def test_real_os_detail_route_uses_sql_and_qualifies_not_found(readers):
     assert payload["data"]["product_generation_id"] == readers.product.generation
     assert "FabricSqlInventoryQueryAdapter" in str(payload["evidence"])
     assert "generations/source-run/inventory" in str(payload["evidence"])
-    assert readers.sql.calls
+    assert readers.sql.calls  # the first use reconciled the generation
 
     readers.sql.calls.clear()
     missing = client.get(
@@ -996,7 +1011,7 @@ def test_real_os_detail_route_uses_sql_and_qualifies_not_found(readers):
         headers=headers,
     )
     assert missing.status_code == 404, missing.text
-    assert readers.sql.calls
+    assert not readers.sql.calls
 
 
 @pytest.mark.parametrize("readers", ["software"], indirect=True)
@@ -1025,8 +1040,19 @@ def test_real_software_detail_route_returns_sql_provenance_and_sanitized_failure
     )
     assert denied.status_code == 403
     assert not readers.sql.calls
+    # Reconciled: the group is served from the cached source with no further SQL.
+    assert client.get(path, headers=headers).status_code == 200
+    assert not readers.sql.calls
+
+
+@pytest.mark.parametrize("readers", ["software"], indirect=True)
+def test_real_software_detail_route_sanitized_503_when_reconciliation_cannot_run(readers):
+    client = _client(readers, _staged(readers))
     readers.sql.failure = OSError("private SQL error")
-    response = client.get(path, headers=headers)
+    response = client.get(
+        "/api/v1/inventory/software/Example%20App%7C1.0?subscription=sub-a&limit=1",
+        headers={"Authorization": f"Bearer {TOKEN}"},
+    )
     assert response.status_code == 503
     assert "private SQL error" not in response.text
 
@@ -1076,7 +1102,7 @@ def test_real_paas_detail_route_uses_sql_and_qualifies_not_found(readers):
     assert payload["data"]["product_generation_id"] == readers.product.generation
     assert "FabricSqlInventoryQueryAdapter" in str(payload["evidence"])
     assert "generations/source-run/inventory" in str(payload["evidence"])
-    assert readers.sql.calls
+    assert readers.sql.calls  # the first use reconciled the generation
 
     readers.sql.calls.clear()
     missing = client.get(
@@ -1084,7 +1110,7 @@ def test_real_paas_detail_route_uses_sql_and_qualifies_not_found(readers):
         headers=headers,
     )
     assert missing.status_code == 404, missing.text
-    assert readers.sql.calls
+    assert not readers.sql.calls
 
 
 def test_os_collection_route_returns_sanitized_503_for_selected_sql_failure(readers):
@@ -1419,8 +1445,8 @@ def test_repeat_requests_reuse_the_qualified_pointer_and_availability_counts(rea
     assert second == first
     assert authority.pointer_reads == reads_after_first
     assert authority.probes == 2
-    # count + page + one facets aggregate; the scoped availability counts are cached.
-    assert len(readers.sql.calls) - first_queries == 3
+    # Reconciled and warm: the page is its count and page queries only.
+    assert len(readers.sql.calls) - first_queries == 2
 
 
 def test_pointer_change_is_never_served_from_the_cache(readers):
@@ -1452,19 +1478,18 @@ def test_cached_availability_never_widens_scope_and_is_keyed_by_exact_scope(read
     assert result["resources"] == []
     assert any("sub-b" in params for _, params, _ in readers.sql.calls)
     assert not any("sub-a" in params for _, params, _ in readers.sql.calls)
-    # The new scope paid for its own availability queries (2 page + 3 counts + 1 facets).
-    assert len(readers.sql.calls) == 6
+    # The new scope pays for its own count, page and facets queries only.
+    assert len(readers.sql.calls) == 3
 
 
-def test_sql_page_drift_after_warm_cache_still_fails_closed(readers):
+def test_sql_drift_before_first_use_fails_closed_at_reconciliation(readers):
     _, _, provider = _latency_provider(readers)
-    provider().list_resources(SCOPE, limit=50)
     resource_table = next(
         table.physical_name for table in readers.product.tables
         if table.logical_name == "inventory/resource_observations"
     )
-    readers.sql.connection.execute(f'DELETE FROM dbo."{resource_table}"')
-    with pytest.raises(InventoryQueryUnavailableError):
+    readers.sql.connection.execute(f"UPDATE dbo.\"{resource_table}\" SET resource_name = 'drifted'")
+    with pytest.raises(InventoryReconciliationError):
         provider().list_resources(SCOPE, limit=50)
 
 
@@ -1547,14 +1572,14 @@ def _aggregate_queries(readers, marker):
 
 def test_selected_paas_groups_and_facets_are_sql_derived_with_bounded_queries(readers):
     expected = readers.legacy.paas_collection(SCOPE, offset=0, limit=10)
-    _staged(readers).list_resources(SCOPE, limit=1)  # warm the cached availability counts
+    readers.provider()  # reconcile the generation
     readers.sql.calls.clear()
     result = _staged(readers).paas_collection(
         SCOPE, offset=0, limit=10, query="", filters={}
     )
     assert result["data"] == expected["data"] and result["total"] == expected["total"]
     assert len(_aggregate_queries(readers, "[paas] AS")) == 1
-    assert len(readers.sql.calls) == 3  # page count, page rows, groups
+    assert len(readers.sql.calls) == 1  # the groups aggregate only
 
     readers.sql.calls.clear()
     resources = _staged(readers).list_resources(SCOPE, family="paas", limit=10)
@@ -1565,7 +1590,7 @@ def test_selected_paas_groups_and_facets_are_sql_derived_with_bounded_queries(re
     assert len(readers.sql.calls) == 4  # count, page, facets, groups
     readers.sql.calls.clear()
     _staged(readers).list_resources(SCOPE, family="os", limit=10)
-    assert len(readers.sql.calls) == 3
+    assert len(readers.sql.calls) == 2  # count and page; facets are memoized
 
 
 @pytest.mark.parametrize(("method", "call"), [
