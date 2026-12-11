@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from collections import Counter
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -26,6 +27,7 @@ from .models import (
     ResourceObservation,
     SoftwareGroup,
     SoftwareObservation,
+    _text,
     group_key,
 )
 from .software_normalization import (
@@ -423,10 +425,18 @@ class InventoryService:
     ) -> dict[str, dict[str, Any]]:
         """Project source state with row counts limited to the effective scope."""
         scoped_rows = rows if rows is not None else self.snapshot.observations
+        return self.source_status_for_counts(
+            Counter(row.source_type for row in scoped_rows)
+        )
+
+    def source_status_for_counts(
+        self, counts: Mapping[str, int]
+    ) -> dict[str, dict[str, Any]]:
+        """Project source state with externally computed scoped row counts."""
         return {
             item.source_type: {
                 **item.to_dict(),
-                "row_count": _count_source(scoped_rows, item.source_type),
+                "row_count": int(counts.get(item.source_type, 0)),
             }
             for item in sorted(self.snapshot.source_status, key=lambda value: value.source_type)
         }
@@ -463,6 +473,20 @@ class InventoryService:
 
     def _scoped_classified(self, scope: Scope) -> tuple[MachineObservation, ...]:
         return tuple(self._classified(row) for row in self._scoped(scope))
+
+    def os_identity_lifecycle(self, os_name: str, os_version: str) -> dict[str, Any]:
+        """Classify one OS name and version exactly as ``_classified`` classifies its rows."""
+        classification = self.eol_review.catalog().catalog.classify_product(
+            os_name, os_version, now=self.now
+        )
+        return {
+            "lifecycle_status": _text(classification.status.value, "Unknown"),
+            "support_end": _text(classification.support_end) or None,
+            "days_remaining": classification.days_remaining,
+            "unknown": classification.status.value == "Unknown",
+            "support_channel": _text(classification.support_channel),
+            "lifecycle_evidence": list(classification.evidence),
+        }
 
     def lifecycle_group(self, key: str, scope: Scope) -> dict[str, Any] | None:
         """Identity and size of one scoped OS group, without catalog classification."""

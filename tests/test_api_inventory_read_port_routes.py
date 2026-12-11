@@ -87,7 +87,7 @@ def test_resources_and_asset_answer_from_sql_port_without_inmemory_service(reade
 @pytest.mark.parametrize("legacy", ["missing", "raises"])
 def test_group_routes_answer_from_sql_port_without_inmemory_service(readers, legacy):
     client = _client(readers, _default_on(readers), legacy=legacy)
-    for path in ("/api/v1/inventory/os", "/api/v1/inventory/paas"):
+    for path in ("/api/v1/inventory/os", "/api/v1/inventory/paas", "/api/v1/inventory/narrative"):
         response = client.get(path, params={"subscription": "sub-a"}, headers=HEADERS)
         assert response.status_code == 200, (path, response.text)
 
@@ -138,7 +138,6 @@ def test_generation_and_query_version_come_from_the_port_not_the_legacy_service(
 
 
 @pytest.mark.parametrize("method,path", [
-    ("get", "/api/v1/inventory/narrative"),
     ("get", "/api/v1/inventory/software"),
     ("get", "/api/v1/inventory/software/mappings"),
 ])

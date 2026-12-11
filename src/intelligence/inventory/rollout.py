@@ -17,6 +17,7 @@ from .query_adapter import InventoryQueryUnavailableError
 from .read_port import (
     InventoryAssetRead,
     InventoryExportRead,
+    InventoryNarrativeRead,
     InventoryOsGroupRead,
     InventoryOsLifecycleRead,
     InventoryReadPort,
@@ -320,6 +321,29 @@ class StagedInventoryReadPort:
         ):
             return self.product_provider().os_lifecycle_review(key, scope)
         return self.local.os_lifecycle_review(key, scope)
+
+    def narrative(self, scope: Scope) -> InventoryNarrativeRead:
+        """Derive narrative aggregates from SQL groups for selected subscription scopes."""
+        if self._selected(scope) and inventory_sql_page_eligible(
+            scope, {"limit": 1, "offset": 0}
+        ):
+            return self.product_provider().narrative(scope)
+        return self.local.narrative(scope)
+
+    def evidence_observed_at(self, scope: Scope) -> str:
+        """Cite the published generation's observation time for selected scopes.
+
+        A timestamp is never data: when the product cannot be resolved the loaded
+        projection's own observation time is cited instead of failing the route.
+        """
+        if self._selected(scope) and inventory_sql_page_eligible(
+            scope, {"limit": 1, "offset": 0}
+        ):
+            try:
+                return self.product_provider().evidence_observed_at(scope)
+            except InventoryQueryUnavailableError:
+                pass
+        return self.local.evidence_observed_at(scope)
 
     def list_containment(self, scope: Scope) -> list[dict[str, Any]]:
         """Serve containment from SQL for selected subscription-only scopes."""

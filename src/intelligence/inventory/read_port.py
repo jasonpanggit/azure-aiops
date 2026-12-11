@@ -54,10 +54,31 @@ class InventoryOsLifecycleRead:
 
 
 @dataclass(frozen=True)
+class InventoryNarrativeRead:
+    """Scoped narrative aggregates with the metadata their evidence cites."""
+
+    aggregates: dict[str, Any]
+    observed_at: str
+    query_version: str
+
+
+@dataclass(frozen=True)
 class InventoryReadPort:
     """Scope-required internal read port for Fabric-backed inventory consumers."""
 
     service: InventoryService | Any
+
+    def narrative(self, scope: Any) -> InventoryNarrativeRead:
+        """Return the scoped narrative aggregates from the loaded projection."""
+        return InventoryNarrativeRead(
+            aggregates=self.service.narrative_aggregates(scope),
+            observed_at=self.service.observed_at,
+            query_version=self.service.query_version,
+        )
+
+    def evidence_observed_at(self, scope: Any) -> str:
+        """The observation time inventory-derived evidence cites for this scope."""
+        return self.service.observed_at
 
     @property
     def eol_review(self) -> Any:
@@ -313,6 +334,7 @@ def _require_scope(scope: Any) -> None:
 __all__ = [
     "InventoryAssetRead",
     "InventoryExportRead",
+    "InventoryNarrativeRead",
     "InventoryOsGroupRead",
     "InventoryOsLifecycleRead",
     "InventoryReadPort",
