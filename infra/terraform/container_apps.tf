@@ -67,10 +67,8 @@ locals {
     "AIOPS_FOUNDRY_PROJECT_RESOURCE_ID",
     "AIOPS_FOUNDRY_VERSION_PINNING_REQUIRED",
     "AIOPS_HOME",
-    "AIOPS_INVENTORY_CANARY_SCOPES",
     "AIOPS_INVENTORY_JOB_IDENTITY_CLIENT_ID",
     "AIOPS_INVENTORY_PUBLICATION_JOB_ID",
-    "AIOPS_INVENTORY_READER_STAGE",
     "AIOPS_INVENTORY_SOFTWARE_READER",
     "AIOPS_LOCAL_SEED",
     "AIOPS_ONTOLOGY_COMMAND_HOME",
@@ -412,22 +410,6 @@ resource "azurerm_container_app" "api" {
         content {
           name  = "AIOPS_INVENTORY_SOFTWARE_READER"
           value = "sql"
-        }
-      }
-
-      dynamic "env" {
-        for_each = var.api_inventory_reader_stage != "" ? [1] : []
-        content {
-          name  = "AIOPS_INVENTORY_READER_STAGE"
-          value = var.api_inventory_reader_stage
-        }
-      }
-
-      dynamic "env" {
-        for_each = length(var.api_inventory_canary_scopes) > 0 ? [1] : []
-        content {
-          name  = "AIOPS_INVENTORY_CANARY_SCOPES"
-          value = jsonencode(var.api_inventory_canary_scopes)
         }
       }
 

@@ -34,12 +34,8 @@ from intelligence.inventory.query_adapter import (
     InventoryQueryUnavailableError,
 )
 from intelligence.inventory.read_port import InventoryReadPort
-from intelligence.inventory.rollout import (
-    InventoryReaderSelector,
-    InventoryReaderStage,
-    StagedInventoryReadPort,
-)
 from intelligence.inventory.service import InventoryService
+from intelligence.inventory.sql_routing import SqlRoutedInventoryReadPort
 from intelligence.lifecycle import EOLCatalog
 from onboarding.service import SubscriptionOnboardingService
 
@@ -127,10 +123,7 @@ def _env(tmp_path: Path, rows: list[dict[str, Any]] | None = None, *, clock: Any
     )
     product = InventorySqlReadPort(adapter=adapter, source=InventoryReadPort(source))
     empty = InventoryReadPort(InventoryService({"observations": []}, eol_review=review))
-    staged = StagedInventoryReadPort(
-        InventoryReaderSelector(InventoryReaderStage.DEFAULT_ON), empty, lambda: product,
-        lambda: None,
-    )
+    staged = SqlRoutedInventoryReadPort(empty, lambda: product)
     return SimpleNamespace(
         rows=rows, review=review, source=source, baseline=baseline, sql=sql, spy=spy,
         staged=staged, empty=empty,

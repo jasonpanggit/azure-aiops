@@ -181,37 +181,43 @@ budget to main's existing complete source verifier. Its `required_datasets`
 argument asserts presence; it does not skip integrity checks on other declared
 artifacts, and `expected_run_id` retains its existing meaning.
 
-### Staged subscription resource pages
+### SQL-routed inventory reads
 
-The managed inventory read port supports the existing
-`AIOPS_INVENTORY_READER_STAGE` setting: `default-off` (the default), `shadow`,
-`canary`, or `default-on`. Canary requires a nonempty JSON array of subscription
-IDs in `AIOPS_INVENTORY_CANARY_SCOPES`; every requested subscription must belong
-to that server-owned set. Default-off and ineligible requests do not initialize
-the product runtime.
+The managed inventory read port serves inventory from the Fabric SQL product
+whenever Fabric is configured and `AIOPS_HOME` is a OneLake URI. There is no
+rollout stage and no canary list: the former `AIOPS_INVENTORY_READER_STAGE` and
+`AIOPS_INVENTORY_CANARY_SCOPES` settings, and the Terraform variables
+`api_inventory_reader_stage` / `api_inventory_canary_scopes`, are retired. The
+API never reads those environment variables, so a revision that still carries
+them (or carries malformed values) starts and behaves identically; remove them
+from the revision at the next convenient deployment. A leftover
+`api_inventory_reader_stage` / `api_inventory_canary_scopes` entry in a
+`.tfvars` file only produces an "undeclared variable" warning, not an error.
+Local, dev and test runtimes have no Fabric SQL endpoint (Fabric not configured
+or a non-OneLake home) and keep serving the plain in-memory inventory port; that
+is a supported non-production runtime, not a fallback. The product runtime is
+initialized lazily on the first eligible request.
 
 Eligible bounded resource pages execute parameterized SQL count/page queries.
 The reader verifies the qualified product, SQL visibility of all five tables,
 sidecars, and the complete bounded source generation. Returned rows and total
 must match that source's main-compatible projection exactly. Facets, grouping,
 warnings and family status metadata come from the verified same-generation
-source, not a mutable current pointer. Canary also requires the current legacy
-snapshot to match the selected source. Selected-reader failures remain errors;
-the HTTP resource route reports sanitized 503 responses, never a successful
-legacy fallback.
+source, not a mutable current pointer. SQL failures remain errors; the HTTP
+resource route reports sanitized 503 responses, never a successful in-memory
+fallback.
 
 Supported SQL pages have subscription-only scopes (an unrestricted scope is
-also representable under `default-on`), limits 1..10000, nonnegative offsets,
+also representable), limits 1..10000, nonnegative offsets,
 and optional family, `query` free-text, `resource_group` or resource-type
 filters, all printable ASCII only. Text filters fail closed (sanitized 503)
 when a scoped row has non-ASCII text in a filtered column, because SQL cannot
 mirror Python casefolding there. Exact identity lookup (`get_resource`) and
-containment are also served from SQL for selected subscription-only scopes and
+containment are also served from SQL for subscription-only scopes and
 are qualified against the same source projection. Connection/business/
-environment scopes, non-ASCII filters or identities, unbounded slicing, and the
-OS/software group endpoints remain explicitly legacy. Shadow keeps legacy
-authoritative and admits only one nonblocking comparison per process. Never
-drop scope constraints to use SQL.
+environment scopes, non-ASCII filters or identities and unbounded slicing are
+answered by the in-memory `InventoryService` (`sql_routing.py` holds the
+eligibility predicates). Never drop scope constraints to use SQL.
 
 Source qualification runs once per product generation, not per request. The
 first request for a generation (and the first after the active pointer's ETag
@@ -230,8 +236,9 @@ per request.
 
 The SQL reader is layered on the same in-memory inventory snapshot: grouping,
 EOL lifecycle classification, software mappings, facets and exports come from
-the verified source projection, so the local snapshot reader cannot be retired
-by the stage settings alone.
+the verified source projection, so the in-memory `InventoryService` still
+cannot be retired (it is the reconciliation reference, the citation source and
+the answer for ineligible scopes); the stage machinery was removed ahead of it.
 
 This is a bounded hybrid reader, not complete SQL-only metadata or scale
 qualification. Main preserves both OS and provider observations; the live
@@ -242,7 +249,8 @@ oracles. Connection-only `demo` currently returns zero on legacy and is not
 qualified parity. Retire compatibility consumers only after their operations
 and scopes genuinely migrate.
 
-Deployment checkpoint (2026-12-01): staged main integration `82b6f441f` passed
+Deployment checkpoint (2026-12-01, historical; it predates the stage cut-over, which
+now applies whenever Fabric SQL is configured): staged main integration `82b6f441f` passed
 full CI `46692499134`; roadmap/runbook receipt `73eae4214` passed CI
 `46713869765`. Serving-compatible candidate
 `aiops-dev-api--invsql-20261201-02` uses immutable API image

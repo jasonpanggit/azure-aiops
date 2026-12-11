@@ -6,7 +6,7 @@ from dataclasses import replace
 
 import pytest
 from fastapi.testclient import TestClient
-from test_inventory_staged_reader import (
+from test_inventory_sql_routing import (
     TOKEN,
     SqliteInventoryReader,
     _staged,
@@ -23,8 +23,8 @@ from api.scope import Scope
 from api.telemetry import ApiTelemetry
 from intelligence.inventory.exports import InventoryExportStore
 from intelligence.inventory.read_port import InventoryReadPort
-from intelligence.inventory.rollout import InventoryReaderStage, StagedInventoryReadPort
 from intelligence.inventory.service import InventoryService
+from intelligence.inventory.sql_routing import SqlRoutedInventoryReadPort
 from onboarding.service import SubscriptionOnboardingService
 from storage.onelake_documents import OneLakeDocumentStore
 
@@ -35,7 +35,7 @@ NO_SNAPSHOT = "The inventory provider has no loaded snapshot"
 
 
 def _default_on(readers):
-    return _staged(readers, InventoryReaderStage.DEFAULT_ON)
+    return _staged(readers)
 
 
 def _client(readers, port, *, legacy="present", export_store=None):
@@ -119,9 +119,7 @@ def test_generation_and_query_version_come_from_the_port_not_the_legacy_service(
         readers.legacy.snapshot, generation_id="legacy-generation", query_version="legacy-v1",
         observed_at="2020-01-01T00:00:00+00:00",
     ))
-    port = StagedInventoryReadPort(
-        _default_on(readers).selector, InventoryReadPort(stale), readers.provider, lambda: None,
-    )
+    port = SqlRoutedInventoryReadPort(InventoryReadPort(stale), readers.provider)
     client = _client(readers, port)
     resources = client.get(
         "/api/v1/inventory/resources", params={"subscription": "sub-a"}, headers=HEADERS
@@ -167,9 +165,7 @@ def export_store(tmp_path):
 
 def test_export_guard_uses_the_generation_pages_report_and_keeps_409(readers, export_store):
     stale = InventoryService(replace(readers.legacy.snapshot, generation_id="legacy-generation"))
-    port = StagedInventoryReadPort(
-        _default_on(readers).selector, InventoryReadPort(stale), readers.provider, lambda: None,
-    )
+    port = SqlRoutedInventoryReadPort(InventoryReadPort(stale), readers.provider)
     client = _client(readers, port, legacy="raises", export_store=export_store)
     for expected in ("legacy-generation", "other", "source-run-2"):
         response = client.post(

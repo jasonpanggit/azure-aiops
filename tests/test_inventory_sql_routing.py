@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
-import threading
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -20,7 +19,7 @@ from api.app import create_app
 from api.auth import StaticTokenAuthenticator
 from api.dependencies import ApiContext
 from api.rbac import Authorizer, Grant, Principal
-from api.runtime import _inventory_reader_selector, _load_inventory_read_port
+from api.runtime import _load_inventory_read_port
 from api.scope import Scope
 from api.telemetry import ApiTelemetry
 from fabric.product_manifest import ProductTable
@@ -29,13 +28,11 @@ from intelligence.inventory.product_authority import InventoryProductAuthority
 from intelligence.inventory.product_reader import inventory_product_provider
 from intelligence.inventory.query_adapter import InventoryQueryUnavailableError
 from intelligence.inventory.read_port import InventoryReadPort
-from intelligence.inventory.rollout import (
-    InventoryReaderSelector,
-    InventoryReaderStage,
-    StagedInventoryReadPort,
+from intelligence.inventory.service import InventoryService
+from intelligence.inventory.sql_routing import (
+    SqlRoutedInventoryReadPort,
     inventory_sql_os_detail_eligible,
 )
-from intelligence.inventory.service import InventoryService
 from onboarding.service import SubscriptionOnboardingService
 from storage.datasets import DatasetStore
 
@@ -226,11 +223,8 @@ def readers(product, tmp_path, request):
     )
 
 
-def _staged(readers, stage=InventoryReaderStage.CANARY, provider=None):
-    return StagedInventoryReadPort(
-        InventoryReaderSelector(stage, frozenset({"sub-a"})),
-        readers.local, provider or readers.provider, lambda: None,
-    )
+def _staged(readers, provider=None):
+    return SqlRoutedInventoryReadPort(readers.local, provider or readers.provider)
 
 
 @pytest.mark.parametrize("options", [
@@ -330,17 +324,15 @@ def test_selected_os_collection_sql_failure_does_not_fall_back(readers):
         )
 
 
-@pytest.mark.parametrize(("stage", "scope"), [
-    (InventoryReaderStage.DEFAULT_OFF, SCOPE),
-    (InventoryReaderStage.CANARY, Scope.from_mapping({
+def test_ineligible_os_collection_keeps_legacy_without_loading_product(readers):
+    scope = Scope.from_mapping({
         "subscription": ["sub-a"], "subscription_connection": ["demo"]
-    })),
-])
-def test_unselected_os_collection_keeps_legacy_without_loading_product(readers, stage, scope):
-    def forbidden():
-        raise AssertionError("Unselected OS collection reached the product")
+    })
 
-    port = _staged(readers, stage=stage, provider=forbidden)
+    def forbidden():
+        raise AssertionError("Ineligible OS collection reached the product")
+
+    port = _staged(readers, provider=forbidden)
     options = {"offset": 0, "limit": 10, "query": "", "filters": {}}
     assert port.os_collection(scope, **options) == readers.legacy.collection(
         scope, **options
@@ -409,25 +401,19 @@ def test_os_detail_sql_eligibility_preserves_unrepresentable_requests():
 
 
 @pytest.mark.parametrize("readers", [True], indirect=True)
-def test_unselected_os_detail_keeps_legacy_without_loading_product(readers):
+def test_ineligible_os_detail_keeps_legacy_without_loading_product(readers):
     group_key = readers.legacy.collection(SCOPE)["data"]["groups"][0]["key"]
 
     def forbidden():
-        raise AssertionError("Unselected OS detail reached the product")
+        raise AssertionError("Ineligible OS detail reached the product")
 
-    for stage, scope in (
-        (InventoryReaderStage.DEFAULT_OFF, SCOPE),
-        (
-            InventoryReaderStage.CANARY,
-            Scope.from_mapping({
-                "subscription": ["sub-a"], "subscription_connection": ["demo"]
-            }),
-        ),
-    ):
-        result = _staged(readers, stage=stage, provider=forbidden).os_detail(
-            group_key, scope, offset=0, limit=10
-        )
-        assert result == readers.legacy.detail(group_key, scope, offset=0, limit=10)
+    scope = Scope.from_mapping({
+        "subscription": ["sub-a"], "subscription_connection": ["demo"]
+    })
+    result = _staged(readers, provider=forbidden).os_detail(
+        group_key, scope, offset=0, limit=10
+    )
+    assert result == readers.legacy.detail(group_key, scope, offset=0, limit=10)
     assert not readers.sql.calls
 
 
@@ -479,9 +465,9 @@ def _decide(readers, raw_name, raw_version, publisher, canonical, decision, scop
     return mapping
 
 
-def _assert_sql_parity(readers, key, scope=SCOPE, stage=InventoryReaderStage.CANARY):
+def _assert_sql_parity(readers, key, scope=SCOPE):
     name, version = key.split("|")
-    port = _staged(readers, stage=stage)
+    port = _staged(readers)
     expected_all = readers.legacy.software_detail(name, version, scope, offset=0, limit=100)
     total = expected_all["total"] if expected_all else 0
     for limit in (1, 2, 100):
@@ -545,8 +531,7 @@ def test_software_detail_mapping_scope_overlap_edges(readers):
     assert _assert_sql_parity(readers, "Renamed App|2.0") == 0
     assert _assert_sql_parity(readers, "Example App|1.0") == 4
     both = Scope.from_mapping({"subscription": ["sub-a", "sub-b"]})
-    selector = InventoryReaderSelector(InventoryReaderStage.DEFAULT_ON)
-    port = StagedInventoryReadPort(selector, readers.local, readers.provider, lambda: None)
+    port = _staged(readers)
     sub_b = Scope.from_mapping({"subscription": ["sub-b"]})
     for scope in (sub_b, both):
         for key in ("Renamed App|2.0", "Example App|1.0"):
@@ -568,9 +553,8 @@ def test_staged_port_serves_software_detail_from_sql_when_mappings_exist(readers
         def software_detail(self, *args, **kwargs):
             raise AssertionError("Mapped software fell back to the legacy service")
 
-    port = StagedInventoryReadPort(
-        InventoryReaderSelector(InventoryReaderStage.DEFAULT_ON), NoLegacy(readers.legacy),
-        lambda: calls.append(1) or readers.provider(), lambda: None,
+    port = SqlRoutedInventoryReadPort(
+        NoLegacy(readers.legacy), lambda: calls.append(1) or readers.provider(),
     )
     readers.provider()
     readers.sql.calls.clear()
@@ -656,18 +640,15 @@ def test_software_detail_mapped_parameterizes_every_value(readers):
 
 
 @pytest.mark.parametrize("readers", ["software"], indirect=True)
-def test_software_detail_default_off_and_noncanary_use_legacy(readers):
+def test_software_detail_with_ineligible_scope_uses_legacy(readers):
     def forbidden():
-        raise AssertionError("Unselected software detail reached the SQL product")
+        raise AssertionError("Ineligible software detail reached the SQL product")
 
-    for stage, scope in (
-        (InventoryReaderStage.DEFAULT_OFF, SCOPE),
-        (InventoryReaderStage.CANARY, Scope.from_mapping({"subscription": ["sub-b"]})),
-    ):
-        result = _staged(readers, stage=stage, provider=forbidden).software_detail(
-            "Example App", "1.0", scope
-        )
-        assert result == readers.legacy.software_detail("Example App", "1.0", scope)
+    scope = Scope.from_mapping({"subscription": ["sub-a"], "environment": ["prod"]})
+    result = _staged(readers, provider=forbidden).software_detail(
+        "Example App", "1.0", scope
+    )
+    assert result == readers.legacy.software_detail("Example App", "1.0", scope)
     assert not readers.sql.calls
 
 
@@ -755,9 +736,9 @@ def test_selected_paas_detail_uses_exact_sql_group_and_qualifies_not_found(reade
     assert not readers.sql.calls
 
 
-def test_default_on_eligible_page_uses_selected_source_metadata_not_stale_legacy(readers):
+def test_eligible_page_uses_selected_source_metadata_not_stale_legacy(readers):
     readers.legacy.snapshot = replace(readers.legacy.snapshot, generation_id="stale")
-    result = _staged(readers, InventoryReaderStage.DEFAULT_ON).list_resources(SCOPE)
+    result = _staged(readers).list_resources(SCOPE)
     assert result["generation_id"] == "source-run"
     assert result["product_generation_id"] == readers.product.generation
     assert result["observed_at"] == "2026-12-01T14:30:40+00:00"
@@ -770,29 +751,15 @@ def test_default_on_eligible_page_uses_selected_source_metadata_not_stale_legacy
     ({}, Scope.from_mapping({"subscription": ["sub-a"], "subscription_connection": ["demo"]})),
     ({}, Scope.from_mapping({"environment": ["prod"]})),
 ])
-@pytest.mark.parametrize("stage", [InventoryReaderStage.CANARY, InventoryReaderStage.DEFAULT_ON])
 def test_unsupported_operations_and_scopes_keep_legacy_without_loading_product(
-    readers, options, scope, stage
+    readers, options, scope
 ):
     def forbidden():
         raise AssertionError("Ineligible request reached the product")
 
-    result = _staged(readers, stage, forbidden).list_resources(scope, **options)
+    result = _staged(readers, forbidden).list_resources(scope, **options)
     assert result == readers.local.list_resources(scope, **options)
     assert not readers.sql.calls
-
-
-def test_canary_is_complete_server_owned_scope_and_other_operations_remain_legacy(readers):
-    def forbidden():
-        raise AssertionError("Non-canary scope reached product")
-
-    port = _staged(readers, provider=forbidden)
-    for scope in (Scope(), Scope.from_mapping({"subscription": ["sub-a", "sub-b"]})):
-        assert port.list_resources(scope) == readers.local.list_resources(scope)
-    resource_id = readers.local.list_resources(SCOPE)["resources"][0]["resource_id"]
-    for scope in (Scope(), Scope.from_mapping({"subscription": ["sub-b"]})):
-        assert port.get_resource(scope, resource_id) == readers.local.get_resource(scope, resource_id)
-        assert port.list_containment(scope) == readers.local.list_containment(scope)
 
 
 def test_selected_asset_uses_sql_and_missing_identity_is_qualified(readers):
@@ -835,7 +802,7 @@ def test_selected_asset_sql_failure_does_not_fall_back(readers):
         _staged(readers).resolve_asset(SCOPE, resource_id)
 
 
-def test_selected_failures_and_same_generation_mismatches_never_fallback(readers):
+def test_sql_failures_never_fall_back_to_the_in_memory_reader(readers):
     port = _staged(readers)
     assert port.list_resources(SCOPE)["total"] == 1
     readers.sql.failure = OSError("SQL unavailable")
@@ -843,9 +810,6 @@ def test_selected_failures_and_same_generation_mismatches_never_fallback(readers
         port.list_resources(SCOPE)
     readers.sql.failure = None
     assert port.list_resources(SCOPE)["total"] == 1
-    readers.legacy.snapshot = replace(readers.legacy.snapshot, generation_id="different-source")
-    with pytest.raises(InventoryQueryUnavailableError, match="generation or projection"):
-        port.list_resources(SCOPE)
 
 
 def test_direct_sql_adapter_cannot_drop_an_unsupported_effective_scope(readers):
@@ -880,33 +844,6 @@ def test_sql_visibility_and_pinned_source_faults_are_explicit(readers, fault):
         path.write_text('{"tampered":true}\n')
     with pytest.raises(InventoryQueryUnavailableError):
         _staged(readers).list_resources(SCOPE)
-
-
-def test_shadow_returns_legacy_without_waiting_and_does_not_hide_selected_errors(readers):
-    entered, finish = threading.Event(), threading.Event()
-    errors = []
-
-    def slow():
-        entered.set()
-        assert finish.wait(5)
-        raise InventoryQueryUnavailableError("shadow unavailable")
-
-    port = StagedInventoryReadPort(
-        InventoryReaderSelector(InventoryReaderStage.SHADOW), readers.local, slow,
-        lambda: errors.append("unavailable"),
-    )
-    try:
-        assert port.list_resources(SCOPE) == readers.local.list_resources(SCOPE)
-        assert entered.wait(5)
-        assert port.list_resources(SCOPE) == readers.local.list_resources(SCOPE)
-        assert errors == ["unavailable"]
-    finally:
-        finish.set()
-        from intelligence.inventory.rollout import _shadow_executor
-
-        # Drain the single worker and callback before another test uses it.
-        _shadow_executor().submit(lambda: None).result(timeout=5)
-    assert errors == ["unavailable", "unavailable"]
 
 
 def _client(readers, port):
@@ -1215,16 +1152,47 @@ def test_api_configured_port_unavailable_cannot_silently_construct_legacy(reader
     assert response.status_code == 503
 
 
-def test_runtime_canary_factory_is_lazy_and_reaches_the_real_sql_adapter(readers, monkeypatch):
+def _fabric_env(monkeypatch, root):
     import api.runtime as runtime_module
+
+    monkeypatch.setenv("AIOPS_ENABLE_FABRIC", "true")
+    monkeypatch.setenv("FABRIC_WORKSPACE_ID", "workspace")
+    monkeypatch.setenv("FABRIC_LAKEHOUSE_ID", "lakehouse")
+    monkeypatch.setattr(runtime_module, "aiops_home", lambda: root)
+
+
+def _fabric_runtime(readers):
+    return SimpleNamespace(
+        workspace={"id": "workspace"}, lakehouse={"id": "lakehouse"},
+        config=SimpleNamespace(table_schema="dbo", auth=object()),
+        service=SimpleNamespace(sql_reader=readers.sql),
+    )
+
+
+@pytest.mark.parametrize("stale", [
+    {},
+    {"AIOPS_INVENTORY_READER_STAGE": "default-on",
+     "AIOPS_INVENTORY_CANARY_SCOPES": '["sub-a"]'},
+    {"AIOPS_INVENTORY_READER_STAGE": "default-off"},
+    {"AIOPS_INVENTORY_READER_STAGE": "shadow"},
+    {"AIOPS_INVENTORY_READER_STAGE": "canary"},
+    {"AIOPS_INVENTORY_READER_STAGE": "not-a-stage",
+     "AIOPS_INVENTORY_CANARY_SCOPES": "{not json"},
+    {"AIOPS_INVENTORY_CANARY_SCOPES": '["*"]'},
+])
+def test_runtime_builds_the_sql_port_lazily_and_ignores_retired_stage_settings(
+    readers, monkeypatch, stale
+):
     import fabric.auth as auth_module
     import intelligence.inventory.product_authority as authority_module
     import intelligence.inventory.product_reader as product_module
 
     root = "abfss://workspace@onelake.dfs.fabric.microsoft.com/lakehouse/Files/context"
-    monkeypatch.setenv("AIOPS_INVENTORY_READER_STAGE", "canary")
-    monkeypatch.setenv("AIOPS_INVENTORY_CANARY_SCOPES", '["sub-a"]')
-    monkeypatch.setattr(runtime_module, "aiops_home", lambda: root)
+    monkeypatch.delenv("AIOPS_INVENTORY_READER_STAGE", raising=False)
+    monkeypatch.delenv("AIOPS_INVENTORY_CANARY_SCOPES", raising=False)
+    for name, value in stale.items():
+        monkeypatch.setenv(name, value)
+    _fabric_env(monkeypatch, root)
     monkeypatch.setattr(auth_module, "build_credential", lambda auth: object())
     calls = []
 
@@ -1242,41 +1210,54 @@ def test_runtime_canary_factory_is_lazy_and_reaches_the_real_sql_adapter(readers
 
     monkeypatch.setattr(authority_module, "InventoryProductAuthority", authority)
     monkeypatch.setattr(product_module, "inventory_product_provider", provider)
-    runtime = SimpleNamespace(
-        workspace={"id": "workspace"}, lakehouse={"id": "lakehouse"},
-        config=SimpleNamespace(table_schema="dbo", auth=object()),
-        service=SimpleNamespace(sql_reader=readers.sql),
-    )
+    runtime = _fabric_runtime(readers)
     port = _load_inventory_read_port(readers.legacy, runtime_provider=lambda: runtime)
+    assert isinstance(port, SqlRoutedInventoryReadPort)
     assert not calls
     assert port.list_resources(SCOPE, limit=None) == readers.local.list_resources(SCOPE, limit=None)
     assert not calls
     assert port.list_resources(SCOPE)["source_engine"].endswith("FabricSqlInventoryQueryAdapter")
+    # Any subscription is SQL-served now: the retired canary list never narrows it.
+    other = Scope.from_mapping({"subscription": ["sub-b"]})
+    assert port.list_resources(other)["source_engine"].endswith("FabricSqlInventoryQueryAdapter")
     assert calls == [(
         f"{root}/inventory-products",
         "abfss://workspace@onelake.dfs.fabric.microsoft.com/lakehouse/Tables/dbo",
     )]
 
 
-def test_runtime_default_off_is_lazy_and_existing_stage_settings_are_validated(readers, monkeypatch):
-    monkeypatch.delenv("AIOPS_INVENTORY_READER_STAGE", raising=False)
-    monkeypatch.delenv("AIOPS_INVENTORY_CANARY_SCOPES", raising=False)
+@pytest.mark.parametrize("home", [
+    "/var/aiops-local",
+    "abfss://workspace@onelake.dfs.fabric.microsoft.com/lakehouse/Files/context",
+])
+def test_runtime_without_fabric_sql_keeps_the_plain_in_memory_port(
+    readers, monkeypatch, home
+):
+    import api.runtime as runtime_module
 
     def forbidden():
-        raise AssertionError("Default-off initialized Fabric")
+        raise AssertionError("A runtime without Fabric SQL initialized Fabric")
 
-    assert type(_load_inventory_read_port(
-        readers.legacy, runtime_provider=forbidden
-    )) is InventoryReadPort
-    monkeypatch.setenv("AIOPS_INVENTORY_READER_STAGE", "canary")
-    with pytest.raises(ValueError, match="required"):
-        _inventory_reader_selector()
-    monkeypatch.setenv("AIOPS_INVENTORY_CANARY_SCOPES", '["SUB-A"]')
-    selector = _inventory_reader_selector()
-    assert selector.is_canary(SCOPE)
-    monkeypatch.setenv("AIOPS_INVENTORY_CANARY_SCOPES", '["*"]')
-    with pytest.raises(ValueError):
-        _inventory_reader_selector()
+    monkeypatch.setenv("AIOPS_INVENTORY_READER_STAGE", "default-on")
+    monkeypatch.setenv("AIOPS_INVENTORY_CANARY_SCOPES", '["sub-a"]')
+    monkeypatch.setattr(runtime_module, "aiops_home", lambda: home)
+    for name in ("AIOPS_ENABLE_FABRIC", "FABRIC_WORKSPACE_ID", "FABRIC_LAKEHOUSE_ID"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.delenv(runtime_module.ENV_FABRIC_CONFIG, raising=False)
+    port = _load_inventory_read_port(readers.legacy, runtime_provider=forbidden)
+    assert type(port) is InventoryReadPort
+    assert port.list_resources(SCOPE) == readers.local.list_resources(SCOPE)
+    assert not readers.sql.calls
+
+
+def test_runtime_with_fabric_but_a_local_home_keeps_the_in_memory_port(readers, monkeypatch):
+    _fabric_env(monkeypatch, "/var/aiops-local")
+    assert type(_load_inventory_read_port(readers.legacy)) is InventoryReadPort
+
+
+def test_runtime_without_an_inventory_service_has_no_read_port(readers, monkeypatch):
+    _fabric_env(monkeypatch, "abfss://workspace@onelake.dfs.fabric.microsoft.com/lakehouse/Files/context")
+    assert _load_inventory_read_port(None) is None
 
 
 def _page(result):
@@ -1289,9 +1270,8 @@ def _page(result):
     {"resource_group": "other"}, {"query": "e", "resource_group": "rg", "family": "paas"},
     {"query": "e", "offset": 1, "limit": 1},
 ])
-@pytest.mark.parametrize("stage", [InventoryReaderStage.CANARY, InventoryReaderStage.DEFAULT_ON])
-def test_text_filters_use_sql_and_match_the_local_reader(readers, options, stage):
-    result = _staged(readers, stage).list_resources(SCOPE, **options)
+def test_text_filters_use_sql_and_match_the_local_reader(readers, options):
+    result = _staged(readers).list_resources(SCOPE, **options)
     assert readers.sql.calls
     assert _page(result) == _page(readers.local.list_resources(SCOPE, **options))
     assert result["source_engine"].endswith("FabricSqlInventoryQueryAdapter")
@@ -1299,7 +1279,7 @@ def test_text_filters_use_sql_and_match_the_local_reader(readers, options, stage
 
 def test_text_filters_never_widen_scope_or_reveal_out_of_scope_rows(readers):
     other = Scope.from_mapping({"subscription": ["sub-b"]})
-    port = _staged(readers, InventoryReaderStage.DEFAULT_ON)
+    port = _staged(readers)
     for scope in (SCOPE, other, Scope.from_mapping({"subscription": ["missing"]}), Scope()):
         for options in ({"query": "site"}, {"resource_group": "rg"}):
             assert _page(port.list_resources(scope, **options)) == _page(
@@ -1339,13 +1319,9 @@ def test_get_resource_out_of_scope_is_indistinguishable_from_absent(readers):
     port = _staged(readers)
     ids = [row["resource_id"] for row in readers.local.list_resources(SCOPE)["resources"]]
     other = Scope.from_mapping({"subscription": ["sub-b"]})
-    # A canary scope only widens to SQL for canary subscriptions; a foreign scope stays legacy.
     for resource_id in ids:
-        assert port.get_resource(other, resource_id) == readers.local.get_resource(other, resource_id)
-    default_on = _staged(readers, InventoryReaderStage.DEFAULT_ON)
-    for resource_id in ids:
-        assert default_on.get_resource(other, resource_id) is None
-        assert default_on.get_resource(other, resource_id) == default_on.get_resource(other, "missing")
+        assert port.get_resource(other, resource_id) is None
+        assert port.get_resource(other, resource_id) == port.get_resource(other, "missing")
 
 
 def test_selected_get_resource_failures_and_mismatches_do_not_fall_back(readers):
@@ -1357,10 +1333,8 @@ def test_selected_get_resource_failures_and_mismatches_do_not_fall_back(readers)
 
 def test_selected_containment_uses_sql_and_matches_the_local_reader(readers):
     port = _staged(readers)
-    for stage in (InventoryReaderStage.CANARY, InventoryReaderStage.DEFAULT_ON):
-        readers.sql.calls.clear()
-        assert _staged(readers, stage).list_containment(SCOPE) == readers.local.list_containment(SCOPE)
-        assert readers.sql.calls
+    assert port.list_containment(SCOPE) == readers.local.list_containment(SCOPE)
+    assert readers.sql.calls
     foreign = Scope.from_mapping({"subscription": ["sub-b"]})
     assert port.list_containment(foreign) == readers.local.list_containment(foreign)
     readers.sql.failure = OSError("SQL unavailable")
@@ -1372,8 +1346,8 @@ def test_selected_containment_uses_sql_and_matches_the_local_reader(readers):
     Scope(), Scope.from_mapping({"subscription": ["sub-a", "sub-b"]}),
     Scope.from_mapping({"subscription": ["sub-b"]}),
 ])
-def test_unrestricted_and_multi_subscription_scopes_match_local_under_default_on(readers, scope):
-    port = _staged(readers, InventoryReaderStage.DEFAULT_ON)
+def test_unrestricted_and_multi_subscription_scopes_match_local(readers, scope):
+    port = _staged(readers)
     result = port.list_resources(scope)
     assert readers.sql.calls
     assert _page(result) == _page(readers.local.list_resources(scope))
@@ -1383,24 +1357,19 @@ def test_unrestricted_and_multi_subscription_scopes_match_local_under_default_on
 @pytest.mark.parametrize("scope", [
     SCOPE, Scope(), Scope.from_mapping({"subscription": ["sub-b"]}),
 ])
-def test_complete_listing_is_a_pinned_sql_scan_when_selected_and_local_otherwise(readers, scope):
+def test_complete_listing_is_a_pinned_sql_scan(readers, scope):
     reference = readers.local.list_all_resources(scope)
     assert reference == readers.local.list_resources(scope, offset=0, limit=None)
-    for stage in (InventoryReaderStage.DEFAULT_ON, InventoryReaderStage.CANARY):
-        readers.sql.calls.clear()
-        result = _staged(readers, stage).list_all_resources(scope)
-        selected = stage is InventoryReaderStage.DEFAULT_ON or scope == SCOPE
-        assert bool(readers.sql.calls) is selected
-        assert result["resources"] == reference["resources"]
-        assert result["total"] == reference["total"]
-        assert str(result.get("source_engine", "")).endswith("FabricSqlInventoryQueryAdapter") is selected
     readers.sql.calls.clear()
-    off = _staged(readers, InventoryReaderStage.DEFAULT_OFF).list_all_resources(scope)
-    assert off == reference and not readers.sql.calls
+    result = _staged(readers).list_all_resources(scope)
+    assert readers.sql.calls
+    assert result["resources"] == reference["resources"]
+    assert result["total"] == reference["total"]
+    assert str(result.get("source_engine", "")).endswith("FabricSqlInventoryQueryAdapter")
 
 
 def test_complete_listing_fails_closed_when_sql_is_unavailable_or_unconstrained(readers):
-    port = _staged(readers, InventoryReaderStage.DEFAULT_ON)
+    port = _staged(readers)
     readers.sql.failure = OSError("SQL unavailable")
     with pytest.raises(InventoryQueryUnavailableError):
         port.list_all_resources(SCOPE)
@@ -1638,8 +1607,8 @@ def test_paas_collection_route_returns_503_when_sql_groups_drift(readers, monkey
     assert "differ" not in response.text
 
 
-def test_default_on_serves_groups_and_facets_for_unrestricted_scope(readers):
-    port = _staged(readers, stage=InventoryReaderStage.DEFAULT_ON)
+def test_unrestricted_scope_serves_groups_and_facets(readers):
+    port = _staged(readers)
     everything = Scope.unrestricted()
     result = port.paas_collection(everything, offset=0, limit=10, query="", filters={})
     assert result["data"] == readers.legacy.paas_collection(everything, limit=10)["data"]
