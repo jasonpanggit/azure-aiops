@@ -515,7 +515,7 @@ class ToolCtx:
     def resolve_provider(self, name, *, optional=False):
         return {
             "inventory_read_port": SimpleNamespace(
-                list_resources=lambda scope, *, offset, limit: INVENTORY
+                list_all_resources=lambda scope: INVENTORY
             ),
             "observability_read_port": self.port,
         }.get(name)

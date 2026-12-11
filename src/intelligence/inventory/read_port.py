@@ -160,6 +160,10 @@ class InventoryReadPort:
             observed_at=self.service.observed_at,
         )
 
+    def list_all_resources(self, scope: Any) -> dict[str, Any]:
+        """Return the complete scoped listing and its evidence from the verified source."""
+        return self.list_resources(scope, offset=0, limit=None)
+
     def os_collection(
         self, scope: Any, *, offset: int = 0, limit: int | None = 100,
         query: str = "", filters: dict[str, str] | None = None,

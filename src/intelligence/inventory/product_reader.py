@@ -31,6 +31,7 @@ from .sql_generation import FabricSqlInventoryGenerationVerifier
 from .status_store import InventoryStatusStore
 
 _SQL_ENGINE = "intelligence.inventory.FabricSqlInventoryQueryAdapter"
+_SCAN_BATCH_SIZE = 2_000
 
 
 @dataclass(frozen=True)
@@ -149,9 +150,82 @@ class InventorySqlReadPort:
             query_version=self.source.service.query_version,
         )
 
+    def _scan_listing(self, scope: Any) -> tuple[list[dict[str, Any]], str]:
+        """Read every listing row of the pinned product generation, failing closed.
+
+        Row count, generation and completion are validated per batch; the caller
+        still compares the rows to the verified source projection.
+        """
+        rows: list[dict[str, Any]] = []
+        generation: str | None = None
+        total: int | None = None
+        complete = False
+        try:
+            for batch in self.adapter.scan_listing(scope, batch_size=_SCAN_BATCH_SIZE):
+                if complete:
+                    raise InventoryQueryUnavailableError("Inventory SQL scan continued after completion")
+                if generation is None:
+                    generation, total = batch.generation_id, batch.total
+                if (
+                    not isinstance(generation, str) or not generation.strip()
+                    or batch.generation_id != generation or batch.total != total
+                    or type(batch.complete) is not bool
+                    or not batch.resources and not batch.complete
+                ):
+                    raise InventoryQueryUnavailableError("Inventory SQL scan generation changed")
+                rows.extend(batch.resources)
+                if len(rows) > total or batch.complete != (len(rows) == total):
+                    raise InventoryQueryUnavailableError("Inventory SQL scan count is inconsistent")
+                complete = batch.complete
+        except (AzureError, ProductReadError, OSError) as exc:
+            raise InventoryQueryUnavailableError("Inventory SQL scan is unavailable") from exc
+        if not complete or generation is None:
+            raise InventoryQueryUnavailableError("Inventory SQL scan ended before completion")
+        return rows, generation
+
     def export_rows(self, scope: Any) -> InventoryExportRead:
-        """Capture from the pinned source generation that SQL pages are qualified against."""
-        return self.source.export_rows(scope)
+        """Capture SQL rows pinned to the generation the SQL pages report.
+
+        The source generation id stays the pin, so the route's expected-generation
+        409 is unchanged; rows must equal the verified source projection exactly.
+        """
+        expected = self.source.export_rows(scope)
+        rows, _generation = self._scan_listing(scope)
+        if rows != expected.rows:
+            raise InventoryQueryUnavailableError(
+                "Inventory SQL export differs from its verified source projection"
+            )
+        return InventoryExportRead(
+            rows=rows, generation_id=expected.generation_id,
+            query_version=expected.query_version, observed_at=expected.observed_at,
+        )
+
+    def list_all_resources(self, scope: Any) -> dict[str, Any]:
+        """Return the complete scoped listing from a generation-pinned SQL scan."""
+        expected = self.source.list_all_resources(scope)
+        rows, generation = self._scan_listing(scope)
+        try:
+            head = self.adapter.list_resources(scope, offset=0, limit=1)
+        except (AzureError, ProductReadError, OSError) as exc:
+            raise InventoryQueryUnavailableError("Inventory SQL page is unavailable") from exc
+        if (
+            rows != expected["resources"] or len(rows) != expected["total"]
+            or head.generation_id != generation or head.total != len(rows)
+            or head.family_availability != expected["family_availability"]
+            or list(head.warnings) != expected["warnings"]
+        ):
+            raise InventoryQueryUnavailableError(
+                "Inventory SQL resources differ from their verified source projection"
+            )
+        contracts = generation_qualified_inventory_contracts()
+        return {
+            **expected, "resources": rows, "total": len(rows),
+            "product_generation_id": generation,
+            "source_engine": _SQL_ENGINE,
+            "source_table": ",".join(contracts[name].table_name for name in (
+                "inventory/os_observations", "inventory/resource_observations"
+            )),
+        }
 
     def get_resource(self, scope: Any, resource_id: str) -> dict[str, Any] | None:
         """Return the exact authorized identity from SQL, qualified against the source."""

@@ -1626,11 +1626,7 @@ def _tool_observability_scenario(
 
     def run(port: Any) -> ToolResult:
         try:
-            inventory = port.list_resources(
-                tool_context.scope,
-                offset=0,
-                limit=None,
-            )
+            inventory = port.list_all_resources(tool_context.scope)
         except PermissionError:
             return ToolResult(
                 status=STATUS_DENIED,

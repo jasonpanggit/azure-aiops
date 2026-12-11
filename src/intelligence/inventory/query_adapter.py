@@ -20,6 +20,7 @@ _COLLATION = "Latin1_General_100_BIN2_UTF8"
 _MAX_SOFTWARE_ROWS = 50_000
 _MAX_FACET_ROWS = 50_000
 _MAX_GROUP_ROWS = 10_000
+_MAX_SCAN_ROWS = 50_000
 _FACET_COLUMNS = ("family", "resource_type", "resource_group")
 _OS_FIELDS = (
     "family", "resource_id", "resource_name", "resource_type", "subscription_id",
@@ -1226,15 +1227,40 @@ class FabricSqlInventoryQueryAdapter:
         _require_scope(scope)
         if isinstance(batch_size, bool) or not isinstance(batch_size, int) or not 1 <= batch_size <= 512:
             raise ValueError("batch_size must be between 1 and 512")
+        return self._scan(scope, batch_size, listing=False, max_rows=None)
+
+    def scan_listing(
+        self, scope: Scope, *, batch_size: int = 2_000, max_rows: int = _MAX_SCAN_ROWS,
+    ) -> Iterator[InventoryScanBatch]:
+        """Scan every row the paged listing would return, from one pinned generation.
+
+        Rows, order and projection equal ``list_resources`` pages; the scan adds the
+        same single-generation, count-checked and visibility-verified guarantees as
+        ``scan_resources``. A scope above ``max_rows`` fails closed before any row is read.
+        """
+        _require_scope(scope)
+        for name, value, upper in (("batch_size", batch_size, 10_000), ("max_rows", max_rows, _MAX_SCAN_ROWS)):
+            if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= upper:
+                raise ValueError(f"{name} must be between 1 and {upper}")
+        return self._scan(scope, batch_size, listing=True, max_rows=max_rows)
+
+    def _scan(
+        self, scope: Scope, batch_size: int, *, listing: bool, max_rows: int | None,
+    ) -> Iterator[InventoryScanBatch]:
         captured_scope = Scope.from_mapping(scope.to_dict())
         generation = _capture_generation(self._active_generation_provider)
         self._require_visible_generation(generation)
-        base, parameters = self._base(captured_scope, generation, scan=True)
+        base, parameters = self._base(captured_scope, generation, scan=not listing)
         projection = ", ".join(f"[{field}]" for field in _SQL_FIELDS)
+        order = (
+            f"[family] COLLATE {_COLLATION}, [resource_id] COLLATE {_COLLATION}, "
+            f"[row_origin] COLLATE {_COLLATION}, [ordering_source_type] COLLATE {_COLLATION}"
+            if listing else
+            f"[family] COLLATE {_COLLATION}, [resource_id] COLLATE {_COLLATION}, "
+            f"[ordering_source_type] COLLATE {_COLLATION}, [row_origin] COLLATE {_COLLATION}"
+        )
         sql = (
-            f"{base} SELECT {projection} FROM [scoped] "
-            f"ORDER BY [family] COLLATE {_COLLATION}, [resource_id] COLLATE {_COLLATION}, "
-            f"[ordering_source_type] COLLATE {_COLLATION}, [row_origin] COLLATE {_COLLATION} "
+            f"{base} SELECT {projection} FROM [scoped] ORDER BY {order} "
             "OFFSET ? ROWS FETCH NEXT ? ROWS ONLY"
         )
 
@@ -1249,6 +1275,8 @@ class FabricSqlInventoryQueryAdapter:
             total = count[0]["total_count"]
             if isinstance(total, bool) or not isinstance(total, int) or total < 0:
                 raise InventoryQueryUnavailableError("Inventory SQL count is invalid")
+            if max_rows is not None and total > max_rows:
+                raise InventoryQueryUnavailableError("Inventory SQL scan exceeds its row bound")
             offset = 0
             while True:
                 rows = self._query(
@@ -1266,7 +1294,8 @@ class FabricSqlInventoryQueryAdapter:
                     self._require_visible_generation(generation)
                 yield InventoryScanBatch(
                     resources=[
-                        _project(row, self._resource_payload_provider, scan=True) for row in page
+                        _project(row, self._resource_payload_provider, scan=not listing)
+                        for row in page
                     ],
                     generation_id=generation,
                     total=total,

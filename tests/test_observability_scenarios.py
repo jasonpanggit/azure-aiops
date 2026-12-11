@@ -44,8 +44,8 @@ class InventoryPort:
         self.error = error
         self.calls = []
 
-    def list_resources(self, scope, *, offset, limit):
-        self.calls.append((scope, offset, limit))
+    def list_all_resources(self, scope):
+        self.calls.append((scope, 0, None))
         if self.error:
             raise self.error
         return self.result
