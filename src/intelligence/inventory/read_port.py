@@ -36,10 +36,51 @@ class InventoryExportRead:
 
 
 @dataclass(frozen=True)
+class InventoryOsGroupRead:
+    """One scoped OS group's identity with the timestamp its evidence cites."""
+
+    os_name: str
+    os_version: str
+    machine_count: int
+    observed_at: str
+
+
+@dataclass(frozen=True)
+class InventoryOsLifecycleRead:
+    """A lifecycle review with the timestamp its evidence cites."""
+
+    review: dict[str, Any]
+    observed_at: str
+
+
+@dataclass(frozen=True)
 class InventoryReadPort:
     """Scope-required internal read port for Fabric-backed inventory consumers."""
 
     service: InventoryService | Any
+
+    @property
+    def eol_review(self) -> Any:
+        """The operator-owned lifecycle catalog service; it is never snapshot data."""
+        return self.service.eol_review
+
+    def os_lifecycle_group(self, key: str, scope: Any) -> InventoryOsGroupRead | None:
+        """Resolve the scoped OS group a lifecycle confirmation targets."""
+        detail = self.service.detail(key, scope, offset=0, limit=1)
+        if detail is None:
+            return None
+        group = detail["data"]["group"]
+        return InventoryOsGroupRead(
+            os_name=group["os_name"], os_version=group["os_version"],
+            machine_count=detail["total"], observed_at=self.service.observed_at,
+        )
+
+    def os_lifecycle_review(self, key: str, scope: Any) -> InventoryOsLifecycleRead | None:
+        """Return the lifecycle review for a group visible in the scope."""
+        review = self.service.lifecycle_review(key, scope)
+        if review is None:
+            return None
+        return InventoryOsLifecycleRead(review=review, observed_at=self.service.observed_at)
 
     def list_resources(
         self,
@@ -269,4 +310,10 @@ def _require_scope(scope: Any) -> None:
         raise TypeError("InventoryReadPort requires a server-derived effective scope")
 
 
-__all__ = ["InventoryAssetRead", "InventoryExportRead", "InventoryReadPort"]
+__all__ = [
+    "InventoryAssetRead",
+    "InventoryExportRead",
+    "InventoryOsGroupRead",
+    "InventoryOsLifecycleRead",
+    "InventoryReadPort",
+]

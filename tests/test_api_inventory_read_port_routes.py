@@ -141,7 +141,6 @@ def test_generation_and_query_version_come_from_the_port_not_the_legacy_service(
     ("get", "/api/v1/inventory/narrative"),
     ("get", "/api/v1/inventory/software"),
     ("get", "/api/v1/inventory/software/mappings"),
-    ("get", "/api/v1/inventory/os/Windows|2022/lifecycle"),
 ])
 def test_routes_that_still_need_the_service_fail_as_before(readers, method, path):
     client = _client(readers, _default_on(readers), legacy="missing")

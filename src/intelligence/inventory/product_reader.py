@@ -24,7 +24,13 @@ from .query_adapter import (
     InventoryQueryUnavailableError,
     InventorySqlReader,
 )
-from .read_port import InventoryAssetRead, InventoryExportRead, InventoryReadPort
+from .read_port import (
+    InventoryAssetRead,
+    InventoryExportRead,
+    InventoryOsGroupRead,
+    InventoryOsLifecycleRead,
+    InventoryReadPort,
+)
 from .service import InventoryService
 from .sql_availability import FabricSqlInventoryAvailability
 from .sql_generation import FabricSqlInventoryGenerationVerifier
@@ -358,6 +364,54 @@ class InventorySqlReadPort:
             "source_engine": "intelligence.inventory.FabricSqlInventoryQueryAdapter",
             "source_table": self._source_table({"family": "os"}),
         }
+
+    def _qualified_os_group(
+        self, key: str, scope: Any
+    ) -> InventoryOsGroupRead | None:
+        """Resolve a scoped OS group from the SQL aggregate, qualified against the source."""
+        if len(key.split("|")) != 2:
+            raise InventoryQueryUnavailableError("Inventory SQL OS group key is invalid")
+        expected = self.source.service.lifecycle_group(key, scope)
+        try:
+            page = self.adapter.list_os_groups(scope)
+        except (AzureError, ProductReadError, OSError) as exc:
+            raise InventoryQueryUnavailableError("Inventory SQL OS groups are unavailable") from exc
+        group = next((item for item in page.groups if item["key"] == key), None)
+        if expected is None or group is None:
+            if expected is not None or group is not None:
+                raise InventoryQueryUnavailableError(
+                    "Inventory SQL OS group differs from its verified source projection"
+                )
+            return None
+        if (
+            expected["identities"] != [(group["os_name"], group["os_version"])]
+            or expected["machine_count"] != group["machine_count"]
+            or expected["observed_at"] != group["observed_at"]
+        ):
+            raise InventoryQueryUnavailableError(
+                "Inventory SQL OS group differs from its verified source projection"
+            )
+        return InventoryOsGroupRead(
+            os_name=group["os_name"], os_version=group["os_version"],
+            machine_count=group["machine_count"],
+            observed_at=self.source.service.observed_at,
+        )
+
+    def os_lifecycle_group(self, key: str, scope: Any) -> InventoryOsGroupRead | None:
+        """Resolve the OS group a lifecycle confirmation targets from the SQL aggregate."""
+        return self._qualified_os_group(key, scope)
+
+    def os_lifecycle_review(self, key: str, scope: Any) -> InventoryOsLifecycleRead | None:
+        """Review a group's lifecycle from its SQL name and version and the live catalog.
+
+        The catalog stays operator-owned, so it is read at request time and the
+        reviewed state never depends on a published lifecycle table.
+        """
+        group = self._qualified_os_group(key, scope)
+        if group is None:
+            return None
+        review = self.source.eol_review.review(group.os_name, group.os_version)
+        return InventoryOsLifecycleRead(review=review.to_dict(), observed_at=group.observed_at)
 
     def software_detail(
         self, name: str, version: str, scope: Any, *, offset: int = 0,

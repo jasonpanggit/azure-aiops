@@ -463,6 +463,20 @@ class InventoryService:
     def _scoped_classified(self, scope: Scope) -> tuple[MachineObservation, ...]:
         return tuple(self._classified(row) for row in self._scoped(scope))
 
+    def lifecycle_group(self, key: str, scope: Scope) -> dict[str, Any] | None:
+        """Identity and size of one scoped OS group, without catalog classification."""
+        matching = [
+            row for row in self._scoped(scope)
+            if group_key(row.os_name, row.os_version) == key
+        ]
+        if not matching:
+            return None
+        return {
+            "identities": sorted({(row.os_name, row.os_version) for row in matching}),
+            "machine_count": len(matching),
+            "observed_at": max(row.observed_at for row in matching),
+        }
+
     def lifecycle_review(
         self, key: str, scope: Scope
     ) -> dict[str, Any] | None:
