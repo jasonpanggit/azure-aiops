@@ -196,6 +196,25 @@ def test_export_guard_uses_the_generation_pages_report_and_keeps_409(readers, ex
     )["total"]
 
 
+def test_export_scan_failure_is_a_sanitized_503_and_stores_nothing(readers, export_store):
+    port = _default_on(readers)
+    client = _client(readers, port, legacy="raises", export_store=export_store)
+    readers.sql.failure = OSError("Server=tcp:secret-host.example")
+    response = client.post(
+        "/api/v1/inventory/exports", json={"expected_generation_id": "source-run"},
+        headers=HEADERS,
+    )
+    assert response.status_code == 503, response.text
+    assert "secret-host" not in response.text
+    assert response.json()["error"]["message"] == "The selected inventory SQL export is unavailable"
+    readers.sql.failure = None
+    created = client.post(
+        "/api/v1/inventory/exports", json={"expected_generation_id": "source-run"},
+        headers=HEADERS,
+    )
+    assert created.status_code == 201, created.text
+
+
 def test_export_without_stage_keeps_legacy_generation_guard(readers, export_store):
     local_port = InventoryReadPort(readers.legacy)
     client = _client(readers, local_port, export_store=export_store)

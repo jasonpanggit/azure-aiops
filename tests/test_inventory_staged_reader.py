@@ -1354,6 +1354,37 @@ def test_unrestricted_and_multi_subscription_scopes_match_local_under_default_on
     assert port.list_containment(scope) == readers.local.list_containment(scope)
 
 
+@pytest.mark.parametrize("scope", [
+    SCOPE, Scope(), Scope.from_mapping({"subscription": ["sub-b"]}),
+])
+def test_complete_listing_is_a_pinned_sql_scan_when_selected_and_local_otherwise(readers, scope):
+    reference = readers.local.list_all_resources(scope)
+    assert reference == readers.local.list_resources(scope, offset=0, limit=None)
+    for stage in (InventoryReaderStage.DEFAULT_ON, InventoryReaderStage.CANARY):
+        readers.sql.calls.clear()
+        result = _staged(readers, stage).list_all_resources(scope)
+        selected = stage is InventoryReaderStage.DEFAULT_ON or scope == SCOPE
+        assert bool(readers.sql.calls) is selected
+        assert result["resources"] == reference["resources"]
+        assert result["total"] == reference["total"]
+        assert str(result.get("source_engine", "")).endswith("FabricSqlInventoryQueryAdapter") is selected
+    readers.sql.calls.clear()
+    off = _staged(readers, InventoryReaderStage.DEFAULT_OFF).list_all_resources(scope)
+    assert off == reference and not readers.sql.calls
+
+
+def test_complete_listing_fails_closed_when_sql_is_unavailable_or_unconstrained(readers):
+    port = _staged(readers, InventoryReaderStage.DEFAULT_ON)
+    readers.sql.failure = OSError("SQL unavailable")
+    with pytest.raises(InventoryQueryUnavailableError):
+        port.list_all_resources(SCOPE)
+    readers.sql.failure = None
+    constrained = Scope.from_mapping({"subscription": ["sub-a"], "environment": ["prod"]})
+    readers.sql.calls.clear()
+    assert port.list_all_resources(constrained) == readers.local.list_all_resources(constrained)
+    assert not readers.sql.calls
+
+
 class _CountingAuthority(InventoryProductAuthority):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)

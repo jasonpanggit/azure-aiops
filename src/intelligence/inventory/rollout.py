@@ -218,6 +218,14 @@ class StagedInventoryReadPort:
             return self.product_provider().export_rows(scope)
         return self.local.export_rows(scope)
 
+    def list_all_resources(self, scope: Scope) -> dict[str, Any]:
+        """Serve the complete listing from a bounded SQL scan for selected scopes."""
+        if self._selected(scope) and inventory_sql_page_eligible(
+            scope, {"limit": 1, "offset": 0}
+        ):
+            return self.product_provider().list_all_resources(scope)
+        return self.local.list_all_resources(scope)
+
     def os_collection(self, scope: Scope, **kwargs: Any) -> dict[str, Any]:
         """Use SQL for eligible unfiltered OS collections in selected stages."""
         selected = (
