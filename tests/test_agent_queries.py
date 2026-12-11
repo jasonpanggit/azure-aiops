@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from api.scope import Scope
+from intelligence.inventory.query_adapter import InventoryScanBatch
 from onboarding.agent_queries import ContextQueryService, _failed
 from onboarding.inventory_read_adapter import InventoryReadAdapter
 
@@ -85,19 +86,20 @@ def test_legacy_identity_adapter_enforces_effective_scope(
 
 def test_patch_failures_join_only_authorized_identity() -> None:
     class ScopedPort:
-        def list_resources(self, scope, *, limit):
+        def scan_resources(self, scope, *, batch_size):
             assert scope == Scope.from_mapping({"subscription": ["sub-a"]})
-            assert limit is None
-            return {
-                "total": 1,
-                "resources": [
+            yield InventoryScanBatch(
+                [
                     {
                         "family": "os",
                         "resource_id": "/subscriptions/sub-a/vm-a",
                         "resource_name": "vm-a",
                     }
-                ]
-            }
+                ],
+                "generation-a",
+                1,
+                True,
+            )
 
     rows = [
         {"id": "allowed", "targetResourceId": "/SUBSCRIPTIONS/SUB-A/VM-A", "status": "Failed"},

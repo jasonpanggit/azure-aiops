@@ -5,6 +5,10 @@ from __future__ import annotations
 import pytest
 
 from api.scope import Scope
+from intelligence.inventory.query_adapter import (
+    InventoryQueryUnavailableError,
+    InventoryScanBatch,
+)
 from intelligence.inventory.read_port import InventoryReadPort
 from intelligence.inventory.service import InventoryService
 from onboarding.config import ConnectorConfig
@@ -71,26 +75,36 @@ def test_real_identity_consumers_capture_exact_authorized_total_in_one_scan(
 
 
 @pytest.mark.parametrize("fault,message", [
-    ("total", "exact total"),
-    ("short", "incomplete"),
-    ("duplicate", "duplicate identity"),
-    ("missing", "missing or duplicate identity"),
+    ("total", "total is invalid"),
+    ("short", "ended before completion"),
+    ("duplicate", "duplicate identities"),
+    ("missing", "identity is invalid"),
 ])
 def test_identity_snapshot_rejects_incomplete_or_ambiguous_results(fault, message):
     class BrokenPort:
-        def list_resources(self, scope, *, limit):
+        def scan_resources(self, scope, *, batch_size):
             assert scope == SCOPE
-            assert limit is None
-            page = {"total": 2, "resources": [{"resource_id": "a"}, {"resource_id": "b"}]}
+            rows = [{"resource_id": "a"}, {"resource_id": "b"}]
+            total, complete = 2, True
             if fault == "total":
-                page.pop("total")
+                total = None
             elif fault == "short":
-                page["resources"].pop()
+                rows.pop()
+                complete = False
             elif fault == "duplicate":
-                page["resources"][1] = {"resource_id": "A"}
+                rows[1] = {"resource_id": "A"}
             elif fault == "missing":
-                page["resources"][0] = {"resource_id": ""}
-            return page
+                rows[0] = {"resource_id": ""}
+            yield InventoryScanBatch(rows, "generation-a", total, complete)
 
-    with pytest.raises(RuntimeError, match=message):
+    with pytest.raises(InventoryQueryUnavailableError, match=message):
         InventoryReadAdapter(BrokenPort()).resources(SCOPE)
+
+
+def test_identity_snapshot_requires_a_scan_capable_port():
+    class PagedOnlyPort:
+        def list_resources(self, scope, *, limit):
+            raise AssertionError("a whole-snapshot page read must never be attempted")
+
+    with pytest.raises(InventoryQueryUnavailableError, match="scan is unavailable"):
+        InventoryReadAdapter(PagedOnlyPort()).resources(SCOPE)
