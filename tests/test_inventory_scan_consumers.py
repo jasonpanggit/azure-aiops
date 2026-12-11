@@ -210,7 +210,7 @@ class _ScriptedAdapter:
     def __init__(self, batches: list[InventoryScanBatch]) -> None:
         self.batches = batches
 
-    def scan_listing(self, scope: Scope, *, batch_size: int):
+    def scan_listing(self, scope: Scope, *, batch_size: int, max_rows: int):
         yield from self.batches
 
 
@@ -252,7 +252,7 @@ def test_sql_containment_matches_the_source_projection_at_estate_scale(sql_reade
 
 def test_export_and_listing_above_the_scan_bound_are_unavailable_not_truncated(source_service) -> None:
     class Oversized:
-        def scan_listing(self, scope: Scope, *, batch_size: int):
+        def scan_listing(self, scope: Scope, *, batch_size: int, max_rows: int):
             raise InventoryQueryUnavailableError("Inventory SQL scan exceeds its row bound")
 
     port = InventorySqlReadPort(adapter=Oversized(), source=InventoryReadPort(source_service))

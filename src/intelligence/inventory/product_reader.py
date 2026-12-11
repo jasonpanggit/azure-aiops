@@ -22,6 +22,7 @@ from .generation_reconcile import GenerationReconciler, reconcile_generation
 from .payload_store import InventoryPayloadStore
 from .product_authority import InventoryProductAuthority
 from .query_adapter import (
+    _MAX_SCAN_ROWS,
     SOFTWARE_SQL_FIELDS,
     FabricSqlInventoryQueryAdapter,
     InventoryQueryUnavailableError,
@@ -44,6 +45,7 @@ from .status_store import InventoryStatusStore
 
 _SQL_ENGINE = "intelligence.inventory.FabricSqlInventoryQueryAdapter"
 _SCAN_BATCH_SIZE = 2_000
+_SCAN_MAX_ROWS = _MAX_SCAN_ROWS
 _NARRATIVE_TOP_GROUPS = 12
 _NARRATIVE_SOFTWARE_GROUPS = 10_000
 
@@ -175,7 +177,9 @@ class InventorySqlReadPort:
         total: int | None = None
         complete = False
         try:
-            for batch in self.adapter.scan_listing(scope, batch_size=_SCAN_BATCH_SIZE):
+            for batch in self.adapter.scan_listing(
+                scope, batch_size=_SCAN_BATCH_SIZE, max_rows=_SCAN_MAX_ROWS
+            ):
                 if complete:
                     raise InventoryQueryUnavailableError("Inventory SQL scan continued after completion")
                 if generation is None:

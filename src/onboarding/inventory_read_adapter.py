@@ -101,23 +101,6 @@ class InventoryReadAdapter:
                 for row in rows
                 if scope.matches(scope_attributes(row))
             ]
-        if not callable(getattr(self.port, "scan_resources", None)):
-            snapshot = self.port.list_resources(scope, limit=None)
-            total = snapshot.get("total")
-            if type(total) is not int or total < 0:
-                raise RuntimeError("Inventory identity snapshot requires a nonnegative exact total")
-            rows = snapshot.get("resources")
-            if not isinstance(rows, list) or len(rows) != total:
-                raise RuntimeError("Inventory identity snapshot is incomplete")
-            identities: set[str] = set()
-            for row in rows:
-                identity = str(row.get("resource_id") or "").casefold()
-                if not identity or identity in identities:
-                    raise RuntimeError(
-                        "Inventory identity snapshot contains a missing or duplicate identity"
-                    )
-                identities.add(identity)
-            return list(rows)
         return [row for batch in self.iter_resources(scope) for row in batch]
 
     def iter_resources(
@@ -134,7 +117,7 @@ class InventoryReadAdapter:
         self, scope: Any, *, batch_size: int = 500
     ) -> Iterator[InventoryScanBatch]:
         """Yield validated batches, including their captured generation and total."""
-        if self.port is None:
+        if self.port is None or not callable(getattr(self.port, "scan_resources", None)):
             raise InventoryQueryUnavailableError("inventory scan is unavailable")
         if type(batch_size) is not int or not 1 <= batch_size <= 512:
             raise ValueError("batch_size must be between 1 and 512")

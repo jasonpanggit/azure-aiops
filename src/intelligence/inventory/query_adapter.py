@@ -1372,9 +1372,11 @@ class FabricSqlInventoryQueryAdapter:
         )
 
     def scan_resources(
-        self, scope: Scope, *, batch_size: int = 500,
+        self, scope: Scope, *, batch_size: int = 500, max_rows: int = _MAX_SCAN_ROWS,
     ) -> Iterator[InventoryScanBatch]:
         """Scan the complete scoped generation in deterministic bounded batches.
+
+        A scope above ``max_rows`` fails closed before any row is read.
 
         The provider is read once before returning the iterator. The independent
         verifier must confirm complete SQL visibility before scanning and again
@@ -1384,7 +1386,9 @@ class FabricSqlInventoryQueryAdapter:
         _require_scope(scope)
         if isinstance(batch_size, bool) or not isinstance(batch_size, int) or not 1 <= batch_size <= 512:
             raise ValueError("batch_size must be between 1 and 512")
-        return self._scan(scope, batch_size, listing=False, max_rows=None)
+        if isinstance(max_rows, bool) or not isinstance(max_rows, int) or not 1 <= max_rows <= _MAX_SCAN_ROWS:
+            raise ValueError(f"max_rows must be between 1 and {_MAX_SCAN_ROWS}")
+        return self._scan(scope, batch_size, listing=False, max_rows=max_rows)
 
     def scan_listing(
         self, scope: Scope, *, batch_size: int = 2_000, max_rows: int = _MAX_SCAN_ROWS,
@@ -1402,7 +1406,7 @@ class FabricSqlInventoryQueryAdapter:
         return self._scan(scope, batch_size, listing=True, max_rows=max_rows)
 
     def _scan(
-        self, scope: Scope, batch_size: int, *, listing: bool, max_rows: int | None,
+        self, scope: Scope, batch_size: int, *, listing: bool, max_rows: int,
     ) -> Iterator[InventoryScanBatch]:
         captured_scope = Scope.from_mapping(scope.to_dict())
         generation = _capture_generation(self._active_generation_provider)
@@ -1432,7 +1436,7 @@ class FabricSqlInventoryQueryAdapter:
             total = count[0]["total_count"]
             if isinstance(total, bool) or not isinstance(total, int) or total < 0:
                 raise InventoryQueryUnavailableError("Inventory SQL count is invalid")
-            if max_rows is not None and total > max_rows:
+            if total > max_rows:
                 raise InventoryQueryUnavailableError("Inventory SQL scan exceeds its row bound")
             offset = 0
             while True:
