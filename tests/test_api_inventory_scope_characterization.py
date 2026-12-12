@@ -52,7 +52,8 @@ GOLDEN = json.loads(
 )
 IMPLEMENTATIONS = ("in-memory", "sql-routed")
 SERVED_NAMES = sorted(SQL_SERVED)
-UNSERVED_NAMES = sorted(set(SCOPES) - SQL_SERVED)
+# Only requests SQL cannot compare exactly stay with the in-memory service.
+UNSERVED_SCOPES = {"environment-non-ascii": {"environment": ["pr\u00f6d"]}}
 
 
 def _port(name, estate):
@@ -357,13 +358,14 @@ def test_sql_failure_is_503_for_sql_served_scopes(estate, tmp_path, name):
     assert "secret-host" not in response.text
 
 
-@pytest.mark.parametrize("name", UNSERVED_NAMES)
+@pytest.mark.parametrize("name", UNSERVED_SCOPES)
 def test_sql_failure_never_affects_scopes_answered_in_memory(estate, tmp_path, name):
     client = build_client(estate, _port("sql-routed", estate), export_root=tmp_path)
-    expected = route_shapes(estate, _port("in-memory", estate), SCOPES[name], tmp_path / "ok")
+    scope = UNSERVED_SCOPES[name]
+    expected = route_shapes(estate, _port("in-memory", estate), scope, tmp_path / "ok")
     estate.sql.failure = OSError("Server=tcp:secret-host.example")
     estate.sql.calls.clear()
-    actual = {route: shape(route, call(client, route, SCOPES[name])) for route in ROUTES
+    actual = {route: shape(route, call(client, route, scope)) for route in ROUTES
               if route != "export-create"}
     assert actual == {k: v for k, v in expected.items() if k != "export-create"}
     assert not estate.sql.calls

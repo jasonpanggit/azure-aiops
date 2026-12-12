@@ -27,8 +27,10 @@ from .query_adapter import (
     InventorySqlReader,
     _identifier,
     _validate_page,
+    require_comparable_scope,
 )
 from .scope_attribution import scope_dimension_warnings
+from .scope_predicate import scope_predicate
 from .software_normalization import scopes_overlap
 
 SOFTWARE_GROUP_ENGINE = "intelligence.inventory.SqlSoftwareGroupReader"
@@ -36,9 +38,6 @@ _MAX_FACT_ROWS = 50_000
 _FACET_FIELDS = ("software_name", "publisher", "source_type")
 _SEARCH_FIELDS = ("software_name", "software_version")
 _SUMMARY_FIELDS = ("machine_count", "install_count", "unlinked_count", "resource_count")
-# Software rows carry only these scope attributes; any other constrained
-# dimension can never match, exactly as Scope.matches treats a missing attribute.
-_ROW_DIMENSIONS = frozenset({"subscription", "environment"})
 
 
 @dataclass(frozen=True)
@@ -88,22 +87,10 @@ def matching_mapping(
 
 
 def _scope_predicate(scope: Scope, parameters: list[Any]) -> str:
-    if not scope.is_satisfiable() or set(scope.dimensions) - _ROW_DIMENSIONS:
-        return "1 = 0"
-    parts: list[str] = []
-    if subscriptions := sorted(scope.values("subscription")):
-        parts.append(
-            f"[subscription_scope_key] COLLATE {_COLLATION} IN "
-            f"({', '.join('?' for _ in subscriptions)})"
-        )
-        parameters.extend(subscriptions)
-    if environments := sorted(scope.values("environment")):
-        parts.append(
-            f"LOWER(LTRIM(RTRIM([environment]))) COLLATE {_COLLATION} IN "
-            f"({', '.join('?' for _ in environments)})"
-        )
-        parameters.extend(environments)
-    return " AND ".join(parts) or "1 = 1"
+    """The software-family clause of the one shared scope predicate."""
+    predicate = scope_predicate(scope, "software")
+    parameters.extend(predicate.parameters)
+    return predicate.clause or "1 = 1"
 
 
 def _scope_qualification(scope: Scope) -> dict[str, Any]:
@@ -192,6 +179,9 @@ class SqlSoftwareGroupReader:
         self._mappings = mappings
 
     def _facts(self, scope: Scope) -> list[_Fact]:
+        if scope_predicate(scope, "software").never:
+            return []
+        require_comparable_scope(self._reader, self._generation, scope)
         contracts = generation_qualified_inventory_contracts()
         schema = _identifier(self._reader.endpoint.schema or "dbo")
         table = _identifier(contracts["inventory/software_observations"].table_name)
@@ -356,6 +346,9 @@ def list_software_with_mappings(
     })
     if len(triples) > _DETAIL_MAPPED_CELLS or not all(_sql_text_values(t) for t in triples):
         raise InventoryQueryUnavailableError("SQL cannot represent these software mappings")
+    if scope_predicate(scope, "software").never:
+        return InventorySoftwarePage([], 0, generation)
+    require_comparable_scope(reader, generation, scope)
     contract = generation_qualified_inventory_contracts()["inventory/software_observations"]
     table = f"{_identifier(reader.endpoint.schema or 'dbo')}.{_identifier(contract.table_name)}"
 

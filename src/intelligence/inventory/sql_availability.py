@@ -5,7 +5,7 @@ from __future__ import annotations
 import threading
 import time
 from collections import OrderedDict
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Hashable, Mapping
 from typing import Any
 
 from api.scope import Scope
@@ -17,7 +17,9 @@ from .query_adapter import (
     InventorySqlReader,
     _identifier,
     _require_scope,
+    require_comparable_scope,
 )
+from .scope_predicate import scope_cache_key, scope_predicate
 from .service import InventoryService
 
 
@@ -51,9 +53,7 @@ class FabricSqlInventoryAvailability:
         self._ttl = ttl_seconds
         self._max_entries = max_entries
         self._monotonic = monotonic
-        self._counts: OrderedDict[tuple[bool, tuple[str, ...]], tuple[float, tuple[int, ...]]] = (
-            OrderedDict()
-        )
+        self._counts: OrderedDict[Hashable, tuple[float, tuple[int, ...]]] = OrderedDict()
         self._lock = threading.Lock()
 
     def __call__(self, scope: Scope, generation: str) -> Mapping[str, Any]:
@@ -66,7 +66,7 @@ class FabricSqlInventoryAvailability:
             self._expected_software_count(scope),
             len(self._source._scoped_resources(scope, family="paas")),
         )
-        key = (scope.is_satisfiable(), tuple(sorted(scope.values("subscription"))))
+        key = scope_cache_key(scope)
         cached = self._cached_counts(key)
         actual = cached if cached is not None else self._query_counts(scope)
         if actual != expected:
@@ -91,7 +91,7 @@ class FabricSqlInventoryAvailability:
             }))
         )
 
-    def _cached_counts(self, key: tuple[bool, tuple[str, ...]]) -> tuple[int, ...] | None:
+    def _cached_counts(self, key: Hashable) -> tuple[int, ...] | None:
         with self._lock:
             hit = self._counts.get(key)
             if hit is None:
@@ -102,7 +102,7 @@ class FabricSqlInventoryAvailability:
             self._counts.move_to_end(key)
             return hit[1]
 
-    def _remember_counts(self, key: tuple[bool, tuple[str, ...]], counts: tuple[int, ...]) -> None:
+    def _remember_counts(self, key: Hashable, counts: tuple[int, ...]) -> None:
         if self._max_entries <= 0 or self._ttl <= 0:
             return
         with self._lock:
@@ -111,7 +111,7 @@ class FabricSqlInventoryAvailability:
             while len(self._counts) > self._max_entries:
                 self._counts.popitem(last=False)
 
-    def _forget_counts(self, key: tuple[bool, tuple[str, ...]]) -> None:
+    def _forget_counts(self, key: Hashable) -> None:
         with self._lock:
             self._counts.pop(key, None)
 
@@ -119,23 +119,23 @@ class FabricSqlInventoryAvailability:
         schema = _identifier(self._reader.endpoint.schema or "dbo")
         contracts = generation_qualified_inventory_contracts()
         counts: list[int] = []
-        for name in (
-            "inventory/os_observations", "inventory/software_observations",
-            "inventory/resource_observations",
+        for name, family in (
+            ("inventory/os_observations", "os"),
+            ("inventory/software_observations", "software"),
+            ("inventory/resource_observations", "paas"),
         ):
+            predicate = scope_predicate(scope, family)
+            if predicate.never:
+                counts.append(0)
+                continue
+            require_comparable_scope(self._reader, self._generation, scope)
             parameters: list[Any] = [self._generation]
             conditions = [f"[product_generation_id] COLLATE {_COLLATION} = ?"]
-            if name == "inventory/resource_observations":
+            if family == "paas":
                 conditions.append(f"[family] COLLATE {_COLLATION} = ?")
                 parameters.append("paas")
-            if not scope.is_satisfiable():
-                conditions.append("1 = 0")
-            elif values := sorted(scope.values("subscription")):
-                conditions.append(
-                    f"[subscription_scope_key] COLLATE {_COLLATION} IN "
-                    f"({', '.join('?' for _ in values)})"
-                )
-                parameters.extend(values)
+            conditions.extend(predicate.conditions())
+            parameters.extend(predicate.parameters)
             rows = self._reader.query(
                 f"SELECT COUNT_BIG(*) AS [total_count] FROM "
                 f"{schema}.{_identifier(contracts[name].table_name)} "

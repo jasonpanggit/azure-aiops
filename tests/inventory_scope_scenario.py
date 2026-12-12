@@ -282,10 +282,7 @@ SCOPES: dict[str, dict[str, list[str]]] = {
     "env-business-service": {"environment": ["prod"], "business_service": ["payroll"]},
 }
 
-SQL_SERVED = frozenset({
-    "unrestricted", "blank-only", "mixed-blank", "sub-a", "sub-a-padded-upper", "sub-b",
-    "sub-absent", "sub-a-or-b", "sub-a-or-absent",
-})
+SQL_SERVED = frozenset(SCOPES)
 DISJOINT = {
     "disjoint-subscription": (
         {"subscription": ["sub-a"]}, {"subscription": ["sub-b"]},

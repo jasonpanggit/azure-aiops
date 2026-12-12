@@ -225,7 +225,7 @@ def test_unrepresentable_requests_stay_on_the_legacy_snapshot(tmp_path) -> None:
     env.spy.calls.clear()
     for scope, key in (
         (SUB_A, "Débian|11"),
-        (Scope.from_mapping({"subscription": ["sub-a"], "environment": ["prod"]}), "Debian|11"),
+        (Scope.from_mapping({"subscription": ["sub-a"], "environment": ["pr\u00f6d"]}), "Debian|11"),
     ):
         assert env.staged.os_lifecycle_review(key, scope) is None  # empty legacy snapshot
     assert env.spy.calls == []

@@ -167,10 +167,16 @@ def test_scope_and_generation_never_widen(sample) -> None:
         assert call.parameters[0] == "gen-1" and call.parameters[1] in {"sub-a", "sub-b"}
         assert "[subscription_scope_key]" in call.sql
         assert call.sql.count("?") == len(call.parameters)
-    with pytest.raises(InventoryQueryUnavailableError):
-        adapter.list_paas_groups(Scope.from_mapping({"subscription": ["sub-a"], "environment": ["prod"]}))
-    with pytest.raises(InventoryQueryUnavailableError):
-        adapter.resource_facets(Scope.from_mapping({"subscription": ["sub-a"], "subscription_connection": ["demo"]}))
+    # An environment filters paas groups to nothing and an unattributable dimension to
+    # nothing, both without SQL; neither widens to the subscription's rows.
+    spy.calls.clear()
+    assert adapter.list_paas_groups(
+        Scope.from_mapping({"subscription": ["sub-a"], "environment": ["prod"]})
+    ).row_count == 0
+    facets = adapter.resource_facets(
+        Scope.from_mapping({"subscription": ["sub-a"], "subscription_connection": ["demo"]})
+    )
+    assert facets.represented_count == 0 and not spy.calls
 
 
 def test_sql_round_trips_are_bounded(sample) -> None:

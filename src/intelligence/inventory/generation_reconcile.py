@@ -22,11 +22,14 @@ from typing import Any
 from api.scope import Scope
 
 from .query_adapter import InventoryQueryUnavailableError
+from .scope_predicate import scope_values_sql_comparable
 
 _LOGGER = logging.getLogger(__name__)
 _PAGE_SIZE = 10_000
 _MAX_SUBSCRIPTIONS = 16
 _ABSENT_SUBSCRIPTION = "reconcile-absent-subscription"
+_ABSENT_ENVIRONMENT = "reconcile-absent-environment"
+_UNATTRIBUTABLE_PROBE = "reconcile-unattributable"
 
 
 class InventoryReconciliationError(InventoryQueryUnavailableError):
@@ -40,6 +43,7 @@ class GenerationReconciliation:
     row_count: int
     subscription_count: int
     seconds: float
+    dimension_probe_count: int = 0
 
 
 class GenerationReconciler:
@@ -239,15 +243,50 @@ def reconcile_generation(
             raise _differs("scoped containment")
         tick()
 
+    # 8. Dimension predicates: an unattributable dimension must empty every family (never
+    # widen to its subscription) and environment must select the same OS/software rows
+    # as the source. Each probe runs the complete per-request-checked comparison.
+    probes = _dimension_probe_scopes(checked, service, subscriptions)
+    for scope in probes:
+        checked.list_resources(scope, offset=0, limit=1)
+        checked.list_all_resources(scope)
+        checked.narrative(scope)
+        _reconcile_paas_groups(adapter, service, scope)
+        _reconcile_os_groups(adapter, service, scope)
+        if checked.list_containment(scope) != checked.source.list_containment(scope):
+            raise _differs("dimension containment")
+        tick()
+
     result = GenerationReconciliation(
         row_count=len(rows), subscription_count=len(subscriptions),
-        seconds=monotonic() - started,
+        seconds=monotonic() - started, dimension_probe_count=len(probes),
     )
     _LOGGER.info(
-        "inventory_generation_reconciled rows=%d subscriptions=%d seconds=%.2f",
-        result.row_count, result.subscription_count, result.seconds,
+        "inventory_generation_reconciled rows=%d subscriptions=%d dimension_probes=%d seconds=%.2f",
+        result.row_count, result.subscription_count, result.dimension_probe_count,
+        result.seconds,
     )
     return result
+
+
+def _dimension_probe_scopes(checked: Any, service: Any, subscriptions: list[str]) -> list[Scope]:
+    """One unattributable-dimension scope and, when SQL can compare it, one environment scope."""
+    unattributable: dict[str, list[str]] = {"business_service": [_UNATTRIBUTABLE_PROBE]}
+    if subscriptions:
+        unattributable["subscription"] = [subscriptions[0]]
+    probes = [Scope.from_mapping(unattributable)]
+    environments = sorted({
+        str(row.environment).strip().casefold() for row in service.snapshot.observations
+        if str(row.environment).strip()
+    } | {str(row.environment).strip().casefold() for row in service.snapshot.software_observations
+         if str(row.environment).strip()})
+    for environment in environments or [_ABSENT_ENVIRONMENT]:
+        probe = Scope.from_mapping({"environment": [environment]})
+        # Text SQL cannot compare exactly is served by the source, so it is not a SQL probe.
+        if scope_values_sql_comparable(probe) and checked.scope_representable(probe):
+            probes.append(probe)
+            break
+    return probes
 
 
 def _reconcile_paas_groups(adapter: Any, service: Any, scope: Scope) -> None:

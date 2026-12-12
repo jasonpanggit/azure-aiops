@@ -137,8 +137,11 @@ def test_ineligible_scopes_cite_the_local_reader(readers) -> None:  # noqa: F811
     ))
     port = SqlRoutedInventoryReadPort(stale, readers.provider)
     assert port.evidence_observed_at(STAGED_SCOPE) == SNAPSHOT_OBSERVED_AT
-    environment = Scope.from_mapping({"subscription": ["sub-a"], "environment": ["prod"]})
+    environment = Scope.from_mapping({"subscription": ["sub-a"], "environment": ["pr\u00f6d"]})
     assert port.evidence_observed_at(environment) == "2020-01-01T00:00:00+00:00"
+    # An environment SQL can compare is a SQL-served scope and cites the product.
+    comparable = Scope.from_mapping({"subscription": ["sub-a"], "environment": ["prod"]})
+    assert port.evidence_observed_at(comparable) == SNAPSHOT_OBSERVED_AT
 
 
 def test_unavailable_product_cites_the_local_reader(readers) -> None:  # noqa: F811

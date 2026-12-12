@@ -237,18 +237,15 @@ def test_lookup_is_case_insensitive_and_absent_matches_out_of_scope(paged_reader
     assert adapter.get_resource(SUB_A, "") is None
 
 
-def test_sql_adapter_does_not_ignore_constrained_scope_dimensions(paged_reader) -> None:
+def test_sql_adapter_never_ignores_constrained_scope_dimensions(paged_reader) -> None:
     spy = SpyReader(paged_reader)
     adapter = _adapter(spy)
-    constrained = Scope.from_mapping({"subscription": ["sub-a"], "environment": ["prod"]})
-    for call in (
-        lambda: adapter.list_resources(constrained),
-        lambda: adapter.get_resource(constrained, ROWS[0]["resource_id"]),
-        lambda: adapter.list_containment(constrained),
-        lambda: adapter.scan_resources(constrained),
-    ):
-        with pytest.raises(InventoryQueryUnavailableError):
-            call()
+    # An unattributable dimension yields no rows and issues no SQL; it is never dropped.
+    unattributable = Scope.from_mapping({"subscription": ["sub-a"], "business_service": ["x"]})
+    assert adapter.list_resources(unattributable).total == 0
+    assert adapter.get_resource(unattributable, ROWS[0]["resource_id"]) is None
+    assert adapter.list_containment(unattributable) == []
+    assert spy.calls == []
     with pytest.raises(TypeError):
         adapter.list_resources({"subscription": ["sub-a"]})
     assert spy.calls == []

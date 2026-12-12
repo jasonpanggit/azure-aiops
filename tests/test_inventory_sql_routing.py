@@ -37,6 +37,8 @@ from onboarding.service import SubscriptionOnboardingService
 from storage.datasets import DatasetStore
 
 SCOPE = Scope.from_mapping({"subscription": ["sub-a"]})
+# SQL cannot casefold this environment value, so it stays with the in-memory service.
+NON_ASCII_ENVIRONMENT = Scope.from_mapping({"subscription": ["sub-a"], "environment": ["pr\u00f6d"]})
 TOKEN = "staged-inventory-test-token"
 product = foundation_product
 
@@ -123,7 +125,7 @@ def readers(product, tmp_path, request):
                 product_generation_id=product.generation, subscription_scope_key="sub-a",
                 resource_id="/subscriptions/sub-a/providers/Microsoft.Web/sites/site",
                 machine_name="machine", subscription_id="sub-a", source_type="azure_vm",
-                resource_group="rg",
+                resource_group="rg", environment="Unknown",
                 source_status="ready", observed_at="2026-12-01T14:30:40+00:00",
                 os_name="Windows", os_version="2022", query_version="inventory-main-v1",
             )
@@ -329,9 +331,7 @@ def test_selected_os_collection_sql_failure_does_not_fall_back(readers):
 
 
 def test_ineligible_os_collection_keeps_legacy_without_loading_product(readers):
-    scope = Scope.from_mapping({
-        "subscription": ["sub-a"], "subscription_connection": ["demo"]
-    })
+    scope = NON_ASCII_ENVIRONMENT
 
     def forbidden():
         raise AssertionError("Ineligible OS collection reached the product")
@@ -398,6 +398,10 @@ def test_os_detail_sql_eligibility_preserves_unrepresentable_requests():
     assert inventory_sql_os_detail_eligible(SCOPE, "Windows|2022", {"offset": 0, "limit": 10})
     assert not inventory_sql_os_detail_eligible(SCOPE, "Wïndows|2022", {"offset": 0, "limit": 10})
     assert not inventory_sql_os_detail_eligible(
+        NON_ASCII_ENVIRONMENT, "Windows|2022", {"offset": 0, "limit": 10},
+    )
+    # Dimensions no row attributes are representable: SQL answers them empty.
+    assert inventory_sql_os_detail_eligible(
         Scope.from_mapping({"subscription": ["sub-a"], "subscription_connection": ["demo"]}),
         "Windows|2022",
         {"offset": 0, "limit": 10},
@@ -411,9 +415,7 @@ def test_ineligible_os_detail_keeps_legacy_without_loading_product(readers):
     def forbidden():
         raise AssertionError("Ineligible OS detail reached the product")
 
-    scope = Scope.from_mapping({
-        "subscription": ["sub-a"], "subscription_connection": ["demo"]
-    })
+    scope = NON_ASCII_ENVIRONMENT
     result = _staged(readers, provider=forbidden).os_detail(
         group_key, scope, offset=0, limit=10
     )
@@ -648,7 +650,7 @@ def test_software_detail_with_ineligible_scope_uses_legacy(readers):
     def forbidden():
         raise AssertionError("Ineligible software detail reached the SQL product")
 
-    scope = Scope.from_mapping({"subscription": ["sub-a"], "environment": ["prod"]})
+    scope = NON_ASCII_ENVIRONMENT
     result = _staged(readers, provider=forbidden).software_detail(
         "Example App", "1.0", scope
     )
@@ -698,9 +700,7 @@ def test_software_detail_rejects_sql_mismatch_and_keeps_ineligible_scopes_legacy
         port.software_detail("Example App", "1.0", SCOPE)
     assert "differ" in str(failure.value.__cause__)
     readers.sql.calls.clear()
-    scope = Scope.from_mapping({
-        "subscription": ["sub-a"], "subscription_connection": ["demo"]
-    })
+    scope = NON_ASCII_ENVIRONMENT
     assert port.software_detail("Example App", "1.0", scope) == (
         readers.legacy.software_detail("Example App", "1.0", scope)
     )
@@ -752,8 +752,11 @@ def test_eligible_page_uses_selected_source_metadata_not_stale_legacy(readers):
 @pytest.mark.parametrize("options,scope", [
     ({"query": "caf\u00e9"}, SCOPE), ({"resource_group": "r\u00e9g"}, SCOPE), ({"limit": None}, SCOPE),
     ({"resource_type": "microsoft.example/K"}, SCOPE),
-    ({}, Scope.from_mapping({"subscription": ["sub-a"], "subscription_connection": ["demo"]})),
-    ({}, Scope.from_mapping({"environment": ["prod"]})),
+    ({}, NON_ASCII_ENVIRONMENT),
+    ({}, Scope.from_mapping({"environment": ["pr\u00f6d"]})),
+    ({}, Scope.from_mapping({"subscription": ["a"]}).intersect(
+        Scope.from_mapping({"subscription": ["b"]})
+    )),
 ])
 def test_unsupported_operations_and_scopes_keep_legacy_without_loading_product(
     readers, options, scope
@@ -784,9 +787,8 @@ def test_selected_asset_uses_sql_and_missing_identity_is_qualified(readers):
 
 
 @pytest.mark.parametrize("scope,resource_id", [
-    (Scope.from_mapping({
-        "subscription": ["sub-a"], "subscription_connection": ["demo"]
-    }), "/subscriptions/sub-a/resourceGroups/rg/providers/Microsoft.Web/sites/site"),
+    (NON_ASCII_ENVIRONMENT,
+     "/subscriptions/sub-a/resourceGroups/rg/providers/Microsoft.Web/sites/site"),
     (SCOPE, "/subscriptions/sub-a/providers/Microsoft.Web/sites/caf\u00e9"),
 ])
 def test_ineligible_asset_scopes_keep_legacy_without_loading_product(readers, scope, resource_id):
@@ -816,14 +818,16 @@ def test_sql_failures_never_fall_back_to_the_in_memory_reader(readers):
     assert port.list_resources(SCOPE)["total"] == 1
 
 
-def test_direct_sql_adapter_cannot_drop_an_unsupported_effective_scope(readers):
+def test_direct_sql_adapter_never_ignores_an_unattributable_effective_scope(readers):
     adapter = readers.provider().adapter
     readers.sql.calls.clear()
-    with pytest.raises(InventoryQueryUnavailableError, match="scope dimensions"):
-        adapter.list_resources(Scope.from_mapping({
-            "subscription": ["sub-a"], "subscription_connection": ["demo"]
-        }))
+    # The dimension matches no row: empty, never the subscription's rows, and no SQL.
+    page = adapter.list_resources(Scope.from_mapping({
+        "subscription": ["sub-a"], "subscription_connection": ["demo"]
+    }))
+    assert page.total == 0 and page.resources == []
     assert not readers.sql.calls
+    assert adapter.list_resources(SCOPE).total > 0
 
 
 @pytest.mark.parametrize("fault", ["schema", "count", "page", "source"])
@@ -1382,8 +1386,10 @@ def test_complete_listing_fails_closed_when_sql_is_unavailable_or_unconstrained(
     readers.sql.failure = None
     constrained = Scope.from_mapping({"subscription": ["sub-a"], "environment": ["prod"]})
     readers.sql.calls.clear()
-    assert port.list_all_resources(constrained) == readers.local.list_all_resources(constrained)
-    assert not readers.sql.calls
+    assert port.list_all_resources(constrained)["resources"] == (
+        readers.local.list_all_resources(constrained)["resources"]
+    )
+    assert readers.sql.calls
 
 
 class _CountingAuthority(InventoryProductAuthority):
