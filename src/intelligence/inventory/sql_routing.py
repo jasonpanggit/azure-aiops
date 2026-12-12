@@ -3,8 +3,8 @@
 Whenever Fabric SQL product reading is configured every request whose scope,
 filters and bounds the SQL reader can represent is served from SQL; a SQL
 failure is an explicit 503, never a silent in-memory answer. Requests the SQL
-reader cannot represent (non-subscription scope dimensions, unsupported
-filters, non-ASCII text, limits beyond the SQL bounds) are answered by the
+reader cannot represent (non-subscription scope dimensions, row-list text
+filters over non-ASCII text, limits beyond the SQL bounds) are answered by the
 in-memory ``InventoryService`` exactly as before.
 """
 
@@ -65,15 +65,21 @@ def inventory_sql_asset_eligible(scope: Scope, resource_id: str) -> bool:
 def inventory_sql_group_collection_eligible(
     scope: Scope, options: Mapping[str, Any]
 ) -> bool:
-    """Keep grouping filters in memory until SQL can qualify their semantics."""
-    filters = options.get("filters") or {}
+    """Route grouped collections, with or without text search and filters, to SQL.
+
+    Group text matching is done in Python over complete unfiltered group dictionaries,
+    never in SQL, so any string query or filter value (including non-ASCII) is
+    representable. Anything that is not a string query and string-valued filters
+    keeps its in-memory behaviour.
+    """
+    query, filters = options.get("query") or "", options.get("filters") or {}
     return (
         inventory_sql_page_eligible(scope, {
             "offset": options.get("offset", 0), "limit": options.get("limit", 100),
         })
-        and not options.get("query")
+        and isinstance(query, str)
         and isinstance(filters, Mapping)
-        and not any(filters.values())
+        and all(isinstance(key, str) and isinstance(value, str) for key, value in filters.items())
     )
 
 
@@ -141,13 +147,13 @@ class SqlRoutedInventoryReadPort:
         return self.local.list_all_resources(scope)
 
     def os_collection(self, scope: Scope, **kwargs: Any) -> dict[str, Any]:
-        """Use SQL for eligible unfiltered OS collections."""
+        """Use SQL for eligible OS collections, filtered or not."""
         if inventory_sql_group_collection_eligible(scope, kwargs):
             return self.product_provider().os_collection(scope, **kwargs)
         return self.local.service.collection(scope, **kwargs)
 
     def paas_collection(self, scope: Scope, **kwargs: Any) -> dict[str, Any]:
-        """Use SQL for eligible unfiltered PaaS collections."""
+        """Use SQL for eligible PaaS collections, filtered or not."""
         if inventory_sql_group_collection_eligible(scope, kwargs):
             return self.product_provider().paas_collection(scope, **kwargs)
         return self.local.service.paas_collection(scope, **kwargs)

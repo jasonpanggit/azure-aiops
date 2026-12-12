@@ -284,11 +284,13 @@ def test_selected_os_collection_uses_sql_and_preserves_group_projection(readers)
     filtered = readers.legacy.collection(
         SCOPE, offset=0, limit=10, filters={**filters, "os_name": "Windows"}
     )
-    legacy = _staged(readers).os_collection(
+    served = _staged(readers).os_collection(
         SCOPE, offset=0, limit=10, query="", filters={**filters, "os_name": "Windows"}
     )
-    assert legacy == filtered
-    assert not readers.sql.calls
+    assert served["data"] == filtered["data"]
+    assert served["total"] == filtered["total"]
+    assert served["source_engine"].endswith("FabricSqlInventoryQueryAdapter")
+    assert not readers.sql.calls  # served from the memoized aggregates
 
 
 def test_selected_paas_collection_uses_sql_and_preserves_group_projection(readers):
@@ -309,11 +311,13 @@ def test_selected_paas_collection_uses_sql_and_preserves_group_projection(reader
     expected = readers.legacy.paas_collection(
         SCOPE, offset=0, limit=10, filters=filters
     )
-    legacy = _staged(readers).paas_collection(
+    served = _staged(readers).paas_collection(
         SCOPE, offset=0, limit=10, query="", filters=filters
     )
-    assert legacy == expected
-    assert not readers.sql.calls
+    assert served["data"] == expected["data"]
+    assert served["total"] == expected["total"]
+    assert served["source_engine"].endswith("FabricSqlInventoryQueryAdapter")
+    assert not readers.sql.calls  # served from the memoized aggregates
 
 
 def test_selected_os_collection_sql_failure_does_not_fall_back(readers):
@@ -895,7 +899,7 @@ def test_real_api_routes_eligible_page_to_sql_and_keeps_scope_and_metadata(reade
 
 
 @pytest.mark.parametrize("readers", [True], indirect=True)
-def test_real_os_collection_route_uses_sql_only_for_unfiltered_canary(readers):
+def test_real_os_collection_route_serves_filters_from_sql(readers):
     client = _client(readers, _staged(readers))
     headers = {"Authorization": f"Bearer {TOKEN}"}
     response = client.get(
@@ -921,7 +925,8 @@ def test_real_os_collection_route_uses_sql_only_for_unfiltered_canary(readers):
     assert filtered.json()["data"]["groups"] == readers.legacy.collection(
         SCOPE, filters={"os_name": "Windows"}
     )["data"]["groups"]
-    assert not readers.sql.calls
+    assert filtered.json()["data"]["product_generation_id"] == readers.product.generation
+    assert not readers.sql.calls  # served from the memoized aggregates
 
 
 @pytest.mark.parametrize("readers", [True], indirect=True)
@@ -994,7 +999,7 @@ def test_real_software_detail_route_sanitized_503_when_reconciliation_cannot_run
     assert "private SQL error" not in response.text
 
 
-def test_real_paas_collection_route_uses_sql_only_for_unfiltered_canary(readers):
+def test_real_paas_collection_route_serves_filters_from_sql(readers):
     client = _client(readers, _staged(readers))
     headers = {"Authorization": f"Bearer {TOKEN}"}
     response = client.get(
@@ -1021,7 +1026,8 @@ def test_real_paas_collection_route_uses_sql_only_for_unfiltered_canary(readers)
     assert filtered.json()["data"]["groups"] == readers.legacy.paas_collection(
         SCOPE, filters={"resource_type": "microsoft.web/sites"}
     )["data"]["groups"]
-    assert not readers.sql.calls
+    assert filtered.json()["data"]["product_generation_id"] == readers.product.generation
+    assert not readers.sql.calls  # served from the memoized aggregates
 
 
 def test_real_paas_detail_route_uses_sql_and_qualifies_not_found(readers):
@@ -1556,7 +1562,7 @@ def test_selected_paas_groups_and_facets_are_sql_derived_with_bounded_queries(re
     for key in ("facets", "represented_count", "groups", "group_total"):
         assert resources[key] == local[key]
     assert len(_aggregate_queries(readers, "[facet_source] AS")) == 1
-    assert len(readers.sql.calls) == 4  # count, page, facets, groups
+    assert len(readers.sql.calls) == 3  # count, page, facets; groups are memoized above
     readers.sql.calls.clear()
     _staged(readers).list_resources(SCOPE, family="os", limit=10)
     assert len(readers.sql.calls) == 2  # count and page; facets are memoized

@@ -215,9 +215,16 @@ when a scoped row has non-ASCII text in a filtered column, because SQL cannot
 mirror Python casefolding there. Exact identity lookup (`get_resource`) and
 containment are also served from SQL for subscription-only scopes and
 are qualified against the same source projection. Connection/business/
-environment scopes, non-ASCII filters or identities and unbounded slicing are
-answered by the in-memory `InventoryService` (`sql_routing.py` holds the
-eligibility predicates). Never drop scope constraints to use SQL.
+environment scopes, non-ASCII row-list filters or identities and unbounded
+slicing are answered by the in-memory `InventoryService` (`sql_routing.py`
+holds the eligibility predicates). Grouped OS and PaaS collections with `q` or
+group filters are SQL-served too: the complete unfiltered groups (PaaS from one
+SQL aggregate memoized per exact scope, OS from the verified source) go through
+the service's own group paging, so facets, casefold matching, summaries and
+paging match the in-memory service and a filtered request costs no more SQL than
+an unfiltered one. PaaS groups still fail closed (sanitized 503) for scopes with
+non-ASCII or padded type/SKU/tier values, filtered or not. Never drop scope
+constraints to use SQL.
 
 Source qualification runs once per product generation, not per request. The
 first request for a generation (and the first after the active pointer's ETag
