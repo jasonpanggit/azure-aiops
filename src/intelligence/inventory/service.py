@@ -30,6 +30,7 @@ from .models import (
     _text,
     group_key,
 )
+from .scope_attribution import INVENTORY_FAMILIES, scope_dimension_warnings
 from .software_normalization import (
     mapping_for_observation,
     project_mapping,
@@ -410,15 +411,16 @@ class InventoryService:
         """Qualify count semantics without inferring unpublished connection attribution."""
         return qualify_scope(scope)
 
-    def _scope_warnings(self, scope: Scope) -> list[str]:
+    def _scope_warnings(
+        self, scope: Scope, families: tuple[str, ...] = INVENTORY_FAMILIES
+    ) -> list[str]:
+        warnings = scope_dimension_warnings(scope, families)
         if self.scope_qualification(scope)["status"] == "unsupported":
-            return [
-                (
-                    "Published inventory lacks trusted connection attribution; "
-                    "empty scoped results do not establish zero resources for this connection."
-                )
-            ]
-        return []
+            warnings.append(
+                "Published inventory lacks trusted connection attribution; "
+                "empty scoped results do not establish zero resources for this connection."
+            )
+        return warnings
 
     def source_status(
         self, rows: tuple[MachineObservation, ...] | None = None
@@ -545,7 +547,7 @@ class InventoryService:
             "data": data,
             "total": page["total"],
             "evidence": self._evidence(rows),
-            "warnings": [*_status_warnings(statuses), *self._scope_warnings(scope)],
+            "warnings": [*_status_warnings(statuses), *self._scope_warnings(scope, ("os",))],
         }
 
     def detail(
@@ -569,7 +571,10 @@ class InventoryService:
             },
             "total": len(matching),
             "evidence": self._evidence(matching),
-            "warnings": [*_status_warnings(self.source_status(rows)), *self._scope_warnings(scope)],
+            "warnings": [
+                *_status_warnings(self.source_status(rows)),
+                *self._scope_warnings(scope, ("os",)),
+            ],
         }
 
     def _scoped_software(self, scope: Scope) -> tuple[SoftwareObservation, ...]:
@@ -711,7 +716,7 @@ class InventoryService:
             "data": data,
             "total": page["total"],
             "evidence": self._software_evidence(rows),
-            "warnings": [*_status_warnings(statuses), *self._scope_warnings(scope)],
+            "warnings": [*_status_warnings(statuses), *self._scope_warnings(scope, ("software",))],
         }
 
     def software_detail(
@@ -746,7 +751,7 @@ class InventoryService:
             },
             "total": len(matching),
             "evidence": self._software_evidence(matching),
-            "warnings": [*_status_warnings(statuses), *self._scope_warnings(scope)],
+            "warnings": [*_status_warnings(statuses), *self._scope_warnings(scope, ("software",))],
         }
 
     # Explicit alias for consumers that use the grouped-detail terminology.
@@ -788,7 +793,10 @@ class InventoryService:
             "data": data,
             "total": page["total"],
             "evidence": self._resource_evidence(rows),
-            "warnings": [*_status_warnings(data["source_status"]), *self._scope_warnings(scope)],
+            "warnings": [
+                *_status_warnings(data["source_status"]),
+                *self._scope_warnings(scope, ("paas",)),
+            ],
         }
 
     def paas_detail(
@@ -819,7 +827,7 @@ class InventoryService:
             "evidence": self._resource_evidence(matching),
             "warnings": [
                 *_status_warnings({"paas": self.family_availability()["paas"]}),
-                *self._scope_warnings(scope),
+                *self._scope_warnings(scope, ("paas",)),
             ],
         }
 

@@ -108,6 +108,16 @@ generation and independent family availability. A supported subscription-only
 scope can still represent a genuine empty result. This qualification does
 not restore source attribution or establish publication freshness.
 
+Inventory observations are attributable only by `subscription` (all families) and
+`environment` (OS and software only). A scope selecting `business_service`,
+`application`, `owner`, `support_team`, `region`, `criticality` or
+`subscription_connection`, or `environment` for PaaS, matches no rows and returns an
+empty page with unchanged totals, status codes and authorization. Resource, OS,
+software, PaaS and narrative responses add one warning of the form
+`scope_dimension_not_attributable: dimensions=<names>; families=<names>. ...` naming
+only dimensions and families (never request values), so the empty page is not read as
+zero resources. `scope_qualification` and `family_availability` are unchanged.
+
 Error details use flat `scope_qualification` (status) and
 `scope_qualification_reason` fields to preserve the existing redacted error
 contract. Governed inventory tools return `unavailable`, not an authoritative

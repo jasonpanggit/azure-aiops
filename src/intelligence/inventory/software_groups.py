@@ -28,6 +28,7 @@ from .query_adapter import (
     _identifier,
     _validate_page,
 )
+from .scope_attribution import scope_dimension_warnings
 from .software_normalization import scopes_overlap
 
 SOFTWARE_GROUP_ENGINE = "intelligence.inventory.SqlSoftwareGroupReader"
@@ -116,12 +117,13 @@ def _scope_qualification(scope: Scope) -> dict[str, Any]:
 
 
 def _scope_warnings(scope: Scope) -> list[str]:
+    warnings = scope_dimension_warnings(scope, ("software",))
     if _scope_qualification(scope)["status"] == "unsupported":
-        return [(
+        warnings.append(
             "Published inventory lacks trusted connection attribution; "
             "empty scoped results do not establish zero resources for this connection."
-        )]
-    return []
+        )
+    return warnings
 
 
 def _status_warnings(statuses: dict[str, dict[str, Any]]) -> list[str]:
