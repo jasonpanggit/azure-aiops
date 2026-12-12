@@ -25,8 +25,10 @@ from .query_adapter import (
     _MAX_SCAN_ROWS,
     SOFTWARE_SQL_FIELDS,
     FabricSqlInventoryQueryAdapter,
+    InventoryPaasGroupPage,
     InventoryQueryUnavailableError,
     InventorySqlReader,
+    _validate_page,
 )
 from .read_port import (
     InventoryAssetRead,
@@ -37,7 +39,7 @@ from .read_port import (
     InventoryReadPort,
     facets_for_rows,
 )
-from .service import InventoryService, _group_lifecycle, _status_warnings
+from .service import InventoryService, _group_lifecycle, _group_page, _status_warnings
 from .software_groups import SoftwareReadMetadata, SqlSoftwareGroupReader
 from .sql_availability import FabricSqlInventoryAvailability
 from .sql_generation import FabricSqlInventoryGenerationVerifier
@@ -269,10 +271,6 @@ class InventorySqlReadPort:
         query: str = "", filters: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         """Return the grouped OS projection after qualifying its bounded SQL page."""
-        if query or any((filters or {}).values()):
-            raise InventoryQueryUnavailableError(
-                "Inventory SQL OS collection filters are unsupported"
-            )
         _expected, sql_page = self._qualified_page(scope, family="os", offset=offset, limit=limit)
         result = self.source.service.collection(
             scope, offset=offset, limit=limit, query=query, filters=filters
@@ -289,10 +287,6 @@ class InventorySqlReadPort:
         query: str = "", filters: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         """Return the grouped PaaS projection after qualifying its bounded SQL page."""
-        if query or any((filters or {}).values()):
-            raise InventoryQueryUnavailableError(
-                "Inventory SQL PaaS collection filters are unsupported"
-            )
         _expected, sql_page = self._qualified_page(
             scope, family="paas", offset=offset, limit=limit
         )
@@ -300,7 +294,9 @@ class InventorySqlReadPort:
             scope, offset=offset, limit=limit, query=query, filters=filters
         )
         try:
-            sql_groups = self.adapter.list_paas_groups(scope, offset=offset, limit=limit)
+            sql_groups = self.adapter.list_paas_groups(
+                scope, offset=offset, limit=limit, query=query, filters=filters
+            )
         except (AzureError, ProductReadError, OSError) as exc:
             raise InventoryQueryUnavailableError(
                 "Inventory SQL PaaS groups are unavailable"
@@ -838,11 +834,12 @@ class ReconciledInventorySqlReadPort(InventorySqlReadPort):
         self, scope: Any, *, offset: int = 0, limit: int = 100,
         query: str = "", filters: dict[str, str] | None = None,
     ) -> dict[str, Any]:
-        """Return the grouped OS projection of the cached, reconciled source."""
-        if query or any((filters or {}).values()):
-            raise InventoryQueryUnavailableError(
-                "Inventory SQL OS collection filters are unsupported"
-            )
+        """Return the grouped OS projection of the cached, reconciled source.
+
+        A filtered or searched request takes exactly the path of an unfiltered one:
+        the source's grouping code owns facets, matching, summaries and paging, and
+        no per-request SQL is added.
+        """
         generation = self._sql(
             "Inventory SQL generation is unavailable", self.adapter.confirm_generation_visible
         )
@@ -858,16 +855,27 @@ class ReconciledInventorySqlReadPort(InventorySqlReadPort):
         self, scope: Any, *, offset: int = 0, limit: int = 100,
         query: str = "", filters: dict[str, str] | None = None,
     ) -> dict[str, Any]:
-        """Return SQL PaaS groups with the source's metadata and warnings."""
-        if query or any((filters or {}).values()):
-            raise InventoryQueryUnavailableError(
-                "Inventory SQL PaaS collection filters are unsupported"
-            )
+        """Return SQL PaaS groups with the source's metadata and warnings.
+
+        The complete, unfiltered, authorized groups come from one aggregate memoized by
+        the full effective scope; the source's own grouping code then applies the
+        request's query, filters and page in Python, so no text is matched in SQL and
+        a filtered request costs no more SQL than an unfiltered one.
+        """
+        _validate_page(offset, limit)
         service = self.source.service
-        groups = self._sql("Inventory SQL PaaS groups are unavailable", lambda: self.memo.get(
-            ("paas_groups", _scope_key(scope), offset, limit),
-            lambda: self.adapter.list_paas_groups(scope, offset=offset, limit=limit),
-        ))
+        every = self._aggregate(
+            "paas_groups", scope, "Inventory SQL PaaS groups are unavailable",
+            lambda: self.adapter.list_paas_groups(scope),
+        )
+        page = _group_page(
+            every.data["groups"], offset, limit, query, dict(filters or {}),
+            ("provider", "resource_type", "sku_tier"), ("resource_type", "sku", "tier"),
+        )
+        groups = InventoryPaasGroupPage(
+            data=page["data"], total=page["total"], row_count=every.row_count,
+            generation_id=every.generation_id,
+        )
         source_status = {"paas": {**service.family_availability()["paas"], "row_count": groups.row_count}}
         return {
             "data": {

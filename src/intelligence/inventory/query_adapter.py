@@ -1058,12 +1058,15 @@ class FabricSqlInventoryQueryAdapter:
         )
 
     def list_paas_groups(
-        self, scope: Scope, *, offset: int = 0, limit: int | None = None
+        self, scope: Scope, *, offset: int = 0, limit: int | None = None,
+        query: str = "", filters: Mapping[str, str] | None = None,
     ) -> InventoryPaasGroupPage:
         """Group scoped PaaS rows by resource type, SKU and tier with one aggregate query.
 
         The group page, facets and summary come from the service's own grouping
         code, so ordering, ``Unknown`` defaults and counts follow ``paas_collection``.
+        ``query`` and ``filters`` are applied by that same code over the complete
+        unfiltered groups (facets are computed before filtering); SQL never matches text.
         """
         from .service import _group_page
 
@@ -1131,7 +1134,7 @@ class FabricSqlInventoryQueryAdapter:
         groups.sort(key=lambda item: (item[0].casefold(), item[1]))
         ordered = [group for _key, _first, group in groups]
         page = _group_page(
-            ordered, offset, limit, "", {},
+            ordered, offset, limit, query, dict(filters or {}),
             ("provider", "resource_type", "sku_tier"), ("resource_type", "sku", "tier"),
         )
         return InventoryPaasGroupPage(
