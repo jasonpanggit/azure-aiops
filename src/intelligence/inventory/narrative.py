@@ -14,6 +14,7 @@ from api.scope import Scope
 from operations.foundry_agent import FoundryAgentError
 
 from .models import InventoryNarrativeCitation
+from .scope_attribution import scope_dimension_warnings
 
 if TYPE_CHECKING:
     from .service import InventoryService
@@ -128,7 +129,7 @@ def narrate_aggregates(
             },
             "status": "narrated" if narrated_summary else "fact_only",
         },
-        "warnings": warnings + _source_warnings(statuses),
+        "warnings": warnings + scope_dimension_warnings(scope) + _source_warnings(statuses),
     }
 
 

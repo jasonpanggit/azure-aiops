@@ -877,7 +877,7 @@ class ReconciledInventorySqlReadPort(InventorySqlReadPort):
                 "scope_qualification": service.scope_qualification(scope),
             },
             "total": groups.total,
-            "warnings": [*_status_warnings(source_status), *service._scope_warnings(scope)],
+            "warnings": [*_status_warnings(source_status), *service._scope_warnings(scope, ("paas",))],
             "product_generation_id": groups.generation_id,
             "source_engine": _SQL_ENGINE,
             "source_table": self._source_table({"family": "paas"}),
