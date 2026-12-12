@@ -307,13 +307,29 @@ def test_software_mappings_apply_exactly_like_in_memory(tmp_path, decision) -> N
 
 
 @pytest.mark.parametrize("scope", [
-    Scope.from_mapping({"subscription": ["sub-a"], "environment": ["prod"]}),
-    Scope.from_mapping({"subscription": ["sub-a"], "business_service": ["checkout"]}),
+    Scope.from_mapping({"subscription": ["sub-a"], "environment": ["pr\u00f6d"]}),
 ])
 def test_ineligible_scopes_stay_on_the_in_memory_reader(tmp_path, scope) -> None:
     env = _env(tmp_path)
     assert env.staged.narrative(scope) == env.empty.narrative(scope)
     assert env.spy.calls == []
+
+
+@pytest.mark.parametrize("scope", [
+    Scope.from_mapping({"subscription": ["sub-a"], "environment": ["prod"]}),
+    Scope.from_mapping({"environment": ["Production", "prod"]}),
+    Scope.from_mapping({"subscription": ["sub-a"], "business_service": ["checkout"]}),
+    Scope.from_mapping({"subscription_connection": ["demo"]}),
+])
+def test_dimension_scopes_are_served_from_sql_exactly_like_the_baseline(tmp_path, scope) -> None:
+    env = _env(tmp_path)
+    assert env.staged.narrative(scope).aggregates == env.baseline.narrative(scope).aggregates
+    if set(scope.dimensions) & {"business_service", "subscription_connection"}:
+        # No row attributes these dimensions: empty aggregates without reading observations.
+        assert env.baseline.narrative(scope).aggregates["os_machine_count"] == 0
+        assert not [call for call in env.spy.calls if "_observations" in call.sql]
+    else:
+        assert env.spy.calls
 
 
 def test_every_subscription_is_served_from_sql_without_a_canary_list(tmp_path) -> None:

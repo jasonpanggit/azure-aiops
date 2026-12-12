@@ -279,7 +279,7 @@ def _os_table_row(row: dict[str, Any], generation: str) -> dict[str, Any]:
         "review_required": row.get("review_required", False),
         "subscription_id": row["subscription_id"],
         "resource_group": row["resource_group"],
-        "environment": "prod",
+        "environment": row.get("environment") or "Unknown",
         "os_name": row.get("os_name", "Windows Server"),
         "os_version": row.get("os_version", "2022"),
         "observed_at": row["observed_at"],

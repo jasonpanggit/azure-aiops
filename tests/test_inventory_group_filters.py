@@ -337,8 +337,10 @@ def test_non_ascii_requests_over_ascii_data_match_the_in_memory_service(estate) 
     (SUB_A, {"query": 5}, False),
     (SUB_A, {"filters": {"os_name": 5}}, False),
     (SUB_A, {"filters": ["os_name"]}, False),
-    (Scope.from_mapping({"subscription": ["sub-a"], "environment": ["prod"]}), {"query": "x"}, False),
-    (Scope.from_mapping({"subscription": ["sub-a"], "subscription_connection": ["c"]}), {}, False),
+    (Scope.from_mapping({"subscription": ["sub-a"], "environment": ["pr\u00f6d"]}), {"query": "x"}, False),
+    # Dimensions SQL can answer exactly are routed to SQL.
+    (Scope.from_mapping({"subscription": ["sub-a"], "environment": ["prod"]}), {"query": "x"}, True),
+    (Scope.from_mapping({"subscription": ["sub-a"], "subscription_connection": ["c"]}), {}, True),
 ])
 def test_group_collection_routing_eligibility(scope, options, eligible) -> None:
     assert inventory_sql_group_collection_eligible(scope, options) is eligible

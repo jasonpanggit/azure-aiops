@@ -39,6 +39,7 @@ from .read_port import (
     InventoryReadPort,
     facets_for_rows,
 )
+from .scope_predicate import scope_cache_key
 from .service import InventoryService, _group_lifecycle, _group_page, _status_warnings
 from .software_groups import SoftwareReadMetadata, SqlSoftwareGroupReader
 from .sql_availability import FabricSqlInventoryAvailability
@@ -59,6 +60,10 @@ class InventorySqlReadPort:
     adapter: FabricSqlInventoryQueryAdapter
     source: InventoryReadPort
 
+    def scope_representable(self, scope: Any) -> bool:
+        """False when SQL cannot match this scope's environment text exactly."""
+        return self.adapter.scope_representable(scope)
+
     def _qualified_page(self, scope: Any, **kwargs: Any) -> tuple[dict[str, Any], Any]:
         """Run the source projection and the SQL page, failing closed on any difference."""
         if kwargs.get("limit", 100) is None:
@@ -75,7 +80,9 @@ class InventorySqlReadPort:
         if (
             page.total != expected["total"] or page.resources != expected["resources"]
             or page.family_availability != expected["family_availability"]
-            or list(page.warnings) != expected["warnings"]
+            # Scope warnings derive from the scope alone, exactly as the served port adds them.
+            or [*page.warnings, *self.source.service._scope_warnings(scope)]
+            != expected["warnings"]
         ):
             raise InventoryQueryUnavailableError(
                 "Inventory SQL page differs from its verified source projection"
@@ -232,7 +239,8 @@ class InventorySqlReadPort:
             rows != expected["resources"] or len(rows) != expected["total"]
             or head.generation_id != generation or head.total != len(rows)
             or head.family_availability != expected["family_availability"]
-            or list(head.warnings) != expected["warnings"]
+            or [*head.warnings, *self.source.service._scope_warnings(scope)]
+            != expected["warnings"]
         ):
             raise InventoryQueryUnavailableError(
                 "Inventory SQL resources differ from their verified source projection"
@@ -649,10 +657,7 @@ class InventorySqlReadPort:
 
 def _scope_key(scope: Any) -> tuple[Any, ...]:
     """Identify a scope by every dimension so a memo can never answer for a wider one."""
-    return (
-        scope.is_satisfiable(),
-        tuple(sorted((name, tuple(sorted(values))) for name, values in scope.dimensions.items())),
-    )
+    return scope_cache_key(scope)
 
 
 class _ScopedMemo:

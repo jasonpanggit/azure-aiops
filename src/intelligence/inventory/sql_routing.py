@@ -2,10 +2,12 @@
 
 Whenever Fabric SQL product reading is configured every request whose scope,
 filters and bounds the SQL reader can represent is served from SQL; a SQL
-failure is an explicit 503, never a silent in-memory answer. Requests the SQL
-reader cannot represent (non-subscription scope dimensions, row-list text
-filters over non-ASCII text, limits beyond the SQL bounds) are answered by the
-in-memory ``InventoryService`` exactly as before.
+failure is an explicit 503, never a silent in-memory answer. Every scope
+dimension is representable (dimensions no row attributes match nothing; see
+``scope_predicate``), so only requests the SQL reader cannot compare exactly
+(non-ASCII environment values or stored environment text, row-list text filters
+over non-ASCII text, limits beyond the SQL bounds, unsatisfiable scopes) are
+answered by the in-memory ``InventoryService`` exactly as before.
 """
 
 from __future__ import annotations
@@ -26,6 +28,7 @@ from .read_port import (
     InventoryOsLifecycleRead,
     InventoryReadPort,
 )
+from .scope_predicate import scope_environment_selected, scope_values_sql_comparable
 
 
 def _sql_text(value: Any) -> bool:
@@ -33,13 +36,23 @@ def _sql_text(value: Any) -> bool:
     return isinstance(value, str) and value.isascii() and value.isprintable()
 
 
-def inventory_sql_page_eligible(scope: Scope, options: Mapping[str, Any]) -> bool:
-    """Keep unsupported scopes, filters and unbounded consumers explicitly in memory."""
+def inventory_sql_scope_eligible(scope: Scope) -> bool:
+    """A satisfiable scope SQL answers exactly as the in-memory service does.
+
+    Every dimension is representable: unattributable ones match no row (answered
+    empty, usually without SQL) and ``environment`` is compared in SQL for OS and
+    software only. Environment request values SQL cannot casefold stay in memory.
+    """
     if not isinstance(scope, Scope):
         raise TypeError("Inventory SQL routing requires a server-derived Scope")
+    return scope.is_satisfiable() and scope_values_sql_comparable(scope)
+
+
+def inventory_sql_page_eligible(scope: Scope, options: Mapping[str, Any]) -> bool:
+    """Keep unrepresentable scopes, filters and unbounded consumers explicitly in memory."""
     limit, offset = options.get("limit", 100), options.get("offset", 0)
     return (
-        scope.is_satisfiable() and not (set(scope.dimensions) - {"subscription"})
+        inventory_sql_scope_eligible(scope)
         and type(limit) is int and 1 <= limit <= 10_000
         and type(offset) is int and offset >= 0
         and all(
@@ -50,11 +63,10 @@ def inventory_sql_page_eligible(scope: Scope, options: Mapping[str, Any]) -> boo
 
 
 def inventory_sql_asset_eligible(scope: Scope, resource_id: str) -> bool:
-    """Select only exact ASCII identities in subscription-only scopes."""
+    """Select only exact ASCII identities in scopes SQL can represent."""
     return (
         isinstance(scope, Scope)
-        and scope.is_satisfiable()
-        and not (set(scope.dimensions) - {"subscription"})
+        and inventory_sql_scope_eligible(scope)
         and isinstance(resource_id, str)
         and bool(resource_id)
         and resource_id.isascii()
@@ -116,45 +128,56 @@ class SqlRoutedInventoryReadPort:
     local: InventoryReadPort
     product_provider: Callable[[], InventorySqlReadPort]
 
+    def _sql(self, eligible: bool, scope: Scope) -> bool:
+        """Serve from SQL when the request is representable and the product can match it exactly.
+
+        Only a scope selecting ``environment`` depends on stored text, so only it asks
+        the product (a per-generation cached check) whether SQL can compare it.
+        """
+        return eligible and (
+            not scope_environment_selected(scope)
+            or self.product_provider().scope_representable(scope)
+        )
+
     def list_resources(self, scope: Scope, **kwargs: Any) -> dict[str, Any]:
         """Use SQL for eligible pages; never catch SQL errors as an in-memory fallback."""
-        if inventory_sql_page_eligible(scope, kwargs):
+        if self._sql(inventory_sql_page_eligible(scope, kwargs), scope):
             return self.product_provider().list_resources(scope, **kwargs)
         return self.local.list_resources(scope, **kwargs)
 
     def get_resource(self, scope: Scope, resource_id: str) -> dict[str, Any] | None:
         """Resolve an exact identity from SQL, else from the in-memory service."""
-        if inventory_sql_asset_eligible(scope, resource_id):
+        if self._sql(inventory_sql_asset_eligible(scope, resource_id), scope):
             return self.product_provider().get_resource(scope, resource_id)
         return self.local.get_resource(scope, resource_id)
 
     def resolve_asset(self, scope: Scope, resource_id: str) -> InventoryAssetRead:
         """Resolve an asset identity from SQL when representable."""
-        if inventory_sql_asset_eligible(scope, resource_id):
+        if self._sql(inventory_sql_asset_eligible(scope, resource_id), scope):
             return self.product_provider().resolve_asset(scope, resource_id)
         return self.local.resolve_asset(scope, resource_id)
 
     def export_rows(self, scope: Scope) -> InventoryExportRead:
         """Pin exports to the generation the SQL pages report, else the in-memory one."""
-        if inventory_sql_page_eligible(scope, {"limit": 1, "offset": 0}):
+        if self._sql(inventory_sql_page_eligible(scope, {"limit": 1, "offset": 0}), scope):
             return self.product_provider().export_rows(scope)
         return self.local.export_rows(scope)
 
     def list_all_resources(self, scope: Scope) -> dict[str, Any]:
         """Serve the complete listing from a bounded SQL scan when representable."""
-        if inventory_sql_page_eligible(scope, {"limit": 1, "offset": 0}):
+        if self._sql(inventory_sql_page_eligible(scope, {"limit": 1, "offset": 0}), scope):
             return self.product_provider().list_all_resources(scope)
         return self.local.list_all_resources(scope)
 
     def os_collection(self, scope: Scope, **kwargs: Any) -> dict[str, Any]:
         """Use SQL for eligible OS collections, filtered or not."""
-        if inventory_sql_group_collection_eligible(scope, kwargs):
+        if self._sql(inventory_sql_group_collection_eligible(scope, kwargs), scope):
             return self.product_provider().os_collection(scope, **kwargs)
         return self.local.service.collection(scope, **kwargs)
 
     def paas_collection(self, scope: Scope, **kwargs: Any) -> dict[str, Any]:
         """Use SQL for eligible PaaS collections, filtered or not."""
-        if inventory_sql_group_collection_eligible(scope, kwargs):
+        if self._sql(inventory_sql_group_collection_eligible(scope, kwargs), scope):
             return self.product_provider().paas_collection(scope, **kwargs)
         return self.local.service.paas_collection(scope, **kwargs)
 
@@ -163,7 +186,7 @@ class SqlRoutedInventoryReadPort:
     ) -> dict[str, Any] | None:
         """Use SQL for eligible OS group details."""
         options = {"offset": offset, "limit": limit}
-        if inventory_sql_os_detail_eligible(scope, key, options):
+        if self._sql(inventory_sql_os_detail_eligible(scope, key, options), scope):
             return self.product_provider().os_detail(
                 key, scope, offset=offset, limit=limit
             )
@@ -175,7 +198,7 @@ class SqlRoutedInventoryReadPort:
         """Use SQL for eligible software detail in every mapping state."""
         options = {"offset": offset, "limit": limit}
         key = f"{name}|{version}"
-        if inventory_sql_os_detail_eligible(scope, key, options):
+        if self._sql(inventory_sql_os_detail_eligible(scope, key, options), scope):
             return self.product_provider().software_detail(
                 name, version, scope, offset=offset, limit=limit
             )
@@ -186,7 +209,7 @@ class SqlRoutedInventoryReadPort:
     ) -> dict[str, Any] | None:
         """Use SQL for eligible PaaS group details."""
         options = {"offset": offset, "limit": limit}
-        if inventory_sql_paas_detail_eligible(scope, key, options):
+        if self._sql(inventory_sql_paas_detail_eligible(scope, key, options), scope):
             return self.product_provider().paas_detail(
                 key, scope, offset=offset, limit=limit
             )
@@ -199,7 +222,8 @@ class SqlRoutedInventoryReadPort:
 
     def os_lifecycle_group(self, key: str, scope: Scope) -> InventoryOsGroupRead | None:
         """Resolve a lifecycle target group from SQL for representable scopes."""
-        if inventory_sql_os_detail_eligible(scope, key, {"offset": 0, "limit": 1}):
+        eligible = inventory_sql_os_detail_eligible(scope, key, {"offset": 0, "limit": 1})
+        if self._sql(eligible, scope):
             return self.product_provider().os_lifecycle_group(key, scope)
         return self.local.os_lifecycle_group(key, scope)
 
@@ -207,13 +231,14 @@ class SqlRoutedInventoryReadPort:
         self, key: str, scope: Scope
     ) -> InventoryOsLifecycleRead | None:
         """Review lifecycle from the SQL group aggregate for representable scopes."""
-        if inventory_sql_os_detail_eligible(scope, key, {"offset": 0, "limit": 1}):
+        eligible = inventory_sql_os_detail_eligible(scope, key, {"offset": 0, "limit": 1})
+        if self._sql(eligible, scope):
             return self.product_provider().os_lifecycle_review(key, scope)
         return self.local.os_lifecycle_review(key, scope)
 
     def narrative(self, scope: Scope) -> InventoryNarrativeRead:
-        """Derive narrative aggregates from SQL groups for subscription scopes."""
-        if inventory_sql_page_eligible(scope, {"limit": 1, "offset": 0}):
+        """Derive narrative aggregates from SQL groups for representable scopes."""
+        if self._sql(inventory_sql_page_eligible(scope, {"limit": 1, "offset": 0}), scope):
             return self.product_provider().narrative(scope)
         return self.local.narrative(scope)
 
@@ -225,13 +250,14 @@ class SqlRoutedInventoryReadPort:
         """
         if inventory_sql_page_eligible(scope, {"limit": 1, "offset": 0}):
             try:
-                return self.product_provider().evidence_observed_at(scope)
+                if self._sql(True, scope):
+                    return self.product_provider().evidence_observed_at(scope)
             except InventoryQueryUnavailableError:
                 pass
         return self.local.evidence_observed_at(scope)
 
     def list_containment(self, scope: Scope) -> list[dict[str, Any]]:
-        """Serve containment from SQL for satisfiable subscription-only scopes."""
-        if scope.is_satisfiable() and not (set(scope.dimensions) - {"subscription"}):
+        """Serve containment from SQL for every satisfiable scope SQL can represent."""
+        if self._sql(inventory_sql_scope_eligible(scope), scope):
             return self.product_provider().list_containment(scope)
         return self.local.list_containment(scope)

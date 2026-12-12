@@ -75,25 +75,23 @@ def test_every_scope_outcome_matches_the_locked_golden(estate, implementation, n
 
 
 @pytest.mark.parametrize("name", SCOPE_NAMES)
-def test_sql_is_used_only_for_satisfiable_subscription_only_scopes(estate, name):
+def test_sql_serves_every_satisfiable_scope_and_unattributable_ones_issue_no_sql(estate, name):
     scope = scope_for(name)
-    routed, sql_calls = _sql_pages(estate, _staged(estate), scope)
+    port = _staged(estate)
+    estate.provider()  # reconcile the generation first so only the request's SQL is counted
+    routed, sql_calls = _sql_pages(estate, port, scope)
     expected = estate.local.list_resources(scope)
     if name in SQL_SERVED:
-        assert sql_calls > 0
         assert routed["source_engine"].endswith("FabricSqlInventoryQueryAdapter")
         assert {key: routed[key] for key in expected} == expected
+        if set(scope.dimensions) & set(NOT_ATTRIBUTABLE):
+            assert sql_calls == 0  # nothing attributes the dimension: empty without SQL
+        else:
+            assert sql_calls > 0
     else:
-        # Everything SQL cannot represent today is answered by the in-memory service.
+        # Only unsatisfiable scopes stay with the in-memory service, never reaching SQL.
         assert sql_calls == 0
         assert routed == expected
-
-
-def test_sql_served_scope_set_is_exactly_subscription_only_and_satisfiable():
-    for name in SCOPE_NAMES:
-        scope = scope_for(name)
-        eligible = scope.is_satisfiable() and set(scope.dimensions) <= {"subscription"}
-        assert (name in SQL_SERVED) is eligible, name
 
 
 @pytest.mark.parametrize("implementation", IMPLEMENTATIONS)

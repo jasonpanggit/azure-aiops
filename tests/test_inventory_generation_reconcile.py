@@ -429,16 +429,21 @@ def test_reconciliation_failure_logs_the_reconcile_route_and_class_names_only(
 @pytest.mark.parametrize("readers", [True], indirect=True)
 def test_scope_never_widens_through_the_aggregate_memo(readers) -> None:  # noqa: F811
     served = readers.provider()
-    served.list_resources(SCOPE, limit=5)
+    warmed = served.list_resources(SCOPE, limit=5)
+    assert warmed["total"] > 0
     served.os_lifecycle_group("Windows|2022", SCOPE)
-    constrained = Scope.from_mapping({"subscription": ["sub-a"], "environment": ["prod"]})
-    for call in (
-        lambda: served.list_resources(constrained, limit=5),
-        lambda: served.os_lifecycle_group("Windows|2022", constrained),
-        lambda: served.narrative(constrained),
+    served.narrative(SCOPE)
+    # Memoized aggregates of sub-a must never answer for a narrower or different scope.
+    for constrained in (
+        Scope.from_mapping({"subscription": ["sub-a"], "environment": ["prod"]}),
+        Scope.from_mapping({"subscription": ["sub-a"], "business_service": ["x"]}),
+        Scope.from_mapping({"subscription": ["sub-a"], "subscription_connection": ["demo"]}),
     ):
-        with pytest.raises(InventoryQueryUnavailableError):
-            call()
+        page = served.list_resources(constrained, limit=5)
+        assert page["resources"] == [] and page["total"] == 0
+        assert page["facets"] == {"family": [], "resource_type": [], "resource_group": []}
+        assert served.os_lifecycle_group("Windows|2022", constrained) is None
+        assert served.narrative(constrained).aggregates["os_machine_count"] == 0
     empty = served.list_resources(OTHER, limit=5)
     assert empty["resources"] == [] and empty["total"] == 0
     assert served.resolve_asset(
@@ -539,10 +544,19 @@ def test_reconciling_the_25001_row_corpus_is_bounded(scale) -> None:
     print(f"\nRECONCILE 25,001 rows: {scale.seconds:.2f}s, {scale.reconciliation}")
     assert scale.reconciliation.row_count == 25_001
     assert scale.reconciliation.subscription_count == 2
+    assert scale.reconciliation.dimension_probe_count == 2
     assert scale.seconds < 30.0
 
 
-@pytest.mark.parametrize("scope", [ALL, SCOPE, Scope.from_mapping({"subscription": ["sub-b"]}), OTHER])
+@pytest.mark.parametrize("scope", [
+    ALL, SCOPE, Scope.from_mapping({"subscription": ["sub-b"]}), OTHER,
+    Scope.from_mapping({"environment": ["prod"]}),
+    Scope.from_mapping({"environment": [" PROD ", "dev"], "subscription": ["sub-b"]}),
+    Scope.from_mapping({"environment": ["staging"]}),
+    Scope.from_mapping({"subscription": ["sub-a"], "business_service": ["payroll"]}),
+    Scope.from_mapping({"environment": ["prod"], "owner": ["finance"]}),
+    Scope.from_mapping({"subscription_connection": ["demo"]}),
+])
 def test_25001_row_responses_equal_the_checked_responses(scale, scope) -> None:
     served, checked = scale.served, scale.checked
     for kwargs in ({"limit": 500}, {"offset": 20_000, "limit": 500}, {"family": "paas", "limit": 100}):
