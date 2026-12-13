@@ -74,6 +74,52 @@ def _wait_for_product_sql_visibility(
     )
 
 
+def _build_candidate_gate(
+    *,
+    sql_reader: Any,
+    verifier: Any,
+    publisher: Any,
+    store: DatasetStore,
+    source_manifest: Mapping[str, Any],
+    source_datasets: Mapping[str, Any],
+    assert_lock_held: Callable[[], None] | None,
+) -> Callable[[Any], None] | None:
+    """Build the pre-promotion candidate gate, or None when its mode is ``off``."""
+    from .publisher_gate import (
+        GateMode,
+        InventoryCandidateGate,
+        default_reference_services,
+        gate_settings_from_environment,
+        read_source_datasets,
+    )
+    from .query_adapter import InventorySqlReader
+
+    mode, deadline = gate_settings_from_environment()
+    if mode is GateMode.OFF:
+        return None
+    root = store.document_root
+    resident_run = str(source_manifest.get("runId") or "")
+
+    def source_for(source_generation: str) -> tuple[Mapping[str, Any], Mapping[str, Any]]:
+        # The candidate's own verified rows are already resident; only a recovered
+        # generation from another source run is read back.
+        if source_generation == resident_run:
+            return source_manifest, source_datasets
+        return read_source_datasets(root, source_generation)
+
+    return InventoryCandidateGate(
+        mode=mode,
+        reader=InventorySqlReader(sql_reader),
+        verifier=verifier,
+        publisher=publisher,
+        source_root=root,
+        source_datasets=source_for,
+        reference_services=lambda: default_reference_services(root),
+        assert_lock_held=assert_lock_held,
+        deadline_seconds=deadline,
+    )
+
+
 def _inventory_sql_endpoint(lakehouse: dict, config: Any) -> dict[str, str]:
     properties = (lakehouse.get("properties") or {}).get("sqlEndpointProperties") or {}
     server = str(properties.get("connectionString") or "").strip()
@@ -381,6 +427,7 @@ def _publish_combined_snapshot_to_fabric(
         storage_options = None
         storage_options_provider = None
         sql_reader = None
+        gate_sql_reader = None
     else:
         credential = build_credential(fabric_config.auth)
         client = FabricClient(credential)
@@ -398,15 +445,21 @@ def _publish_combined_snapshot_to_fabric(
         )
         from fabric.sql_endpoint import build_sql_reader
 
+        sql_endpoint = _inventory_sql_endpoint(lakehouse, fabric_config)
         sql_reader = (
             build_sql_reader(
-                _inventory_sql_endpoint(lakehouse, fabric_config),
+                sql_endpoint,
                 credential,
                 # Visibility polling must observe each query on a fresh connection.
                 pool_size=0,
             )
             if fabric_config.sql_endpoint_enabled
             else None
+        )
+        # The candidate gate issues many queries after visibility is established, so it
+        # reuses pooled connections like the API reader it stands in for.
+        gate_sql_reader = (
+            build_sql_reader(sql_endpoint, credential) if sql_reader is not None else None
         )
         if sql_reader is None:
             raise RuntimeError(
@@ -466,6 +519,7 @@ def _publish_combined_snapshot_to_fabric(
         inventory_metrics=metrics,
     )
     visibility_check = None
+    candidate_gate = None
     if sql_reader is not None:
         from .sql_generation import FabricSqlInventoryGenerationVerifier
 
@@ -481,6 +535,16 @@ def _publish_combined_snapshot_to_fabric(
                 lease_guard=assert_lock_held,
             )
 
+        candidate_gate = _build_candidate_gate(
+            sql_reader=gate_sql_reader or sql_reader,
+            verifier=verifier,
+            publisher=product_publisher,
+            store=store,
+            source_manifest=manifest,
+            source_datasets=datasets,
+            assert_lock_held=assert_lock_held,
+        )
+
     if assert_lock_held is not None:
         assert_lock_held()
     try:
@@ -495,6 +559,8 @@ def _publish_combined_snapshot_to_fabric(
             )
             if visibility_check is not None:
                 visibility_check(recovery_product.manifest.product_generation_id)
+            if candidate_gate is not None:
+                candidate_gate(recovery_product)
 
         pointer = product_publisher.retry_unqualified_promotion(
             qualification_check=verify_recovery_sidecars,
@@ -519,6 +585,7 @@ def _publish_combined_snapshot_to_fabric(
                 scope="inventory", owner_id=owner_id
             ).value,
             visibility_check=visibility_check,
+            candidate_gate=candidate_gate,
         )
     if assert_lock_held is not None:
         assert_lock_held()

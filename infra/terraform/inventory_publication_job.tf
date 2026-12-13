@@ -46,6 +46,18 @@ variable "inventory_publication_memory" {
   }
 }
 
+variable "inventory_publication_gate_mode" {
+  description = "Pre-promotion candidate gate for the inventory publication job: record runs it and records the result without blocking promotion, enforce blocks promotion on failure, off disables it."
+  type        = string
+  default     = "record"
+  nullable    = false
+
+  validation {
+    condition     = contains(["record", "enforce", "off"], var.inventory_publication_gate_mode)
+    error_message = "inventory_publication_gate_mode must be record, enforce or off."
+  }
+}
+
 variable "inventory_publication_native_registry_mapping" {
   description = "Publish the qualified native registry pair table without enabling legacy Ontology definition writes."
   type        = bool
@@ -94,6 +106,7 @@ locals {
   }) : null
   inventory_publication_product_env = merge(
     { AIOPS_IDENTITY_SOURCE = "inventory" },
+    { AIOPS_INVENTORY_PUBLISHER_GATE_MODE = var.inventory_publication_gate_mode },
     var.inventory_publication_domain_bootstrap_source_generation != "" ? {
       AIOPS_DOMAIN_BOOTSTRAP_SOURCE_GENERATION = var.inventory_publication_domain_bootstrap_source_generation
     } : {},

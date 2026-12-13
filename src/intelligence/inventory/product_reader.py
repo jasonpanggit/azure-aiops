@@ -1299,6 +1299,90 @@ class _LoadedProduct:
     manifest_hash: str
 
 
+def build_generation_ports(
+    reader: InventorySqlReader,
+    generation: str,
+    served_generation: Any,
+    source_datasets: Callable[[], tuple[Mapping[str, Any], Mapping[str, Any]]],
+    *,
+    verifier: Any,
+    product_root: Any,
+    eol_review: Any,
+    mapping_repository: Any,
+    served_options: Mapping[str, Any] | None = None,
+) -> tuple[ReconciledInventorySqlReadPort, Callable[[], InventorySqlReadPort]]:
+    """Build the served port and the lazily built checked reference for one generation.
+
+    Shared by the API loader and the publisher's candidate gate so both reconcile the
+    same production port. ``source_datasets`` returns the verified source manifest and
+    its datasets; the reference (an in-memory ``InventoryService``) exists only once
+    that is called and is never held by the served port.
+    """
+    payloads = InventoryPayloadStore(
+        product_root, cache_entries=256, cache_bytes=16 * 1024 * 1024
+    )
+
+    def adapter(availability: Callable[[Any, str], Any]) -> FabricSqlInventoryQueryAdapter:
+        return FabricSqlInventoryQueryAdapter(
+            reader=reader, generation=generation,
+            family_availability_provider=availability,
+            sql_generation_visibility_verifier=verifier,
+            resource_payload_provider=payloads.read,
+        )
+
+    def served_availability(_scope: Any, requested: str) -> Any:
+        if requested != generation:
+            raise InventoryQueryUnavailableError("Inventory availability generation mismatch")
+        return served_generation.family_availability()
+
+    def reference() -> InventorySqlReadPort:
+        """The checked port over the in-memory projection of the verified source rows.
+
+        The checked port compares scoped counts and every projection on each call;
+        only the reconciliation runs it, and the published availability it must
+        reproduce is the one the served port reports.
+        """
+        source_manifest, datasets = source_datasets()
+        if source_manifest.get("runId") != served_generation.generation_id:
+            raise InventoryQueryUnavailableError("Inventory source generation mismatch")
+        source = InventoryService(
+            {
+                "observations": datasets["inventory/os_observations"],
+                "software_observations": datasets["inventory/software_observations"],
+                "resource_observations": datasets["inventory/resource_observations"],
+                "source_status": {
+                    str(item["source_type"]): item
+                    for item in datasets["inventory/source_status"]
+                },
+                "software_source_status": {
+                    str(item["source_type"]): item
+                    for item in datasets["inventory/software_source_status"]
+                },
+                "generation_id": source_manifest["runId"],
+                "observed_at": str(source_manifest.get("startedAt") or ""),
+                "query_version": str(source_manifest.get("queryVersion") or "inventory-os-v1"),
+            },
+            eol_review=eol_review, mapping_repository=mapping_repository,
+        )
+        return InventorySqlReadPort(
+            adapter=adapter(
+                FabricSqlInventoryAvailability(
+                    reader=reader, generation=generation, source=source,
+                    published_software_counts=True,
+                    availability=served_generation.family_availability,
+                )
+            ),
+            source=InventoryReadPort(source),
+        )
+
+    served = ReconciledInventorySqlReadPort(
+        adapter=adapter(served_availability), generation=served_generation,
+        eol_review=eol_review, mapping_repository=mapping_repository,
+        **dict(served_options or {}),
+    )
+    return served, reference
+
+
 def inventory_product_provider(
     authority: InventoryProductAuthority,
     raw_reader: Any,
@@ -1355,75 +1439,22 @@ def inventory_product_provider(
         served_generation = read_served_generation(
             manifest, product_root=authority.product_root, source_root=source_root,
         )
-        payloads = InventoryPayloadStore(
-            authority.product_root, cache_entries=256, cache_bytes=16 * 1024 * 1024
-        )
 
-        def adapter(availability: Callable[[Any, str], Any]) -> FabricSqlInventoryQueryAdapter:
-            return FabricSqlInventoryQueryAdapter(
-                reader=reader, generation=generation,
-                family_availability_provider=availability,
-                sql_generation_visibility_verifier=verifier,
-                resource_payload_provider=payloads.read,
-            )
-
-        def served_availability(_scope: Any, requested: str) -> Any:
-            if requested != generation:
-                raise InventoryQueryUnavailableError("Inventory availability generation mismatch")
-            return served_generation.family_availability()
-
-        def reference() -> InventorySqlReadPort:
-            """The checked port over the in-memory projection of the verified source rows.
-
-            The checked port compares scoped counts and every projection on each call;
-            only the reconciliation runs it, and the published availability it must
-            reproduce is the one the served port reports.
-            """
-            source_manifest, datasets = read_bounded_verified_generation(
+        def source_datasets() -> tuple[Mapping[str, Any], Mapping[str, Any]]:
+            return read_bounded_verified_generation(
                 source_root, manifest.source_generation, max_total_bytes=128 * 1024 * 1024,
                 required_datasets=tuple(generation_qualified_inventory_contracts()),
             )
-            if source_manifest.get("runId") != manifest.source_generation:
-                raise InventoryQueryUnavailableError("Inventory source generation mismatch")
-            source = InventoryService(
-                {
-                    "observations": datasets["inventory/os_observations"],
-                    "software_observations": datasets["inventory/software_observations"],
-                    "resource_observations": datasets["inventory/resource_observations"],
-                    "source_status": {
-                        str(item["source_type"]): item
-                        for item in datasets["inventory/source_status"]
-                    },
-                    "software_source_status": {
-                        str(item["source_type"]): item
-                        for item in datasets["inventory/software_source_status"]
-                    },
-                    "generation_id": source_manifest["runId"],
-                    "observed_at": str(source_manifest.get("startedAt") or ""),
-                    "query_version": str(source_manifest.get("queryVersion") or "inventory-os-v1"),
-                },
-                eol_review=eol_review, mapping_repository=mapping_repository,
-            )
-            return InventorySqlReadPort(
-                adapter=adapter(
-                    FabricSqlInventoryAvailability(
-                        reader=reader, generation=generation, source=source,
-                        published_software_counts=True,
-                        availability=served_generation.family_availability,
-                    )
-                ),
-                source=InventoryReadPort(source),
-            )
 
         served_options = {} if now is None else {"now": now}
+        served, reference = build_generation_ports(
+            reader, generation, served_generation, source_datasets,
+            verifier=verifier, product_root=authority.product_root,
+            eol_review=eol_review, mapping_repository=mapping_repository,
+            served_options=served_options,
+        )
         return _LoadedProduct(
-            served=ReconciledInventorySqlReadPort(
-                adapter=adapter(served_availability), generation=served_generation,
-                eol_review=eol_review, mapping_repository=mapping_repository,
-                **served_options,
-            ),
-            reference=reference,
-            manifest_hash=manifest.product_hash,
+            served=served, reference=reference, manifest_hash=manifest.product_hash,
         )
 
     def get() -> ReconciledInventorySqlReadPort:

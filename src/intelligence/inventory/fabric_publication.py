@@ -244,8 +244,23 @@ def submit_inventory_domain_product(
     lease_guard: Callable[[], None] | None = None,
     rollback_fence_allocator: Callable[[], int] | None = None,
     visibility_check: Callable[[str], None] | None = None,
+    candidate_gate: Callable[[DomainProduct], None] | None = None,
 ) -> GenerationPointerSnapshot:
-    """Submit the inventory-owned product to the generic fenced publisher."""
+    """Submit the inventory-owned product to the generic fenced publisher.
+
+    ``visibility_check`` then ``candidate_gate`` run before the pointer CAS and on the
+    already-active retry path; the gate (``publisher_gate``) is passed the candidate
+    product and decides by its own mode whether a failure blocks.
+    """
+    product = submission.product
+    generation = product.manifest.product_generation_id
+
+    def pre_cas() -> None:
+        if visibility_check is not None:
+            visibility_check(generation)
+        if candidate_gate is not None:
+            candidate_gate(product)
+
     if lease_guard is not None:
         lease_guard()
     InventoryPayloadStager(publisher.product_root).stage(
@@ -269,8 +284,7 @@ def submit_inventory_domain_product(
             raise ProductPublicationSafetyError(
                 "active inventory product generation is immutable"
             )
-        if visibility_check is not None:
-            visibility_check(submission.product.manifest.product_generation_id)
+        pre_cas()
         return current
     return publisher.publish(
         submission.product,
@@ -279,11 +293,7 @@ def submit_inventory_domain_product(
         fence=submission.fence,
         lease_guard=lease_guard,
         rollback_fence_allocator=rollback_fence_allocator,
-        pre_cas_hook=(
-            lambda: visibility_check(submission.product.manifest.product_generation_id)
-        )
-        if visibility_check is not None
-        else None,
+        pre_cas_hook=pre_cas if visibility_check is not None or candidate_gate is not None else None,
     )
 
 

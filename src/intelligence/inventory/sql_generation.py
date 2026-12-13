@@ -27,6 +27,17 @@ _SQL_UNREPRESENTED_FIELDS = {
 }
 
 
+def sql_represented_columns(logical_name: str, schema: pa.Schema) -> list[str]:
+    """Columns SQL carries for a table: the schema minus unrepresented nested fields."""
+    omitted = _SQL_UNREPRESENTED_FIELDS.get(logical_name, frozenset())
+    return [
+        field.name for field in schema
+        if not (field.name in omitted and (
+            pa.types.is_list(field.type) or pa.types.is_struct(field.type)
+        ))
+    ]
+
+
 class FabricSqlInventoryGenerationVerifier:
     """Require independent Delta integrity plus all five SQL schemas and row counts."""
 
@@ -63,13 +74,7 @@ class FabricSqlInventoryGenerationVerifier:
                 raise InventoryQueryUnavailableError("Inventory product generation mismatch")
             schema = _identifier(self._reader.endpoint.schema or "dbo")
             for name, contract in generation_qualified_inventory_contracts().items():
-                omitted = _SQL_UNREPRESENTED_FIELDS.get(name, frozenset())
-                expected_columns = {
-                    field.name for field in contract.schema
-                    if not (field.name in omitted and (
-                        pa.types.is_list(field.type) or pa.types.is_struct(field.type)
-                    ))
-                }
+                expected_columns = set(sql_represented_columns(name, contract.schema))
                 if self._reader.column_names(contract.table_name) != expected_columns:
                     self.last_failure = f"schema mismatch in {contract.table_name}"
                     return False
