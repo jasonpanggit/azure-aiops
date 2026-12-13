@@ -3863,18 +3863,20 @@ def _build_provider_runtime(
         configured=_fabric_is_configured(),
         required=False,
     )
-    # Inventory is optional for readiness but never synthesized as an empty
-    # estate. The service reads only the active immutable generation.
-    specs["inventory"] = ProviderSpec(
-        loader=_load_inventory_service,
-        configured=True,
-        required=False,
-        cache_key=(
-            (lambda: fabric_provider_cache_key("inventory"))
-            if use_fabric
-            else None
-        ),
-    )
+    # The in-memory service is a local/dev/test engine only. A SQL-configured runtime
+    # serves every read from the published product, so it registers no inventory
+    # provider and never reads the five datasets into memory.
+    if not _inventory_sql_configured():
+        specs["inventory"] = ProviderSpec(
+            loader=_load_inventory_service,
+            configured=True,
+            required=False,
+            cache_key=(
+                (lambda: fabric_provider_cache_key("inventory"))
+                if use_fabric
+                else None
+            ),
+        )
     provider_holder: dict[str, ProviderRuntime] = {}
 
     def load_inventory_read_port() -> Any:
@@ -4649,9 +4651,12 @@ def _load_situation_provider() -> Any:
 
 
 def _load_inventory_service() -> Any:
-    """Load inventory from the compatibility snapshot or Fabric tables."""
+    """Load the in-memory inventory of a local, dev or test runtime from its snapshot.
+
+    SQL-configured runtimes never register this provider: they serve the published product.
+    """
     from intelligence.inventory.mapping_repository import SoftwareMappingRepository
-    from intelligence.inventory.service import InventoryService, InventorySnapshot
+    from intelligence.inventory.service import InventoryService
     from storage.datasets import DatasetStore
 
     eol_review = _load_eol_review_service()
@@ -4667,68 +4672,8 @@ def _load_inventory_service() -> Any:
             eol_review=eol_review,
             mapping_repository=mapping_repository,
         )
-    service = InventoryService.from_store(
+    return InventoryService.from_store(
         DatasetStore(root),
-        eol_review=eol_review,
-        mapping_repository=mapping_repository,
-    )
-    if service is not None:
-        return service
-
-    # Production refreshes publish governed inventory tables to OneLake while
-    # the compatibility generation may live on a different local filesystem.
-    # Read those tables directly so the API does not report an empty provider.
-    if os.environ.get("AIOPS_ENABLE_FABRIC", "").strip().casefold() != "true":
-        return None
-    workspace_id = os.environ.get("FABRIC_WORKSPACE_ID", "").strip()
-    lakehouse_id = os.environ.get("FABRIC_LAKEHOUSE_ID", "").strip()
-    if not workspace_id or not lakehouse_id:
-        return None
-    from fabric.auth import (
-        FabricAuthConfig,
-        build_credential,
-        build_delta_storage_options,
-    )
-    from storage.delta_writer import DeltaWriter
-    from storage.onelake_writer import OneLakeWriter
-
-    credential = build_credential(
-        FabricAuthConfig(
-            mode="managed_identity",
-            managed_identity_client_id=os.environ.get("AZURE_CLIENT_ID", "").strip(),
-        )
-    )
-    storage_options = build_delta_storage_options(credential)
-    onelake = OneLakeWriter(
-        workspace_id,
-        lakehouse_id,
-        credential=credential,
-        storage_options=storage_options,
-    )
-    delta = DeltaWriter(storage_options=storage_options)
-    datasets = {
-        name: delta.read(onelake.table_uri("inventory", table))
-        for name, table in {
-            "inventory/os_observations": "os_observations",
-            "inventory/source_status": "source_status",
-            "inventory/software_observations": "software_observations",
-            "inventory/software_source_status": "software_source_status",
-            "inventory/resource_observations": "resource_observations",
-        }.items()
-    }
-    if not any(datasets.values()):
-        return None
-    return InventoryService(
-        InventorySnapshot.from_payload(
-            {
-                "observations": datasets["inventory/os_observations"],
-                "source_status": datasets["inventory/source_status"],
-                "software_observations": datasets["inventory/software_observations"],
-                "software_source_status": datasets["inventory/software_source_status"],
-                "resource_observations": datasets["inventory/resource_observations"],
-                "query_version": "fabric-inventory-v1",
-            }
-        ),
         eol_review=eol_review,
         mapping_repository=mapping_repository,
     )
@@ -4756,8 +4701,9 @@ def _load_inventory_read_port(
 
     A SQL-configured runtime serves every read from the published product and never
     needs ``service``: lifecycle comes from the operator catalog and mappings from their
-    own document, so the in-memory snapshot is neither required nor consulted (it only
-    reconciles a generation before it serves). Other runtimes serve the in-memory port.
+    own document, so no in-memory snapshot exists, is required or is consulted (a
+    generation serves on the publisher gate's attestation). Other runtimes serve the
+    in-memory port.
 
     The retired ``AIOPS_INVENTORY_READER_STAGE`` / ``AIOPS_INVENTORY_CANARY_SCOPES``
     settings are deliberately never read: a revision that still carries them (or

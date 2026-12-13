@@ -1,16 +1,14 @@
-"""SQL serving never touches the in-memory ``InventoryService``.
+"""SQL serving never constructs or touches the in-memory ``InventoryService``.
 
-The service stays as the reference a generation is reconciled against, but a response
+The service stays only as the publisher gate's reference, but a response
 is built from the published generation (pointer, manifest, status sidecars, SQL rows),
-the live operator catalog and the mapping repository alone. These tests arm a guard
-that fails the moment any attribute of any ``InventoryService`` is read, after the
-reference answers have been captured and the generation has been reconciled, and then
+the live operator catalog and the mapping repository alone. These tests forbid any
+construction of an ``InventoryService`` from the generation's load onward, arm a guard
+that fails the moment any attribute of one is read, and then
 compare every route, in every scope, with the answers the service gave.
 """
 
 from __future__ import annotations
-
-from datetime import UTC, datetime
 
 import pytest
 from inventory_scope_routes import ROUTES, build_client, call, shape
@@ -37,8 +35,6 @@ from inventory_unicode_scenario import SCOPES as UNICODE_SCOPES
 from inventory_unicode_scenario import scope_for as unicode_scope_for
 from test_inventory_product_read_foundation import product
 
-from intelligence.inventory.generation_reconcile import InventoryReconciliationError
-from intelligence.inventory.product_reader import inventory_product_provider
 from intelligence.inventory.service import InventoryService
 
 __all__ = ["estate", "product"]
@@ -48,16 +44,27 @@ TRANSPORT = {"product_generation_id", "source_engine", "source_table"}
 
 @pytest.fixture
 def guard(monkeypatch):
-    """Arm to make any read of an ``InventoryService`` attribute fail the test."""
-    state = {"armed": False}
+    """Arm to make any read of an ``InventoryService`` attribute fail the test.
+
+    ``no_construct`` additionally fails any construction of a service, including the
+    generation's own load (attestation, verification and port build), not just its use.
+    """
+    state = {"armed": False, "no_construct": False}
     original = InventoryService.__getattribute__
+    original_init = InventoryService.__init__
 
     def guarded(self, name):
         if state["armed"]:
             raise AssertionError(f"InventoryService.{name} was read while serving")
         return original(self, name)
 
+    def forbidden_init(self, *args, **kwargs):
+        if state["no_construct"]:
+            raise AssertionError("an InventoryService was constructed while serving")
+        original_init(self, *args, **kwargs)
+
     monkeypatch.setattr(InventoryService, "__getattribute__", guarded)
+    monkeypatch.setattr(InventoryService, "__init__", forbidden_init)
     return state
 
 
@@ -109,7 +116,8 @@ def _plain(value):
 def test_every_port_response_is_identical_without_the_in_memory_service(estate, guard, name):
     scope = scope_for(name)
     expected = _methods(estate.local, scope)
-    estate.provider()  # reconcile: the only step allowed to use the reference
+    guard["no_construct"] = True
+    estate.provider()  # load and attest the generation; no service may even be built
     port = routed_port(estate)  # wired from the catalog and mappings, never the service
     estate.sql.calls.clear()
     guard["armed"] = True
@@ -130,6 +138,7 @@ def test_every_route_answers_without_the_in_memory_service(estate, guard, tmp_pa
         mapping_repository=estate.legacy.mapping_repository,
     )
     expected = {route: shape(route, call(memory_client, route, dimensions)) for route in ROUTES}
+    guard["no_construct"] = True
     estate.provider()
 
     def forbidden():
@@ -177,17 +186,6 @@ def test_the_serving_objects_hold_no_reference_to_an_in_memory_service(estate):
         assert not any(isinstance(value, InventoryService) for value in vars(owner).values())
 
 
-def test_a_served_projection_that_differs_from_the_reference_fails_reconciliation(estate):
-    # Classifying lifecycle at another instant changes group details: it must not serve.
-    provider = inventory_product_provider(
-        provider_authority(estate), estate.sql, source_root=estate.source_root,
-        eol_review=estate.legacy.eol_review, mapping_repository=estate.legacy.mapping_repository,
-        now=lambda: datetime(2040, 1, 1, tzinfo=UTC),
-    )
-    with pytest.raises(InventoryReconciliationError):
-        provider()
-
-
 def provider_authority(estate):
     from intelligence.inventory.product_authority import InventoryProductAuthority
 
@@ -219,6 +217,7 @@ def test_non_ascii_estate_is_served_without_the_in_memory_service(product, tmp_p
         return out
 
     expected = methods(uni.local)
+    guard["no_construct"] = True
     uni.provider()
     port = routed_port(uni)
     guard["armed"] = True

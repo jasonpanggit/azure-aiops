@@ -359,32 +359,6 @@ def test_reconciliation_probes_non_ascii_text_when_the_generation_holds_it(uni):
     assert result.dimension_probe_count >= 3  # unattributable, ascii-first and non-ascii environment
 
 
-@pytest.mark.parametrize("statement", [
-    # Only non-ASCII text differs, so only a text-correct reconciliation can see it.
-    "UPDATE {os} SET os_name = 'Windows Server®' WHERE resource_id LIKE '%café'",
-    "UPDATE {os} SET environment = 'Prod' WHERE resource_id LIKE '%café'",
-    "UPDATE {os} SET resource_group = 'rg-É' WHERE resource_id LIKE '%café'",
-    "UPDATE {res} SET resource_name = 'SITE-É' WHERE resource_id LIKE '%site-é'",
-    "UPDATE {res} SET sku = 'Standard' WHERE resource_id LIKE '%site-é'",
-    "UPDATE {sw} SET publisher = 'Muller GmbH' WHERE machine_name = 'vm-café'",
-    "DELETE FROM {os} WHERE resource_id LIKE '%straße'",
-])
-def test_reconciliation_catches_an_injected_non_ascii_divergence(uni, statement):
-    from intelligence.inventory.fabric_contracts import (
-        generation_qualified_inventory_contracts,
-    )
-
-    contracts = generation_qualified_inventory_contracts()
-    names = {
-        "os": f'dbo."{contracts["inventory/os_observations"].table_name}"',
-        "res": f'dbo."{contracts["inventory/resource_observations"].table_name}"',
-        "sw": f'dbo."{contracts["inventory/software_observations"].table_name}"',
-    }
-    uni.sql.connection.execute(statement.format(**names))
-    with pytest.raises(InventoryQueryUnavailableError):
-        uni.routed.list_resources(scope_for("sub-a"), query="café")
-
-
 def test_an_ascii_only_generation_has_no_text_probes(product, tmp_path):
     from inventory_scope_scenario import build_readers
     from test_inventory_generation_reconcile import _checked as checked

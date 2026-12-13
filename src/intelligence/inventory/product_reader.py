@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import logging
 import threading
 import time
 from collections import OrderedDict
@@ -17,10 +18,9 @@ from azure.core.exceptions import AzureError
 
 from api.scope import Scope
 from fabric.product_publisher import ProductPublicationSafetyError
-from storage.product_reads import ProductReadError, read_bounded_verified_generation
+from storage.product_reads import ProductReadError
 
 from .fabric_contracts import generation_qualified_inventory_contracts
-from .generation_reconcile import GenerationReconciler, reconcile_generation
 from .group_projection import (
     containment_for,
     group_page,
@@ -67,6 +67,7 @@ from .sql_availability import FabricSqlInventoryAvailability
 from .sql_generation import FabricSqlInventoryGenerationVerifier
 
 _SQL_ENGINE = "intelligence.inventory.FabricSqlInventoryQueryAdapter"
+_LOGGER = logging.getLogger(__name__)
 _SCAN_BATCH_SIZE = 2_000
 _SCAN_MAX_ROWS = _MAX_SCAN_ROWS
 _NARRATIVE_TOP_GROUPS = 12
@@ -185,7 +186,7 @@ class _SqlProductReads:
 class InventorySqlReadPort(_SqlProductReads):
     """Per-request-checked reference port: every SQL answer is compared to the in-memory source.
 
-    Only reconciliation runs it. Serving uses ``ReconciledInventorySqlReadPort``.
+    Only the publisher gate runs it. Serving uses ``ReconciledInventorySqlReadPort``.
     """
 
     source: InventoryReadPort
@@ -735,7 +736,7 @@ def _scope_key(scope: Any) -> tuple[Any, ...]:
 
 
 class _ScopedMemo:
-    """Short-lived, bounded memo of scoped SQL aggregates of one reconciled generation."""
+    """Short-lived, bounded memo of scoped SQL aggregates of one attested generation."""
 
     def __init__(
         self, *, ttl_seconds: float = 60.0, max_entries: int = 128,
@@ -766,7 +767,7 @@ class _ScopedMemo:
 
 @dataclass(frozen=True)
 class ReconciledInventorySqlReadPort(_SqlProductReads):
-    """Serve SQL results of a generation whose full reconciliation already passed.
+    """Serve SQL results of a generation the publisher gate attested.
 
     Nothing here recomputes or compares a verified source projection per request, and
     nothing here holds or reads an in-memory ``InventoryService``. Response metadata
@@ -1288,15 +1289,53 @@ class ReconciledInventorySqlReadPort(_SqlProductReads):
 
 @dataclass(frozen=True)
 class _LoadedProduct:
-    """One verified generation: the served port, its reconciliation reference and identity.
-
-    The reference port, which wraps the in-memory projection, is built only when a
-    reconciliation asks for it and is dropped afterwards; the served port never holds it.
-    """
+    """One verified, gate-attested generation and the port that serves it."""
 
     served: ReconciledInventorySqlReadPort
-    reference: Callable[[], InventorySqlReadPort]
     manifest_hash: str
+
+
+def _generation_adapter(
+    reader: InventorySqlReader, generation: str, *, verifier: Any, product_root: Any,
+    availability: Callable[[Any, str], Any],
+) -> FabricSqlInventoryQueryAdapter:
+    payloads = InventoryPayloadStore(
+        product_root, cache_entries=256, cache_bytes=16 * 1024 * 1024
+    )
+    return FabricSqlInventoryQueryAdapter(
+        reader=reader, generation=generation,
+        family_availability_provider=availability,
+        sql_generation_visibility_verifier=verifier,
+        resource_payload_provider=payloads.read,
+    )
+
+
+def build_served_port(
+    reader: InventorySqlReader,
+    generation: str,
+    served_generation: Any,
+    *,
+    verifier: Any,
+    product_root: Any,
+    eol_review: Any,
+    mapping_repository: Any,
+    served_options: Mapping[str, Any] | None = None,
+) -> ReconciledInventorySqlReadPort:
+    """Build the port that serves one generation; it holds no in-memory projection."""
+
+    def served_availability(_scope: Any, requested: str) -> Any:
+        if requested != generation:
+            raise InventoryQueryUnavailableError("Inventory availability generation mismatch")
+        return served_generation.family_availability()
+
+    return ReconciledInventorySqlReadPort(
+        adapter=_generation_adapter(
+            reader, generation, verifier=verifier, product_root=product_root,
+            availability=served_availability,
+        ),
+        generation=served_generation, eol_review=eol_review,
+        mapping_repository=mapping_repository, **dict(served_options or {}),
+    )
 
 
 def build_generation_ports(
@@ -1309,37 +1348,25 @@ def build_generation_ports(
     product_root: Any,
     eol_review: Any,
     mapping_repository: Any,
-    served_options: Mapping[str, Any] | None = None,
 ) -> tuple[ReconciledInventorySqlReadPort, Callable[[], InventorySqlReadPort]]:
     """Build the served port and the lazily built checked reference for one generation.
 
-    Shared by the API loader and the publisher's candidate gate so both reconcile the
-    same production port. ``source_datasets`` returns the verified source manifest and
-    its datasets; the reference (an in-memory ``InventoryService``) exists only once
+    Used only by the publisher's candidate gate, which proves the served port against
+    the reference before promotion; the API serves through ``build_served_port`` and
+    never builds a reference. ``source_datasets`` returns the verified source manifest
+    and its datasets; the reference (an in-memory ``InventoryService``) exists only once
     that is called and is never held by the served port.
     """
-    payloads = InventoryPayloadStore(
-        product_root, cache_entries=256, cache_bytes=16 * 1024 * 1024
+    served = build_served_port(
+        reader, generation, served_generation, verifier=verifier, product_root=product_root,
+        eol_review=eol_review, mapping_repository=mapping_repository,
     )
-
-    def adapter(availability: Callable[[Any, str], Any]) -> FabricSqlInventoryQueryAdapter:
-        return FabricSqlInventoryQueryAdapter(
-            reader=reader, generation=generation,
-            family_availability_provider=availability,
-            sql_generation_visibility_verifier=verifier,
-            resource_payload_provider=payloads.read,
-        )
-
-    def served_availability(_scope: Any, requested: str) -> Any:
-        if requested != generation:
-            raise InventoryQueryUnavailableError("Inventory availability generation mismatch")
-        return served_generation.family_availability()
 
     def reference() -> InventorySqlReadPort:
         """The checked port over the in-memory projection of the verified source rows.
 
         The checked port compares scoped counts and every projection on each call;
-        only the reconciliation runs it, and the published availability it must
+        only the publisher gate runs it, and the published availability it must
         reproduce is the one the served port reports.
         """
         source_manifest, datasets = source_datasets()
@@ -1365,21 +1392,17 @@ def build_generation_ports(
             eol_review=eol_review, mapping_repository=mapping_repository,
         )
         return InventorySqlReadPort(
-            adapter=adapter(
-                FabricSqlInventoryAvailability(
+            adapter=_generation_adapter(
+                reader, generation, verifier=verifier, product_root=product_root,
+                availability=FabricSqlInventoryAvailability(
                     reader=reader, generation=generation, source=source,
                     published_software_counts=True,
                     availability=served_generation.family_availability,
-                )
+                ),
             ),
             source=InventoryReadPort(source),
         )
 
-    served = ReconciledInventorySqlReadPort(
-        adapter=adapter(served_availability), generation=served_generation,
-        eol_review=eol_review, mapping_repository=mapping_repository,
-        **dict(served_options or {}),
-    )
     return served, reference
 
 
@@ -1391,9 +1414,8 @@ def inventory_product_provider(
     eol_review: Any,
     mapping_repository: Any,
     pointer_ttl_seconds: float = 30.0,
+    failure_ttl_seconds: float = 10.0,
     monotonic: Callable[[], float] = time.monotonic,
-    reconciler: GenerationReconciler | None = None,
-    reconcile_deadline_seconds: float = 300.0,
     now: Callable[[], datetime] | None = None,
 ) -> Callable[[], ReconciledInventorySqlReadPort]:
     """Cache two verified immutable products, never pointer or initialization failures.
@@ -1402,11 +1424,12 @@ def inventory_product_provider(
     was qualified with (one metadata read per request) and for at most
     ``pointer_ttl_seconds``; any change or expiry re-reads and re-qualifies it.
 
-    A generation is served only after one full reconciliation of its SQL projection
-    against the in-memory source built from the same verified generation. The outcome
-    is keyed by generation, manifest hash and pointer ETag, so any pointer change
-    reconciles again before serving; a failed generation never serves and is retried
-    only after the reconciler's failure TTL.
+    A generation is served only when the publisher's candidate gate attested it
+    (``generations/<id>/gate-results/passed.json`` bound to the manifest hash and a
+    sufficient gate version) and it is fully visible in SQL (schema and per-table row
+    counts equal the manifest), checked once per generation per process. Nothing is
+    reconciled per replica. A failed load is remembered for ``failure_ttl_seconds`` so a
+    generation that is not yet visible does not repeat its checks on every request.
     """
     if raw_reader is None:
         raise InventoryQueryUnavailableError("Inventory SQL endpoint is unavailable")
@@ -1414,8 +1437,8 @@ def inventory_product_provider(
     verifier = FabricSqlInventoryGenerationVerifier(reader=reader, authority=authority)
     lock = threading.Lock()
     pointer_memo: list[tuple[str, float, Any]] = []
+    failures: dict[str, tuple[float, BaseException]] = {}
     probe_etag = getattr(authority, "probe_pointer_etag", None)
-    reconciler = reconciler if reconciler is not None else GenerationReconciler(monotonic=monotonic)
 
     def read_pointer() -> tuple[Any, str | None]:
         if callable(probe_etag) and pointer_ttl_seconds > 0:
@@ -1435,50 +1458,81 @@ def inventory_product_provider(
 
     @lru_cache(maxsize=2)
     def load(generation: str) -> _LoadedProduct:
+        try:
+            attestation = authority.read_gate_attestation(generation)
+        except (ProductReadError, AzureError, OSError) as exc:
+            _LOGGER.warning("inventory_generation_unattested generation=%s", generation)
+            raise InventoryQueryUnavailableError(
+                "Inventory product gate attestation is unavailable"
+            ) from exc
         manifest = verifier.manifest_for(generation)
+        if manifest.product_hash != attestation.product_hash:
+            raise InventoryQueryUnavailableError("Inventory product gate attestation is unavailable")
         served_generation = read_served_generation(
             manifest, product_root=authority.product_root, source_root=source_root,
         )
-
-        def source_datasets() -> tuple[Mapping[str, Any], Mapping[str, Any]]:
-            return read_bounded_verified_generation(
-                source_root, manifest.source_generation, max_total_bytes=128 * 1024 * 1024,
-                required_datasets=tuple(generation_qualified_inventory_contracts()),
-            )
-
-        served_options = {} if now is None else {"now": now}
-        served, reference = build_generation_ports(
-            reader, generation, served_generation, source_datasets,
-            verifier=verifier, product_root=authority.product_root,
-            eol_review=eol_review, mapping_repository=mapping_repository,
-            served_options=served_options,
+        served = build_served_port(
+            reader, generation, served_generation, verifier=verifier,
+            product_root=authority.product_root, eol_review=eol_review,
+            mapping_repository=mapping_repository,
+            served_options={} if now is None else {"now": now},
         )
-        return _LoadedProduct(
-            served=served, reference=reference, manifest_hash=manifest.product_hash,
+        _LOGGER.info(
+            "inventory_generation_attested generation=%s gate_version=%d mode=%s",
+            generation, attestation.gate_version, attestation.mode,
         )
+        return _LoadedProduct(served=served, manifest_hash=manifest.product_hash)
+
+    def load_or_remember_failure(generation: str) -> _LoadedProduct:
+        """Load under the caller's lock, replaying a recent failure instead of re-verifying."""
+        recent = failures.get(generation)
+        if recent is not None:
+            if monotonic() < recent[0]:
+                stored = recent[1]
+                error = InventoryQueryUnavailableError(
+                    str(stored) if isinstance(stored, InventoryQueryUnavailableError)
+                    else "Inventory product evidence is unavailable"
+                )
+                error.__cause__ = stored if not isinstance(
+                    stored, InventoryQueryUnavailableError
+                ) else stored.__cause__
+                raise error
+            del failures[generation]
+        try:
+            product = load(generation)
+        except (InventoryQueryUnavailableError, ProductReadError, AzureError, OSError,
+                ValueError, TypeError) as exc:
+            _release_frames(exc)
+            failures[generation] = (monotonic() + failure_ttl_seconds, exc)
+            while len(failures) > 2:
+                failures.pop(next(iter(failures)))
+            raise
+        failures.pop(generation, None)
+        return product
 
     def get() -> ReconciledInventorySqlReadPort:
         try:
-            pointer, etag = read_pointer()
+            pointer, _etag = read_pointer()
             if pointer is None:
                 raise InventoryQueryUnavailableError("No active inventory product")
             with lock:
-                product = load(pointer.active_generation)
+                product = load_or_remember_failure(pointer.active_generation)
             if product.served.generation.generation_id != pointer.source_generation:
                 raise InventoryQueryUnavailableError("Inventory pointer source changed")
         except (ProductReadError, AzureError, OSError, ValueError, TypeError) as exc:
             raise InventoryQueryUnavailableError("Inventory product evidence is unavailable") from exc
-        reconciler.ensure(
-            (pointer.active_generation, product.manifest_hash, etag),
-            lambda: reconcile_generation(
-                product.reference(), served=product.served,
-                deadline_seconds=reconcile_deadline_seconds, monotonic=monotonic,
-            ),
-        )
         return product.served
 
-    get.reconciler = reconciler  # type: ignore[attr-defined]
     return get
+
+
+def _release_frames(exc: BaseException | None) -> None:
+    """Drop tracebacks so a remembered failure never pins estate-sized row sets."""
+    seen: set[int] = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        exc.__traceback__ = None
+        exc = exc.__cause__ or exc.__context__
 
 
 def build_inventory_sql_adapter(

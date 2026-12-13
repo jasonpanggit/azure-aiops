@@ -33,6 +33,19 @@ combined_generation = publication.combined_generation
 SENTINELS = ("SENTINEL-ROW-DATA", "\u00e9-sentinel")
 
 
+@pytest.fixture(autouse=True)
+def _candidate_is_not_yet_gated(request):
+    """The shared fixture stands in for an already gated generation; the gate writes its own."""
+    if "readers" in request.fixturenames:
+        fixture = request.getfixturevalue("readers")
+        results = (
+            Path(fixture.product.root) / "generations" / fixture.product.generation / "gate-results"
+        )
+        (results / "passed.json").unlink(missing_ok=True)
+        if results.is_dir() and not any(results.iterdir()):
+            results.rmdir()
+
+
 class _DocumentPublisher:
     """The slice of FabricProductPublisher the gate uses, over a local document store."""
 

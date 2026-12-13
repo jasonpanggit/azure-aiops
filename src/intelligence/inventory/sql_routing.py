@@ -9,9 +9,10 @@ decides the engine: SQL answers what it computes exactly as Python does, and rea
 bounded superset matched by the same Python helpers for everything else (see
 ``text_parity``).
 
-The in-memory ``InventoryService`` is not reachable from this port. It remains only
-the reference a generation is reconciled against before it serves (see
-``generation_reconcile``) and the engine of unconfigured (local, dev, test) runtimes.
+The in-memory ``InventoryService`` is not reachable from this port. The API serves a
+generation on the publisher gate's attestation (see ``gate_attestation``); the service
+remains only the publisher gate's reference and the engine of unconfigured (local, dev,
+test) runtimes.
 """
 
 from __future__ import annotations
