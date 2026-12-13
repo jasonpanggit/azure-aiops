@@ -157,10 +157,11 @@ class SqlRoutedInventoryReadPort:
         return self.local.service.collection(scope, **kwargs)
 
     def software_collection(self, scope: Scope, **kwargs: Any) -> dict[str, Any]:
-        """Use the SQL software group reader, when selected, for eligible collections.
+        """Use the SQL software group reader for eligible collections.
 
-        Without a selected reader the in-memory projection answers, as it does for
-        ``/inventory/software``. SQL citations name the product table, since the
+        The runtime always supplies the reader to a configured port; the in-memory
+        projection only answers ineligible requests and ports built without one.
+        SQL citations name the product table, since the
         reader returns no per-row evidence.
         """
         reader = self.software_group_provider() if self.software_group_provider else None

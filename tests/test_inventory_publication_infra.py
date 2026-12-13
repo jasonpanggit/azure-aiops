@@ -136,12 +136,12 @@ def test_job_resources_are_variables_defaulting_to_the_reviewed_sizing():
 def test_api_declares_the_inventory_reader_environment():
     apps = (INFRA / "container_apps.tf").read_text(encoding="utf-8")
     variables = (INFRA / "variables.tf").read_text(encoding="utf-8")
-    for name, var in (
-        ("AIOPS_INVENTORY_SOFTWARE_READER", "api_inventory_software_reader"),
-    ):
-        assert f'name  = "{name}"' in apps
-        assert f'variable "{var}"' in variables
-    assert 'contains(["", "sql"], var.api_inventory_software_reader)' in variables
+    # The software group reader flag was retired with the in-memory reader: it is
+    # no longer emitted, managed or a Terraform input, so a live app template that
+    # still carries it is preserved verbatim as a live-only setting.
+    assert "AIOPS_INVENTORY_SOFTWARE_READER" not in apps
+    assert "api_inventory_software_reader" not in variables
+    assert "api_inventory_software_reader" not in apps
     # Inventory identity reads are SQL-native whenever Fabric SQL is configured: the
     # reader stage and canary settings were retired and are no longer Terraform inputs.
     for retired in ("AIOPS_INVENTORY_READER_STAGE", "AIOPS_INVENTORY_CANARY_SCOPES"):

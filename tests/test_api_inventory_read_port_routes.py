@@ -136,7 +136,6 @@ def test_generation_and_query_version_come_from_the_port_not_the_legacy_service(
 
 
 @pytest.mark.parametrize("method,path", [
-    ("get", "/api/v1/inventory/software"),
     ("get", "/api/v1/inventory/software/mappings"),
 ])
 def test_routes_that_still_need_the_service_fail_as_before(readers, method, path):
