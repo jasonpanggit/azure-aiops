@@ -5142,7 +5142,7 @@ def test_canonical_route_resolves_selected_software_through_scoped_service(
     enable_authorized_canary(monkeypatch)
     observed: list[tuple[str, str, dict[str, list[str]], int]] = []
 
-    class InventoryService:
+    class InventoryPort:
         def software_detail(
             self, software_name, software_version, scope, *, offset, limit
         ):
@@ -5169,10 +5169,10 @@ def test_canonical_route_resolves_selected_software_through_scoped_service(
             }
 
     context = _context(tmp_path, None)
-    context.inventory_provider = lambda: InventoryService()
-    context.inventory_read_port_provider = lambda: pytest.fail(
-        "software context must not use the generic resource read port"
+    context.inventory_provider = lambda: pytest.fail(
+        "group drilldowns must not use the in-memory inventory service"
     )
+    context.inventory_read_port_provider = lambda: InventoryPort()
     client = TestClient(create_app(context), raise_server_exceptions=False)
     body = _canonical_body()
     body["snapshot"] = {
@@ -5229,7 +5229,7 @@ def test_canonical_route_bounds_large_selected_paas_evidence(
     enable_authorized_canary(monkeypatch)
     evidence_count = 300
 
-    class InventoryService:
+    class InventoryPort:
         def paas_detail(self, key, scope, *, offset, limit):
             assert key == "microsoft.app:containerapps|Unknown|Unknown"
             assert scope.to_dict() == {"subscription": ["sub-a"]}
@@ -5250,7 +5250,7 @@ def test_canonical_route_bounds_large_selected_paas_evidence(
             }
 
     context = _context(tmp_path, None)
-    context.inventory_provider = lambda: InventoryService()
+    context.inventory_read_port_provider = lambda: InventoryPort()
     client = TestClient(create_app(context), raise_server_exceptions=False)
     body = _canonical_body()
     body["snapshot"] = {

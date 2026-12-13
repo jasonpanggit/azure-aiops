@@ -3882,7 +3882,9 @@ def _build_provider_runtime(
         if provider_runtime is None:
             return None
         return _load_inventory_read_port(
-            provider_runtime.get("inventory", optional=True), runtime_provider=fabric
+            provider_runtime.get("inventory", optional=True),
+            runtime_provider=fabric,
+            software_group_provider=lambda: _software_group_reader(provider_runtime),
         )
 
     specs["inventory_read_port"] = ProviderSpec(
@@ -4744,7 +4746,10 @@ def _inventory_sql_configured() -> bool:
 
 
 def _load_inventory_read_port(
-    service: Any, *, runtime_provider: Callable[[], FabricRuntime | None] | None = None
+    service: Any,
+    *,
+    runtime_provider: Callable[[], FabricRuntime | None] | None = None,
+    software_group_provider: Callable[[], Any] | None = None,
 ) -> Any:
     """Build SQL-routed inventory reads, initializing Fabric lazily on first use.
 
@@ -4792,6 +4797,7 @@ def _load_inventory_read_port(
 
     return SqlRoutedInventoryReadPort(
         local=local, product_provider=lambda: initialize()(),
+        software_group_provider=software_group_provider,
     )
 
 
