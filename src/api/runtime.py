@@ -4797,7 +4797,8 @@ def _load_inventory_read_port(
 
     return SqlRoutedInventoryReadPort(
         local=local, product_provider=lambda: initialize()(),
-        software_group_provider=software_group_provider,
+        software_group_provider=software_group_provider
+        or _load_software_group_provider(runtime_provider=runtime_provider),
     )
 
 
@@ -4821,13 +4822,19 @@ def _software_mapping_provider() -> Callable[[], Any]:
 
 
 def _software_group_reader(providers: ProviderRuntime) -> Any:
-    """Resolve the SQL-native software reader for the active generation, or None when off."""
+    """Resolve the SQL-native software reader for the active generation.
+
+    None only for runtimes without SQL routing; a configured runtime that cannot
+    resolve its reader fails closed rather than answering from memory.
+    """
     from intelligence.inventory.query_adapter import InventoryQueryUnavailableError
 
     try:
         getter = providers.get("software_groups", optional=True)
     except ProviderUnavailableError as exc:
         raise InventoryQueryUnavailableError("Inventory software reader is unavailable") from exc
+    if getter is None and _inventory_sql_configured():
+        raise InventoryQueryUnavailableError("Inventory software reader is unavailable")
     return getter() if getter is not None else None
 
 
@@ -4836,9 +4843,11 @@ def _load_software_group_provider(
 ) -> Callable[[], Any] | None:
     """Build the SQL-native software group reader; it never loads an inventory snapshot.
 
-    Default-off like the other inventory stages: set AIOPS_INVENTORY_SOFTWARE_READER=sql to select it.
+    Selected whenever SQL routing is configured, like the rest of the inventory read
+    port. The retired ``AIOPS_INVENTORY_SOFTWARE_READER`` setting is never read: a
+    revision that still carries it, with any value, behaves identically.
     """
-    if os.environ.get("AIOPS_INVENTORY_SOFTWARE_READER", "").strip().casefold() != "sql":
+    if not _inventory_sql_configured():
         return None
     from functools import cache, lru_cache
 

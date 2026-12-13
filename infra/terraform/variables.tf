@@ -1777,18 +1777,6 @@ variable "api_scheduled_deferred_providers" {
   }
 }
 
-variable "api_inventory_software_reader" {
-  description = "Software group reader for the API: \"sql\" serves groups from the Fabric SQL product; empty keeps the in-memory snapshot reader."
-  type        = string
-  default     = ""
-  nullable    = false
-
-  validation {
-    condition     = contains(["", "sql"], var.api_inventory_software_reader)
-    error_message = "api_inventory_software_reader must be empty or sql."
-  }
-}
-
 variable "ontology_discovery_replica_timeout_seconds" {
   description = "Replica timeout for the ontology discovery Job. The default is the reviewed bounded pass; raise it only for a deployment whose pass is known to run longer."
   type        = number

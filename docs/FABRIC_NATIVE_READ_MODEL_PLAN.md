@@ -93,7 +93,7 @@ change data feed on sources; window or non-deterministic functions force a full 
 
 ## 5. Slice 1 status: SQL-native software groups
 Implemented on branch `feat/inventory-fabric-readmodel-software` (uncommitted when this was written): `intelligence/inventory/software_groups.py`,
-route wiring behind `AIOPS_INVENTORY_SOFTWARE_READER=sql` (default off), 92 parity tests plus the existing inventory, runtime and provider suites
+route wiring (originally behind `AIOPS_INVENTORY_SOFTWARE_READER=sql`; that flag is retired and the reader is always selected when SQL routing is configured), 92 parity tests plus the existing inventory, runtime and provider suites
 passing. Run read-only against the live product it returned 18 groups with the software source `ready`, one workspace, about 0.8 s warm from a
 laptop, and groups, generation and source status matched the live API exactly. Not done: deployment, the MLV and SQL view, the detail route,
 non-subscription scope dimensions (return empty, as legacy does), and the pointer and manifest still read as small OneLake control documents.

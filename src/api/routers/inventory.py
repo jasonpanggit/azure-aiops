@@ -184,10 +184,6 @@ def _service(context: Context) -> InventoryService:
 # them one at a time; routes served entirely by the read port never call them.
 
 
-def _service_for_software_groups(context: Context) -> InventoryService:
-    return _service(context)
-
-
 def _mapping_service(context: Context) -> MappingReadService:
     """Resolve mapping review without the inventory snapshot when it is wired.
 
@@ -836,11 +832,12 @@ def software_inventory(
             warnings=result["warnings"],
             pagination=page.to_dict(result["total"]),
         )
-    service = _service_for_software_groups(context)
-    result = service.software_collection(scope, offset=page.offset, limit=page.limit, query=q, filters=filters)
+    # Only runtimes without SQL routing reach this: a configured one always has a reader.
+    port = _inventory_read_port(context)
+    result = port.software_collection(scope, offset=page.offset, limit=page.limit, query=q, filters=filters)
     return envelope(
         result["data"],
-        evidence=_software_evidence(service.observed_at),
+        evidence=_software_evidence(port.evidence_observed_at(scope)),
         scope=scope.to_dict(),
         knowledge_version=result["data"]["query_version"],
         warnings=result["warnings"],

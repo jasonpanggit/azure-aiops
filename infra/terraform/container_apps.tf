@@ -69,7 +69,6 @@ locals {
     "AIOPS_HOME",
     "AIOPS_INVENTORY_JOB_IDENTITY_CLIENT_ID",
     "AIOPS_INVENTORY_PUBLICATION_JOB_ID",
-    "AIOPS_INVENTORY_SOFTWARE_READER",
     "AIOPS_LOCAL_SEED",
     "AIOPS_ONTOLOGY_COMMAND_HOME",
     "AIOPS_ONTOLOGY_NATIVE_ITEM_ID",
@@ -402,14 +401,6 @@ resource "azurerm_container_app" "api" {
         content {
           name  = "AIOPS_SCHEDULED_DEFERRED_PROVIDERS"
           value = join(",", var.api_scheduled_deferred_providers)
-        }
-      }
-
-      dynamic "env" {
-        for_each = var.api_inventory_software_reader == "sql" ? [1] : []
-        content {
-          name  = "AIOPS_INVENTORY_SOFTWARE_READER"
-          value = "sql"
         }
       }
 

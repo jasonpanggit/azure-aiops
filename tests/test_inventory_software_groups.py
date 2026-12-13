@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 from fastapi.testclient import TestClient
 from test_inventory_sql_routing import (  # noqa: F401  (fixtures)
@@ -15,13 +17,18 @@ from api.app import create_app
 from api.auth import StaticTokenAuthenticator
 from api.dependencies import ApiContext
 from api.rbac import Authorizer, Grant, Principal
-from api.runtime import _load_software_group_provider
+from api.runtime import (
+    _load_inventory_read_port,
+    _load_software_group_provider,
+    _software_group_reader,
+)
 from api.scope import Scope
 from api.telemetry import ApiTelemetry
 from intelligence.inventory.query_adapter import (
     InventoryQueryUnavailableError,
     InventorySqlReader,
 )
+from intelligence.inventory.read_port import InventoryReadPort
 from intelligence.inventory.software_groups import (
     SOFTWARE_GROUP_ENGINE,
     SoftwareReadMetadata,
@@ -195,11 +202,69 @@ def test_route_keeps_existing_behaviour_when_the_sql_reader_is_not_selected(read
     assert not readers.sql.calls
 
 
-def test_software_reader_provider_is_default_off(monkeypatch):
-    monkeypatch.delenv("AIOPS_INVENTORY_SOFTWARE_READER", raising=False)
-    assert _load_software_group_provider() is None
-    monkeypatch.setenv("AIOPS_INVENTORY_SOFTWARE_READER", "sql")
+_ONELAKE_HOME = "abfss://workspace@onelake.dfs.fabric.microsoft.com/lakehouse/Files/context"
+
+
+def _routing(monkeypatch, home):
+    import api.runtime as runtime_module
+
+    monkeypatch.setenv("AIOPS_ENABLE_FABRIC", "true")
+    monkeypatch.setenv("FABRIC_WORKSPACE_ID", "workspace")
+    monkeypatch.setenv("FABRIC_LAKEHOUSE_ID", "lakehouse")
+    monkeypatch.setattr(runtime_module, "aiops_home", lambda: home)
+
+
+@pytest.mark.parametrize("flag", [None, "sql", "memory", "", "off"])
+def test_configured_runtime_always_selects_the_sql_reader_whatever_the_retired_flag_says(
+    monkeypatch, flag
+):
+    _routing(monkeypatch, _ONELAKE_HOME)
+    if flag is None:
+        monkeypatch.delenv("AIOPS_INVENTORY_SOFTWARE_READER", raising=False)
+    else:
+        monkeypatch.setenv("AIOPS_INVENTORY_SOFTWARE_READER", flag)
     provider = _load_software_group_provider(runtime_provider=lambda: None)
     assert provider is not None
     with pytest.raises(InventoryQueryUnavailableError):
         provider()
+
+
+@pytest.mark.parametrize("flag", [None, "sql"])
+def test_unconfigured_runtime_has_no_sql_reader_even_with_the_retired_flag(monkeypatch, flag):
+    _routing(monkeypatch, "/var/aiops-local")
+    if flag:
+        monkeypatch.setenv("AIOPS_INVENTORY_SOFTWARE_READER", flag)
+    assert _load_software_group_provider() is None
+
+
+def test_configured_read_port_always_carries_the_software_reader(readers, monkeypatch):  # noqa: F811
+    _routing(monkeypatch, _ONELAKE_HOME)
+    monkeypatch.setenv("AIOPS_INVENTORY_SOFTWARE_READER", "memory")
+    port = _load_inventory_read_port(readers.legacy, runtime_provider=lambda: None)
+    assert port.software_group_provider is not None
+
+
+def test_configured_runtime_fails_closed_when_the_software_reader_is_unresolvable(monkeypatch):
+    _routing(monkeypatch, _ONELAKE_HOME)
+    providers = SimpleNamespace(get=lambda name, optional=False: None)
+    with pytest.raises(InventoryQueryUnavailableError):
+        _software_group_reader(providers)
+    _routing(monkeypatch, "/var/aiops-local")
+    assert _software_group_reader(providers) is None
+
+
+@pytest.mark.parametrize("readers", ["software"], indirect=True)
+def test_route_without_a_sql_reader_is_served_by_the_in_memory_read_port(readers):  # noqa: F811
+    context = ApiContext(
+        onboarding=SubscriptionOnboardingService(readers.source_root / "onboarding"),
+        authenticator=StaticTokenAuthenticator({
+            TOKEN: Principal(subject="reader", grants=(Grant("reader", SCOPE),)),
+        }),
+        authorizer=Authorizer(), telemetry=ApiTelemetry(),
+        inventory_read_port_provider=lambda: InventoryReadPort(readers.legacy),
+    )
+    client = TestClient(create_app(context), raise_server_exceptions=False)
+    response = client.get(_PATH, headers=_HEADERS)
+    assert response.status_code == 200, response.text
+    assert "InventoryService" in str(response.json()["evidence"])
+    assert not readers.sql.calls
