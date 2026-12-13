@@ -37,7 +37,7 @@ from onboarding.service import SubscriptionOnboardingService
 from storage.datasets import DatasetStore
 
 SCOPE = Scope.from_mapping({"subscription": ["sub-a"]})
-# SQL cannot casefold this environment value, so it stays with the in-memory service.
+# SQL cannot casefold this environment value, so it is matched in Python over a bounded read.
 NON_ASCII_ENVIRONMENT = Scope.from_mapping({"subscription": ["sub-a"], "environment": ["pr\u00f6d"]})
 TOKEN = "staged-inventory-test-token"
 product = foundation_product
@@ -330,25 +330,31 @@ def test_selected_os_collection_sql_failure_does_not_fall_back(readers):
         )
 
 
-def test_ineligible_os_collection_keeps_legacy_without_loading_product(readers):
+class _NoMemory:
+    """An in-memory port that fails the test the moment anything reads it."""
+
+    def __getattr__(self, name):
+        raise AssertionError(f"The in-memory service was used for {name}")
+
+
+def _sql_only(readers):
+    return SqlRoutedInventoryReadPort(_NoMemory(), readers.provider)
+
+
+def test_non_ascii_environment_collections_are_served_from_sql_not_memory(readers):
     scope = NON_ASCII_ENVIRONMENT
-
-    def forbidden():
-        raise AssertionError("Ineligible OS collection reached the product")
-
-    port = _staged(readers, provider=forbidden)
+    port = _sql_only(readers)
     options = {"offset": 0, "limit": 10, "query": "", "filters": {}}
-    assert port.os_collection(scope, **options) == readers.legacy.collection(
-        scope, **options
-    )
-    assert port.paas_collection(scope, **options) == readers.legacy.paas_collection(
-        scope, **options
-    )
+    for result, expected in (
+        (port.os_collection(scope, **options), readers.legacy.collection(scope, **options)),
+        (port.paas_collection(scope, **options), readers.legacy.paas_collection(scope, **options)),
+    ):
+        assert result["data"] == expected["data"] and result["total"] == expected["total"]
     group_key = readers.legacy.paas_collection(SCOPE)["data"]["groups"][0]["key"]
     assert port.paas_detail(group_key, scope, offset=0, limit=10) == readers.legacy.paas_detail(
         group_key, scope, offset=0, limit=10
     )
-    assert not readers.sql.calls
+    assert readers.sql.calls
 
 
 @pytest.mark.parametrize("readers", [True], indirect=True)
@@ -394,12 +400,14 @@ def test_selected_os_detail_mismatch_does_not_fall_back(readers):
     assert "differ" in str(failure.value.__cause__)
 
 
-def test_os_detail_sql_eligibility_preserves_unrepresentable_requests():
+def test_os_detail_sql_eligibility_depends_on_structure_never_on_text_encoding():
     assert inventory_sql_os_detail_eligible(SCOPE, "Windows|2022", {"offset": 0, "limit": 10})
-    assert not inventory_sql_os_detail_eligible(SCOPE, "Wïndows|2022", {"offset": 0, "limit": 10})
-    assert not inventory_sql_os_detail_eligible(
+    assert inventory_sql_os_detail_eligible(SCOPE, "Wïndows™|2022", {"offset": 0, "limit": 10})
+    assert inventory_sql_os_detail_eligible(
         NON_ASCII_ENVIRONMENT, "Windows|2022", {"offset": 0, "limit": 10},
     )
+    assert not inventory_sql_os_detail_eligible(SCOPE, "Windows", {"offset": 0, "limit": 10})
+    assert not inventory_sql_os_detail_eligible(SCOPE, "Windows|", {"offset": 0, "limit": 10})
     # Dimensions no row attributes are representable: SQL answers them empty.
     assert inventory_sql_os_detail_eligible(
         Scope.from_mapping({"subscription": ["sub-a"], "subscription_connection": ["demo"]}),
@@ -409,18 +417,12 @@ def test_os_detail_sql_eligibility_preserves_unrepresentable_requests():
 
 
 @pytest.mark.parametrize("readers", [True], indirect=True)
-def test_ineligible_os_detail_keeps_legacy_without_loading_product(readers):
+def test_non_ascii_environment_os_detail_is_served_from_sql_not_memory(readers):
     group_key = readers.legacy.collection(SCOPE)["data"]["groups"][0]["key"]
-
-    def forbidden():
-        raise AssertionError("Ineligible OS detail reached the product")
-
     scope = NON_ASCII_ENVIRONMENT
-    result = _staged(readers, provider=forbidden).os_detail(
-        group_key, scope, offset=0, limit=10
-    )
+    result = _sql_only(readers).os_detail(group_key, scope, offset=0, limit=10)
     assert result == readers.legacy.detail(group_key, scope, offset=0, limit=10)
-    assert not readers.sql.calls
+    assert readers.sql.calls
 
 
 @pytest.mark.parametrize("readers", ["software"], indirect=True)
@@ -646,16 +648,12 @@ def test_software_detail_mapped_parameterizes_every_value(readers):
 
 
 @pytest.mark.parametrize("readers", ["software"], indirect=True)
-def test_software_detail_with_ineligible_scope_uses_legacy(readers):
-    def forbidden():
-        raise AssertionError("Ineligible software detail reached the SQL product")
-
+def test_software_detail_with_non_ascii_environment_is_served_from_sql(readers):
     scope = NON_ASCII_ENVIRONMENT
-    result = _staged(readers, provider=forbidden).software_detail(
-        "Example App", "1.0", scope
-    )
-    assert result == readers.legacy.software_detail("Example App", "1.0", scope)
-    assert not readers.sql.calls
+    result = _sql_only(readers).software_detail("Example App", "1.0", scope)
+    expected = readers.legacy.software_detail("Example App", "1.0", scope)
+    assert (result is None) == (expected is None)
+    assert readers.sql.calls
 
 
 @pytest.mark.parametrize("readers", ["software"], indirect=True)
@@ -686,7 +684,7 @@ def test_software_detail_rejects_mapping_change_during_sql_query(readers):
 
 
 @pytest.mark.parametrize("readers", ["software"], indirect=True)
-def test_software_detail_rejects_sql_mismatch_and_keeps_ineligible_scopes_legacy(readers):
+def test_software_detail_rejects_sql_mismatch_for_every_scope(readers):
     port = _staged(readers)
     table = next(
         table.physical_name for table in readers.product.tables
@@ -699,12 +697,8 @@ def test_software_detail_rejects_sql_mismatch_and_keeps_ineligible_scopes_legacy
     with pytest.raises(InventoryReconciliationError, match="failed reconciliation") as failure:
         port.software_detail("Example App", "1.0", SCOPE)
     assert "differ" in str(failure.value.__cause__)
-    readers.sql.calls.clear()
-    scope = NON_ASCII_ENVIRONMENT
-    assert port.software_detail("Example App", "1.0", scope) == (
-        readers.legacy.software_detail("Example App", "1.0", scope)
-    )
-    assert not readers.sql.calls
+    with pytest.raises(InventoryReconciliationError):
+        port.software_detail("Example App", "1.0", NON_ASCII_ENVIRONMENT)
 
 
 def test_selected_paas_detail_sql_failure_does_not_fall_back(readers):
@@ -750,10 +744,7 @@ def test_eligible_page_uses_selected_source_metadata_not_stale_legacy(readers):
 
 
 @pytest.mark.parametrize("options,scope", [
-    ({"query": "caf\u00e9"}, SCOPE), ({"resource_group": "r\u00e9g"}, SCOPE), ({"limit": None}, SCOPE),
-    ({"resource_type": "microsoft.example/K"}, SCOPE),
-    ({}, NON_ASCII_ENVIRONMENT),
-    ({}, Scope.from_mapping({"environment": ["pr\u00f6d"]})),
+    ({"limit": None}, SCOPE),
     ({}, Scope.from_mapping({"subscription": ["a"]}).intersect(
         Scope.from_mapping({"subscription": ["b"]})
     )),
@@ -767,6 +758,22 @@ def test_unsupported_operations_and_scopes_keep_legacy_without_loading_product(
     result = _staged(readers, forbidden).list_resources(scope, **options)
     assert result == readers.local.list_resources(scope, **options)
     assert not readers.sql.calls
+
+
+@pytest.mark.parametrize("options,scope", [
+    ({"query": "caf\u00e9"}, SCOPE), ({"resource_group": "r\u00e9g"}, SCOPE),
+    ({"resource_type": "microsoft.example/K"}, SCOPE),
+    ({"resource_group": "rg "}, SCOPE), ({"query": "\u00df"}, SCOPE),
+    ({}, NON_ASCII_ENVIRONMENT),
+    ({}, Scope.from_mapping({"environment": ["pr\u00f6d"]})),
+])
+def test_non_ascii_text_filters_and_scopes_are_served_from_sql_not_memory(
+    readers, options, scope
+):
+    result = _sql_only(readers).list_resources(scope, **options)
+    assert _page(result) == _page(readers.local.list_resources(scope, **options))
+    assert result["source_engine"].endswith("FabricSqlInventoryQueryAdapter")
+    assert readers.sql.calls
 
 
 def test_selected_asset_uses_sql_and_missing_identity_is_qualified(readers):
@@ -791,14 +798,13 @@ def test_selected_asset_uses_sql_and_missing_identity_is_qualified(readers):
      "/subscriptions/sub-a/resourceGroups/rg/providers/Microsoft.Web/sites/site"),
     (SCOPE, "/subscriptions/sub-a/providers/Microsoft.Web/sites/caf\u00e9"),
 ])
-def test_ineligible_asset_scopes_keep_legacy_without_loading_product(readers, scope, resource_id):
-    def forbidden():
-        raise AssertionError("Ineligible asset request reached the product")
-
-    result = _staged(readers, provider=forbidden).resolve_asset(scope, resource_id)
+def test_non_ascii_asset_scopes_and_identities_are_resolved_by_sql_not_memory(
+    readers, scope, resource_id
+):
+    result = _sql_only(readers).resolve_asset(scope, resource_id)
     assert result.resource == readers.local.get_resource(scope, resource_id)
-    assert result.product_generation_id is None
-    assert not readers.sql.calls
+    assert result.product_generation_id == readers.product.generation
+    assert readers.sql.calls
 
 
 def test_selected_asset_sql_failure_does_not_fall_back(readers):
@@ -1311,7 +1317,7 @@ def test_text_filters_never_widen_scope_or_reveal_out_of_scope_rows(readers):
 
 
 @pytest.mark.parametrize("options", [{"query": "site"}, {"resource_group": "rg"}])
-def test_text_filter_over_non_ascii_rows_fails_closed_instead_of_mismatching(readers, options):
+def test_non_ascii_divergence_injected_into_sql_is_caught_by_reconciliation(readers, options):
     readers.sql.connection.execute(
         'UPDATE dbo."inventory_resource_observations_product_v1" SET resource_name = ?',
         ("caf\u00e9",),
@@ -1320,7 +1326,7 @@ def test_text_filter_over_non_ascii_rows_fails_closed_instead_of_mismatching(rea
         'UPDATE dbo."inventory_resource_observations_product_v1" SET resource_group = ?',
         ("r\u00e9g",),
     )
-    with pytest.raises(InventoryQueryUnavailableError):
+    with pytest.raises(InventoryReconciliationError, match="failed reconciliation"):
         _staged(readers).list_resources(SCOPE, **options)
 
 

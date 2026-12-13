@@ -76,10 +76,6 @@ class InventorySqlReadPort:
     adapter: FabricSqlInventoryQueryAdapter
     source: InventoryReadPort
 
-    def scope_representable(self, scope: Any) -> bool:
-        """False when SQL cannot match this scope's environment text exactly."""
-        return self.adapter.scope_representable(scope)
-
     def _qualified_page(self, scope: Any, **kwargs: Any) -> tuple[dict[str, Any], Any]:
         """Run the source projection and the SQL page, failing closed on any difference."""
         if kwargs.get("limit", 100) is None:
@@ -592,17 +588,11 @@ class InventorySqlReadPort:
             lifecycle_counts[bucket] = lifecycle_counts.get(bucket, 0) + entry["machine_count"]
         os_groups.sort(key=lambda item: (-item["machine_count"], item["key"].casefold(), item["key"]))
         software_groups = software["data"]["groups"]
-        if any(
-            not (name.isascii() and name.isprintable())
-            for group in software_groups
-            for name in (group["software_name"], group["software_version"])
-        ):
-            raise InventoryQueryUnavailableError(
-                "Inventory SQL software groups cannot represent non-ASCII values"
-            )
+        # The groups arrive ordered as the in-memory service first meets them, so equal
+        # counts and casefolded keys keep that order exactly as its stable sort does.
         ordered_software = sorted(
             software_groups,
-            key=lambda item: (-item["install_count"], item["key"].casefold(), item["key"]),
+            key=lambda item: (-item["install_count"], item["key"].casefold()),
         )
         os_status = service.source_status_for_counts(source_counts)
         software_status = software["data"]["source_status"]

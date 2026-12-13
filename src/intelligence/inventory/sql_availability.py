@@ -17,7 +17,8 @@ from .query_adapter import (
     InventorySqlReader,
     _identifier,
     _require_scope,
-    require_comparable_scope,
+    environment_pushdown,
+    read_scoped_table,
 )
 from .scope_predicate import scope_cache_key, scope_predicate
 from .service import InventoryService
@@ -128,7 +129,15 @@ class FabricSqlInventoryAvailability:
             if predicate.never:
                 counts.append(0)
                 continue
-            require_comparable_scope(self._reader, self._generation, scope)
+            if family != "paas" and not environment_pushdown(
+                self._reader, self._generation, scope
+            ):
+                # An environment SQL cannot compare is matched in Python over the
+                # scope's subscription-narrowed rows, as the in-memory service does.
+                counts.append(len(read_scoped_table(
+                    self._reader, self._generation, scope, family, ("subscription_id",),
+                )))
+                continue
             parameters: list[Any] = [self._generation]
             conditions = [f"[product_generation_id] COLLATE {_COLLATION} = ?"]
             if family == "paas":

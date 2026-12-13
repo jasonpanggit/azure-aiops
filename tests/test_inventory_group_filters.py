@@ -25,7 +25,6 @@ from intelligence.inventory.product_reader import (
 )
 from intelligence.inventory.query_adapter import (
     FabricSqlInventoryQueryAdapter,
-    InventoryQueryUnavailableError,
     InventorySqlReader,
 )
 from intelligence.inventory.read_port import InventoryReadPort
@@ -299,18 +298,24 @@ def test_repeated_filtered_requests_reuse_the_memoized_aggregates(estate) -> Non
     assert len(estate.sql.calls) >= 1  # a different effective scope never reuses another's aggregate
 
 
-@pytest.mark.parametrize(("sku", "tier"), [("Standard\u2013\u00e9", "Standard"), ("S1", "Standard ")])
-def test_paas_values_sql_cannot_represent_fail_closed_for_filtered_and_unfiltered_requests(sku, tier) -> None:
+@pytest.mark.parametrize(
+    ("sku", "tier"),
+    [("Standard\u2013\u00e9", "Standard"), ("S1", "Standard\u2122"), ("S1\u200b", "Stra\u00dfe")],
+)
+def test_non_ascii_paas_values_match_the_in_memory_service_for_every_request(sku, tier) -> None:
     rows = _corpus(rows=inventory_query_rows()[:200])
     paas = [row for row in rows if row["family"] == "paas"]
     paas[0].update(sku=sku, tier=tier)
-    port = _ports(rows).served()
+    ports = _ports(rows)
+    port = ports.served()
     for request in (
         _paas_request(), _paas_request(query="web"), _paas_request(filters={"provider": "microsoft.web"}),
         _paas_request(query="\u00e9"), _paas_request(filters={"sku_tier": sku}),
+        _paas_request(query="STRASSE"), _paas_request(filters={"sku_tier": f"{sku} / {tier}"}),
     ):
-        with pytest.raises(InventoryQueryUnavailableError, match="non-ASCII or padded"):
-            port.paas_collection(ALL, **request)
+        assert _contract(port.paas_collection(ALL, **request)) == _contract(
+            ports.source.paas_collection(ALL, **request)
+        )
 
 
 def test_non_ascii_requests_over_ascii_data_match_the_in_memory_service(estate) -> None:
@@ -337,8 +342,8 @@ def test_non_ascii_requests_over_ascii_data_match_the_in_memory_service(estate) 
     (SUB_A, {"query": 5}, False),
     (SUB_A, {"filters": {"os_name": 5}}, False),
     (SUB_A, {"filters": ["os_name"]}, False),
-    (Scope.from_mapping({"subscription": ["sub-a"], "environment": ["pr\u00f6d"]}), {"query": "x"}, False),
-    # Dimensions SQL can answer exactly are routed to SQL.
+    # Every environment is routed to SQL: it is matched in Python when SQL cannot compare it.
+    (Scope.from_mapping({"subscription": ["sub-a"], "environment": ["pr\u00f6d"]}), {"query": "x"}, True),
     (Scope.from_mapping({"subscription": ["sub-a"], "environment": ["prod"]}), {"query": "x"}, True),
     (Scope.from_mapping({"subscription": ["sub-a"], "subscription_connection": ["c"]}), {}, True),
 ])

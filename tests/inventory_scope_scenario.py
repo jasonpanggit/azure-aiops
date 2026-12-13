@@ -147,18 +147,36 @@ def _software_row(table, generation, subscription, machine, environment):
     return row
 
 
-def build_readers(product, tmp_path):
+def _built(builder, table, generation, root, item):
+    """An estate item is a tuple of row arguments or a ``(table, generation, root)`` builder."""
+    return item(table, generation, root) if callable(item) else builder(*item)
+
+
+def build_readers(product, tmp_path, *, os_rows=None, paas_rows=None, software_rows=None):
     """Replace the foundation product rows with the scope estate and wire both ports."""
+    # Resolved here, not as defaults, so a test may replace the module's rows.
+    os_rows = OS_ROWS if os_rows is None else os_rows
+    paas_rows = PAAS_ROWS if paas_rows is None else paas_rows
+    software_rows = SOFTWARE_ROWS if software_rows is None else software_rows
     generation, root = product.generation, product.root
     tables = []
     for table in product.tables:
         rows = []
         if table.logical_name == "inventory/os_observations":
-            rows = [_os_row(table, generation, *item) for item in OS_ROWS]
+            rows = [
+                _built(lambda *a, t=table: _os_row(t, generation, *a), table, generation, root, item)
+                for item in os_rows
+            ]
         elif table.logical_name == "inventory/resource_observations":
-            rows = [_paas_row(table, generation, root, *item) for item in PAAS_ROWS]
+            rows = [
+                _built(lambda *a, t=table: _paas_row(t, generation, root, *a), table, generation, root, item)
+                for item in paas_rows
+            ]
         elif table.logical_name == "inventory/software_observations":
-            rows = [_software_row(table, generation, *item) for item in SOFTWARE_ROWS]
+            rows = [
+                _built(lambda *a, t=table: _software_row(t, generation, *a), table, generation, root, item)
+                for item in software_rows
+            ]
         replacement = ProductTable.from_rows(
             logical_name=table.logical_name, physical_name=table.physical_name,
             schema=table.schema, rows=rows or table.rows(),

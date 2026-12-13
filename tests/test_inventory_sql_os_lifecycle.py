@@ -209,26 +209,31 @@ def test_group_identity_matches_the_in_memory_detail_for_confirmation(tmp_path) 
 
 
 @pytest.mark.parametrize("column", ["os_name", "os_version"])
-@pytest.mark.parametrize("value", ["Débian", "Debian ", " Debian"])
-def test_non_ascii_or_padded_group_text_fails_closed(tmp_path, column, value) -> None:
+@pytest.mark.parametrize("value", ["Débian", "Debian ", " Debian", "Debian™", "Stra\u00dfe", "Debian\u200b"])
+def test_non_ascii_or_padded_group_text_equals_the_in_memory_group(tmp_path, column, value) -> None:
     rows = _sample()
     rows[0] = {**rows[0], column: value}
     env = _env(tmp_path, rows)
-    with pytest.raises(InventoryQueryUnavailableError):
-        env.staged.os_lifecycle_review("Debian|12", SUB_A)
-    with pytest.raises(InventoryQueryUnavailableError):
-        env.staged.os_lifecycle_group("Debian|12", SUB_A)
+    for key in [*_keys(env), "Debian|12"]:
+        for read in (env.staged.os_lifecycle_review, env.staged.os_lifecycle_group):
+            actual, expected = read(key, SUB_A), getattr(env.baseline, read.__name__)(key, SUB_A)
+            assert actual == expected, key
 
 
-def test_unrepresentable_requests_stay_on_the_legacy_snapshot(tmp_path) -> None:
+@pytest.mark.parametrize("scope", [
+    SUB_A,
+    Scope.from_mapping({"subscription": ["sub-a"], "environment": ["pr\u00f6d"]}),
+])
+def test_non_ascii_requests_are_served_from_sql_like_the_in_memory_service(tmp_path, scope) -> None:
     env = _env(tmp_path)
-    env.spy.calls.clear()
-    for scope, key in (
-        (SUB_A, "Débian|11"),
-        (Scope.from_mapping({"subscription": ["sub-a"], "environment": ["pr\u00f6d"]}), "Debian|11"),
-    ):
-        assert env.staged.os_lifecycle_review(key, scope) is None  # empty legacy snapshot
-    assert env.spy.calls == []
+    for key in ("Débian|11", "Debian|11", "Debian™|11"):
+        assert env.staged.os_lifecycle_review(key, scope) == env.baseline.os_lifecycle_review(
+            key, scope
+        )
+        assert env.staged.os_lifecycle_group(key, scope) == env.baseline.os_lifecycle_group(
+            key, scope
+        )
+    assert env.spy.calls
 
 
 @pytest.mark.parametrize(("tamper", "key"), [

@@ -29,16 +29,16 @@ from intelligence.inventory import query_adapter
 from intelligence.inventory.generation_reconcile import reconcile_generation
 from intelligence.inventory.query_adapter import (
     InventoryQueryUnavailableError,
+    environment_pushdown,
     environment_text_comparable,
-    require_comparable_scope,
 )
-from intelligence.inventory.read_port import InventoryReadPort
 from intelligence.inventory.scope_attribution import UNATTRIBUTABLE_DIMENSIONS
 from intelligence.inventory.scope_predicate import (
     scope_cache_key,
     scope_environment_selected,
+    scope_environment_values_sql_comparable,
     scope_predicate,
-    scope_values_sql_comparable,
+    scope_row_matches,
 )
 from intelligence.inventory.sql_routing import (
     SqlRoutedInventoryReadPort,
@@ -121,16 +121,27 @@ def test_cache_keys_distinguish_every_dimension_and_value():
     )
 
 
-def test_environment_text_sql_cannot_casefold_stays_in_memory():
-    assert scope_values_sql_comparable(Scope.from_mapping({"environment": ["prod"]}))
-    assert not scope_values_sql_comparable(Scope.from_mapping({"environment": ["pr\u00f6d"]}))
+def test_environment_text_sql_cannot_casefold_is_matched_in_python():
+    assert scope_environment_values_sql_comparable(Scope.from_mapping({"environment": ["prod"]}))
+    assert not scope_environment_values_sql_comparable(
+        Scope.from_mapping({"environment": ["pr\u00f6d"]})
+    )
     assert scope_environment_selected(Scope.from_mapping({"environment": ["prod"]}))
     assert not scope_environment_selected(
         Scope.from_mapping({"environment": ["prod"], "owner": ["x"]})
     )
-    assert not inventory_sql_scope_eligible(Scope.from_mapping({"environment": ["pr\u00f6d"]}))
+    # The environment clause is left out of SQL, and the row matcher decides instead.
+    scope = Scope.from_mapping({"subscription": ["sub-a"], "environment": ["pr\u00f6d"]})
+    assert "environment" not in scope_predicate(scope, "os", environment=False).clause
+    assert "environment" in scope_predicate(scope, "os").clause
+    row = {"subscription_id": " SUB-A ", "environment": "  PR\u00d6D\u00a0", "row_origin": "os"}
+    assert scope_row_matches(scope, row)
+    assert not scope_row_matches(scope, {**row, "environment": "prod"})
+    assert not scope_row_matches(scope, {**row, "row_origin": "resource"})  # paas has no environment
+    assert scope_row_matches(scope, {**row, "environment": ""}) is False
     for name in SCOPE_NAMES:
         assert inventory_sql_scope_eligible(scope_for(name)) is (name in SQL_SERVED), name
+    assert inventory_sql_scope_eligible(Scope.from_mapping({"environment": ["pr\u00f6d"]}))
 
 
 class _CountReader:
@@ -149,28 +160,30 @@ def test_stored_environment_text_sql_cannot_compare_is_detected_once_per_generat
     environment = Scope.from_mapping({"environment": ["prod"]})
     assert environment_text_comparable(clean, "gen-1") and environment_text_comparable(clean, "gen-1")
     assert clean.calls == 1
-    require_comparable_scope(clean, "gen-1", environment)
-    with pytest.raises(InventoryQueryUnavailableError):
-        require_comparable_scope(dirty, "gen-1", environment)
+    assert environment_pushdown(clean, "gen-1", environment)
+    assert not environment_pushdown(dirty, "gen-1", environment)
+    # A non-ASCII request value never asks: it is matched in Python regardless.
+    asked = dirty.calls
+    assert not environment_pushdown(
+        _CountReader(0), "gen-1", Scope.from_mapping({"environment": ["pr\u00f6d"]})
+    )
+    assert dirty.calls == asked
     # Scopes that do not compare environment text never ask.
     for dims in ({}, {"subscription": ["a"]}, {"environment": ["prod"], "owner": ["x"]}):
-        require_comparable_scope(dirty, "gen-1", Scope.from_mapping(dims))
+        assert environment_pushdown(dirty, "gen-1", Scope.from_mapping(dims))
     assert dirty.calls == 1
 
 
-class _TripwireProvider:
-    def scope_representable(self, scope):
-        return False
-
+class _NoMemory:
     def __getattr__(self, name):
-        raise AssertionError(f"{name} reached the SQL product")
+        raise AssertionError(f"The in-memory service was used for {name}")
 
 
-def test_an_environment_scope_sql_cannot_compare_is_answered_in_memory(estate):
-    port = SqlRoutedInventoryReadPort(InventoryReadPort(estate.legacy), _TripwireProvider)
+def test_an_environment_scope_is_answered_from_sql_never_from_memory(estate):
+    port = SqlRoutedInventoryReadPort(_NoMemory(), estate.provider)
     scope = Scope.from_mapping({"subscription": ["sub-a"], "environment": ["prod"]})
-    assert port.list_resources(scope) == estate.local.list_resources(scope)
-    assert port.os_collection(scope) == estate.local.os_collection(scope)
+    assert port.list_resources(scope)["resources"] == estate.local.list_resources(scope)["resources"]
+    assert port.os_collection(scope)["data"] == estate.local.os_collection(scope)["data"]
     assert port.list_containment(scope) == estate.local.list_containment(scope)
 
 
@@ -228,7 +241,6 @@ def test_environment_scopes_never_read_paas_rows_but_compare_os_rows_in_sql(esta
     assert port.list_resources(scope)["total"] == 3
     os_sql = [sql for sql, _, _ in estate.sql.calls if "os_observations" in sql]
     assert os_sql and all("LOWER(LTRIM(RTRIM([environment])))" in sql for sql in os_sql)
-    assert estate.provider().adapter.scope_representable(scope)
 
 
 # --- the cache keys ---------------------------------------------------------------------------
