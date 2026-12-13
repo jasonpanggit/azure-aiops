@@ -40,10 +40,13 @@ from api.scope import Scope
 from fabric.product_publisher import ProductPublicationSafetyError
 from storage.locking import LeaseLostError
 from storage.onelake_documents import DocumentConflictError
-from storage.product_reads import read_bounded_verified_generation
+from storage.product_reads import ProductReadError, read_bounded_verified_generation
 
 from .fabric_contracts import generation_qualified_inventory_contracts
+from .gate_diagnostics import SAMPLE_ROWS, diagnose
 from .generation_reconcile import InventoryReconciliationError, reconcile_generation
+from .models import resource_payload_hash
+from .payload_store import InventoryPayloadStore
 from .product_reader import build_generation_ports
 from .query_adapter import _COLLATION, InventoryQueryUnavailableError, _identifier
 from .served_generation import read_served_generation
@@ -51,7 +54,7 @@ from .sql_generation import sql_represented_columns
 
 _LOGGER = logging.getLogger(__name__)
 
-GATE_VERSION = 1
+GATE_VERSION = 2
 ENV_GATE_MODE = "AIOPS_INVENTORY_PUBLISHER_GATE_MODE"
 ENV_GATE_DEADLINE = "AIOPS_INVENTORY_PUBLISHER_GATE_DEADLINE_SECONDS"
 DEFAULT_DEADLINE_SECONDS = 600.0
@@ -59,6 +62,7 @@ DEFAULT_PAGE_SIZE = 2_000
 _MAX_ATTEMPTS = 1_000
 _MAX_REFERENCE_BYTES = 128 * 1024 * 1024
 _MAX_SUBSCRIPTIONS = 16
+_SQL_STRING_BYTES = 8000
 # The checked port fails closed with fixed messages. Transport, visibility and bound
 # failures say so; every other message is a proven difference from the reference.
 _NOT_A_DIFFERENCE = re.compile(r"unavailable|not fully visible|not confirmed|exceed|bound|timed out")
@@ -106,6 +110,19 @@ def read_source_datasets(
     return read_bounded_verified_generation(
         source_root, source_generation, max_total_bytes=_MAX_REFERENCE_BYTES,
         required_datasets=tuple(generation_qualified_inventory_contracts()),
+    )
+
+
+def _is_sql_truncation(sql_value: Any, full: str) -> bool:
+    """True when SQL's ``varchar(8000)`` could have produced ``sql_value`` from ``full``."""
+    if not isinstance(sql_value, str):
+        return False
+    # A cut inside a multi-byte character decodes to trailing replacement characters.
+    prefix = sql_value.rstrip("\ufffd").encode("utf-8")
+    return (
+        len(sql_value.encode("utf-8")) <= _SQL_STRING_BYTES
+        and len(full.encode("utf-8")) > _SQL_STRING_BYTES
+        and full.encode("utf-8").startswith(prefix)
     )
 
 
@@ -340,21 +357,62 @@ class InventoryCandidateGate:
                 f"SELECT {', '.join(f'[{field.name}]' for field in columns)} FROM {relation} "
                 f"WHERE {where} ORDER BY {order} OFFSET ? ROWS FETCH NEXT ? ROWS ONLY"
             )
-            missing, unexpected = self._compare_table(
-                table, columns, sql, generation, total,
+            key_names = [name for name in contract.identity_fields if name != _GENERATION_COLUMN]
+            missing, unexpected, recovered, diagnostics = self._compare_table(
+                table, columns, key_names, sql, generation, total,
             )
             summary["missing_rows"], summary["unexpected_rows"] = missing, unexpected
-            if missing or unexpected:
+            summary["payload_recovered_rows"] = recovered
+            if diagnostics is not None:
+                summary["diagnostics"] = diagnostics
                 probes.close("failed")
         probes.close("passed")
 
+    def _payload_recovery(self) -> Callable[[dict[str, Any]], tuple[dict[str, Any], bool]]:
+        """Recover an over-limit resource payload by digest, exactly as the API does.
+
+        The SQL endpoint exposes strings as ``varchar(8000)``, so a resource row whose
+        ``tags_json`` or ``provider_payload_json`` is larger is truncated in SQL; the
+        publisher stages the full pair content-addressed by ``resource_payload_hash`` and
+        every served read recovers it from there when the SQL pair does not hash to it.
+        """
+        store = InventoryPayloadStore(self._publisher.product_root)
+
+        def recover(row: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+            digest = row.get("resource_payload_hash")
+            if not isinstance(digest, str):
+                return row, False
+            try:
+                if resource_payload_hash(row.get("tags_json"), row.get("provider_payload_json")) == digest:
+                    return row, False
+            except TypeError:
+                pass
+            try:
+                tags, payload = store.read(digest)
+            except (ProductReadError, OSError, ValueError, TypeError):
+                return row, False
+            # Only a genuine SQL truncation is excused: each column is equal or an
+            # at-most-8000-byte prefix of a longer staged value (never altered text).
+            for sql_value, full in ((row.get("tags_json"), tags), (row.get("provider_payload_json"), payload)):
+                if sql_value != full and not _is_sql_truncation(sql_value, full):
+                    return row, False
+            return {**row, "tags_json": tags, "provider_payload_json": payload}, True
+
+        return recover
+
     def _compare_table(
-        self, table: Any, columns: list[pa.Field], sql: str, generation: str, total: int,
-    ) -> tuple[int, int]:
+        self, table: Any, columns: list[pa.Field], key_names: list[str], sql: str,
+        generation: str, total: int,
+    ) -> tuple[int, int, int, dict[str, Any] | None]:
+        recover = (
+            self._payload_recovery()
+            if table.logical_name == "inventory/resource_observations" else None
+        )
         remaining: Counter[bytes] = Counter(
             _digest(columns, json.loads(row)) for row in table.canonical_rows
         )
-        unexpected = 0
+        unexpected = recovered = 0
+        sample: list[dict[str, Any]] = []
         offset = 0
         while offset < total:
             self._tick()
@@ -365,13 +423,25 @@ class InventoryCandidateGate:
             if len(rows) != wanted:
                 raise InventoryQueryUnavailableError("Inventory SQL page differs from its verified source")
             for row in rows:
+                if recover is not None:
+                    row, was_recovered = recover(row)
+                    recovered += was_recovered
                 key = _digest(columns, row)
                 if remaining[key] > 0:
                     remaining[key] -= 1
                 else:
                     unexpected += 1
+                    if len(sample) < SAMPLE_ROWS:
+                        sample.append(row)
             offset += wanted
-        return sum(remaining.values()), unexpected
+        missing = sum(remaining.values())
+        diagnostics = None
+        if missing or unexpected:
+            diagnostics = diagnose(
+                table, columns, key_names, sample, _normalize,
+                unexpected=unexpected, missing=missing,
+            )
+        return missing, unexpected, recovered, diagnostics
 
     # -- G2: served behaviour ------------------------------------------------
 

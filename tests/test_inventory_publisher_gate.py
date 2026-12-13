@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from pathlib import Path
 from typing import Any
 
@@ -252,7 +253,10 @@ def test_results_never_contain_row_data(readers) -> None:
     documents = Path(readers.product.root) / "generations" / readers.product.generation / "gate-results"
     text = "".join(path.read_text(encoding="utf-8") for path in documents.glob("*.json"))
     assert text and not any(sentinel in text for sentinel in SENTINELS)
-    assert not any(token in text for token in ("sub-a", "microsoft.web", "tags_json"))
+    assert not any(token in text for token in ("sub-a", "microsoft.web", "/subscriptions"))
+    diagnostics = result["tables"]["resource_observations"]["diagnostics"]
+    assert diagnostics["mismatching_columns"] == {"resource_name": 1, "tags_json": 1}
+    assert re.fullmatch(r"[0-9a-f]{12}", diagnostics["rows"][0]["key_id"])
 
 
 def test_gate_settings_default_to_record_and_reject_unknown_values() -> None:
@@ -307,6 +311,16 @@ def test_reference_divergence_fails_the_served_behaviour_probe_not_the_data_gate
 
 @pytest.fixture
 def staged(request):
+    return _staged(request)
+
+
+@pytest.fixture
+def staged_oversized(request):
+    """A candidate whose only resource row carries a payload over SQL's 8000-byte limit."""
+    return _staged(request, oversize=True)
+
+
+def _staged(request, *, oversize=False):
     from fabric.product_publisher import FabricProductPublisher
     from intelligence.inventory.fabric_publication import (
         InventoryProductSubmission,
@@ -321,6 +335,11 @@ def staged(request):
     from intelligence.inventory.combine import _load_combined_inventory_generation
 
     datasets, _ = _load_combined_inventory_generation(store, source_run_id=manifest["runId"])
+    if oversize:
+        row = datasets["inventory/resource_observations"][0]
+        payload = json.loads(row["provider_payload_json"])
+        payload.setdefault("properties", {})["blob"] = "\u00e9" * 9000
+        row["provider_payload_json"] = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
     publisher = FabricProductPublisher(
         DatasetStore(store.document_root), product_name="inventory",
         table_contracts=inventory_product_table_contracts(),
@@ -338,7 +357,15 @@ def staged(request):
     sql = SqliteInventoryReader(candidate.tables)
     reader = InventorySqlReader(sql)
 
+    def resident_source(generation: str) -> Any:
+        # The reference must see the same (mutated) rows the product was built from.
+        from intelligence.inventory.publisher_gate import read_source_datasets
+
+        return read_source_datasets(store.document_root, generation)[0], datasets
+
     def gate(mode: GateMode, **options: Any) -> InventoryCandidateGate:
+        if oversize:
+            options.setdefault("source_datasets", resident_source)
         return InventoryCandidateGate(
             mode=mode, reader=reader,
             verifier=FabricSqlInventoryGenerationVerifier(reader=reader, publisher=publisher),
@@ -446,3 +473,77 @@ def test_combine_builds_the_gate_from_the_environment(monkeypatch, tmp_path) -> 
     assert _build_candidate_gate(**options) is None
     monkeypatch.setenv("AIOPS_INVENTORY_PUBLISHER_GATE_MODE", "enforce")
     assert _build_candidate_gate(**options).mode is GateMode.ENFORCE
+
+
+def _truncate_in_sql(staged: Any, characters: int = 4000) -> None:
+    staged.sql.connection.execute(
+        'UPDATE dbo."inventory_resource_observations_product_v1" '
+        "SET provider_payload_json = substr(provider_payload_json, 1, ?)",
+        (characters,),
+    )
+
+
+def test_sql_truncated_oversized_payload_is_recovered_like_the_api_and_the_gate_passes(
+    staged_oversized,
+) -> None:
+    _truncate_in_sql(staged_oversized)  # 4000 two-byte characters: SQL's 8000-byte cut
+    promoted = staged_oversized.submit(staged_oversized.gate(GateMode.ENFORCE))
+    assert promoted.pointer.active_generation == "second"
+    result = json.loads((staged_oversized.results / "1.json").read_text())
+    assert result["outcome"] == "passed" and result["gate_version"] == GATE_VERSION
+    table = result["tables"]["resource_observations"]
+    assert table["payload_recovered_rows"] == 1 and "diagnostics" not in table
+
+
+def test_truncation_is_not_excused_without_the_staged_payload_and_is_diagnosed(
+    staged_oversized,
+) -> None:
+    _truncate_in_sql(staged_oversized)
+    gate = staged_oversized.gate(GateMode.RECORD)
+
+    def gate_without_sidecars(product: Any) -> None:
+        for sidecar in (Path(staged_oversized.publisher.product_root) / "payloads").glob("*.json"):
+            sidecar.unlink()
+        gate(product)
+
+    staged_oversized.submit(gate_without_sidecars)
+    table = json.loads((staged_oversized.results / "1.json").read_text())["tables"][
+        "resource_observations"
+    ]
+    row = table["diagnostics"]["rows"][0]["columns"]["provider_payload_json"]
+    assert table["diagnostics"]["mismatching_columns"] == {"provider_payload_json": 1}
+    assert row["relation"] == "actual_is_prefix_truncation"
+    assert row["expected"]["utf8_bytes"] > 8000 and row["actual"]["utf8_bytes"] <= 8000
+    assert row["actual"]["non_ascii"] is True
+
+
+def test_an_altered_oversized_payload_is_not_mistaken_for_truncation(staged_oversized) -> None:
+    staged_oversized.sql.connection.execute(
+        'UPDATE dbo."inventory_resource_observations_product_v1" '
+        "SET provider_payload_json = ?",
+        ("x" * 100,),
+    )
+    staged_oversized.submit(staged_oversized.gate(GateMode.RECORD))
+    table = json.loads((staged_oversized.results / "1.json").read_text())["tables"][
+        "resource_observations"
+    ]
+    assert table["payload_recovered_rows"] == 0
+    assert table["diagnostics"]["mismatching_columns"] == {"provider_payload_json": 1}
+
+
+def test_diagnostic_relations_classify_without_revealing_values() -> None:
+    from intelligence.inventory.gate_diagnostics import relation, shape
+
+    assert relation("abc", "abc  ") == "trailing_whitespace"
+    assert relation("abcdef", "abc") == "actual_is_prefix_truncation"
+    assert relation('{"a":1,"b":2}', '{"b": 2, "a": 1}') == "json_equivalent"
+    assert relation("e\u0301", "\u00e9") == "unicode_normalization"
+    assert relation("ABC", "abc") == "case_only"
+    assert relation("", None) == "none_vs_empty"
+    assert relation("abc", "abd") == "same_length_different_content"
+    described = shape("\u00a0caf\u00e9 ")
+    assert described == {
+        "type": "str", "length": 6, "utf8_bytes": 8, "empty": False, "non_ascii": True,
+        "leading_whitespace": True, "trailing_whitespace": True, "nbsp": True,
+        "replacement_char": False, "control_chars": False,
+    }
