@@ -164,6 +164,8 @@ def reconcile_generation(
     max_subscriptions: int = _MAX_SUBSCRIPTIONS,
     page_size: int = _PAGE_SIZE,
     monotonic: Callable[[], float] = time.monotonic,
+    on_step: Callable[[str], None] | None = None,
+    on_tick: Callable[[], None] | None = None,
 ) -> GenerationReconciliation:
     """Compare the whole SQL generation to its source projection; raise on any difference.
 
@@ -172,6 +174,10 @@ def reconcile_generation(
     projection, so every response part it derives from published metadata, the live
     catalog or SQL group counts is compared here with the reference's own.
     Every step either returns or raises ``InventoryQueryUnavailableError``.
+
+    ``on_step`` receives the fixed id of each step as it starts, so a caller that must
+    attribute a failure (the publisher's candidate gate) knows which probe was running;
+    ``on_tick`` runs between probes alongside the deadline check. The API passes neither.
     """
     started = monotonic()
     deadline = started + deadline_seconds
@@ -181,11 +187,19 @@ def reconcile_generation(
     def tick() -> None:
         if monotonic() > deadline:
             raise InventoryReconciliationError("Inventory generation reconciliation exceeded its time bound")
+        if on_tick is not None:
+            on_tick()
 
+    def step(name: str) -> None:
+        if on_step is not None:
+            on_step(name)
+
+    step("listing_scan")
     # 1. The complete generation-pinned listing scan: every row, its order and the totals.
     checked.list_all_resources(everything)
     tick()
 
+    step("listing_pages")
     # 2. The paged listing query (a different SQL path than the scan) over the whole listing.
     expected = checked.source.list_resources(everything, offset=0, limit=None)
     rows = expected["resources"]
@@ -206,6 +220,7 @@ def reconcile_generation(
     if offset < len(rows):
         raise _differs("listing page count")
 
+    step("family_totals")
     # 3. Family-filtered totals and first rows.
     for family in sorted({row["family"] for row in rows} | {"os", "paas", "software"}):
         family_rows = [row for row in rows if row["family"] == family]
@@ -214,16 +229,19 @@ def reconcile_generation(
             raise _differs("family listing")
     tick()
 
+    step("facets")
     # 4. Facets, represented counts and PaaS groups (checked list path compares them).
     checked.list_resources(everything, offset=0, limit=1)
     checked.list_resources(everything, family="paas", offset=0, limit=1)
     tick()
 
+    step("groups")
     # 5. PaaS group collection and OS group identities.
     _reconcile_paas_groups(adapter, service, everything)
     _reconcile_os_groups(adapter, service, everything)
     tick()
 
+    step("narrative_containment")
     # 6. Narrative aggregates (OS/software groups, lifecycle, PaaS count) and containment.
     narrative = checked.narrative(everything)
     _reconcile_served(served, checked, everything, scans=True, narrative=narrative)
@@ -232,6 +250,7 @@ def reconcile_generation(
         raise _differs("containment")
     tick()
 
+    step("components")
     # 6b. Declared component mappings: tag attribution over the SQL rows equals the source's.
     # An identity failure both sides raise identically is a data fact, not a divergence.
     try:
@@ -242,6 +261,7 @@ def reconcile_generation(
         pass
     tick()
 
+    step("scope_predicates")
     # 7. Scope predicates: an absent subscription is empty; each present subscription's
     # totals, facets and containment equal the source's (bounded, deterministic).
     absent = Scope.from_mapping({"subscription": [_ABSENT_SUBSCRIPTION]})
@@ -261,6 +281,7 @@ def reconcile_generation(
             raise _differs("scoped containment")
         tick()
 
+    step("dimension_probes")
     # 8. Dimension predicates: an unattributable dimension must empty every family (never
     # widen to its subscription) and environment must select the same OS/software rows
     # as the source. Each probe runs the complete per-request-checked comparison.
@@ -276,6 +297,7 @@ def reconcile_generation(
             raise _differs("dimension containment")
         tick()
 
+    step("text_probes")
     # 9. Non-ASCII text: SQL never casefolds or strips it, so each text filter, identity
     # lookup and group detail over a sample of the generation's own non-ASCII values must
     # equal the source's (bounded by ``_TEXT_PROBES_PER_FIELD`` per field).

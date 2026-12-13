@@ -43,6 +43,7 @@ if TYPE_CHECKING:
     from fabric.telemetry import FabricMetrics
 
 _NAME = re.compile(r"^[A-Za-z0-9_-]+$")
+_DOCUMENT_PART = re.compile(r"^[A-Za-z0-9_-]+(\.json)?$")
 _TABLE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _HASH = re.compile(r"^[0-9a-f]{64}$")
 _GENERATION = "product_generation_id"
@@ -306,6 +307,24 @@ class FabricProductPublisher:
                     client.get_directory_client(path).create_directory
                 )
         self._documents.create_only(name, payload)
+
+    def create_generation_document(
+        self, generation: str, name: str, payload: dict[str, Any]
+    ) -> None:
+        """Create an immutable auxiliary document below one generation.
+
+        Raises ``DocumentConflictError`` when it already exists; never overwrites.
+        The document is outside the manifest, receipts and pointer, so it cannot
+        change what a promotion or its idempotent retry compares.
+        """
+        parts = name.split("/")
+        if (
+            not _safe_name(generation)
+            or not parts
+            or any(not _safe_name(part, _DOCUMENT_PART) for part in parts)
+        ):
+            raise ProductPublicationSafetyError("invalid generation document name")
+        self._create_document(f"generations/{generation}/{name}", payload)
 
     def _pointer_qualified(self, snapshot: GenerationPointerSnapshot) -> bool:
         pointer = snapshot.pointer

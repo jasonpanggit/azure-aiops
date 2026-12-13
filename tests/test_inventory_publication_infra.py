@@ -152,3 +152,17 @@ def test_api_declares_the_inventory_reader_environment():
     # The staged ontology-rows reader toggle was cut over to the published product.
     assert "ONTOLOGY_ROWS_READER_STAGE" not in apps
     assert "ontology_rows_reader_stage" not in variables
+
+
+def test_gate_mode_is_a_job_only_validated_input_defaulting_to_record():
+    gate = _variable("inventory_publication_gate_mode")
+    assert 'default     = "record"' in gate
+    assert 'contains(["record", "enforce", "off"], var.inventory_publication_gate_mode)' in gate
+    assert "AIOPS_INVENTORY_PUBLISHER_GATE_MODE = var.inventory_publication_gate_mode" in SOURCE
+    consumers = {
+        path.name for path in INFRA.glob("*.tf")
+        if "inventory_publication_gate_mode" in path.read_text()
+        or "AIOPS_INVENTORY_PUBLISHER_GATE_MODE" in path.read_text()
+    }
+    assert consumers == {"inventory_publication_job.tf"}
+    assert "enforce" not in (INFRA / "environments/dev.native-ontology.tfvars").read_text()
