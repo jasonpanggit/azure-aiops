@@ -269,3 +269,107 @@ def test_materialization_plan_preserves_untouched_parts_and_never_executes() -> 
 def test_unmodeled_operations_deny_rather_than_replace(operation: dict) -> None:
     assert plan_operation(_fx("legacy_json"), operation).status == "denied"
     assert plan_operation(_fx("ontology_tmdl"), {"op": "binding_change", "binding_path": "x", "before": "a", "after": "b"}).status == "denied"
+
+
+class _StatefulManager:
+    """In-memory stand-in for the Fabric ontology item."""
+
+    def __init__(self, definition: dict | None = None) -> None:
+        self.definition = definition
+        self.updates = 0
+        self.creates = 0
+
+    def resolve(self, **_k):
+        return {"id": "item-1", "displayName": "X"} if self.definition is not None else None
+
+    def get_definition(self, _id):
+        return deepcopy(self.definition)
+
+    def update_definition(self, _id, definition):
+        self.updates += 1
+        self.definition = deepcopy(definition)
+        return {}
+
+    def create(self, _name, definition):
+        self.creates += 1
+        self.definition = deepcopy(definition)
+        return {"id": "item-1", "displayName": "X"}
+
+
+def _large_inputs(entities: int = 120, relationships: int = 600):
+    entity_types = {f"Entity{i}": f"entity_{i}" for i in range(entities)}
+    rels = {
+        ("Entity0", f"rel_{i}", "Entity1"): f"rel_table_{i}" for i in range(relationships)
+    }
+    return entity_types, rels
+
+
+def _publish_large(manager, **kwargs):
+    entity_types, rels = _large_inputs(**kwargs)
+    pub = OntologyPublisher(manager, workspace_id="ws", lakehouse_id="lh")
+    return pub.publish(
+        ontology_id="item-1", ontology_name="X", entity_types=entity_types, relationships=rels
+    )
+
+
+def test_publisher_output_beyond_legacy_1000_part_bound_round_trips_idempotently() -> None:
+    manager = _StatefulManager()
+    assert _publish_large(manager)["action"] == "created"
+    published = len(manager.definition["parts"])
+    assert published > 1_000
+    assert classify_definition(manager.definition) == "legacy-json"
+
+    # The next run reads back its own >1000-part output: classify, then no-op.
+    assert _publish_large(manager)["action"] == "unchanged"
+    assert manager.updates == 0
+    assert len(manager.definition["parts"]) == published
+
+
+def test_large_current_legacy_definition_is_updated_in_place() -> None:
+    manager = _StatefulManager()
+    _publish_large(manager, entities=120, relationships=600)
+    before = len(manager.definition["parts"])
+    assert _publish_large(manager, entities=120, relationships=601)["action"] == "updated"
+    assert len(manager.definition["parts"]) == before + 2
+
+
+def test_large_foreign_definition_is_still_refused() -> None:
+    tmdl = {
+        "parts": [
+            {"path": f"tables/t{i}.tmdl", "payload": "e30=", "payloadType": "InlineBase64"}
+            for i in range(1_500)
+        ]
+    }
+    manager = _StatefulManager(tmdl)
+    with pytest.raises(DefinitionFormatMismatch) as error:
+        _publish_large(manager)
+    assert error.value.detected == "ontology-tmdl"
+    assert manager.updates == 0
+
+
+def test_definition_beyond_part_ceiling_fails_closed() -> None:
+    from ontology import definition_compatibility as dc
+
+    too_many = {
+        "parts": [
+            {"path": f"EntityTypes/{i}/definition.json", "payload": "e30=", "payloadType": "InlineBase64"}
+            for i in range(dc.MAX_PARTS + 1)
+        ]
+    }
+    with pytest.raises(DefinitionBoundsError, match="parts"):
+        decode_parts(too_many)
+    manager = _StatefulManager(too_many)
+    with pytest.raises(DefinitionFormatMismatch) as error:
+        _publish_large(manager)
+    assert error.value.detected == "unknown"
+    assert manager.updates == 0
+
+
+def test_publisher_refuses_to_write_definition_it_cannot_read_back(monkeypatch) -> None:
+    from ontology import definition_compatibility as dc
+
+    monkeypatch.setattr(dc, "MAX_PARTS", 100)
+    manager = _StatefulManager()
+    with pytest.raises(DefinitionBoundsError):
+        _publish_large(manager)
+    assert manager.creates == 0 and manager.updates == 0

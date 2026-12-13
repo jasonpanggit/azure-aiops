@@ -7,7 +7,7 @@ import uuid
 from collections import Counter
 from typing import Any
 
-from .definition_compatibility import assert_legacy_publisher_compatible
+from .definition_compatibility import assert_legacy_publisher_compatible, decode_parts
 
 ENTITY_COLUMNS = (
     ("resource_id", "String"),
@@ -50,6 +50,9 @@ class OntologyPublisher:
         expected_item_id: str | None = None,
     ) -> dict[str, Any]:
         definition = self.build_definition(entity_types, relationships, ontology_name)
+        # Never write a definition that the read-side bounds would refuse to
+        # classify on the next run (fails closed before any Fabric call).
+        decode_parts(definition)
         item = self.manager.resolve(ontology_id=ontology_id, ontology_name=ontology_name)
         if item:
             current = self.manager.get_definition(str(item["id"]))
