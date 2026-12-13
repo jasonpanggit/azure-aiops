@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -763,21 +763,8 @@ class InventoryService:
     ) -> dict[str, Any]:
         """Query the complete authorized resource-type/SKU/tier group projection."""
         rows = self._scoped_resources(scope, family="paas")
-        grouped: dict[str, list[ResourceObservation]] = {}
-        for row in rows:
-            grouped.setdefault(resource_group_key(row), []).append(row)
-        groups = [
-            {
-                "key": key,
-                "resource_type": items[0].resource_type,
-                "sku": items[0].sku,
-                "tier": items[0].tier,
-                "resource_count": len(items),
-            }
-            for key, items in sorted(grouped.items(), key=lambda pair: pair[0].casefold())
-        ]
         page = _group_page(
-            groups, offset, limit, query, filters or {},
+            paas_group_dicts(rows), offset, limit, query, filters or {},
             ("provider", "resource_type", "sku_tier"), ("resource_type", "sku", "tier"),
         )
         data = {
@@ -1021,7 +1008,28 @@ def _scope_row(row: MachineObservation) -> dict[str, str]:
     }
 
 
-def resource_group_key(row: ResourceObservation) -> str:
+def paas_group_dicts(rows: Iterable[Any]) -> list[dict[str, Any]]:
+    """Group resource rows (ordered by casefolded id) by type, SKU and tier, ordered by key.
+
+    Takes any rows exposing ``resource_type``, ``sku`` and ``tier`` so the SQL adapter
+    groups exactly as this service does when it must read text SQL cannot compare.
+    """
+    grouped: dict[str, list[Any]] = {}
+    for row in rows:
+        grouped.setdefault(resource_group_key(row), []).append(row)
+    return [
+        {
+            "key": key,
+            "resource_type": items[0].resource_type,
+            "sku": items[0].sku,
+            "tier": items[0].tier,
+            "resource_count": len(items),
+        }
+        for key, items in sorted(grouped.items(), key=lambda pair: pair[0].casefold())
+    ]
+
+
+def resource_group_key(row: Any) -> str:
     resource_type = row.resource_type.replace("/", ":")
     return f"{resource_type}|{row.sku or 'Unknown'}|{row.tier or 'Unknown'}"
 

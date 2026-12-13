@@ -131,17 +131,20 @@ def test_selected_scope_cites_the_published_generation_not_the_loaded_snapshot(r
     assert port.evidence_observed_at(STAGED_SCOPE) == SNAPSHOT_OBSERVED_AT
 
 
-def test_ineligible_scopes_cite_the_local_reader(readers) -> None:  # noqa: F811
+def test_every_satisfiable_scope_cites_the_product_never_the_local_reader(readers) -> None:  # noqa: F811
     stale = InventoryReadPort(InventoryService(
         replace(readers.legacy.snapshot, observed_at="2020-01-01T00:00:00+00:00")
     ))
     port = SqlRoutedInventoryReadPort(stale, readers.provider)
     assert port.evidence_observed_at(STAGED_SCOPE) == SNAPSHOT_OBSERVED_AT
-    environment = Scope.from_mapping({"subscription": ["sub-a"], "environment": ["pr\u00f6d"]})
-    assert port.evidence_observed_at(environment) == "2020-01-01T00:00:00+00:00"
-    # An environment SQL can compare is a SQL-served scope and cites the product.
-    comparable = Scope.from_mapping({"subscription": ["sub-a"], "environment": ["prod"]})
-    assert port.evidence_observed_at(comparable) == SNAPSHOT_OBSERVED_AT
+    # Text SQL cannot casefold is matched in Python and is still a SQL-served scope.
+    for environment in ("pr\u00f6d", "prod"):
+        scope = Scope.from_mapping({"subscription": ["sub-a"], "environment": [environment]})
+        assert port.evidence_observed_at(scope) == SNAPSHOT_OBSERVED_AT
+    unsatisfiable = Scope.from_mapping({"subscription": ["a"]}).intersect(
+        Scope.from_mapping({"subscription": ["b"]})
+    )
+    assert port.evidence_observed_at(unsatisfiable) == "2020-01-01T00:00:00+00:00"
 
 
 def test_unavailable_product_cites_the_local_reader(readers) -> None:  # noqa: F811

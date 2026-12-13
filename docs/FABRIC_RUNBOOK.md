@@ -207,31 +207,40 @@ source, not a mutable current pointer. SQL failures remain errors; the HTTP
 resource route reports sanitized 503 responses, never a successful in-memory
 fallback.
 
-Supported SQL pages have subscription-only scopes (an unrestricted scope is
-also representable), limits 1..10000, nonnegative offsets,
-and optional family, `query` free-text, `resource_group` or resource-type
-filters, all printable ASCII only. Text filters fail closed (sanitized 503)
-when a scoped row has non-ASCII text in a filtered column, because SQL cannot
-mirror Python casefolding there. Exact identity lookup (`get_resource`) and
-containment are also served from SQL for subscription-only scopes and
-are qualified against the same source projection. Connection/business/
-environment scopes, non-ASCII row-list filters or identities and unbounded
-slicing are answered by the in-memory `InventoryService` (`sql_routing.py`
-holds the eligibility predicates). Grouped OS and PaaS collections with `q` or
-group filters are SQL-served too: the complete unfiltered groups (PaaS from one
-SQL aggregate memoized per exact scope, OS from the verified source) go through
-the service's own group paging, so facets, casefold matching, summaries and
-paging match the in-memory service and a filtered request costs no more SQL than
-an unfiltered one. PaaS groups still fail closed (sanitized 503) for scopes with
-non-ASCII or padded type/SKU/tier values, filtered or not. Never drop scope
+Every satisfiable scope and every text request is SQL-served (limits 1..10000,
+nonnegative offsets, optional family, `query`, `resource_group` and resource-type
+filters). Dimensions no row attributes match nothing and `environment` selects OS
+and software rows only. SQL never casefolds or strips non-ASCII text, because
+`LOWER`/`LTRIM`/`RTRIM` and collation equal Python `strip().casefold()` only for
+printable ASCII. SQL answers only what it provably computes as Python does
+(subscription keys, binary equality, printable-ASCII text without trailing
+spaces); otherwise the adapter reads a bounded, generation-pinned,
+subscription-narrowed superset and applies the in-memory service's own helpers
+(`text_parity.py`, `scope_predicate.scope_row_matches`, `service.paas_group_dicts`,
+`models.group_key`), so results, ordering, totals, facets, group keys and pages
+are identical. That read fails closed (sanitized 503) above 50,000 rows, and an
+environment scope with no subscription narrowing reads the whole table. Normal
+ASCII data keeps the SQL-only path, which adds one cheap per-scope probe for text
+SQL cannot mirror. Stored text is assumed publisher-normalized (stripped,
+resource types casefolded), as the in-memory ingest enforces. Exact identity
+lookup (`get_resource`) and containment are SQL-served for every scope and are
+qualified against the same source projection. Only unbounded slicing
+(`limit=None`) and unsatisfiable scopes are answered by the in-memory
+`InventoryService` (`sql_routing.py` holds the eligibility predicates). Grouped
+OS and PaaS collections with `q` or group filters are SQL-served too: the complete
+unfiltered groups (PaaS from one SQL aggregate memoized per exact scope, OS from
+the verified source) go through the service's own group paging, so facets,
+casefold matching, summaries and paging match the in-memory service and a
+filtered request costs no more SQL than an unfiltered one. Never drop scope
 constraints to use SQL.
 
 Source qualification runs once per product generation, not per request. The
 first request for a generation (and the first after the active pointer's ETag
 or manifest hash changes) runs one single-flight reconciliation of the whole
 generation: the complete listing scan and paged listing, family totals, facets,
-PaaS and OS groups, narrative aggregates, containment and per-subscription
-scope checks must equal the same-generation source projection. Any difference
+PaaS and OS groups, narrative aggregates, containment, per-subscription scope
+checks and, when the generation holds non-ASCII text, text-filter, identity and
+group-detail probes over samples of that text must equal the same-generation source projection. Any difference
 (or a wait over 30 seconds) returns the sanitized 503 for every selected route
 (`inventory_sql_unavailable` with `route=generation_reconcile`; class names
 only), is remembered for 30 seconds without re-querying SQL, and is retried

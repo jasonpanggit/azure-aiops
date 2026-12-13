@@ -52,8 +52,11 @@ GOLDEN = json.loads(
 )
 IMPLEMENTATIONS = ("in-memory", "sql-routed")
 SERVED_NAMES = sorted(SQL_SERVED)
-# Only requests SQL cannot compare exactly stay with the in-memory service.
-UNSERVED_SCOPES = {"environment-non-ascii": {"environment": ["pr\u00f6d"]}}
+# Text SQL cannot casefold is matched in Python over a bounded read; it is still SQL-served.
+NON_ASCII_SCOPES = {
+    "environment-non-ascii": {"environment": ["pr\u00f6d"]},
+    "environment-sharp-s": {"subscription": ["sub-a"], "environment": ["Stra\u00dfe", "PROD"]},
+}
 
 
 def _port(name, estate):
@@ -358,17 +361,25 @@ def test_sql_failure_is_503_for_sql_served_scopes(estate, tmp_path, name):
     assert "secret-host" not in response.text
 
 
-@pytest.mark.parametrize("name", UNSERVED_SCOPES)
-def test_sql_failure_never_affects_scopes_answered_in_memory(estate, tmp_path, name):
+@pytest.mark.parametrize("name", NON_ASCII_SCOPES)
+def test_non_ascii_environment_scopes_answer_like_the_in_memory_service(estate, tmp_path, name):
+    scope = NON_ASCII_SCOPES[name]
+    expected = route_shapes(estate, _port("in-memory", estate), scope, tmp_path / "memory")
+    actual = route_shapes(estate, _port("sql-routed", estate), scope, tmp_path / "sql")
+    assert actual == expected
+    assert estate.sql.calls
+
+
+@pytest.mark.parametrize("name", NON_ASCII_SCOPES)
+def test_sql_failure_is_an_explicit_error_for_non_ascii_scopes_never_a_memory_answer(
+    estate, tmp_path, name
+):
     client = build_client(estate, _port("sql-routed", estate), export_root=tmp_path)
-    scope = UNSERVED_SCOPES[name]
-    expected = route_shapes(estate, _port("in-memory", estate), scope, tmp_path / "ok")
+    scope = NON_ASCII_SCOPES[name]
     estate.sql.failure = OSError("Server=tcp:secret-host.example")
-    estate.sql.calls.clear()
-    actual = {route: shape(route, call(client, route, scope)) for route in ROUTES
-              if route != "export-create"}
-    assert actual == {k: v for k, v in expected.items() if k != "export-create"}
-    assert not estate.sql.calls
+    response = call(client, "resources", scope)
+    assert response.status_code == 503, response.text
+    assert "secret-host" not in response.text
 
 
 @pytest.mark.parametrize("source", ["mapping-service", "in-memory-service"])

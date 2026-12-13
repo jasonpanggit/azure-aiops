@@ -27,10 +27,11 @@ from .query_adapter import (
     InventorySqlReader,
     _identifier,
     _validate_page,
-    require_comparable_scope,
+    environment_pushdown,
+    read_scoped_table,
 )
 from .scope_attribution import scope_dimension_warnings
-from .scope_predicate import scope_predicate
+from .scope_predicate import scope_predicate, scope_row_matches
 from .software_normalization import scopes_overlap
 
 SOFTWARE_GROUP_ENGINE = "intelligence.inventory.SqlSoftwareGroupReader"
@@ -86,9 +87,9 @@ def matching_mapping(
     return None
 
 
-def _scope_predicate(scope: Scope, parameters: list[Any]) -> str:
+def _scope_predicate(scope: Scope, parameters: list[Any], *, environment: bool = True) -> str:
     """The software-family clause of the one shared scope predicate."""
-    predicate = scope_predicate(scope, "software")
+    predicate = scope_predicate(scope, "software", environment=environment)
     parameters.extend(predicate.parameters)
     return predicate.clause or "1 = 1"
 
@@ -181,12 +182,15 @@ class SqlSoftwareGroupReader:
     def _facts(self, scope: Scope) -> list[_Fact]:
         if scope_predicate(scope, "software").never:
             return []
-        require_comparable_scope(self._reader, self._generation, scope)
+        environment_in_python = not environment_pushdown(self._reader, self._generation, scope)
         contracts = generation_qualified_inventory_contracts()
         schema = _identifier(self._reader.endpoint.schema or "dbo")
         table = _identifier(contracts["inventory/software_observations"].table_name)
         parameters: list[Any] = [self._generation]
-        where = f"[product_generation_id] COLLATE {_COLLATION} = ? AND {_scope_predicate(scope, parameters)}"
+        where = (
+            f"[product_generation_id] COLLATE {_COLLATION} = ? AND "
+            f"{_scope_predicate(scope, parameters, environment=not environment_in_python)}"
+        )
         columns = (
             "[software_name], [software_version], [raw_software_name], [raw_software_version], "
             "[publisher], [subscription_id], [environment], [source_type], [join_status]"
@@ -201,6 +205,9 @@ class SqlSoftwareGroupReader:
             count = row.get("install_count")
             if type(count) is not int or count < 0:
                 raise InventoryQueryUnavailableError("Inventory SQL software count is invalid")
+            # An environment SQL cannot compare is matched here, as the in-memory service does.
+            if environment_in_python and not scope_row_matches(scope, row, "software"):
+                continue
             facts.append(_Fact(
                 _text(row["software_name"]), _text(row["software_version"]),
                 _text(row["raw_software_name"]), _text(row["raw_software_version"]),
@@ -244,6 +251,50 @@ class SqlSoftwareGroupReader:
             return None
         return mapping.canonical_name, mapping.canonical_version
 
+    def _first_seen_rank(
+        self, scope: Scope, mappings: Sequence[Any], grouped: dict[str, Any]
+    ) -> dict[str, int]:
+        """Order groups whose keys casefold equal as the in-memory service first meets them.
+
+        The service orders keys by casefold and breaks ties by the position of each
+        group's first row in its rows sorted by casefolded name, version, resource id and
+        machine name. SQL cannot sort by casefold, so only when keys actually tie are the
+        scope's installations read, bounded, to rank them in Python.
+        """
+        folded: dict[str, list[str]] = {}
+        for key in grouped:
+            folded.setdefault(key.casefold(), []).append(key)
+        tied = {key for keys in folded.values() if len(keys) > 1 for key in keys}
+        if not tied:
+            return {}
+        best: dict[str, tuple[str, ...]] = {}
+        for row in read_scoped_table(
+            self._reader, self._generation, scope, "software",
+            (
+                "software_name", "software_version", "raw_software_name",
+                "raw_software_version", "publisher", "resource_id", "machine_name",
+                "source_type", "join_status",
+            ),
+            max_rows=_MAX_FACT_ROWS,
+        ):
+            fact = _Fact(
+                _text(row["software_name"]), _text(row["software_version"]),
+                _text(row["raw_software_name"]), _text(row["raw_software_version"]),
+                _text(row["publisher"]), _text(row["subscription_id"]),
+                _text(row["environment"]), "", "", 1,
+            )
+            effective = self._effective(fact, mappings)
+            if effective is None or f"{effective[0]}|{effective[1]}" not in tied:
+                continue
+            key = f"{effective[0]}|{effective[1]}"
+            order = (
+                effective[0].casefold(), effective[1].casefold(),
+                _text(row["resource_id"]).casefold(), _text(row["machine_name"]).casefold(),
+            )
+            if key not in best or order < best[key]:
+                best[key] = order
+        return {key: position for position, key in enumerate(sorted(best, key=best.__getitem__))}
+
     def collection(
         self, scope: Scope, *, offset: int = 0, limit: int = 100, query: str = "",
         filters: dict[str, str] | None = None,
@@ -273,8 +324,11 @@ class SqlSoftwareGroupReader:
                 group["source_types"].add(fact.source_type)
             if fact.publisher:
                 group["publishers"].add(fact.publisher)
+        rank = self._first_seen_rank(scope, mappings, grouped)
         groups = []
-        for key, group in sorted(grouped.items(), key=lambda pair: (pair[0].casefold(), pair[0])):
+        for key, group in sorted(
+            grouped.items(), key=lambda pair: (pair[0].casefold(), rank.get(pair[0], 0))
+        ):
             source_types = sorted(group["source_types"])
             if group["unlinked_count"]:
                 source_types.append("unlinked")
@@ -317,8 +371,54 @@ def _equals(columns: Sequence[str]) -> str:
     return " AND ".join(f"[{column}] COLLATE {_COLLATION} = ?" for column in columns)
 
 
-def _sql_text_values(values: Sequence[str]) -> bool:
-    return all(value.isascii() and value.isprintable() for value in values)
+def _sql_equal_safe(values: Sequence[str]) -> bool:
+    """Binary SQL equality equals Python's for any text except values ending in spaces."""
+    return all(value == value.rstrip(" ") for value in values)
+
+
+# Python orders a group's rows by casefolded identity; SQL LOWER matches that only for ASCII.
+ORDERING_UNSAFE = (
+    "MAX(CASE WHEN "
+    f"[resource_id] COLLATE {_COLLATION} LIKE '%[^ -~]%' OR "
+    f"[machine_name] COLLATE {_COLLATION} LIKE '%[^ -~]%' THEN 1 ELSE 0 END)"
+)
+
+
+def list_software_exact(
+    reader: InventorySqlReader, generation: str, scope: Scope, *, name: str, version: str,
+    mappings: Sequence[Any], offset: int = 0, limit: int = 100,
+) -> InventorySoftwarePage:
+    """Read one effective software group with every comparison and ordering done in Python.
+
+    SQL only narrows by subscription; a bounded read of the scope's installations is
+    mapped with the same ``matching_mapping`` and ordered by casefolded resource id and
+    machine name, exactly as the in-memory service does. Used whenever SQL could not
+    compare the group, mapping, environment or ordering text exactly.
+    """
+    rows = read_scoped_table(
+        reader, generation, scope, "software", SOFTWARE_SQL_FIELDS, max_rows=_MAX_FACT_ROWS
+    )
+    selected: list[dict[str, Any]] = []
+    for row in rows:
+        mapping = matching_mapping(
+            _text(row["raw_software_name"]), _text(row["raw_software_version"]),
+            _text(row["publisher"]), _text(row["subscription_id"]), _text(row["environment"]),
+            mappings,
+        )
+        if mapping is None:
+            effective: tuple[str, str] | None = (
+                _text(row["software_name"]), _text(row["software_version"])
+            )
+        elif mapping.status != "approved":
+            effective = None
+        else:
+            effective = (mapping.canonical_name, mapping.canonical_version)
+        if effective == (name, version):
+            selected.append(_apply_mapping(row, name, version, mappings))
+    selected.sort(key=lambda row: (
+        _text(row["resource_id"]).casefold(), _text(row["machine_name"]).casefold()
+    ))
+    return InventorySoftwarePage(selected[offset : offset + limit], len(selected), generation)
 
 
 def list_software_with_mappings(
@@ -334,21 +434,29 @@ def list_software_with_mappings(
     first matching mapping is not approved are hidden, as in the legacy service.
     """
     _validate_page(offset, limit)
-    if not all(
-        isinstance(value, str) and value and value.isascii() and value.isprintable()
-        for value in (name, version)
-    ):
+    if not all(isinstance(value, str) and value for value in (name, version)):
         raise InventoryQueryUnavailableError("SQL cannot represent this software group")
     triples = sorted({
         (item.raw_name, item.raw_version, item.publisher) for item in mappings
         if item.status == "approved" and item.canonical_name == name
         and item.canonical_version == version
     })
-    if len(triples) > _DETAIL_MAPPED_CELLS or not all(_sql_text_values(t) for t in triples):
+    if len(triples) > _DETAIL_MAPPED_CELLS:
         raise InventoryQueryUnavailableError("SQL cannot represent these software mappings")
     if scope_predicate(scope, "software").never:
         return InventorySoftwarePage([], 0, generation)
-    require_comparable_scope(reader, generation, scope)
+
+    def exact() -> InventorySoftwarePage:
+        return list_software_exact(
+            reader, generation, scope, name=name, version=version, mappings=mappings,
+            offset=offset, limit=limit,
+        )
+
+    if (
+        not environment_pushdown(reader, generation, scope)
+        or not _sql_equal_safe((name, version, *(value for triple in triples for value in triple)))
+    ):
+        return exact()
     contract = generation_qualified_inventory_contracts()["inventory/software_observations"]
     table = f"{_identifier(reader.endpoint.schema or 'dbo')}.{_identifier(contract.table_name)}"
 
@@ -386,8 +494,8 @@ def list_software_with_mappings(
         else:
             effective = (mapping.canonical_name, mapping.canonical_version)
         if mapping is not None:
-            if not _sql_text_values(values):
-                raise InventoryQueryUnavailableError("SQL cannot represent these software rows")
+            if not _sql_equal_safe(values):
+                return exact()
             if (base_name, base_version) == (name, version):
                 hidden.append(values[2:])
             if effective == (name, version):
@@ -416,7 +524,8 @@ def list_software_with_mappings(
             parameters.extend(values)
     where = f" WHERE {scoped} AND ({included})"
     count_rows = reader.query(
-        f"SELECT COUNT_BIG(*) AS [total_count] FROM {table}{where}",
+        f"SELECT COUNT_BIG(*) AS [total_count], {ORDERING_UNSAFE} AS [ordering_unsafe] "
+        f"FROM {table}{where}",
         tuple(parameters), max_rows=1,
     )
     total = count_rows[0].get("total_count") if len(count_rows) == 1 else None
@@ -424,6 +533,8 @@ def list_software_with_mappings(
         raise InventoryQueryUnavailableError("Inventory SQL software count is invalid")
     if total != expected_total:
         raise InventoryQueryUnavailableError("Inventory SQL software mapped cells do not match the count")
+    if count_rows[0].get("ordering_unsafe"):
+        return exact()
     projection = ", ".join(f"[{field}]" for field in SOFTWARE_SQL_FIELDS)
     rows = reader.query(
         f"SELECT {projection} FROM {table}{where} "
@@ -466,6 +577,6 @@ def _apply_mapping(
 
 
 __all__ = [
-    "SOFTWARE_GROUP_ENGINE", "SoftwareReadMetadata", "SqlSoftwareGroupReader",
-    "list_software_with_mappings", "matching_mapping",
+    "ORDERING_UNSAFE", "SOFTWARE_GROUP_ENGINE", "SoftwareReadMetadata", "SqlSoftwareGroupReader",
+    "list_software_exact", "list_software_with_mappings", "matching_mapping",
 ]

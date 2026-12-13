@@ -308,11 +308,14 @@ def test_software_mappings_apply_exactly_like_in_memory(tmp_path, decision) -> N
 
 @pytest.mark.parametrize("scope", [
     Scope.from_mapping({"subscription": ["sub-a"], "environment": ["pr\u00f6d"]}),
+    Scope.from_mapping({"environment": ["pr\u00f6d", "prod"]}),
 ])
-def test_ineligible_scopes_stay_on_the_in_memory_reader(tmp_path, scope) -> None:
+def test_non_ascii_environment_scopes_are_served_from_sql_exactly_like_the_baseline(
+    tmp_path, scope
+) -> None:
     env = _env(tmp_path)
-    assert env.staged.narrative(scope) == env.empty.narrative(scope)
-    assert env.spy.calls == []
+    assert env.staged.narrative(scope).aggregates == env.baseline.narrative(scope).aggregates
+    assert env.spy.calls
 
 
 @pytest.mark.parametrize("scope", [
@@ -341,22 +344,22 @@ def test_every_subscription_is_served_from_sql_without_a_canary_list(tmp_path) -
     assert len(env.spy.calls) > queries
 
 
-@pytest.mark.parametrize("name", ["Débian", "Debian ", " Debian"])
-def test_non_ascii_or_padded_os_identity_fails_closed(tmp_path, name) -> None:
+@pytest.mark.parametrize("name", ["Débian", "Debian ", " Debian", "Debian™", "Stra\u00dfe", "Debian\u200b"])
+def test_non_ascii_or_padded_os_identity_equals_the_in_memory_narrative(tmp_path, name) -> None:
     os_rows, software = _sample()
     os_rows.append(_os(900, "sub-a", name, "1"))
     env = _env(tmp_path, os_rows, software)
-    with pytest.raises(InventoryQueryUnavailableError):
-        env.staged.narrative(SUB_A)
-    assert env.staged.narrative(SUB_B).aggregates == env.baseline.narrative(SUB_B).aggregates
+    for scope in (SUB_A, SUB_B):
+        assert env.staged.narrative(scope).aggregates == env.baseline.narrative(scope).aggregates
 
 
-def test_non_ascii_software_identity_fails_closed(tmp_path) -> None:
+@pytest.mark.parametrize("name", ["Café", "Visual Studio™", "Ünïcode ®", "Stra\u00dfe", "\u0130stanbul"])
+def test_non_ascii_software_identity_equals_the_in_memory_narrative(tmp_path, name) -> None:
     os_rows, software = _sample()
-    software.append(_software(900, "sub-a", "Café", "1.0"))
+    software.append(_software(900, "sub-a", name, "1.0"))
+    software.append(_software(901, "sub-a", name.casefold(), "1.0"))
     env = _env(tmp_path, os_rows, software)
-    with pytest.raises(InventoryQueryUnavailableError):
-        env.staged.narrative(SUB_A)
+    assert env.staged.narrative(SUB_A).aggregates == env.baseline.narrative(SUB_A).aggregates
 
 
 @pytest.mark.parametrize("table,statement", [

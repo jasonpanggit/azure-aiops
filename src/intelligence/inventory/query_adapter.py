@@ -6,7 +6,7 @@ import re
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Literal, Protocol
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Protocol
 
 from api.scope import Scope, scope_attributes
 
@@ -15,8 +15,11 @@ from .scope_predicate import (
     SQL_COLLATION,
     ObservationFamily,
     scope_environment_selected,
+    scope_environment_values_sql_comparable,
     scope_predicate,
+    scope_row_matches,
 )
+from .text_parity import facets_for_rows, listing_row_matches, sql_text_safe
 
 if TYPE_CHECKING:
     from fabric.telemetry import FabricMetrics
@@ -490,6 +493,52 @@ def _compare_inventory_readers(
     return InventoryShadowReport(tuple(sorted(reasons)))
 
 
+class _PaasRow(NamedTuple):
+    """The fields ``paas_group_dicts`` reads from one resource row."""
+
+    resource_type: str
+    sku: str
+    tier: str
+
+
+class _TextNotExact(Exception):
+    """SQL cannot answer this request exactly; read a superset and match in Python."""
+
+
+_LISTING_ORDER = (
+    f"[family] COLLATE {_COLLATION}, [resource_id] COLLATE {_COLLATION}, "
+    f"[row_origin] COLLATE {_COLLATION}, [ordering_source_type] COLLATE {_COLLATION}"
+)
+_SCAN_ORDER = (
+    f"[family] COLLATE {_COLLATION}, [resource_id] COLLATE {_COLLATION}, "
+    f"[ordering_source_type] COLLATE {_COLLATION}, [row_origin] COLLATE {_COLLATION}"
+)
+
+
+def _row_matches_filters(row: Mapping[str, Any], filters: Mapping[str, str | None]) -> bool:
+    """Every ``list_resources`` filter for one raw row, by the in-memory service's rules."""
+    from .models import _text
+
+    if not listing_row_matches(
+        row, family=filters.get("family"), resource_type=filters.get("resource_type"),
+        resource_group=filters.get("resource_group"), query=filters.get("query"),
+        resource_id=filters.get("resource_id"),
+    ):
+        return False
+    exact = filters.get("resource_type_exact")
+    if exact is not None and row.get("resource_type") != exact:
+        return False
+    for column in ("sku", "tier"):
+        if filters.get(column) is not None and (row.get(column) or "Unknown") != filters[column]:
+            return False
+    for name, column, default in (
+        ("os_name_exact", "os_name", "Unknown OS"), ("os_version_exact", "os_version", "Unknown"),
+    ):
+        if filters.get(name) is not None and _text(row.get(column), default) != filters[name]:
+            return False
+    return True
+
+
 def _identifier(value: str) -> str:
     if not isinstance(value, str) or not _IDENTIFIER.fullmatch(value):
         raise ValueError("Invalid inventory SQL identifier")
@@ -542,12 +591,18 @@ def environment_text_comparable(reader: Any, generation: str) -> bool:
     return unsafe == 0
 
 
-def require_comparable_scope(reader: Any, generation: str, scope: Scope) -> None:
-    """Fail closed rather than compare environment text SQL cannot match exactly."""
-    if scope_environment_selected(scope) and not environment_text_comparable(reader, generation):
-        raise InventoryQueryUnavailableError(
-            "Inventory SQL cannot compare non-ASCII environment values"
-        )
+def environment_pushdown(reader: Any, generation: str, scope: Scope) -> bool:
+    """True when SQL may compare this scope's environment against stored text.
+
+    Otherwise (a non-ASCII request value, or any stored non-ASCII environment in the
+    generation) the environment clause is left out of SQL and every row's environment is
+    matched in Python by ``scope_row_matches``, which is exactly what the in-memory
+    service does.
+    """
+    return not scope_environment_selected(scope) or (
+        scope_environment_values_sql_comparable(scope)
+        and environment_text_comparable(reader, generation)
+    )
 
 
 def _validate_page(offset: int, limit: int) -> None:
@@ -646,6 +701,70 @@ def _containment_rows(rows: Iterator[Mapping[str, Any]]) -> list[dict[str, Any]]
                 },
             )
     return sorted(containment.values(), key=lambda item: item["id"])
+
+
+def _containment_ambiguous(pairs: Sequence[Mapping[str, Any]]) -> bool:
+    """True when distinct spellings share one containment key, so row order picks the winner."""
+    seen: dict[str, tuple[str, ...]] = {}
+    for row in pairs:
+        subscription_id = str(row.get("subscription_id") or "").strip()
+        resource_group = str(row.get("resource_group") or "").strip()
+        if not subscription_id:
+            continue
+        subscription_key = f"/subscriptions/{subscription_id}".casefold()
+        keyed = [(subscription_key, (subscription_id,))]
+        if resource_group:
+            group_key = f"{subscription_key}/resourcegroups/{resource_group}".casefold()
+            keyed.append((group_key, (subscription_id, resource_group)))
+        if any(seen.setdefault(key, value) != value for key, value in keyed):
+            return True
+    return False
+
+
+def read_scoped_table(
+    reader: Any, generation: str, scope: Scope, family: Literal["os", "software"],
+    columns: Sequence[str], *, max_rows: int | None = None,
+) -> list[dict[str, Any]]:
+    """Read the scoped rows of one environment-attributed product table, bounded.
+
+    SQL narrows by subscription (and by environment only when SQL can compare it
+    exactly); otherwise every row's environment is matched in Python by
+    ``scope_row_matches``. A table scope above ``max_rows`` fails closed before any row
+    is read. Used where text must be matched or ordered as Python does.
+    """
+    max_rows = _MAX_SCAN_ROWS if max_rows is None else max_rows
+    environment_in_python = not environment_pushdown(reader, generation, scope)
+    predicate = scope_predicate(scope, family, environment=not environment_in_python)
+    if predicate.never:
+        return []
+    logical = {"os": "inventory/os_observations", "software": "inventory/software_observations"}
+    table = (
+        f"{_identifier(getattr(getattr(reader, 'endpoint', None), 'schema', None) or 'dbo')}."
+        f"{_identifier(generation_qualified_inventory_contracts()[logical[family]].table_name)}"
+    )
+    where = " AND ".join(
+        (f"[product_generation_id] COLLATE {_COLLATION} = ?", *predicate.conditions())
+    )
+    parameters = (generation, *predicate.parameters)
+    count = reader.query(
+        f"SELECT COUNT_BIG(*) AS [total_count] FROM {table} WHERE {where}",
+        parameters, max_rows=1,
+    )
+    total = count[0].get("total_count") if len(count) == 1 else None
+    if type(total) is not int or total < 0:
+        raise InventoryQueryUnavailableError("Inventory SQL count is invalid")
+    if total > max_rows:
+        raise InventoryQueryUnavailableError("Inventory SQL table read exceeds its row bound")
+    wanted = dict.fromkeys((*columns, "subscription_id", "environment"))
+    rows = reader.query(
+        f"SELECT {', '.join(f'[{column}]' for column in wanted)} FROM {table} WHERE {where}",
+        parameters, max_rows=max_rows,
+    )
+    if len(rows) != total:
+        raise InventoryQueryUnavailableError("Inventory SQL table read does not match the count")
+    if environment_in_python:
+        rows = [row for row in rows if scope_row_matches(scope, row, family)]
+    return rows
 
 
 @dataclass(frozen=True)
@@ -790,8 +909,13 @@ class FabricSqlInventoryQueryAdapter:
                 "Inventory SQL generation visibility is not confirmed"
             )
 
+    def _environment_in_python(self, scope: Scope, generation: str) -> bool:
+        """True when this scope's environment must be matched in Python, not in SQL."""
+        return not environment_pushdown(self._reader, generation, scope)
+
     def _base(
-        self, scope: Scope, generation: str, *, scan: bool = False
+        self, scope: Scope, generation: str, *, scan: bool = False,
+        sql_environment: bool = True,
     ) -> tuple[str, tuple[Any, ...]]:
         from .fabric_contracts import generation_qualified_inventory_contracts
 
@@ -802,13 +926,12 @@ class FabricSqlInventoryQueryAdapter:
         parameters: list[Any] = []
 
         def predicates(family: ObservationFamily) -> str:
-            predicate = scope_predicate(scope, family)
+            predicate = scope_predicate(scope, family, environment=sql_environment)
             parts = [f"[product_generation_id] COLLATE {_COLLATION} = ?", *predicate.conditions()]
             parameters.append(generation)
             parameters.extend(predicate.parameters)
             return " AND ".join(parts)
 
-        require_comparable_scope(self._reader, generation, scope)
         # Resource-table rows (PaaS, and OS rows kept losslessly for scans) publish no
         # environment, so any dimension beyond subscription matches none of them.
         os_where = predicates("os")
@@ -879,6 +1002,199 @@ class FabricSqlInventoryQueryAdapter:
             tuple(parameters),
         )
 
+    def _select_rows(
+        self, scope: Scope, generation: str, filters: Mapping[str, str | None],
+        offset: int, limit: int,
+    ) -> tuple[int, list[dict[str, Any]]]:
+        """Return the exact filtered total and the ``limit + 1`` raw rows from ``offset``.
+
+        SQL answers only what it provably computes as Python does: printable-ASCII
+        text, binary equality and subscription keys. Anything else (a non-ASCII or
+        space-padded request value, non-ASCII environment text, or stored text SQL
+        would have to casefold) is read as a bounded superset and matched in Python.
+        """
+        if filters.get("resource_id") == "" or _scope_matches_nothing(scope):
+            return 0, []
+        if not self._text_exact_required(scope, generation, filters):
+            try:
+                return self._select_rows_sql(scope, generation, filters, offset, limit)
+            except _TextNotExact:
+                pass
+        return self._select_rows_python(scope, generation, filters, offset, limit)
+
+    def _text_exact_required(
+        self, scope: Scope, generation: str, filters: Mapping[str, str | None]
+    ) -> bool:
+        folded = (
+            filters.get("resource_type"), filters.get("resource_group"),
+            filters.get("query"), filters.get("resource_id"),
+        )
+        exact = (
+            filters.get("resource_type_exact"), filters.get("sku"), filters.get("tier"),
+            filters.get("os_name_exact"), filters.get("os_version_exact"),
+        )
+        return (
+            any(value and not sql_text_safe(value) for value in folded)
+            or any(value is not None and value != value.rstrip(" ") for value in exact)
+            or self._environment_in_python(scope, generation)
+        )
+
+    def _select_rows_sql(
+        self, scope: Scope, generation: str, filters: Mapping[str, str | None],
+        offset: int, limit: int,
+    ) -> tuple[int, list[dict[str, Any]]]:
+        base, bound = self._base(scope, generation)
+        conditions: list[str] = []
+        parameters = list(bound)
+        # Columns Python compares by casefolded equality or substring, or by exact
+        # equality; the count reports -1 when stored text there is one SQL cannot mirror.
+        casefolded: list[str] = []
+        contains: list[str] = []
+        exact: list[str] = []
+        if filters.get("family"):
+            conditions.append(f"[family] COLLATE {_COLLATION} = ?")
+            parameters.append(filters["family"])
+        if filters.get("resource_type"):
+            conditions.append(f"LOWER([resource_type] COLLATE {_COLLATION}) = ?")
+            parameters.append(filters["resource_type"].casefold())
+            casefolded.append("resource_type")
+        if filters.get("resource_type_exact") is not None:
+            conditions.append(f"[resource_type] COLLATE {_COLLATION} = ?")
+            parameters.append(filters["resource_type_exact"])
+            exact.append("resource_type")
+        if filters.get("resource_id") is not None:
+            conditions.append(f"LOWER([resource_id] COLLATE {_COLLATION}) = ?")
+            parameters.append(filters["resource_id"].casefold())
+            casefolded.append("resource_id")
+        for column in ("sku", "tier"):
+            if filters.get(column) is not None:
+                conditions.append(
+                    f"COALESCE(NULLIF([{column}], ''), 'Unknown') COLLATE {_COLLATION} = ?"
+                )
+                parameters.append(filters[column])
+                exact.append(column)
+        for name, column in (("os_name_exact", "os_name"), ("os_version_exact", "os_version")):
+            if filters.get(name) is not None:
+                conditions.append(f"[{column}] COLLATE {_COLLATION} = ?")
+                parameters.append(filters[name])
+                exact.append(column)
+        if filters.get("resource_group"):
+            conditions.append(f"LOWER([resource_group] COLLATE {_COLLATION}) = ?")
+            parameters.append(filters["resource_group"].casefold())
+            casefolded.append("resource_group")
+        if filters.get("query"):
+            matches = " OR ".join(
+                f"CHARINDEX(?, LOWER([{column}] COLLATE {_COLLATION})) > 0"
+                for column in _QUERY_COLUMNS
+            )
+            conditions.append(f"({matches})")
+            parameters.extend(filters["query"].casefold() for _ in _QUERY_COLUMNS)
+            contains.extend(_QUERY_COLUMNS)
+        where = " WHERE " + " AND ".join(conditions) if conditions else ""
+        unsafe = [
+            *(
+                f"[{column}] COLLATE {_COLLATION} LIKE '%[^ -~]%' OR [{column}] LIKE '% '"
+                for column in dict.fromkeys(casefolded)
+            ),
+            *(
+                f"[{column}] COLLATE {_COLLATION} LIKE '%[^ -~]%'"
+                for column in dict.fromkeys(contains)
+            ),
+            *(f"[{column}] LIKE '% '" for column in dict.fromkeys(exact)),
+        ]
+        count_expression = (
+            f"CASE WHEN EXISTS (SELECT 1 FROM [scoped] WHERE {' OR '.join(unsafe)}) "
+            "THEN CAST(-1 AS BIGINT) ELSE COUNT_BIG(*) END"
+            if unsafe else "COUNT_BIG(*)"
+        )
+        count = self._query(
+            "count",
+            f"{base} SELECT {count_expression} AS [total_count] FROM [scoped]{where}",
+            tuple(parameters), max_rows=1,
+        )
+        if len(count) != 1 or "total_count" not in count[0]:
+            raise InventoryQueryUnavailableError("Inventory SQL count is unavailable")
+        total = count[0]["total_count"]
+        if total == -1 and unsafe:
+            raise _TextNotExact
+        if isinstance(total, bool) or not isinstance(total, int) or total < 0:
+            raise InventoryQueryUnavailableError("Inventory SQL count is invalid")
+        projection = ", ".join(f"[{field}]" for field in _SQL_FIELDS)
+        rows = self._query(
+            "page",
+            f"{base} SELECT {projection} FROM [scoped]{where} ORDER BY {_LISTING_ORDER} "
+            "OFFSET ? ROWS FETCH NEXT ? ROWS ONLY",
+            (*parameters, offset, limit + 1), max_rows=limit + 1,
+        )
+        return total, rows
+
+    def _select_rows_python(
+        self, scope: Scope, generation: str, filters: Mapping[str, str | None],
+        offset: int, limit: int,
+    ) -> tuple[int, list[dict[str, Any]]]:
+        """Filter a bounded, subscription-narrowed superset with the in-memory matching."""
+        total, window = 0, []
+        previous: tuple[str, str] | None = None
+        for row in self._read_scoped(scope, generation, _SQL_FIELDS):
+            order = (str(row.get("family") or ""), str(row.get("resource_id") or ""))
+            if previous is not None and order < previous:
+                raise InventoryQueryUnavailableError(
+                    "Inventory SQL listing order differs from the in-memory order"
+                )
+            previous = order
+            if not _row_matches_filters(row, filters):
+                continue
+            if offset <= total <= offset + limit:
+                window.append(row)
+            total += 1
+        return total, window
+
+    def _read_scoped(
+        self, scope: Scope, generation: str, fields: Sequence[str], *, scan: bool = False,
+        batch_size: int = 2_000, max_rows: int | None = None,
+    ) -> Iterator[dict[str, Any]]:
+        """Stream every listing row of a generation, narrowed by SQL to the scope's superset.
+
+        Rows arrive in listing order and are counted before being read, so a scope
+        above ``_MAX_SCAN_ROWS`` fails closed. When the environment cannot be compared
+        in SQL its clause is omitted and each row is matched here by ``scope_row_matches``.
+        Nothing here casefolds or strips in SQL.
+        """
+        if _scope_matches_nothing(scope):
+            return
+        environment_in_python = self._environment_in_python(scope, generation)
+        base, parameters = self._base(
+            scope, generation, scan=scan, sql_environment=not environment_in_python
+        )
+        wanted = dict.fromkeys((*fields, "subscription_id", "environment", "row_origin"))
+        projection = ", ".join(f"[{field}]" for field in wanted)
+        order = _SCAN_ORDER if scan else _LISTING_ORDER
+        count = self._query(
+            "count", f"{base} SELECT COUNT_BIG(*) AS [total_count] FROM [scoped]",
+            parameters, max_rows=1,
+        )
+        total = count[0].get("total_count") if len(count) == 1 else None
+        if type(total) is not int or total < 0:
+            raise InventoryQueryUnavailableError("Inventory SQL count is invalid")
+        if total > (max_rows if max_rows is not None else _MAX_SCAN_ROWS):
+            raise InventoryQueryUnavailableError("Inventory SQL scan exceeds its row bound")
+        offset = 0
+        while offset < total:
+            page = self._query(
+                "scan",
+                f"{base} SELECT {projection} FROM [scoped] ORDER BY {order} "
+                "OFFSET ? ROWS FETCH NEXT ? ROWS ONLY",
+                (*parameters, offset, batch_size), max_rows=batch_size,
+            )
+            if len(page) != min(batch_size, total - offset):
+                raise InventoryQueryUnavailableError(
+                    "Inventory SQL scan does not match the captured count"
+                )
+            offset += len(page)
+            for row in page:
+                if not environment_in_python or scope_row_matches(scope, row):
+                    yield row
+
     def list_resources(
         self, scope: Scope, *, family: str | None = None,
         resource_type: str | None = None, resource_type_exact: str | None = None,
@@ -896,114 +1212,18 @@ class FabricSqlInventoryQueryAdapter:
         ):
             if value is not None and not isinstance(value, str):
                 raise TypeError("Inventory filters must be strings")
-        for value in (resource_type_exact, sku, tier):
-            if value is not None and (
-                not value or not value.isascii() or not value.isprintable()
-            ):
-                raise InventoryQueryUnavailableError("SQL cannot represent this PaaS group filter")
-        for value in (os_name_exact, os_version_exact):
-            if value is not None and (
-                not value or not value.isascii() or not value.isprintable()
-            ):
-                raise InventoryQueryUnavailableError("SQL cannot represent this OS group filter")
-        if resource_id is not None and (
-            not resource_id or not resource_id.isascii() or not resource_id.isprintable()
-        ):
-            raise InventoryQueryUnavailableError("SQL cannot represent this resource identity")
-        if resource_type and (not resource_type.isascii() or not resource_type.isprintable()):
-            raise InventoryQueryUnavailableError(
-                "Inventory SQL resource type cannot represent non-ASCII case folding"
-            )
-        for value in (query, resource_group):
-            if value and (not value.isascii() or not value.isprintable()):
-                raise InventoryQueryUnavailableError(
-                    "Inventory SQL text filter cannot represent non-ASCII case folding"
-                )
         generation = _capture_generation(self._active_generation_provider)
-        empty = _scope_matches_nothing(scope)
-        base, bound = ("", ()) if empty else self._base(scope, generation)
-        conditions: list[str] = []
-        parameters = list(bound)
-        if family:
-            conditions.append(f"[family] COLLATE {_COLLATION} = ?")
-            parameters.append(family)
-        if resource_type:
-            conditions.append(f"LOWER([resource_type] COLLATE {_COLLATION}) = ?")
-            parameters.append(resource_type.casefold())
-        if resource_type_exact is not None:
-            conditions.append(f"[resource_type] COLLATE {_COLLATION} = ?")
-            parameters.append(resource_type_exact)
-        if resource_id is not None:
-            conditions.append(f"LOWER([resource_id] COLLATE {_COLLATION}) = ?")
-            parameters.append(resource_id.casefold())
-        if sku is not None:
-            conditions.append(
-                f"COALESCE(NULLIF([sku], ''), 'Unknown') COLLATE {_COLLATION} = ?"
-            )
-            parameters.append(sku)
-        if tier is not None:
-            conditions.append(
-                f"COALESCE(NULLIF([tier], ''), 'Unknown') COLLATE {_COLLATION} = ?"
-            )
-            parameters.append(tier)
-        if os_name_exact is not None:
-            conditions.append(f"[os_name] COLLATE {_COLLATION} = ?")
-            parameters.append(os_name_exact)
-        if os_version_exact is not None:
-            conditions.append(f"[os_version] COLLATE {_COLLATION} = ?")
-            parameters.append(os_version_exact)
-        # Python casefolds these columns; SQL can only mirror that for ASCII text.
-        folded_columns: list[str] = []
-        if resource_type:
-            folded_columns.append("resource_type")
-        if resource_group:
-            conditions.append(f"LOWER([resource_group] COLLATE {_COLLATION}) = ?")
-            parameters.append(resource_group.casefold())
-            folded_columns.append("resource_group")
-        if query:
-            matches = " OR ".join(
-                f"CHARINDEX(?, LOWER([{column}] COLLATE {_COLLATION})) > 0"
-                for column in _QUERY_COLUMNS
-            )
-            conditions.append(f"({matches})")
-            parameters.extend(query.casefold() for _ in _QUERY_COLUMNS)
-            folded_columns.extend(_QUERY_COLUMNS)
-        where = " WHERE " + " AND ".join(conditions) if conditions else ""
-        non_ascii = " OR ".join(
-            f"[{column}] COLLATE {_COLLATION} LIKE '%[^ -~]%'"
-            for column in dict.fromkeys(folded_columns)
+        total, rows = self._select_rows(
+            scope, generation,
+            {
+                "family": family, "resource_type": resource_type,
+                "resource_type_exact": resource_type_exact, "resource_id": resource_id,
+                "sku": sku, "tier": tier, "os_name_exact": os_name_exact,
+                "os_version_exact": os_version_exact, "query": query,
+                "resource_group": resource_group,
+            },
+            offset, limit,
         )
-        count_expression = (
-            f"CASE WHEN EXISTS (SELECT 1 FROM [scoped] WHERE {non_ascii}) "
-            "THEN CAST(-1 AS BIGINT) ELSE COUNT_BIG(*) END"
-            if folded_columns else "COUNT_BIG(*)"
-        )
-        if empty:
-            total, rows = 0, []
-        else:
-            count = self._query(
-                "count",
-                f"{base} SELECT {count_expression} AS [total_count] FROM [scoped]{where}",
-                tuple(parameters), max_rows=1,
-            )
-            if len(count) != 1 or "total_count" not in count[0]:
-                raise InventoryQueryUnavailableError("Inventory SQL count is unavailable")
-            total = count[0]["total_count"]
-            if total == -1 and folded_columns:
-                raise InventoryQueryUnavailableError(
-                    "Inventory SQL text filter cannot represent non-ASCII case folding"
-                )
-            if isinstance(total, bool) or not isinstance(total, int) or total < 0:
-                raise InventoryQueryUnavailableError("Inventory SQL count is invalid")
-            projection = ", ".join(f"[{field}]" for field in _SQL_FIELDS)
-            rows = self._query(
-                "page",
-                f"{base} SELECT {projection} FROM [scoped]{where} "
-                f"ORDER BY [family] COLLATE {_COLLATION}, [resource_id] COLLATE {_COLLATION}, "
-                f"[row_origin] COLLATE {_COLLATION}, [ordering_source_type] COLLATE {_COLLATION} "
-                "OFFSET ? ROWS FETCH NEXT ? ROWS ONLY",
-                (*parameters, offset, limit + 1), max_rows=limit + 1,
-            )
         expected = min(limit + 1, max(0, total - offset))
         if len(rows) != expected:
             raise InventoryQueryUnavailableError(
@@ -1051,33 +1271,45 @@ class FabricSqlInventoryQueryAdapter:
     def resource_facets(self, scope: Scope) -> InventoryFacetsPage:
         """Count family, resource type and resource group over the whole scoped generation.
 
-        Grouping is exact (binary collation, one round trip). SQL ignores trailing
-        spaces when grouping and only ASCII is safe to mirror, so any such value
-        in a grouped column fails closed instead of returning a different count.
+        Grouping is exact (binary collation, one round trip) while every grouped value is
+        printable ASCII without trailing spaces. SQL ignores trailing spaces when
+        grouping, so any other stored text, or an environment SQL cannot compare, is
+        counted in Python over a bounded read instead of by SQL.
         """
         _require_scope(scope)
         generation = _capture_generation(self._active_generation_provider)
+        if not _scope_matches_nothing(scope) and not self._environment_in_python(
+            scope, generation
+        ):
+            try:
+                return self._facets_sql(scope, generation)
+            except _TextNotExact:
+                pass
+        rows = list(self._read_scoped(scope, generation, _FACET_COLUMNS))
+        return InventoryFacetsPage(
+            facets=facets_for_rows(rows), represented_count=len(rows),
+            generation_id=generation,
+        )
+
+    def _facets_sql(self, scope: Scope, generation: str) -> InventoryFacetsPage:
         columns = _FACET_COLUMNS
-        if _scope_matches_nothing(scope):
-            rows: list[dict[str, Any]] = []
-        else:
-            base, parameters = self._base(scope, generation)
-            source = ", ".join(
-                f"COALESCE([{column}], '') COLLATE {_COLLATION} AS [{column}]"
-                for column in columns
-            )
-            branches = " UNION ALL ".join(
-                f"SELECT '{column}' AS [facet], [{column}] AS [value], "
-                "COUNT_BIG(*) AS [row_count], "
-                f"MAX(CASE WHEN {_unsafe_text(column)} THEN 1 ELSE 0 END) AS [unsafe] "
-                f"FROM [facet_source] GROUP BY [{column}]"
-                for column in columns
-            )
-            rows = self._query(
-                "facets",
-                f"{base}, [facet_source] AS (SELECT {source} FROM [scoped]) {branches}",
-                parameters, max_rows=_MAX_FACET_ROWS,
-            )
+        base, parameters = self._base(scope, generation)
+        source = ", ".join(
+            f"COALESCE([{column}], '') COLLATE {_COLLATION} AS [{column}]"
+            for column in columns
+        )
+        branches = " UNION ALL ".join(
+            f"SELECT '{column}' AS [facet], [{column}] AS [value], "
+            "COUNT_BIG(*) AS [row_count], "
+            f"MAX(CASE WHEN {_unsafe_text(column)} THEN 1 ELSE 0 END) AS [unsafe] "
+            f"FROM [facet_source] GROUP BY [{column}]"
+            for column in columns
+        )
+        rows = self._query(
+            "facets",
+            f"{base}, [facet_source] AS (SELECT {source} FROM [scoped]) {branches}",
+            parameters, max_rows=_MAX_FACET_ROWS,
+        )
         counts: dict[str, dict[str, int]] = {column: {} for column in columns}
         for row in rows:
             facet, value, count = row.get("facet"), row.get("value"), row.get("row_count")
@@ -1087,9 +1319,7 @@ class FabricSqlInventoryQueryAdapter:
             ):
                 raise InventoryQueryUnavailableError("Inventory SQL facets are invalid")
             if row.get("unsafe"):
-                raise InventoryQueryUnavailableError(
-                    "Inventory SQL facets cannot represent non-ASCII or padded values"
-                )
+                raise _TextNotExact
             counts[facet][value] = count
         totals = {sum(values.values()) for values in counts.values()}
         if len(totals) != 1:
@@ -1104,6 +1334,80 @@ class FabricSqlInventoryQueryAdapter:
             },
             represented_count=totals.pop(),
             generation_id=generation,
+        )
+
+    def _paas_groups_sql(self, scope: Scope, generation: str) -> list[dict[str, Any]]:
+        unsafe = " OR ".join(_unsafe_text(column) for column in ("resource_type", "sku", "tier"))
+        base, bound = self._base(scope, generation)
+        rows = self._query(
+            "paas_groups",
+            f"{base}, [paas] AS (SELECT [resource_type] COLLATE {_COLLATION} AS [resource_type], "
+            f"[sku] COLLATE {_COLLATION} AS [sku], [tier] COLLATE {_COLLATION} AS [tier], "
+            f"[resource_id] COLLATE {_COLLATION} AS [resource_id] FROM [scoped] "
+            f"WHERE [family] COLLATE {_COLLATION} = ?) "
+            "SELECT [resource_type], [sku], [tier], COUNT_BIG(*) AS [row_count], "
+            f"MIN(LOWER([resource_id])) AS [first_id], "
+            f"MAX(CASE WHEN {_unsafe_text('resource_id', padding=False)} THEN 1 ELSE 0 END) "
+            "AS [id_unsafe], "
+            f"MAX(CASE WHEN {unsafe} THEN 1 ELSE 0 END) AS [unsafe] "
+            "FROM [paas] GROUP BY [resource_type], [sku], [tier]",
+            (*bound, "paas"), max_rows=_MAX_GROUP_ROWS,
+        )
+        merged: dict[str, list[dict[str, Any]]] = {}
+        for row in rows:
+            resource_type, count = row.get("resource_type"), row.get("row_count")
+            sku, tier = row.get("sku"), row.get("tier")
+            if (
+                not isinstance(resource_type, str) or type(count) is not int or count < 1
+                or not isinstance(row.get("first_id"), str)
+                or any(value is not None and not isinstance(value, str) for value in (sku, tier))
+            ):
+                raise InventoryQueryUnavailableError("Inventory SQL PaaS group is invalid")
+            if row.get("unsafe"):
+                raise _TextNotExact
+            key = f"{resource_type.replace('/', ':')}|{sku or 'Unknown'}|{tier or 'Unknown'}"
+            merged.setdefault(key, []).append(row)
+        # The in-memory service takes a group's descriptive fields from its first row
+        # by casefolded resource id and orders keys by casefold with first-seen ties;
+        # SQL LOWER only mirrors that for ASCII identities.
+        folded: dict[str, int] = {}
+        for key in merged:
+            folded[key.casefold()] = folded.get(key.casefold(), 0) + 1
+        groups: list[tuple[str, str, dict[str, Any]]] = []
+        for key, parts in merged.items():
+            first = min(parts, key=lambda part: part["first_id"])
+            if (len(parts) > 1 or folded[key.casefold()] > 1) and any(
+                part.get("id_unsafe") for part in parts
+            ):
+                raise _TextNotExact
+            groups.append((key, first["first_id"], {
+                "key": key,
+                "resource_type": first["resource_type"],
+                "sku": first["sku"] or "",
+                "tier": first["tier"] or "",
+                "resource_count": sum(part["row_count"] for part in parts),
+            }))
+        groups.sort(key=lambda item: (item[0].casefold(), item[1]))
+        return [group for _key, _first, group in groups]
+
+    def _paas_groups_python(self, scope: Scope, generation: str) -> list[dict[str, Any]]:
+        """Group a bounded read with the in-memory service's own grouping and ordering."""
+        from .models import _text
+        from .service import paas_group_dicts
+
+        rows = [
+            row for row in self._read_scoped(
+                scope, generation, ("family", "resource_id", "resource_type", "sku", "tier")
+            )
+            if row.get("family") == "paas"
+        ]
+        rows.sort(key=lambda row: _text(row.get("resource_id")).casefold())
+        return paas_group_dicts(
+            _PaasRow(
+                _text(row.get("resource_type")).casefold(), _text(row.get("sku")),
+                _text(row.get("tier")),
+            )
+            for row in rows
         )
 
     def list_paas_groups(
@@ -1126,65 +1430,13 @@ class FabricSqlInventoryQueryAdapter:
         else:
             _validate_page(offset, limit)
         generation = _capture_generation(self._active_generation_provider)
-        unsafe = " OR ".join(_unsafe_text(column) for column in ("resource_type", "sku", "tier"))
         if scope_predicate(scope, "paas").never:
-            rows: list[dict[str, Any]] = []
+            ordered: list[dict[str, Any]] = []
         else:
-            base, bound = self._base(scope, generation)
-            rows = self._query(
-                "paas_groups",
-                f"{base}, [paas] AS (SELECT [resource_type] COLLATE {_COLLATION} AS [resource_type], "
-                f"[sku] COLLATE {_COLLATION} AS [sku], [tier] COLLATE {_COLLATION} AS [tier], "
-                f"[resource_id] COLLATE {_COLLATION} AS [resource_id] FROM [scoped] "
-                f"WHERE [family] COLLATE {_COLLATION} = ?) "
-                "SELECT [resource_type], [sku], [tier], COUNT_BIG(*) AS [row_count], "
-                f"MIN(LOWER([resource_id])) AS [first_id], "
-                f"MAX(CASE WHEN {_unsafe_text('resource_id', padding=False)} THEN 1 ELSE 0 END) "
-                "AS [id_unsafe], "
-                f"MAX(CASE WHEN {unsafe} THEN 1 ELSE 0 END) AS [unsafe] "
-                "FROM [paas] GROUP BY [resource_type], [sku], [tier]",
-                (*bound, "paas"), max_rows=_MAX_GROUP_ROWS,
-            )
-        merged: dict[str, list[dict[str, Any]]] = {}
-        for row in rows:
-            resource_type, count = row.get("resource_type"), row.get("row_count")
-            sku, tier = row.get("sku"), row.get("tier")
-            if (
-                not isinstance(resource_type, str) or type(count) is not int or count < 1
-                or not isinstance(row.get("first_id"), str)
-                or any(value is not None and not isinstance(value, str) for value in (sku, tier))
-            ):
-                raise InventoryQueryUnavailableError("Inventory SQL PaaS group is invalid")
-            if row.get("unsafe"):
-                raise InventoryQueryUnavailableError(
-                    "Inventory SQL PaaS groups cannot represent non-ASCII or padded values"
-                )
-            key = f"{resource_type.replace('/', ':')}|{sku or 'Unknown'}|{tier or 'Unknown'}"
-            merged.setdefault(key, []).append(row)
-        # The in-memory service takes a group's descriptive fields from its first row
-        # by casefolded resource id and orders keys by casefold with first-seen ties;
-        # SQL LOWER only mirrors that for ASCII identities.
-        folded: dict[str, int] = {}
-        for key in merged:
-            folded[key.casefold()] = folded.get(key.casefold(), 0) + 1
-        groups: list[tuple[str, str, dict[str, Any]]] = []
-        for key, parts in merged.items():
-            first = min(parts, key=lambda part: part["first_id"])
-            if (len(parts) > 1 or folded[key.casefold()] > 1) and any(
-                part.get("id_unsafe") for part in parts
-            ):
-                raise InventoryQueryUnavailableError(
-                    "Inventory SQL PaaS group ordering cannot represent non-ASCII identities"
-                )
-            groups.append((key, first["first_id"], {
-                "key": key,
-                "resource_type": first["resource_type"],
-                "sku": first["sku"] or "",
-                "tier": first["tier"] or "",
-                "resource_count": sum(part["row_count"] for part in parts),
-            }))
-        groups.sort(key=lambda item: (item[0].casefold(), item[1]))
-        ordered = [group for _key, _first, group in groups]
+            try:
+                ordered = self._paas_groups_sql(scope, generation)
+            except _TextNotExact:
+                ordered = self._paas_groups_python(scope, generation)
         page = _group_page(
             ordered, offset, limit, query, dict(filters or {}),
             ("provider", "resource_type", "sku_tier"), ("resource_type", "sku", "tier"),
@@ -1200,57 +1452,35 @@ class FabricSqlInventoryQueryAdapter:
 
         Keys follow ``group_key`` exactly. Lifecycle depends only on a group's
         name and version, so no per-machine row is read. SQL ignores trailing
-        spaces when grouping and only ASCII is safe to mirror, so any padded or
-        non-ASCII name or version fails closed.
+        spaces when grouping and only ASCII is safe to mirror, so a padded or
+        non-ASCII name or version, or an environment SQL cannot compare, is grouped in
+        Python over a bounded read of the scope's machines instead.
         """
-        from .models import group_key
-
         _require_scope(scope)
         generation = _capture_generation(self._active_generation_provider)
-        unsafe = " OR ".join(
-            f"{_unsafe_text(column)} OR [{column}] LIKE ' %'"
-            for column in ("os_name", "os_version")
-        )
+        identities: list[tuple[str, str, int, str]]
         if scope_predicate(scope, "os").never:
-            rows: list[dict[str, Any]] = []
+            identities = []
         else:
-            base, bound = self._base(scope, generation)
-            rows = self._query(
-                "os_groups",
-                f"{base}, [os] AS (SELECT [os_name] COLLATE {_COLLATION} AS [os_name], "
-                f"[os_version] COLLATE {_COLLATION} AS [os_version], "
-                f"[observed_at] COLLATE {_COLLATION} AS [observed_at] FROM [scoped] "
-                f"WHERE [family] COLLATE {_COLLATION} = ?) "
-                "SELECT [os_name], [os_version], COUNT_BIG(*) AS [row_count], "
-                "MAX([observed_at]) AS [latest_observed_at], "
-                f"MAX(CASE WHEN {unsafe} THEN 1 ELSE 0 END) AS [unsafe] "
-                "FROM [os] GROUP BY [os_name], [os_version]",
-                (*bound, "os"), max_rows=_MAX_GROUP_ROWS,
-            )
+            try:
+                if self._environment_in_python(scope, generation):
+                    raise _TextNotExact
+                identities = self._os_identities_sql(scope, generation)
+            except _TextNotExact:
+                identities = self._os_identities_python(scope, generation)
         merged: dict[tuple[str, str], dict[str, Any]] = {}
-        for row in rows:
-            name, version = row.get("os_name"), row.get("os_version")
-            count, latest = row.get("row_count"), row.get("latest_observed_at")
-            if (
-                any(value is not None and not isinstance(value, str) for value in (name, version))
-                or type(count) is not int or count < 1
-                or not isinstance(latest, str)
-            ):
-                raise InventoryQueryUnavailableError("Inventory SQL OS group is invalid")
-            if row.get("unsafe"):
-                raise InventoryQueryUnavailableError(
-                    "Inventory SQL OS groups cannot represent non-ASCII or padded values"
-                )
-            identity = (name or "Unknown OS", version or "Unknown")
-            existing = merged.get(identity)
+        for name, version, count, latest in identities:
+            existing = merged.get((name, version))
             if existing is None:
-                merged[identity] = {
-                    "os_name": identity[0], "os_version": identity[1],
+                merged[(name, version)] = {
+                    "os_name": name, "os_version": version,
                     "machine_count": count, "observed_at": latest,
                 }
             else:
                 existing["machine_count"] += count
                 existing["observed_at"] = max(existing["observed_at"], latest)
+        from .models import group_key
+
         groups: dict[str, dict[str, Any]] = {}
         for group in merged.values():
             key = group_key(group["os_name"], group["os_version"])
@@ -1264,6 +1494,58 @@ class FabricSqlInventoryQueryAdapter:
             generation_id=generation,
         )
 
+    def _os_identities_sql(
+        self, scope: Scope, generation: str
+    ) -> list[tuple[str, str, int, str]]:
+        unsafe = " OR ".join(
+            f"{_unsafe_text(column)} OR [{column}] LIKE ' %'"
+            for column in ("os_name", "os_version")
+        )
+        base, bound = self._base(scope, generation)
+        rows = self._query(
+            "os_groups",
+            f"{base}, [os] AS (SELECT [os_name] COLLATE {_COLLATION} AS [os_name], "
+            f"[os_version] COLLATE {_COLLATION} AS [os_version], "
+            f"[observed_at] COLLATE {_COLLATION} AS [observed_at] FROM [scoped] "
+            f"WHERE [family] COLLATE {_COLLATION} = ?) "
+            "SELECT [os_name], [os_version], COUNT_BIG(*) AS [row_count], "
+            "MAX([observed_at]) AS [latest_observed_at], "
+            f"MAX(CASE WHEN {unsafe} THEN 1 ELSE 0 END) AS [unsafe] "
+            "FROM [os] GROUP BY [os_name], [os_version]",
+            (*bound, "os"), max_rows=_MAX_GROUP_ROWS,
+        )
+        identities: list[tuple[str, str, int, str]] = []
+        for row in rows:
+            name, version = row.get("os_name"), row.get("os_version")
+            count, latest = row.get("row_count"), row.get("latest_observed_at")
+            if (
+                any(value is not None and not isinstance(value, str) for value in (name, version))
+                or type(count) is not int or count < 1
+                or not isinstance(latest, str)
+            ):
+                raise InventoryQueryUnavailableError("Inventory SQL OS group is invalid")
+            if row.get("unsafe"):
+                raise _TextNotExact
+            identities.append((name or "Unknown OS", version or "Unknown", count, latest))
+        return identities
+
+    def _os_identities_python(
+        self, scope: Scope, generation: str
+    ) -> list[tuple[str, str, int, str]]:
+        """One identity per machine, named exactly as ``group_key`` names the group."""
+        from .models import _text
+
+        return [
+            (
+                _text(row.get("os_name"), "Unknown OS"), _text(row.get("os_version"), "Unknown"),
+                1, str(row.get("observed_at") or ""),
+            )
+            for row in self._read_scoped(
+                scope, generation, ("family", "os_name", "os_version", "observed_at")
+            )
+            if row.get("row_origin") == "os"
+        ]
+
     def list_os_narrative_groups(self, scope: Scope) -> InventoryOsNarrativePage:
         """Count scoped OS machines by identity, source type and review flag in one query.
 
@@ -1274,6 +1556,18 @@ class FabricSqlInventoryQueryAdapter:
         """
         _require_scope(scope)
         generation = _capture_generation(self._active_generation_provider)
+        if scope_predicate(scope, "os").never:
+            groups: list[dict[str, Any]] = []
+        else:
+            try:
+                if self._environment_in_python(scope, generation):
+                    raise _TextNotExact
+                groups = self._os_narrative_sql(scope, generation)
+            except _TextNotExact:
+                groups = self._os_narrative_python(scope, generation)
+        return InventoryOsNarrativePage(groups=groups, generation_id=generation)
+
+    def _os_narrative_sql(self, scope: Scope, generation: str) -> list[dict[str, Any]]:
         contract = generation_qualified_inventory_contracts()["inventory/os_observations"]
         table = (
             f"{_identifier(getattr(getattr(self._reader, 'endpoint', None), 'schema', 'dbo'))}."
@@ -1286,24 +1580,20 @@ class FabricSqlInventoryQueryAdapter:
             f"{_unsafe_text(column)} OR [{column}] LIKE ' %'"
             for column in ("os_name", "os_version")
         )
-        if predicate.never:
-            rows: list[dict[str, Any]] = []
-        else:
-            require_comparable_scope(self._reader, generation, scope)
-            rows = self._query(
-                "os_narrative_groups",
-                f"SELECT [os_name] COLLATE {_COLLATION} AS [os_name], "
-                f"[os_version] COLLATE {_COLLATION} AS [os_version], "
-                f"[source_type] COLLATE {_COLLATION} AS [source_type], "
-                "CASE WHEN [review_required] = 1 THEN 1 ELSE 0 END AS [review], "
-                "COUNT_BIG(*) AS [row_count], "
-                f"MAX(CASE WHEN {unsafe} THEN 1 ELSE 0 END) AS [unsafe] "
-                f"FROM {table} WHERE {' AND '.join(conditions)} "
-                f"GROUP BY [os_name] COLLATE {_COLLATION}, [os_version] COLLATE {_COLLATION}, "
-                f"[source_type] COLLATE {_COLLATION}, "
-                "CASE WHEN [review_required] = 1 THEN 1 ELSE 0 END",
-                tuple(parameters), max_rows=_MAX_GROUP_ROWS,
-            )
+        rows = self._query(
+            "os_narrative_groups",
+            f"SELECT [os_name] COLLATE {_COLLATION} AS [os_name], "
+            f"[os_version] COLLATE {_COLLATION} AS [os_version], "
+            f"[source_type] COLLATE {_COLLATION} AS [source_type], "
+            "CASE WHEN [review_required] = 1 THEN 1 ELSE 0 END AS [review], "
+            "COUNT_BIG(*) AS [row_count], "
+            f"MAX(CASE WHEN {unsafe} THEN 1 ELSE 0 END) AS [unsafe] "
+            f"FROM {table} WHERE {' AND '.join(conditions)} "
+            f"GROUP BY [os_name] COLLATE {_COLLATION}, [os_version] COLLATE {_COLLATION}, "
+            f"[source_type] COLLATE {_COLLATION}, "
+            "CASE WHEN [review_required] = 1 THEN 1 ELSE 0 END",
+            tuple(parameters), max_rows=_MAX_GROUP_ROWS,
+        )
         groups: list[dict[str, Any]] = []
         for row in rows:
             name, version = row.get("os_name"), row.get("os_version")
@@ -1315,28 +1605,43 @@ class FabricSqlInventoryQueryAdapter:
             ):
                 raise InventoryQueryUnavailableError("Inventory SQL OS narrative group is invalid")
             if row.get("unsafe"):
-                raise InventoryQueryUnavailableError(
-                    "Inventory SQL OS groups cannot represent non-ASCII or padded values"
-                )
+                raise _TextNotExact
             groups.append({
                 "os_name": name or "Unknown OS", "os_version": version or "Unknown",
                 "source_type": source_type, "review_required": bool(row["review"]),
                 "machine_count": count,
             })
-        return InventoryOsNarrativePage(groups=groups, generation_id=generation)
+        return groups
+
+    def _os_narrative_python(self, scope: Scope, generation: str) -> list[dict[str, Any]]:
+        """Count machines by identity, source type and review flag over a bounded table read."""
+        from .models import _text
+
+        counts: dict[tuple[str, str, str, bool], int] = {}
+        for row in read_scoped_table(
+            self._reader, generation, scope, "os",
+            ("os_name", "os_version", "source_type", "review_required"),
+        ):
+            source_type = row.get("source_type")
+            if not isinstance(source_type, str) or not source_type:
+                raise InventoryQueryUnavailableError("Inventory SQL OS narrative group is invalid")
+            identity = (
+                _text(row.get("os_name"), "Unknown OS"), _text(row.get("os_version"), "Unknown"),
+                source_type, row.get("review_required") == 1,
+            )
+            counts[identity] = counts.get(identity, 0) + 1
+        return [
+            {
+                "os_name": name, "os_version": version, "source_type": source_type,
+                "review_required": review, "machine_count": count,
+            }
+            for (name, version, source_type, review), count in counts.items()
+        ]
 
     @property
     def sql_reader(self) -> Any:
         """The bound SQL reader, for aggregate readers that share this adapter's endpoint."""
         return self._reader
-
-    def scope_representable(self, scope: Scope) -> bool:
-        """False when SQL cannot compare this scope's environment against stored text exactly."""
-        _require_scope(scope)
-        if not scope_environment_selected(scope):
-            return True
-        generation = _capture_generation(self._active_generation_provider)
-        return environment_text_comparable(self._reader, generation)
 
     def list_software_groups(
         self, scope: Scope, *, offset: int = 0, limit: int = 100
@@ -1361,8 +1666,20 @@ class FabricSqlInventoryQueryAdapter:
         where = " AND ".join(conditions)
         if predicate.never:
             total_rows, rows = 0, []
+        elif self._environment_in_python(scope, generation):
+            rows = read_scoped_table(
+                self._reader, generation, scope, "software",
+                (
+                    "software_name", "software_version", "source_type", "join_status",
+                    "publisher", "resource_id", "source_computer_id",
+                ),
+                max_rows=_MAX_SOFTWARE_ROWS,
+            )
+            rows.sort(key=lambda row: (
+                str(row.get("resource_id") or ""), str(row.get("source_computer_id") or "")
+            ))
+            total_rows = len(rows)
         else:
-            require_comparable_scope(self._reader, generation, scope)
             count = self._query(
                 "count",
                 f"SELECT COUNT_BIG(*) AS [total_count] FROM {schema}.{table} "
@@ -1479,15 +1796,11 @@ class FabricSqlInventoryQueryAdapter:
                 )
 
             return empty_batch()
+        if self._environment_in_python(captured_scope, generation):
+            return self._scan_python(captured_scope, generation, batch_size, listing, max_rows)
         base, parameters = self._base(captured_scope, generation, scan=not listing)
         projection = ", ".join(f"[{field}]" for field in _SQL_FIELDS)
-        order = (
-            f"[family] COLLATE {_COLLATION}, [resource_id] COLLATE {_COLLATION}, "
-            f"[row_origin] COLLATE {_COLLATION}, [ordering_source_type] COLLATE {_COLLATION}"
-            if listing else
-            f"[family] COLLATE {_COLLATION}, [resource_id] COLLATE {_COLLATION}, "
-            f"[ordering_source_type] COLLATE {_COLLATION}, [row_origin] COLLATE {_COLLATION}"
-        )
+        order = _LISTING_ORDER if listing else _SCAN_ORDER
         sql = (
             f"{base} SELECT {projection} FROM [scoped] ORDER BY {order} "
             "OFFSET ? ROWS FETCH NEXT ? ROWS ONLY"
@@ -1536,13 +1849,58 @@ class FabricSqlInventoryQueryAdapter:
 
         return batches()
 
+    def _scan_python(
+        self, scope: Scope, generation: str, batch_size: int, listing: bool, max_rows: int,
+    ) -> Iterator[InventoryScanBatch]:
+        """Scan a scope whose environment SQL cannot compare: match it in Python, then batch."""
+
+        def batches() -> Iterator[InventoryScanBatch]:
+            rows = list(self._read_scoped(
+                scope, generation, _SQL_FIELDS, scan=not listing, max_rows=max_rows
+            ))
+            total = len(rows)
+            for offset in range(0, max(total, 1), batch_size):
+                page = rows[offset : offset + batch_size]
+                complete = offset + len(page) >= total
+                if complete:
+                    self._require_visible_generation(generation)
+                yield InventoryScanBatch(
+                    resources=[
+                        _project(row, self._resource_payload_provider, scan=not listing)
+                        for row in page
+                    ],
+                    generation_id=generation, total=total, complete=complete,
+                )
+
+        return batches()
+
     def list_containment(self, scope: Scope) -> list[dict[str, Any]]:
-        """Read distinct, scoped containment keys from one visible generation."""
+        """Read distinct, scoped containment keys from one visible generation.
+
+        SQL returns the distinct (subscription, resource group) pairs and Python derives
+        the keys. When two pairs would share a casefolded key, which spelling represents
+        it depends on row order, so the pairs are read in the in-memory service's order
+        instead; that read is also how an environment SQL cannot compare is matched.
+        """
         _require_scope(scope)
         generation = _capture_generation(self._active_generation_provider)
         self._require_visible_generation(generation)
         if _scope_matches_nothing(scope):
             return _containment_rows(iter(()))
+        pairs: list[Mapping[str, Any]] | None = None
+        if not self._environment_in_python(scope, generation):
+            pairs = self._distinct_containers(scope, generation)
+            if _containment_ambiguous(pairs):
+                pairs = None
+        if pairs is None:
+            pairs = list(self._read_scoped(
+                scope, generation, ("family", "resource_id", "subscription_id", "resource_group")
+            ))
+        result = _containment_rows(iter(pairs))
+        self._require_visible_generation(generation)
+        return result
+
+    def _distinct_containers(self, scope: Scope, generation: str) -> list[Mapping[str, Any]]:
         base, parameters = self._base(scope, generation)
         sql = (
             f"{base}, [containers] AS (SELECT DISTINCT "
@@ -1553,23 +1911,48 @@ class FabricSqlInventoryQueryAdapter:
             f"[resource_group] COLLATE {_COLLATION} "
             "OFFSET ? ROWS FETCH NEXT ? ROWS ONLY"
         )
+        pairs: list[Mapping[str, Any]] = []
+        offset, batch_size = 0, 500
+        while True:
+            page = self._query(
+                "containment", sql, (*parameters, offset, batch_size + 1),
+                max_rows=batch_size + 1,
+            )
+            pairs.extend(page[:batch_size])
+            if len(page) <= batch_size:
+                return pairs
+            offset += batch_size
 
-        def keys() -> Iterator[Mapping[str, Any]]:
-            offset = 0
-            batch_size = 500
-            while True:
-                page = self._query(
-                    "containment",
-                    sql, (*parameters, offset, batch_size + 1), max_rows=batch_size + 1
-                )
-                yield from page[:batch_size]
-                if len(page) <= batch_size:
-                    return
-                offset += batch_size
+    def _lookup_sql(
+        self, scope: Scope, generation: str, resource_id: str
+    ) -> dict[str, Any] | None:
+        """One round trip: the first casefold-equal identity, plus whether SQL can be trusted.
 
-        result = _containment_rows(keys())
-        self._require_visible_generation(generation)
-        return result
+        The probe reports stored identities SQL cannot casefold (non-ASCII or padded) in
+        the scope, so a missing or found row is only believed when there are none.
+        """
+        base, parameters = self._base(scope, generation)
+        projection = ", ".join(f"[scoped].[{field}]" for field in _SQL_FIELDS)
+        unsafe = (
+            f"[resource_id] COLLATE {_COLLATION} LIKE '%[^ -~]%' OR [resource_id] LIKE '% '"
+        )
+        rows = self._query(
+            "lookup",
+            f"{base}, [probe] AS (SELECT CASE WHEN EXISTS (SELECT 1 FROM [scoped] WHERE "
+            f"{unsafe}) THEN 1 ELSE 0 END AS [text_unsafe]) "
+            f"SELECT TOP (1) {projection}, [probe].[text_unsafe] AS [text_unsafe] FROM [probe] "
+            f"LEFT JOIN [scoped] ON LOWER([scoped].[resource_id] COLLATE {_COLLATION}) = ? "
+            f"ORDER BY [scoped].[family] COLLATE {_COLLATION}, "
+            f"[scoped].[resource_id] COLLATE {_COLLATION}, "
+            f"[scoped].[ordering_source_type] COLLATE {_COLLATION}, "
+            f"[scoped].[row_origin] COLLATE {_COLLATION}",
+            (*parameters, resource_id.casefold()), max_rows=1,
+        )
+        if len(rows) != 1 or rows[0].get("text_unsafe") not in (0, 1):
+            raise InventoryQueryUnavailableError("Inventory SQL lookup is invalid")
+        if rows[0]["text_unsafe"]:
+            raise _TextNotExact
+        return rows[0] if rows[0].get("resource_id") is not None else None
 
     def get_resource(self, scope: Scope, resource_id: str) -> dict[str, Any] | None:
         """Return a scoped resource and containment, or ``None`` if not found."""
@@ -1578,30 +1961,25 @@ class FabricSqlInventoryQueryAdapter:
             raise TypeError("resource_id must be a string")
         if not resource_id:
             return None
-        if not resource_id.isascii() or not resource_id.isprintable():
-            raise InventoryQueryUnavailableError(
-                "Inventory SQL lookup cannot represent non-ASCII case folding"
-            )
         generation = _capture_generation(self._active_generation_provider)
         if _scope_matches_nothing(scope):
             return None
-        base, parameters = self._base(scope, generation)
-        projection = ", ".join(f"[{field}]" for field in _SQL_FIELDS)
-        rows = self._query(
-            "lookup",
-            f"{base} SELECT TOP (1) {projection} FROM [scoped] "
-            f"WHERE [resource_id] COLLATE {_COLLATION} NOT LIKE '%[^ -~]%' "
-            f"AND LOWER([resource_id] COLLATE {_COLLATION}) "
-            f"= LOWER(? COLLATE {_COLLATION}) "
-            f"ORDER BY [family] COLLATE {_COLLATION}, [resource_id] COLLATE {_COLLATION}, "
-            f"[ordering_source_type] COLLATE {_COLLATION}, [row_origin] COLLATE {_COLLATION}",
-            (*parameters, resource_id), max_rows=1,
-        )
-        if not rows:
+        filters = {"resource_id": resource_id}
+        row: dict[str, Any] | None = None
+        if not self._text_exact_required(scope, generation, filters):
+            try:
+                row = self._lookup_sql(scope, generation, resource_id)
+            except _TextNotExact:
+                pass
+            else:
+                if row is None:
+                    return None
+        if row is None:
+            _total, rows = self._select_rows_python(scope, generation, filters, 0, 1)
+            row = rows[0] if rows else None
+        if row is None or str(row.get("resource_id") or "").casefold() != resource_id.casefold():
             return None
-        if str(rows[0].get("resource_id") or "").casefold() != resource_id.casefold():
-            return None
-        resource = _project(rows[0], self._resource_payload_provider)
+        resource = _project(row, self._resource_payload_provider)
         subscription = str(resource.get("subscription_id") or "").strip()
         group = str(resource.get("resource_group") or "").strip()
         subscription_key = f"/subscriptions/{subscription}".casefold() if subscription else ""
@@ -1633,10 +2011,7 @@ class FabricSqlInventoryQueryAdapter:
                 self._reader, self.generation, scope, name=name, version=version,
                 mappings=mappings, offset=offset, limit=limit,
             )
-        if not all(
-            isinstance(value, str) and value and value.isascii() and value.isprintable()
-            for value in (name, version)
-        ):
+        if not all(isinstance(value, str) and value for value in (name, version)):
             raise InventoryQueryUnavailableError("SQL cannot represent this software group")
         contract = generation_qualified_inventory_contracts()["inventory/software_observations"]
         table = (
@@ -1648,7 +2023,15 @@ class FabricSqlInventoryQueryAdapter:
         predicate = scope_predicate(scope, "software")
         if predicate.never:
             return InventorySoftwarePage([], 0, self.generation)
-        require_comparable_scope(self._reader, self.generation, scope)
+        from .software_groups import list_software_exact
+
+        if not environment_pushdown(self._reader, self.generation, scope) or any(
+            value != value.rstrip(" ") for value in (name, version)
+        ):
+            return list_software_exact(
+                self._reader, self.generation, scope, name=name, version=version,
+                mappings=(), offset=offset, limit=limit,
+            )
         conditions.extend(predicate.conditions())
         parameters.extend(predicate.parameters)
         conditions.extend((
@@ -1657,13 +2040,21 @@ class FabricSqlInventoryQueryAdapter:
         ))
         parameters.extend((name, version))
         where = " WHERE " + " AND ".join(conditions)
+        from .software_groups import ORDERING_UNSAFE
+
         count = self._reader.query(
-            f"SELECT COUNT_BIG(*) AS [total_count] FROM {table}{where}",
+            f"SELECT COUNT_BIG(*) AS [total_count], {ORDERING_UNSAFE} AS [ordering_unsafe] "
+            f"FROM {table}{where}",
             tuple(parameters), max_rows=1,
         )
         total = count[0].get("total_count") if len(count) == 1 else None
         if type(total) is not int or total < 0:
             raise InventoryQueryUnavailableError("Inventory SQL software count is invalid")
+        if count[0].get("ordering_unsafe"):
+            return list_software_exact(
+                self._reader, self.generation, scope, name=name, version=version,
+                mappings=(), offset=offset, limit=limit,
+            )
         projection = ", ".join(f"[{field}]" for field in SOFTWARE_SQL_FIELDS)
         rows = self._reader.query(
             f"SELECT {projection} FROM {table}{where} "

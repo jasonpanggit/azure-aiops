@@ -15,7 +15,6 @@ from inventory_query_scenario import (
 from api.scope import Scope
 from intelligence.inventory.query_adapter import (
     FabricSqlInventoryQueryAdapter,
-    InventoryQueryUnavailableError,
 )
 from intelligence.inventory.read_port import InventoryReadPort
 from intelligence.inventory.service import InventoryService
@@ -190,34 +189,45 @@ def test_sql_round_trips_are_bounded(sample) -> None:
 
 
 @pytest.mark.parametrize("column", ["sku", "tier", "resource_type"])
-@pytest.mark.parametrize("value", ["Stándard", "S1 "])
-def test_non_ascii_or_padded_grouped_values_fail_closed(column, value) -> None:
+@pytest.mark.parametrize(
+    "value", ["Stándard", "Standard™", "S1\u200b", "S1\u00a0P", "Stra\u00dfe", "\u0130stanbul"]
+)
+def test_non_ascii_grouped_values_equal_the_in_memory_groups(column, value) -> None:
+    # Published resource types are casefolded; every published value is stripped.
     rows = _sample()
-    rows[0] = {**rows[0], column: value}
-    adapter, _service, _spy = _fixtures(rows)
-    with pytest.raises(InventoryQueryUnavailableError):
-        adapter.list_paas_groups(SUB_A)
+    rows[0] = {**rows[0], column: value.casefold() if column == "resource_type" else value}
+    adapter, service, _spy = _fixtures(rows)
+    page = adapter.list_paas_groups(SUB_A)
+    expected = service.paas_collection(SUB_A, filters=FILTERS)
+    assert page.data == {key: expected["data"][key] for key in page.data}
+    assert page.total == expected["total"]
+    assert page.row_count == expected["data"]["source_status"]["paas"]["row_count"]
 
 
 @pytest.mark.parametrize("column", ["resource_group", "resource_type"])
-@pytest.mark.parametrize("value", ["rg-é", "rg-1 "])
-def test_non_ascii_or_padded_facet_values_fail_closed(column, value) -> None:
+@pytest.mark.parametrize("value", ["rg-é", "rg-\u00a01", "rg-1\u200b", "Gro\u00dfe-RG"])
+def test_non_ascii_facet_values_equal_the_in_memory_facets(column, value) -> None:
     rows = _sample()
-    rows[0] = {**rows[0], column: value}
-    adapter, _service, _spy = _fixtures(rows)
-    with pytest.raises(InventoryQueryUnavailableError):
-        adapter.resource_facets(SUB_A)
+    rows[0] = {**rows[0], column: value.casefold() if column == "resource_type" else value}
+    adapter, service, _spy = _fixtures(rows)
+    for scope in (SUB_A, ALL):
+        facets = adapter.resource_facets(scope)
+        expected = _expected_facets(service, scope)
+        assert facets.facets == expected["facets"]
+        assert facets.represented_count == expected["represented_count"]
 
 
-def test_non_ascii_resource_id_fails_only_when_it_decides_group_fields() -> None:
+def test_non_ascii_resource_id_groups_equal_the_in_memory_groups() -> None:
     web = "microsoft.web/sites"
     mergeable = [
         _row(1, "paas", "sub-a", "rg-é", web, "Unknown", "Unknown", resource_id="/s/é/a"),
         _row(2, "paas", "sub-a", "rg-é", web, None, None, resource_id="/s/é/b"),
+        _row(3, "paas", "sub-a", "rg-é", web, "S1", "Standard", resource_id="/s/É/c"),
     ]
-    adapter, _service, _spy = _fixtures(mergeable)
-    with pytest.raises(InventoryQueryUnavailableError):
-        adapter.list_paas_groups(SUB_A)
+    adapter, service, _spy = _fixtures(mergeable)
+    assert adapter.list_paas_groups(SUB_A).data["groups"] == (
+        service.paas_collection(SUB_A, filters=FILTERS)["data"]["groups"]
+    )
     plain = [_row(1, "paas", "sub-a", "rg-é", web, "S1", "Standard", resource_id="/s/é/a")]
     adapter, service, _spy = _fixtures(plain)
     assert adapter.list_paas_groups(SUB_A).data["groups"] == (

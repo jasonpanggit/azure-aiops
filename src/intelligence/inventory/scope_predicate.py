@@ -12,11 +12,13 @@ returned clause or, when the predicate is constant-false, answers empty without 
 
 from __future__ import annotations
 
-from collections.abc import Hashable
+from collections.abc import Hashable, Mapping
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Literal
 
-from api.scope import Scope
+from api.scope import Scope, scope_attributes
+
+from .models import _text
 
 SQL_COLLATION = "Latin1_General_100_BIN2_UTF8"
 ObservationFamily = Literal["os", "software", "paas"]
@@ -48,9 +50,15 @@ class ScopePredicate:
 
 
 def scope_predicate(
-    scope: Scope, family: ObservationFamily, *, collation: str = SQL_COLLATION
+    scope: Scope, family: ObservationFamily, *, collation: str = SQL_COLLATION,
+    environment: bool = True,
 ) -> ScopePredicate:
-    """Build the predicate selecting exactly the family rows ``Scope.matches`` accepts."""
+    """Build the predicate selecting exactly the family rows ``Scope.matches`` accepts.
+
+    With ``environment=False`` the environment clause is left out, so the predicate
+    selects a superset and the caller applies ``scope_row_matches`` to every row; that is
+    how environment text SQL cannot casefold exactly is matched.
+    """
     attributable = ATTRIBUTABLE_DIMENSIONS.get(family)
     if attributable is None:
         raise ValueError(f"Unknown inventory observation family {family!r}")
@@ -66,9 +74,9 @@ def scope_predicate(
             f"({', '.join('?' for _ in subscriptions)})"
         )
         parameters.extend(subscriptions)
-    if environments := sorted(scope.values("environment")):
+    if environment and (environments := sorted(scope.values("environment"))):
         # Python: str.strip().casefold(); equal to this only for printable ASCII text,
-        # which routing and ``environment_text_comparable`` guarantee before it is used.
+        # which ``environment_pushdown`` guarantees before this clause is used.
         parts.append(
             f"LOWER(LTRIM(RTRIM([environment]))) COLLATE {collation} IN "
             f"({', '.join('?' for _ in environments)})"
@@ -90,14 +98,35 @@ def scope_cache_key(scope: Scope) -> Hashable:
     )
 
 
-def scope_values_sql_comparable(scope: Scope) -> bool:
-    """True when every request value SQL has to compare is printable ASCII.
+def scope_environment_values_sql_comparable(scope: Scope) -> bool:
+    """True when every environment value SQL would have to compare is printable ASCII.
 
-    Only ``environment`` values are compared against stored text with ``LOWER``;
-    subscription keys are already casefolded and unattributable dimensions are never
-    compared at all.
+    Scope values are already stripped and casefolded; subscription keys are compared by
+    binary equality and unattributable dimensions are never compared at all.
     """
     return all(
         isinstance(value, str) and value.isascii() and value.isprintable()
         for value in scope.values("environment")
     )
+
+
+def scope_row_family(row: Mapping[str, Any]) -> ObservationFamily:
+    """The attribution family of a SQL row: OS-table rows carry an environment, others do not."""
+    return "os" if row.get("row_origin", row.get("family")) == "os" else "paas"
+
+
+def scope_row_matches(
+    scope: Scope, row: Mapping[str, Any], family: ObservationFamily | None = None
+) -> bool:
+    """``Scope.matches`` over the attributes the in-memory service attributes for this row.
+
+    Mirrors ``InventoryService._scoped``/``_scoped_software``/``_scoped_resources``:
+    subscription for every family, plus the published environment (``Unknown`` when
+    blank) for OS and software rows. Applied in Python, so environment text is
+    normalized by ``str.strip().casefold()`` itself, never by SQL.
+    """
+    family = family or scope_row_family(row)
+    attributes: dict[str, Any] = {"subscription_id": row.get("subscription_id")}
+    if family in ("os", "software"):
+        attributes["environment"] = _text(row.get("environment"), "Unknown")
+    return scope.matches(scope_attributes(attributes))

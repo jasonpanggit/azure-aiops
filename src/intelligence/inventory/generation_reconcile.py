@@ -22,7 +22,6 @@ from typing import Any
 from api.scope import Scope
 
 from .query_adapter import InventoryQueryUnavailableError
-from .scope_predicate import scope_values_sql_comparable
 
 _LOGGER = logging.getLogger(__name__)
 _PAGE_SIZE = 10_000
@@ -30,6 +29,8 @@ _MAX_SUBSCRIPTIONS = 16
 _ABSENT_SUBSCRIPTION = "reconcile-absent-subscription"
 _ABSENT_ENVIRONMENT = "reconcile-absent-environment"
 _UNATTRIBUTABLE_PROBE = "reconcile-unattributable"
+_TEXT_PROBES_PER_FIELD = 2
+_TEXT_FIELDS = ("resource_group", "resource_type", "resource_name", "resource_id")
 
 
 class InventoryReconciliationError(InventoryQueryUnavailableError):
@@ -44,6 +45,7 @@ class GenerationReconciliation:
     subscription_count: int
     seconds: float
     dimension_probe_count: int = 0
+    text_probe_count: int = 0
 
 
 class GenerationReconciler:
@@ -267,20 +269,31 @@ def reconcile_generation(
             raise _differs("dimension containment")
         tick()
 
+    # 9. Non-ASCII text: SQL never casefolds or strips it, so each text filter, identity
+    # lookup and group detail over a sample of the generation's own non-ASCII values must
+    # equal the source's (bounded by ``_TEXT_PROBES_PER_FIELD`` per field).
+    text_probes = _reconcile_text(checked, service, rows, everything, tick)
+
     result = GenerationReconciliation(
         row_count=len(rows), subscription_count=len(subscriptions),
         seconds=monotonic() - started, dimension_probe_count=len(probes),
+        text_probe_count=text_probes,
     )
     _LOGGER.info(
-        "inventory_generation_reconciled rows=%d subscriptions=%d dimension_probes=%d seconds=%.2f",
+        "inventory_generation_reconciled rows=%d subscriptions=%d dimension_probes=%d "
+        "text_probes=%d seconds=%.2f",
         result.row_count, result.subscription_count, result.dimension_probe_count,
-        result.seconds,
+        result.text_probe_count, result.seconds,
     )
     return result
 
 
 def _dimension_probe_scopes(checked: Any, service: Any, subscriptions: list[str]) -> list[Scope]:
-    """One unattributable-dimension scope and, when SQL can compare it, one environment scope."""
+    """One unattributable-dimension scope, one environment scope and one non-ASCII one.
+
+    An environment SQL cannot compare exactly is matched in Python, so it is probed
+    like any other and must equal the source.
+    """
     unattributable: dict[str, list[str]] = {"business_service": [_UNATTRIBUTABLE_PROBE]}
     if subscriptions:
         unattributable["subscription"] = [subscriptions[0]]
@@ -290,12 +303,69 @@ def _dimension_probe_scopes(checked: Any, service: Any, subscriptions: list[str]
         if str(row.environment).strip()
     } | {str(row.environment).strip().casefold() for row in service.snapshot.software_observations
          if str(row.environment).strip()})
-    for environment in environments or [_ABSENT_ENVIRONMENT]:
-        probe = Scope.from_mapping({"environment": [environment]})
-        # Text SQL cannot compare exactly is served by the source, so it is not a SQL probe.
-        if scope_values_sql_comparable(probe) and checked.scope_representable(probe):
-            probes.append(probe)
-            break
+    chosen = [value for value in environments if value.isascii()][:1] or [_ABSENT_ENVIRONMENT]
+    chosen += [value for value in environments if not value.isascii()][:1]
+    probes.extend(Scope.from_mapping({"environment": [value]}) for value in dict.fromkeys(chosen))
+    return probes
+
+
+def _non_ascii(value: Any) -> bool:
+    return isinstance(value, str) and bool(value) and not value.isascii()
+
+
+def _reconcile_text(
+    checked: Any, service: Any, rows: list[dict[str, Any]], everything: Scope,
+    tick: Callable[[], None],
+) -> int:
+    """Probe the generation's non-ASCII text through every text-matching read path."""
+    from .service import resource_group_key
+
+    probes = 0
+    samples: dict[str, dict[str, None]] = {field: {} for field in _TEXT_FIELDS}
+    for row in rows:
+        for field in _TEXT_FIELDS:
+            value = row.get(field)
+            if _non_ascii(value) and len(samples[field]) < _TEXT_PROBES_PER_FIELD:
+                samples[field].setdefault(value)
+    filters = {
+        "resource_group": "resource_group", "resource_type": "resource_type",
+        "resource_name": "query", "resource_id": "query",
+    }
+    for field, values in samples.items():
+        for value in values:
+            checked.list_resources(everything, offset=0, limit=1, **{filters[field]: value})
+            probes += 1
+            if field == "resource_id":
+                checked.resolve_asset(everything, value)
+                probes += 1
+            tick()
+    from .models import group_key
+
+    os_keys = list(dict.fromkeys(
+        group_key(row.os_name, row.os_version) for row in service.snapshot.observations
+        if _non_ascii(row.os_name) or _non_ascii(row.os_version)
+    ))[:_TEXT_PROBES_PER_FIELD]
+    for key in os_keys:
+        checked.os_detail(key, everything, offset=0, limit=10)
+        probes += 1
+    paas_keys = list(dict.fromkeys(
+        resource_group_key(row) for row in service.snapshot.resource_observations
+        if row.family == "paas" and any(
+            _non_ascii(value) for value in (row.resource_type, row.sku, row.tier)
+        )
+    ))[:_TEXT_PROBES_PER_FIELD]
+    for key in paas_keys:
+        checked.paas_detail(key, everything, offset=0, limit=10)
+        probes += 1
+    software = list(dict.fromkeys(
+        (item.software_name, item.software_version)
+        for item in service.snapshot.software_observations
+        if _non_ascii(item.software_name) or _non_ascii(item.software_version)
+    ))[:_TEXT_PROBES_PER_FIELD]
+    for name, version in software:
+        checked.software_detail(name, version, everything, offset=0, limit=10)
+        probes += 1
+    tick()
     return probes
 
 

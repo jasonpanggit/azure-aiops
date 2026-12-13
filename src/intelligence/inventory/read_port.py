@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from collections import Counter
 from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any
@@ -8,6 +7,7 @@ from typing import Any
 from .local_query_adapter import BoundedLocalInventoryQueryAdapter
 from .query_adapter import InventoryScanBatch
 from .service import InventoryService
+from .text_parity import facets_for_rows, listing_row_matches
 
 _LOCAL_SCAN_MAX_ROWS = 50_000
 
@@ -138,29 +138,13 @@ class InventoryReadPort:
         rows = list(result["data"]["resources"])
         facets = facets_for_rows(rows)
         represented_count = len(rows)
-        if family:
-            rows = [row for row in rows if row.get("family") == family]
-        if resource_type:
-            wanted = resource_type.casefold()
-            rows = [
-                row
-                for row in rows
-                if str(row.get("resource_type") or "").casefold() == wanted
-            ]
-        if resource_group:
-            rows = [
-                row for row in rows
-                if str(row.get("resource_group") or "").casefold() == resource_group.casefold()
-            ]
-        if query:
-            wanted_query = query.casefold()
-            rows = [
-                row for row in rows
-                if any(
-                    wanted_query in str(row.get(key) or "").casefold()
-                    for key in ("resource_name", "resource_id", "resource_type")
-                )
-            ]
+        rows = [
+            row for row in rows
+            if listing_row_matches(
+                row, family=family, resource_type=resource_type,
+                resource_group=resource_group, query=query,
+            )
+        ]
         grouped_result = (
             self.service.collection(scope, offset=0, limit=None)
             if family == "os"
@@ -176,6 +160,7 @@ class InventoryReadPort:
             else []
         )
         if resource_type:
+            wanted = resource_type.casefold()
             groups = [
                 group
                 for group in groups
@@ -344,20 +329,6 @@ class InventoryReadPort:
         }
 
 
-def facets_for_rows(rows: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
-    """Count family, resource type and resource group over a complete scoped listing."""
-    return {
-        key: [
-            {"value": value, "count": count}
-            for value, count in sorted(
-                Counter(str(row.get(key) or "") for row in rows).items()
-            )
-            if value
-        ]
-        for key in ("family", "resource_type", "resource_group")
-    }
-
-
 def _require_scope(scope: Any) -> None:
     if scope is None or not hasattr(scope, "matches") or not hasattr(scope, "to_dict"):
         raise TypeError("InventoryReadPort requires a server-derived effective scope")
@@ -371,4 +342,5 @@ __all__ = [
     "InventoryOsGroupRead",
     "InventoryOsLifecycleRead",
     "InventoryReadPort",
+    "facets_for_rows",
 ]
