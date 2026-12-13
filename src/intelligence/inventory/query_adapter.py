@@ -30,6 +30,13 @@ _MAX_SOFTWARE_ROWS = 50_000
 _MAX_FACET_ROWS = 50_000
 _MAX_GROUP_ROWS = 10_000
 _MAX_SCAN_ROWS = 50_000
+_MACHINE_ID_CHUNK = 500
+_OS_MACHINE_COLUMNS = (
+    "resource_id", "machine_name", "source_type", "os_name", "os_version", "subscription_id",
+    "resource_group", "environment", "observed_at", "source_status", "review_required",
+    "query_version", "os_type", "image_publisher", "image_offer", "image_sku",
+    "image_version", "computer_name", "machine_status",
+)
 _FACET_COLUMNS = ("family", "resource_type", "resource_group")
 _OS_FIELDS = (
     "family", "resource_id", "resource_name", "resource_type", "subscription_id",
@@ -1256,9 +1263,9 @@ class FabricSqlInventoryQueryAdapter:
                     raise InventoryQueryUnavailableError(
                         "Inventory family availability is invalid"
                     )
-            from .service import _status_warnings
+            from .group_projection import status_warnings
 
-            warnings = tuple(_status_warnings(dict(availability)))
+            warnings = tuple(status_warnings(dict(availability)))
         return InventoryResourcePage(
             resources=[_project(row, self._resource_payload_provider) for row in rows[:limit]],
             total=total,
@@ -1392,8 +1399,8 @@ class FabricSqlInventoryQueryAdapter:
 
     def _paas_groups_python(self, scope: Scope, generation: str) -> list[dict[str, Any]]:
         """Group a bounded read with the in-memory service's own grouping and ordering."""
+        from .group_projection import paas_group_dicts
         from .models import _text
-        from .service import paas_group_dicts
 
         rows = [
             row for row in self._read_scoped(
@@ -1421,7 +1428,7 @@ class FabricSqlInventoryQueryAdapter:
         ``query`` and ``filters`` are applied by that same code over the complete
         unfiltered groups (facets are computed before filtering); SQL never matches text.
         """
-        from .service import _group_page
+        from .group_projection import group_page as _group_page
 
         _require_scope(scope)
         if limit is None:
@@ -1643,13 +1650,57 @@ class FabricSqlInventoryQueryAdapter:
         """The bound SQL reader, for aggregate readers that share this adapter's endpoint."""
         return self._reader
 
+    def os_machine_rows(self, listing: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+        """Full published OS rows for a listing page, in the page's order, failing closed.
+
+        The listing projection omits the image, status and review columns a group
+        detail carries. They are read by exact identity (resource id and source type)
+        from the same pinned generation; SQL ignores trailing spaces when comparing,
+        so every candidate is matched again on its exact text and each listed row must
+        resolve to exactly one published row.
+        """
+        generation = _capture_generation(self._active_generation_provider)
+        wanted = [(str(row.get("resource_id") or ""), str(row.get("source_type") or "")) for row in listing]
+        if not wanted:
+            return []
+        contract = generation_qualified_inventory_contracts()["inventory/os_observations"]
+        table = (
+            f"{_identifier(getattr(getattr(self._reader, 'endpoint', None), 'schema', None) or 'dbo')}."
+            f"{_identifier(contract.table_name)}"
+        )
+        projection = ", ".join(
+            "CASE WHEN [review_required] = 1 THEN 1 ELSE 0 END AS [review_required]"
+            if column == "review_required" else f"[{column}]"
+            for column in _OS_MACHINE_COLUMNS
+        )
+        found: dict[tuple[str, str], dict[str, Any]] = {}
+        identities = sorted({resource_id for resource_id, _ in wanted})
+        for start in range(0, len(identities), _MACHINE_ID_CHUNK):
+            chunk = identities[start : start + _MACHINE_ID_CHUNK]
+            placeholders = ", ".join("?" for _ in chunk)
+            rows = self._query(
+                "os_machines",
+                f"SELECT {projection} FROM {table} WHERE "
+                f"[product_generation_id] COLLATE {_COLLATION} = ? AND "
+                f"[resource_id] COLLATE {_COLLATION} IN ({placeholders})",
+                (generation, *chunk), max_rows=len(chunk) * 8,
+            )
+            for row in rows:
+                key = (str(row.get("resource_id") or ""), str(row.get("source_type") or ""))
+                if key in found:
+                    raise InventoryQueryUnavailableError("Inventory SQL OS identity is ambiguous")
+                found[key] = {**row, "review_required": row.get("review_required") == 1}
+        if any(key not in found for key in wanted):
+            raise InventoryQueryUnavailableError("Inventory SQL OS machine row is missing")
+        return [found[key] for key in wanted]
+
     def list_software_groups(
         self, scope: Scope, *, offset: int = 0, limit: int = 100
     ) -> InventorySoftwareGroupPage:
         """Group bounded, scoped software rows with the legacy collection semantics."""
         from .fabric_contracts import generation_qualified_inventory_contracts
+        from .group_projection import make_software_group as _make_software_group
         from .models import SoftwareObservation
-        from .service import _make_software_group
 
         _require_scope(scope)
         _validate_page(offset, limit)

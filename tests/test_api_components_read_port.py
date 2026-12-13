@@ -101,8 +101,7 @@ class _NoService:
 def _port(name, estate):
     if name == "in-memory":
         return estate.local
-    local = _NoService() if name == "sql-no-service" else estate.local
-    return SqlRoutedInventoryReadPort(local, estate.provider)
+    return SqlRoutedInventoryReadPort(estate.provider, estate.legacy.eol_review)
 
 
 def _client(estate, variant, tmp_path):

@@ -4,6 +4,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any
 
+from .group_projection import containment_for
 from .local_query_adapter import BoundedLocalInventoryQueryAdapter
 from .query_adapter import InventoryScanBatch
 from .service import InventoryService
@@ -311,22 +312,7 @@ class InventoryReadPort:
         return sorted(containment.values(), key=lambda item: item["id"])
 
     def _containment_for(self, row: dict[str, Any]) -> dict[str, Any]:
-        subscription_id = str(row.get("subscription_id") or "").strip()
-        resource_group = str(row.get("resource_group") or "").strip()
-        subscription_key = f"/subscriptions/{subscription_id}".casefold() if subscription_id else ""
-        resource_group_key = (
-            f"{subscription_key}/resourcegroups/{resource_group}".casefold()
-            if subscription_key and resource_group
-            else ""
-        )
-        return {
-            # Management group ancestry is not yet carried on ResourceObservation
-            # rows (Phase 7 scope); left None until a management-group-aware
-            # ingestion source populates it. Absent, not fabricated.
-            "management_group_id": None,
-            "subscription_id": subscription_key or None,
-            "resource_group_id": resource_group_key or None,
-        }
+        return containment_for(row)
 
 
 def _require_scope(scope: Any) -> None:

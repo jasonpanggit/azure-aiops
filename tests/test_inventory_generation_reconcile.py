@@ -14,6 +14,11 @@ from inventory_query_scenario import (
     SqliteInventorySqlReader,
     inventory_query_rows,
 )
+from inventory_served_parity import (
+    served_generation_from,
+    served_port,
+    without_row_evidence,
+)
 from test_inventory_sql_narrative import _load_software, _payload
 from test_inventory_sql_routing import (  # noqa: F401 - fixtures
     SCOPE,
@@ -59,15 +64,16 @@ def _checked(readers: Any) -> InventorySqlReadPort:  # noqa: F811
         adapter=FabricSqlInventoryQueryAdapter(
             reader=reader, generation=generation,
             family_availability_provider=FabricSqlInventoryAvailability(
-                reader=reader, generation=generation, source=served.source.service,
+                reader=reader, generation=generation, source=readers.legacy,
                 published_software_counts=True,
+                availability=served.generation.family_availability,
             ),
             sql_generation_visibility_verifier=FabricSqlInventoryGenerationVerifier(
                 reader=reader, authority=InventoryProductAuthority(readers.product.root)
             ),
             resource_payload_provider=InventoryPayloadStore(readers.product.root).read,
         ),
-        source=served.source,
+        source=InventoryReadPort(readers.legacy),
     )
 
 
@@ -77,6 +83,11 @@ def _same(fast: Any, checked: Any, *, ignore: tuple[str, ...] = ()) -> None:
 
     # Key order matters for byte-identical responses, so compare serialized forms.
     assert json.dumps(strip(fast), default=str) == json.dumps(strip(checked), default=str)
+
+
+def _same_detail(fast: Any, checked: Any) -> None:
+    """A group detail equals the reference's, except per-row citations, which SQL lacks."""
+    _same(without_row_evidence(fast), without_row_evidence(checked), ignore=("evidence",))
 
 
 # ---------------------------------------------------------------------------
@@ -203,7 +214,8 @@ def test_reconciler_does_not_pin_estate_sized_tracebacks() -> None:
 def _provider(readers: Any, **kwargs: Any) -> Any:  # noqa: F811
     return inventory_product_provider(
         InventoryProductAuthority(readers.product.root), readers.sql,
-        source_root=readers.source_root, legacy=readers.legacy, **kwargs,
+        source_root=readers.source_root, eol_review=readers.legacy.eol_review,
+        mapping_repository=readers.legacy.mapping_repository, **kwargs,
     )
 
 
@@ -257,10 +269,12 @@ def test_warm_requests_cost_the_page_queries_only(readers) -> None:  # noqa: F81
     provider().resolve_asset(SCOPE, row["resource_id"])
     assert len(readers.sql.calls) == 2  # count + page
     readers.sql.calls.clear()
-    provider().os_collection(SCOPE, offset=0, limit=10)
-    provider().os_detail("Windows|2022", SCOPE, offset=0, limit=10)
-    provider().paas_detail("microsoft.web:sites|Unknown|Unknown", SCOPE, offset=0, limit=10)
-    assert not readers.sql.calls
+    provider().os_collection(scope := SCOPE, offset=0, limit=10)
+    assert not readers.sql.calls  # the scoped group aggregate is memoized after reconciliation
+    provider().os_detail("Windows|2022", scope, offset=0, limit=10)
+    provider().paas_detail("microsoft.web:sites|Unknown|Unknown", scope, offset=0, limit=10)
+    # Details read only their own rows: count, page and (OS) the published machine columns.
+    assert len(readers.sql.calls) <= 5
 
 
 @pytest.mark.parametrize("readers", [True], indirect=True)
@@ -333,7 +347,8 @@ def test_pointer_etag_change_reconciles_the_generation_again(readers) -> None:  
 
     authority = Rotating(readers.product.root)
     provider = inventory_product_provider(
-        authority, readers.sql, source_root=readers.source_root, legacy=readers.legacy,
+        authority, readers.sql, source_root=readers.source_root,
+        eol_review=readers.legacy.eol_review, mapping_repository=readers.legacy.mapping_repository,
     )
     provider()
     provider()
@@ -476,21 +491,32 @@ def test_served_responses_equal_the_checked_responses_for_every_route(readers) -
             served.paas_collection(scope, offset=0, limit=10),
             checked.paas_collection(scope, offset=0, limit=10), ignore=("evidence",),
         )
-        _same(served.os_collection(scope, offset=0, limit=10), checked.os_collection(scope, offset=0, limit=10))
+        _same(
+            served.os_collection(scope, offset=0, limit=10),
+            checked.os_collection(scope, offset=0, limit=10), ignore=("evidence",),
+        )
         for key in ("Windows|2022", "Missing|Missing"):
-            _same(served.os_detail(key, scope, offset=0, limit=5), checked.os_detail(key, scope, offset=0, limit=5))
+            _same_detail(
+                served.os_detail(key, scope, offset=0, limit=5),
+                checked.os_detail(key, scope, offset=0, limit=5),
+            )
             assert served.os_lifecycle_group(key, scope) == checked.os_lifecycle_group(key, scope)
             assert served.os_lifecycle_review(key, scope) == checked.os_lifecycle_review(key, scope)
         for key in ("microsoft.web:sites|Unknown|Unknown", "a:b|Unknown|Unknown"):
-            _same(served.paas_detail(key, scope, offset=0, limit=5), checked.paas_detail(key, scope, offset=0, limit=5))
+            _same_detail(
+                served.paas_detail(key, scope, offset=0, limit=5),
+                checked.paas_detail(key, scope, offset=0, limit=5),
+            )
         for name, version in (("Example App", "1.0"), ("Other App", "3.0"), ("Missing", "1.0")):
-            _same(
+            _same_detail(
                 served.software_detail(name, version, scope, offset=0, limit=5),
                 checked.software_detail(name, version, scope, offset=0, limit=5),
             )
         fast, reference = served.narrative(scope), checked.narrative(scope)
-        assert fast == reference
-        _same(fast.aggregates, reference.aggregates)
+        assert (fast.observed_at, fast.query_version) == (
+            reference.observed_at, reference.query_version
+        )
+        _same(fast.aggregates, reference.aggregates, ignore=("evidence",))
 
 
 # ---------------------------------------------------------------------------
@@ -514,7 +540,6 @@ def scale() -> SimpleNamespace:
     _load_software(sql, "gen-1", [])
     source = InventoryService(_payload(_SCALE_ROWS, []))
     reader = InventorySqlReader(sql)
-    from intelligence.inventory.product_reader import ReconciledInventorySqlReadPort
 
     def adapter(availability: Any) -> FabricSqlInventoryQueryAdapter:
         return FabricSqlInventoryQueryAdapter(
@@ -528,12 +553,14 @@ def scale() -> SimpleNamespace:
         )),
         source=InventoryReadPort(source),
     )
-    served = ReconciledInventorySqlReadPort(
-        adapter=adapter(lambda _scope, _generation: source.family_availability()),
-        source=InventoryReadPort(source),
+    served = served_port(
+        adapter(lambda _scope, _generation: served_generation_from(
+            source, "gen-1"
+        ).family_availability()),
+        source,
     )
     started = time.perf_counter()
-    result = reconcile_generation(checked)
+    result = reconcile_generation(checked, served=served)
     return SimpleNamespace(
         checked=checked, served=served, sql=sql, reconciliation=result,
         seconds=time.perf_counter() - started,
@@ -568,7 +595,11 @@ def test_25001_row_responses_equal_the_checked_responses(scale, scope) -> None:
         served.paas_collection(scope, offset=0, limit=50),
         checked.paas_collection(scope, offset=0, limit=50), ignore=("evidence",),
     )
-    assert served.narrative(scope) == checked.narrative(scope)
+    got, expected = served.narrative(scope), checked.narrative(scope)
+    assert (got.observed_at, got.query_version) == (expected.observed_at, expected.query_version)
+    assert {k: v for k, v in got.aggregates.items() if k != "evidence"} == {
+        k: v for k, v in expected.aggregates.items() if k != "evidence"
+    }
     probe = "/subscriptions/sub-a/resourceGroups/rg-late/providers/microsoft.compute/virtualmachines/resource-19999"
     assert served.resolve_asset(scope, probe) == checked.resolve_asset(scope, probe)
 

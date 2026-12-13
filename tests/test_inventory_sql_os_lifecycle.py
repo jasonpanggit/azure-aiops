@@ -123,7 +123,7 @@ def _env(tmp_path: Path, rows: list[dict[str, Any]] | None = None, *, clock: Any
     )
     product = InventorySqlReadPort(adapter=adapter, source=InventoryReadPort(source))
     empty = InventoryReadPort(InventoryService({"observations": []}, eol_review=review))
-    staged = SqlRoutedInventoryReadPort(empty, lambda: product)
+    staged = SqlRoutedInventoryReadPort(lambda: product, review)
     return SimpleNamespace(
         rows=rows, review=review, source=source, baseline=baseline, sql=sql, spy=spy,
         staged=staged, empty=empty,

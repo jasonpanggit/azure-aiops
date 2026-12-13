@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from collections import Counter
-from collections.abc import Iterable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -18,6 +18,17 @@ from intelligence.lifecycle import EOLCatalog
 from storage.datasets import DatasetStore
 
 from .eol_review import EOLReviewService
+from .group_projection import (
+    family_availability_map,
+    group_lifecycle,
+    group_page,
+    make_software_group,
+    paas_group_dicts,
+    qualify_scope,
+    resource_group_key,
+    scope_warnings,
+    status_warnings,
+)
 from .mapping_repository import SoftwareMappingRepository
 from .mapping_service import MappingReadService
 from .models import (
@@ -30,99 +41,15 @@ from .models import (
     _text,
     group_key,
 )
-from .scope_attribution import INVENTORY_FAMILIES, scope_dimension_warnings
+from .scope_attribution import INVENTORY_FAMILIES
 from .software_normalization import (
     mapping_for_observation,
     project_mapping,
 )
 
-
-def qualify_scope(scope: Scope) -> dict[str, Any]:
-    """Qualify count semantics without inferring unpublished connection attribution."""
-    if scope.values("subscription_connection"):
-        return {
-            "status": "unsupported",
-            "unsupported_dimensions": ["subscription_connection"],
-            "reason": "connection_attribution_unavailable",
-        }
-    return {"status": "supported", "unsupported_dimensions": []}
-
-
-def _group_lifecycle(group: dict[str, Any]) -> str:
-    status = str(group.get("lifecycle_status") or "").casefold()
-    if group.get("review_required") or status == "unknown":
-        return "review"
-    if status in {"eol", "expired"}:
-        return "expired"
-    days = group.get("days_remaining")
-    if days is not None and 0 <= days <= 90:
-        return "expiring"
-    return "supported"
-
-
-def _group_values(group: dict[str, Any], field: str) -> list[str]:
-    if field == "lifecycle":
-        return [_group_lifecycle(group)]
-    if field == "provider":
-        return [str(group["resource_type"]).split("/")[0]]
-    if field == "sku_tier":
-        sku, tier = group.get("sku"), group.get("tier")
-        missing = "\u2014"
-        return [f"{sku or missing} / {tier or missing}" if sku or tier else "No SKU"]
-    value = group.get({"source_type": "source_types", "publisher": "publishers"}.get(field, field))
-    return [str(item) for item in (value if isinstance(value, list) else [value]) if item]
-
-
-def _group_page(
-    groups: list[dict[str, Any]], offset: int, limit: int | None, query: str,
-    filters: dict[str, str], facet_fields: tuple[str, ...], search_fields: tuple[str, ...],
-) -> dict[str, Any]:
-    if set(filters) - set(facet_fields):
-        raise ValueError("Unknown grouped inventory filter")
-    facets = {
-        field: [
-            {"value": value, "count": count}
-            for value, count in sorted(Counter(
-                value for group in groups for value in set(_group_values(group, field))
-            ).items())
-        ]
-        for field in facet_fields
-    }
-    wanted = query.strip().casefold()
-    matching = [
-        group for group in groups
-        if wanted in " ".join(str(group.get(field) or "") for field in search_fields).casefold()
-        and all(
-            not value or value.casefold() in {item.casefold() for item in _group_values(group, field)}
-            for field, value in filters.items()
-        )
-    ]
-    summary = {
-        field: sum(int(group.get(field) or 0) for group in matching)
-        for field in ("machine_count", "install_count", "unlinked_count", "resource_count")
-    }
-    summary.update({
-        "review_group_count": sum(bool(group.get("review_required")) for group in matching),
-        "expired_machine_count": sum(
-            int(group.get("machine_count") or 0) for group in matching
-            if _group_lifecycle(group) == "expired"
-        ),
-        "expiring_machine_count": sum(
-            int(group.get("machine_count") or 0) for group in matching
-            if _group_lifecycle(group) == "expiring"
-        ),
-        "provider_count": len({
-            str(group["resource_type"]).split("/")[0].casefold()
-            for group in matching if group.get("resource_type")
-        }),
-    })
-    return {
-        "data": {
-            "groups": matching[offset:None if limit is None else offset + limit],
-            "facets": facets, "represented_group_count": len(groups), "summary": summary,
-        },
-        "total": len(matching),
-    }
+_group_lifecycle = group_lifecycle
+_group_page = group_page
+_status_warnings = status_warnings
 
 
 @dataclass(frozen=True)
@@ -352,48 +279,22 @@ class InventoryService:
         )
 
     def family_availability(self, *, registry=None) -> dict[str, dict[str, Any]]:
-        from .registry import default_inventory_registry
-
-        registry = registry or default_inventory_registry()
-        os_state = "ready" if self.snapshot.observations or self.snapshot.source_status else "unavailable"
         software_status = self.software_source_status()
-        software_state = (
-            next(iter(software_status.values())).get("state")
-            if software_status
-            else "unavailable"
+        return family_availability_map(
+            os_state=(
+                "ready" if self.snapshot.observations or self.snapshot.source_status
+                else "unavailable"
+            ),
+            os_rows=len(self.snapshot.observations),
+            software_state=(
+                next(iter(software_status.values())).get("state")
+                if software_status
+                else "unavailable"
+            ),
+            software_rows=len(self.snapshot.software_observations),
+            paas_rows=len(self.snapshot.resource_observations),
+            registry=registry,
         )
-        base = {
-            "os": {
-                "family": "os",
-                "state": os_state,
-                "row_count": len(self.snapshot.observations),
-                "logical_dataset": "inventory/os_observations",
-            },
-            "software": {
-                "family": "software",
-                "state": software_state,
-                "row_count": len(self.snapshot.software_observations),
-                "logical_dataset": "inventory/software_observations",
-            },
-            "paas": {
-                "family": "paas",
-                "state": "ready" if self.snapshot.resource_observations else "unavailable",
-                "row_count": len(self.snapshot.resource_observations),
-                "logical_dataset": "inventory/resource_observations",
-            },
-        }
-        return {
-            family.family: base.get(
-                family.family,
-                {
-                    "family": family.family,
-                    "state": "unavailable",
-                    "row_count": 0,
-                    "logical_dataset": family.logical_dataset,
-                },
-            )
-            for family in registry.families
-        }
 
     @property
     def observed_at(self) -> str:
@@ -414,13 +315,7 @@ class InventoryService:
     def _scope_warnings(
         self, scope: Scope, families: tuple[str, ...] = INVENTORY_FAMILIES
     ) -> list[str]:
-        warnings = scope_dimension_warnings(scope, families)
-        if self.scope_qualification(scope)["status"] == "unsupported":
-            warnings.append(
-                "Published inventory lacks trusted connection attribution; "
-                "empty scoped results do not establish zero resources for this connection."
-            )
-        return warnings
+        return scope_warnings(scope, families)
 
     def source_status(
         self, rows: tuple[MachineObservation, ...] | None = None
@@ -1008,32 +903,6 @@ def _scope_row(row: MachineObservation) -> dict[str, str]:
     }
 
 
-def paas_group_dicts(rows: Iterable[Any]) -> list[dict[str, Any]]:
-    """Group resource rows (ordered by casefolded id) by type, SKU and tier, ordered by key.
-
-    Takes any rows exposing ``resource_type``, ``sku`` and ``tier`` so the SQL adapter
-    groups exactly as this service does when it must read text SQL cannot compare.
-    """
-    grouped: dict[str, list[Any]] = {}
-    for row in rows:
-        grouped.setdefault(resource_group_key(row), []).append(row)
-    return [
-        {
-            "key": key,
-            "resource_type": items[0].resource_type,
-            "sku": items[0].sku,
-            "tier": items[0].tier,
-            "resource_count": len(items),
-        }
-        for key, items in sorted(grouped.items(), key=lambda pair: pair[0].casefold())
-    ]
-
-
-def resource_group_key(row: Any) -> str:
-    resource_type = row.resource_type.replace("/", ":")
-    return f"{resource_type}|{row.sku or 'Unknown'}|{row.tier or 'Unknown'}"
-
-
 def _make_group(key: str, rows: list[MachineObservation]) -> OSGroup:
     ordered = sorted(rows, key=lambda row: (_lifecycle_rank(row.lifecycle_status), row.resource_id))
     selected = ordered[0]
@@ -1053,20 +922,7 @@ def _make_group(key: str, rows: list[MachineObservation]) -> OSGroup:
 
 
 def _make_software_group(key: str, rows: list[SoftwareObservation]) -> SoftwareGroup:
-    selected = rows[0]
-    source_types = sorted({row.source_type for row in rows if row.source_type})
-    if any(row.join_status == "unlinked" for row in rows):
-        source_types.append("unlinked")
-    return SoftwareGroup(
-        key=key,
-        software_name=selected.software_name,
-        software_version=selected.software_version,
-        install_count=len(rows),
-        source_types=tuple(source_types),
-        linked_count=sum(row.join_status == "linked" for row in rows),
-        unlinked_count=sum(row.join_status == "unlinked" for row in rows),
-        publishers=tuple(sorted({row.publisher for row in rows if row.publisher})),
-    )
+    return make_software_group(key, rows)
 
 
 def _lifecycle_rank(value: str) -> int:
@@ -1167,12 +1023,3 @@ def _observation_time(value: str) -> datetime:
         return datetime.min.replace(tzinfo=UTC)
 
 
-def _status_warnings(statuses: dict[str, dict[str, Any]]) -> list[str]:
-    return [
-        (
-            f"{source} inventory source is {payload['state']}; "
-            f"results may be incomplete."
-        )
-        for source, payload in statuses.items()
-        if payload["state"] != "ready"
-    ]

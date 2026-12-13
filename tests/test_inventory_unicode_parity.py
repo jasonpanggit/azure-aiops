@@ -11,6 +11,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
+from inventory_served_parity import without_row_evidence
 from inventory_unicode_scenario import (
     CAFE_VM,
     OS_KEYS,
@@ -66,7 +67,9 @@ def uni(product, tmp_path):
         ),
         mappings=lambda: legacy.mapping_repository.read().mappings,
     )
-    routed = SqlRoutedInventoryReadPort(_NoMemory(), estate.provider, lambda: software)
+    routed = SqlRoutedInventoryReadPort(
+        estate.provider, legacy.eol_review, lambda: software
+    )
     return SimpleNamespace(
         routed=routed, memory=estate.local, legacy=legacy, sql=estate.sql, estate=estate,
         provider=estate.provider, product=product,
@@ -82,7 +85,14 @@ def _page(result):
 
 
 def _contract(result):
-    return None if result is None else {k: v for k, v in result.items() if k not in TRANSPORT_KEYS}
+    if result is None:
+        return None
+    return without_row_evidence({k: v for k, v in result.items() if k not in TRANSPORT_KEYS})
+
+
+def _no_citations(narrative):
+    """Narrative aggregates without citations, which are generation-level when SQL-served."""
+    return {k: v for k, v in narrative.aggregates.items() if k != "evidence"}
 
 
 def _same(actual, expected, what):
@@ -118,7 +128,7 @@ def test_every_route_answers_like_the_in_memory_service_for_every_scope(uni, nam
     _same(routed_sw["data"]["groups"], memory_sw["data"]["groups"], "software")
     _same(routed_sw["data"]["facets"], memory_sw["data"]["facets"], "software facets")
     assert routed_sw["total"] == memory_sw["total"]
-    _same(routed.narrative(scope).aggregates, memory.narrative(scope).aggregates, "narrative")
+    _same(_no_citations(routed.narrative(scope)), _no_citations(memory.narrative(scope)), "narrative")
     _same(routed.list_components(scope).rows, memory.list_components(scope).rows, "components")
     for key in OS_KEYS:
         _same(_contract(routed.os_detail(key, scope)), _contract(memory.os_detail(key, scope)), key)
@@ -275,6 +285,7 @@ def test_the_routed_port_never_falls_back_to_the_in_memory_service_for_text(uni)
 
 def test_aggregates_are_keyed_by_the_full_effective_scope_with_non_ascii_environments(uni):
     served = uni.provider()
+    served.memo._entries.clear()  # reconciliation warms the memo for its own probe scopes
     names = ("env-pröd", "env-pröd-padded", "env-strasse", "env-straße", "env-multi")
     scopes = [scope_for(name) for name in names]
     for scope in scopes:
@@ -436,14 +447,13 @@ def test_software_mappings_over_non_ascii_identities_answer_like_the_in_memory_s
     _decide(uni, "Visual Studio™", "17.0", "Müller GmbH", ("Visual Studio Straße", "17"), "approved")
     _decide(uni, "STRASSE TOOL", "1", "Ünïcode ®", ("Straße Tool", "1"), "rejected")
     scope = scope_for(name)
-    checked = _checked(uni)
     for software, version in (
         ("Café Manager Pro™", "2.0"), ("Café Manager", "1.0"), ("Visual Studio Straße", "17"),
         ("Visual Studio™", "17.0"), ("Straße Tool", "1"), ("STRASSE TOOL", "1"),
     ):
         for offset, limit in ((0, 100), (1, 1)):
             _same(
-                _contract(checked.software_detail(software, version, scope, offset=offset, limit=limit)),
+                _contract(uni.routed.software_detail(software, version, scope, offset=offset, limit=limit)),
                 _contract(uni.memory.software_detail(software, version, scope, offset=offset, limit=limit)),
                 (software, version, offset, limit),
             )
@@ -454,4 +464,4 @@ def test_software_mappings_over_non_ascii_identities_answer_like_the_in_memory_s
         routed = uni.routed.software_collection(scope, offset=0, limit=100, **request)
         memory = uni.legacy.software_collection(scope, offset=0, limit=100, **request)
         _same((routed["data"], routed["total"]), (memory["data"], memory["total"]), request)
-    _same(uni.routed.narrative(scope).aggregates, uni.memory.narrative(scope).aggregates, "narrative")
+    _same(_no_citations(uni.routed.narrative(scope)), _no_citations(uni.memory.narrative(scope)), "narrative")

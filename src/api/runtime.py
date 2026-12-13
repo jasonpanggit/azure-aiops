@@ -3882,7 +3882,8 @@ def _build_provider_runtime(
         if provider_runtime is None:
             return None
         return _load_inventory_read_port(
-            provider_runtime.get("inventory", optional=True),
+            None if _inventory_sql_configured()
+            else provider_runtime.get("inventory", optional=True),
             runtime_provider=fabric,
             software_group_provider=lambda: _software_group_reader(provider_runtime),
         )
@@ -3891,7 +3892,7 @@ def _build_provider_runtime(
         loader=load_inventory_read_port,
         configured=True,
         required=False,
-        depends_on=("inventory",),
+        depends_on=() if _inventory_sql_configured() else ("inventory",),
         cache_key=(
             (lambda: fabric_provider_cache_key("inventory"))
             if use_fabric else None
@@ -4751,7 +4752,12 @@ def _load_inventory_read_port(
     runtime_provider: Callable[[], FabricRuntime | None] | None = None,
     software_group_provider: Callable[[], Any] | None = None,
 ) -> Any:
-    """Build SQL-routed inventory reads, initializing Fabric lazily on first use.
+    """Build the inventory read port, initializing Fabric lazily on first use.
+
+    A SQL-configured runtime serves every read from the published product and never
+    needs ``service``: lifecycle comes from the operator catalog and mappings from their
+    own document, so the in-memory snapshot is neither required nor consulted (it only
+    reconciles a generation before it serves). Other runtimes serve the in-memory port.
 
     The retired ``AIOPS_INVENTORY_READER_STAGE`` / ``AIOPS_INVENTORY_CANARY_SCOPES``
     settings are deliberately never read: a revision that still carries them (or
@@ -4762,12 +4768,16 @@ def _load_inventory_read_port(
     from intelligence.inventory.read_port import InventoryReadPort
     from intelligence.inventory.sql_routing import SqlRoutedInventoryReadPort
 
-    if service is None:
-        return None
-    local = InventoryReadPort(service)
     if not _inventory_sql_configured():
-        return local
+        return None if service is None else InventoryReadPort(service)
 
+    from intelligence.inventory.mapping_repository import SoftwareMappingRepository
+
+    eol_review = _load_eol_review_service()
+    mapping_repository = SoftwareMappingRepository(
+        document_store=OneLakeDocumentStore(str(aiops_home())),
+        document_name="state/software_mappings.json",
+    )
     @cache
     def initialize() -> Callable[[], Any]:
         from fabric.auth import build_credential, build_delta_storage_options
@@ -4792,11 +4802,12 @@ def _load_inventory_read_port(
             storage_options_provider=lambda: build_delta_storage_options(credential),
         )
         return inventory_product_provider(
-            authority, runtime.service.sql_reader, source_root=root, legacy=service
+            authority, runtime.service.sql_reader, source_root=root,
+            eol_review=eol_review, mapping_repository=mapping_repository,
         )
 
     return SqlRoutedInventoryReadPort(
-        local=local, product_provider=lambda: initialize()(),
+        product_provider=lambda: initialize()(), eol_review=eol_review,
         software_group_provider=software_group_provider
         or _load_software_group_provider(runtime_provider=runtime_provider),
     )

@@ -216,7 +216,8 @@ def build_readers(product, tmp_path, *, os_rows=None, paas_rows=None, software_r
     assert legacy is not None
     sql = SqliteInventoryReader(tables)
     provider = inventory_product_provider(
-        InventoryProductAuthority(root), sql, source_root=source_root, legacy=legacy
+        InventoryProductAuthority(root), sql, source_root=source_root,
+        eol_review=legacy.eol_review, mapping_repository=legacy.mapping_repository,
     )
     return SimpleNamespace(
         legacy=legacy, local=InventoryReadPort(legacy), sql=sql, provider=provider,
