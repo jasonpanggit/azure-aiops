@@ -217,7 +217,6 @@ def reconcile_generation(
     # 4. Facets, represented counts and PaaS groups (checked list path compares them).
     checked.list_resources(everything, offset=0, limit=1)
     checked.list_resources(everything, family="paas", offset=0, limit=1)
-    _reconcile_served(served, checked, everything, scans=True)
     tick()
 
     # 5. PaaS group collection and OS group identities.
@@ -226,7 +225,8 @@ def reconcile_generation(
     tick()
 
     # 6. Narrative aggregates (OS/software groups, lifecycle, PaaS count) and containment.
-    checked.narrative(everything)
+    narrative = checked.narrative(everything)
+    _reconcile_served(served, checked, everything, scans=True, narrative=narrative)
     tick()
     if checked.list_containment(everything) != checked.source.list_containment(everything):
         raise _differs("containment")
@@ -267,9 +267,9 @@ def reconcile_generation(
     probes = _dimension_probe_scopes(checked, service, subscriptions)
     for scope in probes:
         checked.list_resources(scope, offset=0, limit=1)
-        _reconcile_served(served, checked, scope)
         checked.list_all_resources(scope)
-        checked.narrative(scope)
+        narrative = checked.narrative(scope)
+        _reconcile_served(served, checked, scope, narrative=narrative)
         _reconcile_paas_groups(adapter, service, scope)
         _reconcile_os_groups(adapter, service, scope)
         if checked.list_containment(scope) != checked.source.list_containment(scope):
@@ -421,23 +421,26 @@ def _same_detail(served: Any, expected: Any, what: str) -> None:
 
 
 def _reconcile_served(
-    served: Any, checked: Any, scope: Scope, *, scans: bool = False
+    served: Any, checked: Any, scope: Scope, *, scans: bool = False, narrative: Any = None
 ) -> None:
     """Every response part the served port derives without the source equals the source's.
 
     ``scans`` adds the full-listing, export and identity comparisons, which read the
-    whole generation and so run once, for the unrestricted scope.
+    whole generation and so run once, for the unrestricted scope. ``narrative`` is the
+    checked port's already-verified narrative for the scope, when the caller has it.
     """
     if served is None:
         return
     try:
-        _compare_served(served, checked, scope, scans)
+        _compare_served(served, checked, scope, scans, narrative)
     except (ValueError, TypeError, KeyError) as exc:
         # A row the served projection cannot even normalize is a difference, never a crash.
         raise _differs("served projection") from exc
 
 
-def _compare_served(served: Any, checked: Any, scope: Scope, scans: bool) -> None:
+def _compare_served(
+    served: Any, checked: Any, scope: Scope, scans: bool, narrative: Any
+) -> None:
     port, service = checked.source, checked.source.service
     generation = served.generation
     if (generation.generation_id, generation.observed_at, generation.query_version) != (
@@ -447,13 +450,6 @@ def _compare_served(served: Any, checked: Any, scope: Scope, scans: bool) -> Non
     if served.evidence_observed_at(scope) != service.observed_at:
         raise _differs("evidence timestamp")
 
-    expected = service.collection(scope, offset=0, limit=10_000)
-    got = served.os_collection(scope, offset=0, limit=10_000)
-    if (
-        got["data"] != expected["data"] or got["total"] != expected["total"]
-        or got["warnings"] != expected["warnings"]
-    ):
-        raise _differs("OS collection")
     expected_paas = service.paas_collection(scope, offset=0, limit=10_000)
     got_paas = served.paas_collection(scope, offset=0, limit=10_000)
     if (
@@ -461,49 +457,73 @@ def _compare_served(served: Any, checked: Any, scope: Scope, scans: bool) -> Non
         or got_paas["warnings"] != expected_paas["warnings"]
     ):
         raise _differs("PaaS collection")
+    expected_software = service.software_collection(scope, offset=0, limit=10_000)
+    families = [
+        ("software", expected_software["data"]["groups"]),
+        ("paas", expected_paas["data"]["groups"]),
+    ]
 
-    for group in expected["data"]["groups"][:_DETAIL_SAMPLE]:
-        _same_detail(
-            served.os_detail(group["key"], scope, offset=0, limit=10),
-            service.detail(group["key"], scope, offset=0, limit=10), "OS detail",
-        )
-        expected_review = port.os_lifecycle_review(group["key"], scope)
-        got_review = served.os_lifecycle_review(group["key"], scope)
+    if scans:
+        # Row-by-row classification in the reference is the costly part of a reconciliation,
+        # so the lifecycle-classified OS projections are compared once, for the whole
+        # generation; per-scope OS counts and identities are reconciled by the narrative.
+        expected = service.collection(scope, offset=0, limit=10_000)
+        got = served.os_collection(scope, offset=0, limit=10_000)
         if (
-            got_review is None or expected_review is None
-            or got_review.review != expected_review.review
-            or got_review.observed_at != service.observed_at
+            got["data"] != expected["data"] or got["total"] != expected["total"]
+            or got["warnings"] != expected["warnings"]
         ):
-            raise _differs("OS lifecycle review")
-    for group in expected_paas["data"]["groups"][:_DETAIL_SAMPLE]:
-        _same_detail(
-            served.paas_detail(group["key"], scope, offset=0, limit=10),
-            service.paas_detail(group["key"], scope, offset=0, limit=10), "PaaS detail",
-        )
-    for group in service.software_collection(scope, offset=0, limit=_DETAIL_SAMPLE)["data"]["groups"]:
-        _same_detail(
-            served.software_detail(
-                group["software_name"], group["software_version"], scope, offset=0, limit=10
-            ),
-            service.software_detail(
-                group["software_name"], group["software_version"], scope, offset=0, limit=10
-            ),
-            "software detail",
-        )
-
-    for family in (None, "os", "software", "paas"):
-        options = {"offset": 0, "limit": 1, **({"family": family} if family else {})}
-        got_list, expected_list = served.list_resources(scope, **options), port.list_resources(
-            scope, **options
-        )
-        if any(
-            got_list[name] != expected_list[name] for name in (
-                "groups", "group_total", "family_availability", "scope_qualification",
-                "observed_at", "query_version", "generation_id", "warnings", "facets",
-                "represented_count", "total", "resources",
+            raise _differs("OS collection")
+        families.append(("os", expected["data"]["groups"]))
+        for group in expected["data"]["groups"][:_DETAIL_SAMPLE]:
+            _same_detail(
+                served.os_detail(group["key"], scope, offset=0, limit=10),
+                service.detail(group["key"], scope, offset=0, limit=10), "OS detail",
             )
-        ):
-            raise _differs("listing metadata")
+            expected_group = service.lifecycle_group(group["key"], scope)
+            got_group = served.os_lifecycle_group(group["key"], scope)
+            got_review = served.os_lifecycle_review(group["key"], scope)
+            if (
+                expected_group is None or got_group is None or got_review is None
+                or [(got_group.os_name, got_group.os_version)] != expected_group["identities"]
+                or got_group.machine_count != expected_group["machine_count"]
+                or got_group.observed_at != service.observed_at
+                or got_review.review != service.eol_review.review(
+                    got_group.os_name, got_group.os_version
+                ).to_dict()
+            ):
+                raise _differs("OS lifecycle review")
+        for group in expected_paas["data"]["groups"][:_DETAIL_SAMPLE]:
+            _same_detail(
+                served.paas_detail(group["key"], scope, offset=0, limit=10),
+                service.paas_detail(group["key"], scope, offset=0, limit=10), "PaaS detail",
+            )
+        for group in expected_software["data"]["groups"][:_DETAIL_SAMPLE]:
+            _same_detail(
+                served.software_detail(
+                    group["software_name"], group["software_version"], scope, offset=0, limit=10
+                ),
+                service.software_detail(
+                    group["software_name"], group["software_version"], scope, offset=0, limit=10
+                ),
+                "software detail",
+            )
+
+    got_list, expected_list = served.list_resources(scope, offset=0, limit=1), port.list_resources(
+        scope, offset=0, limit=1
+    )
+    if any(
+        got_list[name] != expected_list[name] for name in (
+            "groups", "group_total", "family_availability", "scope_qualification",
+            "observed_at", "query_version", "generation_id", "warnings", "facets",
+            "represented_count", "total", "resources",
+        )
+    ):
+        raise _differs("listing metadata")
+    for family, groups in families:
+        listed = served.list_resources(scope, family=family, offset=0, limit=1)
+        if listed["groups"] != groups or listed["group_total"] != len(groups):
+            raise _differs("family groups")
     if scans:
         got_all, expected_all = served.list_all_resources(scope), port.list_all_resources(scope)
         if any(
@@ -534,12 +554,12 @@ def _compare_served(served: Any, checked: Any, scope: Scope, scans: bool) -> Non
             ):
                 raise _differs("asset metadata")
     got_narrative = served.narrative(scope)
-    expected_narrative = service.narrative_aggregates(scope)
+    expected_narrative = narrative if narrative is not None else checked.narrative(scope)
     if (
-        got_narrative.observed_at != service.observed_at
-        or got_narrative.query_version != service.query_version
+        got_narrative.observed_at != expected_narrative.observed_at
+        or got_narrative.query_version != expected_narrative.query_version
         or {k: v for k, v in got_narrative.aggregates.items() if k != "evidence"}
-        != {k: v for k, v in expected_narrative.items() if k != "evidence"}
+        != {k: v for k, v in expected_narrative.aggregates.items() if k != "evidence"}
     ):
         raise _differs("narrative")
 

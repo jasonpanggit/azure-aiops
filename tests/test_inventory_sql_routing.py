@@ -1243,6 +1243,15 @@ def test_runtime_builds_the_sql_port_lazily_and_ignores_retired_stage_settings(
         monkeypatch.setenv(name, value)
     _fabric_env(monkeypatch, root)
     monkeypatch.setattr(auth_module, "build_credential", lambda auth: object())
+    # The runtime builds its own catalog and mapping repository; a unit test must not reach
+    # the (OneLake) documents they would read, so they are the fixture's.
+    import api.runtime as runtime_module
+    import intelligence.inventory.mapping_repository as mapping_module
+
+    monkeypatch.setattr(runtime_module, "_load_eol_review_service", lambda: readers.legacy.eol_review)
+    monkeypatch.setattr(
+        mapping_module, "SoftwareMappingRepository", lambda **_kwargs: readers.legacy.mapping_repository
+    )
     calls = []
 
     def authority(product_root, **kwargs):
