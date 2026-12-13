@@ -22,6 +22,7 @@ from .product_reader import InventorySqlReadPort
 from .query_adapter import InventoryQueryUnavailableError
 from .read_port import (
     InventoryAssetRead,
+    InventoryComponentRead,
     InventoryExportRead,
     InventoryNarrativeRead,
     InventoryOsGroupRead,
@@ -281,6 +282,16 @@ class SqlRoutedInventoryReadPort:
             except InventoryQueryUnavailableError:
                 pass
         return self.local.evidence_observed_at(scope)
+
+    def list_components(self, scope: Scope) -> InventoryComponentRead:
+        """Serve declared component mappings from SQL for every scope.
+
+        Tag attribution is evaluated in Python over the generation's component rows, so
+        no scope shape is unrepresentable; an unavailable product is an explicit error.
+        """
+        if not isinstance(scope, Scope):
+            raise TypeError("Inventory SQL routing requires a server-derived Scope")
+        return self.product_provider().list_components(scope)
 
     def list_containment(self, scope: Scope) -> list[dict[str, Any]]:
         """Serve containment from SQL for every satisfiable scope SQL can represent."""

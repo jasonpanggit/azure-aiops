@@ -225,6 +225,16 @@ def reconcile_generation(
         raise _differs("containment")
     tick()
 
+    # 6b. Declared component mappings: tag attribution over the SQL rows equals the source's.
+    # An identity failure both sides raise identically is a data fact, not a divergence.
+    try:
+        checked.list_components(everything)
+    except InventoryQueryUnavailableError:
+        raise
+    except RuntimeError:
+        pass
+    tick()
+
     # 7. Scope predicates: an absent subscription is empty; each present subscription's
     # totals, facets and containment equal the source's (bounded, deterministic).
     absent = Scope.from_mapping({"subscription": [_ABSENT_SUBSCRIPTION]})

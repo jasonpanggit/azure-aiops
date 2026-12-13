@@ -6,6 +6,7 @@ import httpx
 from fastapi import APIRouter, Query
 from pydantic import ValidationError
 
+from intelligence.inventory.read_port import InventoryComponentRead, InventoryReadPort
 from intelligence.inventory.service import InventoryService
 from operations.service_reliability import (
     ObjectiveRemoval,
@@ -13,7 +14,6 @@ from operations.service_reliability import (
     RequestAggregate,
     ServiceObjective,
     ServiceObjectiveStore,
-    authorized_components,
     component_id,
     evaluate_requests,
 )
@@ -22,6 +22,7 @@ from storage.onelake_documents import DocumentConflictError
 from ..dependencies import Context, Page, ReadScope, WritePrincipal
 from ..errors import ApiError, ErrorCode
 from ..evidence import Evidence, envelope
+from .inventory import inventory_read_port, inventory_read_port_configured
 
 router = APIRouter(prefix="/api/v1/service-reliability", tags=["services"])
 
@@ -55,11 +56,20 @@ def _inventory(context: Context) -> InventoryService:
     return source
 
 
+def _components(context: Context, scope: ReadScope) -> InventoryComponentRead:
+    """Read authorized components through the inventory read port.
+
+    A deployment without a configured read port keeps the legacy in-memory source and
+    its provider errors; a configured one never touches the in-memory service here.
+    """
+    if not inventory_read_port_configured(context):
+        return InventoryReadPort(_inventory(context)).list_components(scope)
+    return inventory_read_port(context).list_components(scope)
+
+
 def _component(context: Context, scope: ReadScope, resource_id: str) -> dict:
     identity = component_id(resource_id)
-    source = _inventory(context)
-    found = next((row for row in authorized_components(source.snapshot.resource_observations, scope)
-                  if row["resource_id"] == identity), None)
+    found = next((row for row in _components(context, scope).rows if row["resource_id"] == identity), None)
     if found is None:
         raise ApiError(ErrorCode.NOT_FOUND, "Component is not present in the authorized published inventory")
     return found
@@ -78,8 +88,8 @@ def _policy_response(policy: dict, scope: ReadScope) -> dict:
 def components(context: Context, scope: ReadScope, page: Page, q: str = Query("", max_length=256)) -> dict:
     """Find authorized published App Insights components, not complete service coverage."""
     def read():
-        source = _inventory(context)
-        rows = authorized_components(source.snapshot.resource_observations, scope)
+        read = _components(context, scope)
+        rows = read.rows
         if q:
             text = q.casefold()
             rows = [row for row in rows if any(text in row[key].casefold() for key in (
@@ -89,7 +99,7 @@ def components(context: Context, scope: ReadScope, page: Page, q: str = Query(""
             {"components": rows[page.offset:page.offset + page.limit]}, pagination=page.to_dict(len(rows)),
             scope=scope.to_dict(), evidence=Evidence(
                 source_engine="inventory.declared_component_mapping", source_table="inventory/resource_observations",
-                timestamp=source.observed_at, confidence="unknown",
+                timestamp=read.observed_at, confidence="unknown",
             ),
             warnings=["Observed component tags supply declared service/scope mappings; absent mappings remain unknown. A component is not full-service coverage."],
         )
