@@ -4,7 +4,7 @@ A product generation is immutable and its identity is published, not computed: t
 source generation's manifest names its run id, observation time and query version, the
 product manifest carries every table's row count, and the verified status sidecars carry
 source states. This module reads only that published evidence, so serving never needs a
-loaded in-memory ``InventoryService`` (which stays only as the reconciliation reference).
+loaded in-memory ``InventoryService`` (which stays only as the publisher gate's reference).
 """
 
 from __future__ import annotations

@@ -27,12 +27,14 @@ from intelligence.inventory.fabric_contracts import (
     INVENTORY_PRODUCT_SCHEMA_VERSION,
     generation_qualified_inventory_contracts,
 )
+from intelligence.inventory.gate_attestation import ATTESTATION_DOCUMENT
 from intelligence.inventory.models import resource_payload_hash
 from intelligence.inventory.payload_store import (
     InventoryPayloadStore,
     InventoryPayloadUnavailableError,
 )
 from intelligence.inventory.product_authority import InventoryProductAuthority
+from intelligence.inventory.publisher_gate import GATE_VERSION
 from intelligence.inventory.status_store import (
     InventoryStatusStore,
     InventoryStatusUnavailableError,
@@ -65,6 +67,18 @@ def _manifest(root: Path, manifest: DomainProductManifest) -> None:
     _write(root, f"generations/{generation}/manifest.json", {**asdict(manifest), "complete": True})
     _write(root, f"generations/{generation}/stage-intent.json",
            {"product_hash": manifest.product_hash})
+    # A fixture generation stands in for one the publisher gate passed; tests that need an
+    # ungated or differently attested generation overwrite or delete this document.
+    _attest(root, manifest)
+
+
+def _attest(root: Path, manifest: DomainProductManifest, **overrides) -> None:
+    generation = manifest.product_generation_id
+    _write(root, f"generations/{generation}/{ATTESTATION_DOCUMENT}", {
+        "gate_version": GATE_VERSION, "generation": generation, "outcome": "passed",
+        "product_hash": manifest.product_hash, "mode": "record", "attempt": 1,
+        "recorded_at": "2026-12-01T14:30:40+00:00", **overrides,
+    })
 
 
 @pytest.fixture

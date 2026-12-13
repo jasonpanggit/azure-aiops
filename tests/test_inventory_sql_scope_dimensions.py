@@ -232,7 +232,12 @@ def test_environment_scopes_never_read_paas_rows_but_compare_os_rows_in_sql(esta
     port.paas_collection(scope)
     assert not estate.sql.calls
     assert port.list_resources(scope)["total"] == 3
-    os_sql = [sql for sql, _, _ in estate.sql.calls if "os_observations" in sql]
+    # Only the one-time stored-text safety check (no longer pre-warmed by a reconciliation)
+    # and the facet aggregate lack the scope predicate; the OS count and page queries carry it.
+    os_sql = [
+        sql for sql, _, _ in estate.sql.calls
+        if "os_observations" in sql and "[unsafe_count]" not in sql and "[facet_source]" not in sql
+    ]
     assert os_sql and all("LOWER(LTRIM(RTRIM([environment])))" in sql for sql in os_sql)
 
 

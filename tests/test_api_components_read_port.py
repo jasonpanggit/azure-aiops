@@ -22,8 +22,6 @@ from api.rbac import Authorizer, Grant, Principal
 from api.scope import Scope
 from api.telemetry import ApiTelemetry
 from intelligence.inventory import product_reader
-from intelligence.inventory.generation_reconcile import InventoryReconciliationError
-from intelligence.inventory.query_adapter import InventoryQueryUnavailableError
 from intelligence.inventory.read_port import InventoryReadPort
 from intelligence.inventory.sql_routing import SqlRoutedInventoryReadPort
 from onboarding.service import SubscriptionOnboardingService
@@ -329,14 +327,6 @@ def test_sql_failure_and_cap_are_explicit_errors_never_in_memory_fallbacks(estat
     estate.sql.failure = OSError("sql down")
     assert client.get(f"{URL}/components", headers=HEADERS).status_code == 503
     assert _put(client, tmp_path, SCOPES["unrestricted"], PAY, "down").status_code == 503
-
-
-def test_reconciliation_fails_a_generation_whose_sql_components_differ(estate, monkeypatch):
-    estate.provider()
-    estate.provider.reconciler._reconciled.clear()
-    monkeypatch.setattr(product_reader.InventorySqlReadPort, "_sql_components", lambda self, scope: [])
-    with pytest.raises((InventoryReconciliationError, InventoryQueryUnavailableError)):
-        estate.provider()
 
 
 def test_in_memory_port_matches_authorized_components_over_the_snapshot(estate):

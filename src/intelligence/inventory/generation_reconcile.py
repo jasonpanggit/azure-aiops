@@ -1,21 +1,17 @@
-"""Reconcile one published inventory generation against its verified source, once.
+"""The shared probe engine that proves one published inventory generation against its source.
 
 A product generation is immutable, so the SQL projection only has to be proven equal
-to the in-memory source projection built from the same verified generation once per
-pointer/manifest identity rather than on every request. ``reconcile_generation``
-runs the complete comparison with the per-request-checked reference port;
-``GenerationReconciler`` single-flights it, bounds every wait, caches the outcome for
-at most two generations and remembers a failure briefly so a broken generation never
-serves and never stampedes SQL.
+to the in-memory source projection built from the same verified generation once.
+``reconcile_generation`` runs the complete comparison with the per-request-checked
+reference port. Only the publisher's candidate gate runs it, before promotion; the API
+serves a generation on the gate's durable attestation instead of reconciling it.
 """
 
 from __future__ import annotations
 
 import logging
-import threading
 import time
-from collections import OrderedDict
-from collections.abc import Callable, Hashable
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -48,110 +44,6 @@ class GenerationReconciliation:
     text_probe_count: int = 0
 
 
-class GenerationReconciler:
-    """Single-flight, bounded, TTL-remembered reconciliation outcomes."""
-
-    def __init__(
-        self,
-        *,
-        wait_seconds: float = 30.0,
-        failure_ttl_seconds: float = 30.0,
-        max_entries: int = 2,
-        monotonic: Callable[[], float] = time.monotonic,
-    ) -> None:
-        self._wait_seconds = wait_seconds
-        self._failure_ttl = failure_ttl_seconds
-        self._max_entries = max_entries
-        self._monotonic = monotonic
-        self._lock = threading.Lock()
-        self._reconciled: OrderedDict[Hashable, GenerationReconciliation] = OrderedDict()
-        self._failed: OrderedDict[Hashable, tuple[float, BaseException]] = OrderedDict()
-        self._inflight: dict[Hashable, _Flight] = {}
-        self.runs = 0
-
-    def ensure(
-        self, key: Hashable, run: Callable[[], GenerationReconciliation]
-    ) -> GenerationReconciliation:
-        """Return once ``key`` is reconciled; raise if it failed, is failing or timed out."""
-        with self._lock:
-            done = self._reconciled.get(key)
-            if done is not None:
-                self._reconciled.move_to_end(key)
-                return done
-            failure = self._failed.get(key)
-            if failure is not None:
-                if self._monotonic() - failure[0] < self._failure_ttl:
-                    raise self._error("Inventory generation failed reconciliation", failure[1])
-                del self._failed[key]
-            flight = self._inflight.get(key)
-            if flight is None:
-                flight = self._inflight[key] = _Flight()
-                self.runs += 1
-                threading.Thread(
-                    target=self._run, args=(key, run, flight),
-                    name="inventory-generation-reconcile", daemon=True,
-                ).start()
-        if not flight.done.wait(self._wait_seconds):
-            raise InventoryReconciliationError("Inventory generation reconciliation timed out")
-        if flight.error is not None:
-            raise self._error("Inventory generation failed reconciliation", flight.error)
-        assert flight.result is not None
-        return flight.result
-
-    def _run(
-        self, key: Hashable, run: Callable[[], GenerationReconciliation], flight: _Flight
-    ) -> None:
-        try:
-            result = run()
-        except Exception as exc:  # noqa: BLE001 - every failure must fail closed
-            _release_frames(exc)
-            # Only this package's fixed messages are logged; driver text may carry data.
-            _LOGGER.warning(
-                "inventory_generation_reconcile_failed error=%s reason=%s", type(exc).__name__,
-                str(exc) if isinstance(exc, InventoryQueryUnavailableError) else "unlogged",
-            )
-            with self._lock:
-                self._failed[key] = (self._monotonic(), exc)
-                self._failed.move_to_end(key)
-                while len(self._failed) > self._max_entries:
-                    self._failed.popitem(last=False)
-                self._inflight.pop(key, None)
-            flight.error = exc
-        else:
-            with self._lock:
-                self._reconciled[key] = result
-                self._reconciled.move_to_end(key)
-                while len(self._reconciled) > self._max_entries:
-                    self._reconciled.popitem(last=False)
-                self._failed.pop(key, None)
-                self._inflight.pop(key, None)
-            flight.result = result
-        finally:
-            flight.done.set()
-
-    @staticmethod
-    def _error(message: str, cause: BaseException) -> InventoryReconciliationError:
-        error = InventoryReconciliationError(message)
-        error.__cause__ = cause
-        return error
-
-
-class _Flight:
-    def __init__(self) -> None:
-        self.done = threading.Event()
-        self.result: GenerationReconciliation | None = None
-        self.error: BaseException | None = None
-
-
-def _release_frames(exc: BaseException | None) -> None:
-    """Drop tracebacks so a remembered failure never pins estate-sized row sets."""
-    seen: set[int] = set()
-    while exc is not None and id(exc) not in seen:
-        seen.add(id(exc))
-        exc.__traceback__ = None
-        exc = exc.__cause__ or exc.__context__
-
-
 def _differs(what: str) -> InventoryQueryUnavailableError:
     return InventoryQueryUnavailableError(f"Inventory SQL {what} differs from its verified source")
 
@@ -177,7 +69,7 @@ def reconcile_generation(
 
     ``on_step`` receives the fixed id of each step as it starts, so a caller that must
     attribute a failure (the publisher's candidate gate) knows which probe was running;
-    ``on_tick`` runs between probes alongside the deadline check. The API passes neither.
+    ``on_tick`` runs between probes alongside the deadline check.
     """
     started = monotonic()
     deadline = started + deadline_seconds

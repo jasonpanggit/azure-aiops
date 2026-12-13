@@ -276,27 +276,32 @@ casefold matching, summaries and paging match the in-memory service and a
 filtered request costs no more SQL than an unfiltered one. Never drop scope
 constraints to use SQL.
 
-Source qualification runs once per product generation, not per request. The
-first request for a generation (and the first after the active pointer's ETag
-or manifest hash changes) runs one single-flight reconciliation of the whole
-generation: the complete listing scan and paged listing, family totals, facets,
-PaaS and OS groups, narrative aggregates, containment, per-subscription scope
-checks and, when the generation holds non-ASCII text, text-filter, identity and
-group-detail probes over samples of that text must equal the same-generation source projection. Any difference
-(or a wait over 30 seconds) returns the sanitized 503 for every selected route
-(`inventory_sql_unavailable` with `route=generation_reconcile`; class names
-only), is remembered for 30 seconds without re-querying SQL, and is retried
-only after that. After it passes, selected requests run only their page/count
-queries (aggregates are memoized for 60 seconds per exact scope) and no longer
-compare against the in-memory projection. Published generations are immutable,
-so SQL drift inside a generation is detected at the next reconciliation, not
-per request.
+Source qualification happens before promotion, not in the API. The publication
+job's candidate gate (`publisher_gate.py`) proves the whole candidate generation
+(G1 data fidelity against Fabric SQL; G2 served behaviour against the publisher-held
+reference, plus metamorphic invariants) and, only when it passes, writes
+`generations/<id>/gate-results/passed.json` (`gate_version`, `generation`,
+`product_hash`, `mode`, `outcome`). The API reads that single document from the same
+`inventory-products` tree as the pointer and receipts (no extra access needed) and
+serves a generation only when `outcome` is `passed`, `generation` and `product_hash`
+match the pointer's generation and manifest, `gate_version` is at least
+`MIN_ATTESTED_GATE_VERSION` (2) and `mode` is `record` or `enforce`. A generation
+without a matching attestation (for example a rollback to one promoted before the
+gate existed) returns the sanitized 503 and logs
+`inventory_generation_unattested generation=<id>`; a served generation logs
+`inventory_generation_attested generation=<id> gate_version=<n> mode=<m>` once.
+The API still verifies the pointer/manifest/receipt authority (ETag-memoized, 30
+seconds) and, once per generation per process, that the five SQL tables have the
+manifest's schema and row counts. A generation that is not yet fully visible in SQL,
+or not attested, is remembered for 10 seconds so requests do not repeat those checks.
+No replica reconciles anything: a cold replica serves as soon as these structural
+checks pass. Selected requests run only their page/count queries (aggregates are
+memoized for 60 seconds per exact scope).
 
-The SQL reader is layered on the same in-memory inventory snapshot: grouping,
-EOL lifecycle classification, software mappings, facets and exports come from
-the verified source projection, so the in-memory `InventoryService` still
-cannot be retired (it is the reconciliation reference, the citation source and
-the answer for ineligible scopes); the stage machinery was removed ahead of it.
+A SQL-configured runtime (Fabric configured, OneLake home) registers no in-memory
+inventory provider and never constructs an `InventoryService` or reads the five
+datasets into memory. The service remains the publisher gate's reference and the
+engine of local, dev and test runtimes.
 
 This is a bounded hybrid reader, not complete SQL-only metadata or scale
 qualification. Main preserves both OS and provider observations; the live

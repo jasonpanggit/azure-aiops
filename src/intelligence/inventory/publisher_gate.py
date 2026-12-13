@@ -43,6 +43,7 @@ from storage.onelake_documents import DocumentConflictError
 from storage.product_reads import ProductReadError, read_bounded_verified_generation
 
 from .fabric_contracts import generation_qualified_inventory_contracts
+from .gate_attestation import ATTESTATION_DOCUMENT
 from .gate_diagnostics import SAMPLE_ROWS, diagnose
 from .generation_reconcile import InventoryReconciliationError, reconcile_generation
 from .models import resource_payload_hash
@@ -570,10 +571,11 @@ class InventoryCandidateGate:
             if result["outcome"] == "passed":
                 try:
                     self._publisher.create_generation_document(
-                        generation, "gate-results/passed.json",
+                        generation, ATTESTATION_DOCUMENT,
                         {
                             "gate_version": GATE_VERSION,
                             "generation": generation,
+                            "outcome": "passed",
                             "product_hash": result["product_hash"],
                             "mode": result["mode"],
                             "attempt": attempt,

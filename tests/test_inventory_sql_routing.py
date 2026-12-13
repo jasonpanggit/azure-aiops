@@ -24,7 +24,6 @@ from api.runtime import _load_inventory_read_port
 from api.scope import Scope
 from api.telemetry import ApiTelemetry
 from fabric.product_manifest import ProductTable
-from intelligence.inventory.generation_reconcile import InventoryReconciliationError
 from intelligence.inventory.product_authority import InventoryProductAuthority
 from intelligence.inventory.product_reader import inventory_product_provider
 from intelligence.inventory.query_adapter import InventoryQueryUnavailableError
@@ -282,7 +281,7 @@ def test_selected_os_collection_uses_sql_and_preserves_group_projection(readers)
     assert result["product_generation_id"] == readers.product.generation
     assert result["source_engine"].endswith("FabricSqlInventoryQueryAdapter")
     assert "os_observations" in result["source_table"]
-    assert any("os" in parameters for _, parameters, _ in readers.sql.calls)
+    assert any("os_observations" in sql for sql, _, _ in readers.sql.calls)
 
     readers.sql.calls.clear()
     filtered = readers.legacy.collection(
@@ -386,23 +385,6 @@ def test_selected_os_detail_sql_failure_does_not_fall_back(readers):
     group_key = readers.legacy.collection(SCOPE)["data"]["groups"][0]["key"]
     with pytest.raises(InventoryQueryUnavailableError):
         _staged(readers).os_detail(group_key, SCOPE, offset=0, limit=10)
-
-
-@pytest.mark.parametrize("readers", [True], indirect=True)
-def test_selected_os_detail_mismatch_does_not_fall_back(readers):
-    group_key = readers.legacy.collection(SCOPE)["data"]["groups"][0]["key"]
-    table = next(
-        table.physical_name
-        for table in readers.product.tables
-        if table.logical_name == "inventory/os_observations"
-    )
-    readers.sql.connection.execute(
-        f'UPDATE dbo."{table}" SET os_version = ? WHERE subscription_id = ?',
-        ("Tampered", "sub-a"),
-    )
-    with pytest.raises(InventoryReconciliationError, match="failed reconciliation") as failure:
-        _staged(readers).os_detail(group_key, SCOPE, offset=0, limit=10)
-    assert "differ" in str(failure.value.__cause__)
 
 
 def test_os_detail_sql_eligibility_depends_on_structure_never_on_text_encoding():
@@ -615,38 +597,6 @@ def test_software_detail_non_ascii_mapping_is_served_from_the_source(readers):
 
 
 @pytest.mark.parametrize("readers", ["software-mixed"], indirect=True)
-def test_software_detail_tampered_sql_cell_fails_reconciliation_instead_of_serving(
-    readers,
-):
-    _decide(readers, *EXAMPLE, RENAMED, "approved")
-    table = next(
-        table.physical_name for table in readers.product.tables
-        if table.logical_name == "inventory/software_observations"
-    )
-    readers.sql.connection.execute(
-        f'UPDATE dbo."{table}" SET environment = ? WHERE machine_name = ?', ("pród", "one")
-    )
-    with pytest.raises(InventoryReconciliationError, match="failed reconciliation"):
-        _staged(readers).software_detail("Renamed App", "2.0", SCOPE)
-
-
-@pytest.mark.parametrize("readers", ["software-mixed"], indirect=True)
-@pytest.mark.parametrize("column", ["publisher", "source_type"])
-def test_software_detail_mapped_mismatch_is_unavailable_at_reconciliation(readers, column):
-    _decide(readers, *EXAMPLE, RENAMED, "approved")
-    table = next(
-        table.physical_name for table in readers.product.tables
-        if table.logical_name == "inventory/software_observations"
-    )
-    readers.sql.connection.execute(
-        f'UPDATE dbo."{table}" SET {column} = ? WHERE machine_name = ?', ("tampered", "two")
-    )
-    with pytest.raises(InventoryReconciliationError, match="failed reconciliation") as failure:
-        _staged(readers).software_detail("Renamed App", "2.0", SCOPE)
-    assert "differ" in str(failure.value.__cause__) or "invalid" in str(failure.value.__cause__)
-
-
-@pytest.mark.parametrize("readers", ["software-mixed"], indirect=True)
 def test_software_detail_mapped_count_mismatch_is_unavailable(readers):
     _decide(readers, *EXAMPLE, RENAMED, "approved")
     table = next(
@@ -700,27 +650,9 @@ def test_software_detail_rejects_mapping_change_during_sql_query(readers):
         return rows
 
     readers.sql.query = change_mapping
-    with pytest.raises(InventoryReconciliationError) as failure:
+    with pytest.raises(InventoryQueryUnavailableError) as failure:
         port.software_detail("Example App", "1.0", SCOPE)
-    assert "mappings changed" in str(failure.value.__cause__)
-
-
-@pytest.mark.parametrize("readers", ["software"], indirect=True)
-def test_software_detail_rejects_sql_mismatch_for_every_scope(readers):
-    port = _staged(readers)
-    table = next(
-        table.physical_name for table in readers.product.tables
-        if table.logical_name == "inventory/software_observations"
-    )
-    readers.sql.connection.execute(
-        f'UPDATE dbo."{table}" SET publisher = ? WHERE subscription_id = ?',
-        ("Tampered", "sub-a"),
-    )
-    with pytest.raises(InventoryReconciliationError, match="failed reconciliation") as failure:
-        port.software_detail("Example App", "1.0", SCOPE)
-    assert "differ" in str(failure.value.__cause__)
-    with pytest.raises(InventoryReconciliationError):
-        port.software_detail("Example App", "1.0", NON_ASCII_ENVIRONMENT)
+    assert "mappings changed" in str(failure.value)
 
 
 def test_selected_paas_detail_sql_failure_does_not_fall_back(readers):
@@ -867,8 +799,8 @@ def test_direct_sql_adapter_never_ignores_an_unattributable_effective_scope(read
     assert adapter.list_resources(SCOPE).total > 0
 
 
-@pytest.mark.parametrize("fault", ["schema", "count", "page", "source"])
-def test_sql_visibility_and_pinned_source_faults_are_explicit(readers, fault):
+@pytest.mark.parametrize("fault", ["schema", "count", "page"])
+def test_sql_visibility_faults_are_explicit(readers, fault):
     if fault == "schema":
         name = readers.product.tables[0].physical_name
         readers.sql.columns[name] = {"wrong"}
@@ -876,7 +808,7 @@ def test_sql_visibility_and_pinned_source_faults_are_explicit(readers, fault):
         readers.sql.connection.execute(
             f'DELETE FROM dbo."{readers.product.tables[4].physical_name}"'
         )
-    elif fault == "page":
+    else:
         original = readers.sql.query
 
         def short(sql, parameters=(), *, max_rows=None):
@@ -884,9 +816,6 @@ def test_sql_visibility_and_pinned_source_faults_are_explicit(readers, fault):
             return [] if "OFFSET ? ROWS" in sql else rows
 
         readers.sql.query = short
-    else:
-        path = readers.source_root / "generations/source-run/inventory/resource_observations.jsonl"
-        path.write_text('{"tampered":true}\n')
     with pytest.raises(InventoryQueryUnavailableError):
         _staged(readers).list_resources(SCOPE)
 
@@ -1361,20 +1290,6 @@ def test_text_filters_never_widen_scope_or_reveal_out_of_scope_rows(readers):
     assert all(row["subscription_id"] == "sub-b" for row in hidden["resources"])
 
 
-@pytest.mark.parametrize("options", [{"query": "site"}, {"resource_group": "rg"}])
-def test_non_ascii_divergence_injected_into_sql_is_caught_by_reconciliation(readers, options):
-    readers.sql.connection.execute(
-        'UPDATE dbo."inventory_resource_observations_product_v1" SET resource_name = ?',
-        ("caf\u00e9",),
-    )
-    readers.sql.connection.execute(
-        'UPDATE dbo."inventory_resource_observations_product_v1" SET resource_group = ?',
-        ("r\u00e9g",),
-    )
-    with pytest.raises(InventoryReconciliationError, match="failed reconciliation"):
-        _staged(readers).list_resources(SCOPE, **options)
-
-
 def test_selected_get_resource_uses_sql_and_matches_the_local_reader(readers):
     port = _staged(readers)
     ids = [row["resource_id"] for row in readers.local.list_resources(SCOPE)["resources"]]
@@ -1442,6 +1357,7 @@ def test_complete_listing_is_a_pinned_sql_scan(readers, scope):
 
 def test_complete_listing_fails_closed_when_sql_is_unavailable_or_unconstrained(readers):
     port = _staged(readers)
+    readers.provider()  # loaded; the faults below hit the scan, not the generation checks
     readers.sql.failure = OSError("SQL unavailable")
     with pytest.raises(InventoryQueryUnavailableError):
         port.list_all_resources(SCOPE)
@@ -1524,17 +1440,6 @@ def test_cached_availability_never_widens_scope_and_is_keyed_by_exact_scope(read
     assert not any("sub-a" in params for _, params, _ in readers.sql.calls)
     # The new scope pays for its own count, page and facets queries only.
     assert len(readers.sql.calls) == 3
-
-
-def test_sql_drift_before_first_use_fails_closed_at_reconciliation(readers):
-    _, _, provider = _latency_provider(readers)
-    resource_table = next(
-        table.physical_name for table in readers.product.tables
-        if table.logical_name == "inventory/resource_observations"
-    )
-    readers.sql.connection.execute(f"UPDATE dbo.\"{resource_table}\" SET resource_name = 'drifted'")
-    with pytest.raises(InventoryReconciliationError):
-        provider().list_resources(SCOPE, limit=50)
 
 
 def test_cached_availability_is_compared_every_request_and_evicted_on_mismatch(readers):
@@ -1636,51 +1541,6 @@ def test_selected_paas_groups_and_facets_are_sql_derived_with_bounded_queries(re
     readers.sql.calls.clear()
     _staged(readers).list_resources(SCOPE, family="os", limit=10)
     assert len(readers.sql.calls) == 3  # count, page and the OS group aggregate; facets are memoized
-
-
-@pytest.mark.parametrize(("method", "call"), [
-    ("resource_facets", lambda port: port.list_resources(SCOPE, limit=10)),
-    ("list_paas_groups", lambda port: port.list_resources(SCOPE, family="paas", limit=10)),
-    ("list_paas_groups", lambda port: port.paas_collection(SCOPE, offset=0, limit=10)),
-])
-def test_aggregate_mismatch_with_the_source_projection_fails_closed(
-    readers, monkeypatch, method, call
-):
-    from dataclasses import replace
-
-    from intelligence.inventory.query_adapter import FabricSqlInventoryQueryAdapter
-
-    original = getattr(FabricSqlInventoryQueryAdapter, method)
-
-    def drifted(self, *args, **kwargs):
-        value = original(self, *args, **kwargs)
-        if method == "resource_facets":
-            return replace(value, represented_count=value.represented_count + 1)
-        groups = [{**group, "resource_count": group["resource_count"] + 1}
-                  for group in value.data["groups"]]
-        return replace(value, data={**value.data, "groups": groups})
-
-    monkeypatch.setattr(FabricSqlInventoryQueryAdapter, method, drifted)
-    with pytest.raises(InventoryQueryUnavailableError):
-        call(_staged(readers))
-
-
-def test_paas_collection_route_returns_503_when_sql_groups_drift(readers, monkeypatch):
-    from dataclasses import replace
-
-    from intelligence.inventory.query_adapter import FabricSqlInventoryQueryAdapter
-
-    original = FabricSqlInventoryQueryAdapter.list_paas_groups
-    monkeypatch.setattr(
-        FabricSqlInventoryQueryAdapter, "list_paas_groups",
-        lambda self, *a, **k: replace(original(self, *a, **k), row_count=99),
-    )
-    response = _client(readers, _staged(readers)).get(
-        "/api/v1/inventory/paas?subscription=sub-a",
-        headers={"Authorization": f"Bearer {TOKEN}"},
-    )
-    assert response.status_code == 503
-    assert "differ" not in response.text
 
 
 def test_unrestricted_scope_serves_groups_and_facets(readers):

@@ -31,6 +31,7 @@ __all__ = ["SqliteInventoryReader", "product", "readers"]
 
 HEADERS = {"Authorization": f"Bearer {TOKEN}"}
 NO_SNAPSHOT = "The inventory provider has no loaded snapshot"
+NO_PORT = "The inventory_read_port provider has no loaded snapshot"
 
 
 def _default_on(readers):
@@ -148,13 +149,14 @@ def test_routes_that_still_need_the_service_fail_as_before(readers, method, path
     assert error["details"]["capability"] == "inventory"
 
 
-def test_port_routes_keep_the_inventory_provider_error_when_nothing_is_loaded(readers):
+def test_port_routes_fail_closed_with_the_read_port_error_when_nothing_is_loaded(readers):
     client = _client(readers, None, legacy="missing")
     for path in ("/api/v1/inventory/resources", "/api/v1/inventory/os", "/api/v1/inventory/asset"):
         params = {"subscription": "sub-a", "resource_id": "x"}
         response = client.get(path, params=params, headers=HEADERS)
         assert response.status_code == 503, response.text
-        assert response.json()["error"]["message"] == NO_SNAPSHOT
+        # A configured runtime never consults the in-memory provider's error first.
+        assert response.json()["error"]["message"] == NO_PORT
 
 
 @pytest.fixture
@@ -190,6 +192,7 @@ def test_export_guard_uses_the_generation_pages_report_and_keeps_409(readers, ex
 
 def test_export_scan_failure_is_a_sanitized_503_and_stores_nothing(readers, export_store):
     port = _default_on(readers)
+    readers.provider()  # the generation is loaded; only the scan itself fails below
     client = _client(readers, port, legacy="raises", export_store=export_store)
     readers.sql.failure = OSError("Server=tcp:secret-host.example")
     response = client.post(

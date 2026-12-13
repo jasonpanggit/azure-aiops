@@ -32,6 +32,12 @@ from .fabric_contracts import (
     INVENTORY_PRODUCT_SCHEMA_VERSION,
     generation_qualified_inventory_contracts,
 )
+from .gate_attestation import (
+    ATTESTATION_DOCUMENT,
+    ATTESTATION_MAX_BYTES,
+    GateAttestation,
+    verify_gate_attestation,
+)
 
 _NAME = re.compile(r"[A-Za-z0-9_-]+\Z")
 _HASH = re.compile(r"[0-9a-f]{64}\Z")
@@ -154,6 +160,9 @@ class InventoryProductAuthority:
         self._documents = BoundedProductDocuments(
             product_root, max_document_bytes=max_document_bytes
         )
+        self._attestation_documents = BoundedProductDocuments(
+            product_root, max_document_bytes=ATTESTATION_MAX_BYTES
+        )
         self._max_rows = max_rows
         self._max_total_bytes = max_total_bytes
 
@@ -204,6 +213,26 @@ class InventoryProductAuthority:
             return GenerationPointerSnapshot(pointer=pointer, etag=current.etag)
         except _READ_ERRORS as exc:
             raise ProductReadError("Inventory product pointer is unavailable") from exc
+
+    def read_gate_attestation(self, generation: str) -> GateAttestation:
+        """Return the publisher gate's pass for exactly this generation, or fail closed.
+
+        One bounded document read from the same store as the pointer and receipts, bound
+        to the generation's declared manifest hash. Absent or mismatched evidence (for
+        example a generation promoted before the gate existed) raises ``ProductReadError``.
+        """
+        try:
+            manifest = self._declared_manifest(generation)
+            snapshot = self._attestation_documents.read_snapshot(
+                f"generations/{generation}/{ATTESTATION_DOCUMENT}"
+            )
+            if not snapshot.exists:
+                raise ProductReadError("Inventory product gate attestation is missing")
+            return verify_gate_attestation(
+                snapshot.payload, generation=generation, product_hash=manifest.product_hash
+            )
+        except _READ_ERRORS as exc:
+            raise ProductReadError("Inventory product gate attestation is unavailable") from exc
 
     def read_manifest(self, generation: str) -> DomainProductManifest:
         """Verify the complete five-table generation against its persisted Delta rows."""

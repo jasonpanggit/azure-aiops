@@ -24,7 +24,6 @@ from intelligence.inventory.exports import (
     ExportCreate,
     InventoryExportStore,
 )
-from intelligence.inventory.generation_reconcile import InventoryReconciliationError
 from intelligence.inventory.mapping_repository import (
     MappingNotFound,
     MappingRevisionConflict,
@@ -86,12 +85,10 @@ def _sql_unavailable_diagnostics(route: str, exc: BaseException) -> dict[str, ob
     """Describe an unavailable failure using class names and short codes only."""
     reason = str(exc)
     fields: dict[str, object] = {
-        "route": "generation_reconcile" if isinstance(exc, InventoryReconciliationError) else route,
+        "route": route,
         "error": type(exc).__name__,
         "reason": reason.lower().replace(" ", "_") if _SAFE_REASON.fullmatch(reason) else "unsafe",
     }
-    if isinstance(exc, InventoryReconciliationError):
-        fields["request_route"] = route
     chain = _cause_chain(exc)
     fields["cause"] = ">".join(_qualified_name(item) for item in chain) or "none"
     for item in chain:
@@ -187,8 +184,8 @@ def _service(context: Context) -> InventoryService:
 def _mapping_service(context: Context) -> MappingReadService:
     """Resolve mapping review without the inventory snapshot when it is wired.
 
-    Only a context with no mapping provider falls back to the in-memory service,
-    which wraps the same repository.
+    Only a context with no mapping provider (never a runtime built by the API, which
+    always wires one) falls back to the in-memory service, which wraps the same repository.
     """
     service = context.software_mapping_service()
     if service is not None:
@@ -226,19 +223,14 @@ def _read_port_configured(context: Context) -> bool:
 def _inventory_read_port(context: Context) -> Any:
     """Resolve the read port that answers a request without the in-memory service.
 
-    Only an unconfigured deployment (no provider runtime or port provider) falls
-    back to wrapping the legacy service. When the configured port cannot be
-    resolved the legacy provider error still takes precedence, as before.
+    Only an unconfigured deployment (no provider runtime or port provider) wraps the
+    legacy service. A configured deployment never consults it: when the port cannot be
+    resolved the request fails closed with the port's own error.
     """
     if not _read_port_configured(context):
         return InventoryReadPort(_service(context))
-    try:
-        port = context.inventory_read_port()
-    except ApiError:
-        _service(context)
-        raise
+    port = context.inventory_read_port()
     if port is None:
-        _service(context)
         raise ApiError(
             ErrorCode.PROVIDER_UNAVAILABLE,
             "The configured inventory read port is unavailable",
