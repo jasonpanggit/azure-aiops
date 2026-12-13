@@ -6,7 +6,7 @@ import copy
 import threading
 import time
 from collections import OrderedDict
-from collections.abc import Callable, Hashable
+from collections.abc import Callable, Hashable, Mapping
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
@@ -14,6 +14,7 @@ from typing import Any
 
 from azure.core.exceptions import AzureError
 
+from api.scope import Scope
 from fabric.product_publisher import ProductPublicationSafetyError
 from storage.product_reads import ProductReadError, read_bounded_verified_generation
 
@@ -32,6 +33,7 @@ from .query_adapter import (
 )
 from .read_port import (
     InventoryAssetRead,
+    InventoryComponentRead,
     InventoryExportRead,
     InventoryNarrativeRead,
     InventoryOsGroupRead,
@@ -51,6 +53,20 @@ _SCAN_BATCH_SIZE = 2_000
 _SCAN_MAX_ROWS = _MAX_SCAN_ROWS
 _NARRATIVE_TOP_GROUPS = 12
 _NARRATIVE_SOFTWARE_GROUPS = 10_000
+_COMPONENT_TYPE = "microsoft.insights/components"
+_COMPONENT_MAX_ROWS = 10_000
+
+
+@dataclass(frozen=True)
+class _ComponentObservation:
+    """The resource fields ``authorized_components`` reads, taken from one SQL row."""
+
+    resource_id: str
+    resource_name: str
+    resource_type: str
+    subscription_id: str
+    observed_at: str
+    tags: Mapping[str, Any]
 
 
 @dataclass(frozen=True)
@@ -258,6 +274,58 @@ class InventorySqlReadPort:
     def get_resource(self, scope: Any, resource_id: str) -> dict[str, Any] | None:
         """Return the exact authorized identity from SQL, qualified against the source."""
         return self.resolve_asset(scope, resource_id).resource
+
+    def _component_observations(self, scope: Any) -> list[_ComponentObservation]:
+        """Read only the generation's component rows in the scope's subscriptions, bounded.
+
+        Tag attribution is wider than inventory scope semantics, so SQL narrows by the
+        subscription dimension alone and ``authorized_components`` applies every other
+        dimension in Python; the SQL selection can only ever be a superset.
+        """
+        try:
+            page = self.adapter.list_resources(
+                Scope({"subscription": scope.values("subscription")}),
+                resource_type_exact=_COMPONENT_TYPE, offset=0, limit=_COMPONENT_MAX_ROWS,
+            )
+        except (AzureError, ProductReadError, OSError) as exc:
+            raise InventoryQueryUnavailableError("Inventory SQL components are unavailable") from exc
+        if page.has_more or page.total != len(page.resources):
+            raise InventoryQueryUnavailableError("Inventory SQL components exceed their bound")
+        observations = []
+        for row in page.resources:
+            tags = row.get("tags")
+            if not isinstance(tags, Mapping) or any(
+                not isinstance(row.get(key), str)
+                for key in ("resource_id", "resource_name", "resource_type", "subscription_id", "observed_at")
+            ):
+                raise InventoryQueryUnavailableError("Inventory SQL component row is invalid")
+            observations.append(_ComponentObservation(
+                resource_id=row["resource_id"], resource_name=row["resource_name"],
+                resource_type=row["resource_type"], subscription_id=row["subscription_id"],
+                observed_at=row["observed_at"], tags=tags,
+            ))
+        return observations
+
+    def _sql_components(self, scope: Any) -> list[dict[str, Any]]:
+        from operations.service_reliability import authorized_components
+
+        if not scope.is_satisfiable():
+            return []
+        return authorized_components(self._component_observations(scope), scope)
+
+    def list_components(self, scope: Any) -> InventoryComponentRead:
+        """Return SQL components only when they equal the verified source's, errors included."""
+        expected, expected_error = _component_outcome(lambda: self.source.list_components(scope))
+        actual, actual_error = _component_outcome(lambda: self._sql_components(scope))
+        if expected_error != actual_error or (
+            expected_error is None and actual != expected.rows
+        ):
+            raise InventoryQueryUnavailableError(
+                "Inventory SQL components differ from their verified source projection"
+            )
+        if expected_error is not None:
+            raise RuntimeError(expected_error)
+        return InventoryComponentRead(rows=actual, observed_at=expected.observed_at)
 
     def list_containment(self, scope: Any) -> list[dict[str, Any]]:
         """Return SQL containment only when it equals the verified source projection."""
@@ -655,6 +723,16 @@ class InventorySqlReadPort:
         return contracts[dataset].table_name
 
 
+def _component_outcome(call: Callable[[], Any]) -> tuple[Any, str | None]:
+    """Capture an identity failure so source and SQL are compared, never trusted alone."""
+    try:
+        return call(), None
+    except InventoryQueryUnavailableError:
+        raise
+    except RuntimeError as exc:
+        return None, str(exc)
+
+
 def _scope_key(scope: Any) -> tuple[Any, ...]:
     """Identify a scope by every dimension so a memo can never answer for a wider one."""
     return scope_cache_key(scope)
@@ -828,6 +906,12 @@ class ReconciledInventorySqlReadPort(InventorySqlReadPort):
                 "inventory/os_observations", "inventory/resource_observations"
             )),
         }
+
+    def list_components(self, scope: Any) -> InventoryComponentRead:
+        """Return SQL components of a reconciled generation with the source's timestamp."""
+        return InventoryComponentRead(
+            rows=self._sql_components(scope), observed_at=self.source.service.observed_at,
+        )
 
     def list_containment(self, scope: Any) -> list[dict[str, Any]]:
         """Return SQL containment for a reconciled generation."""

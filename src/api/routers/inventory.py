@@ -251,6 +251,11 @@ def _inventory_read_port(context: Context) -> Any:
     return port
 
 
+def inventory_read_port_configured(context: Context) -> bool:
+    """True when requests are answered through a configured read port, not the legacy service."""
+    return _read_port_configured(context)
+
+
 def inventory_read_port(context: Context) -> Any:
     """Resolve the inventory read port for consumers outside this router."""
     return _inventory_read_port(context)

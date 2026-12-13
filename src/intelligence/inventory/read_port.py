@@ -63,6 +63,14 @@ class InventoryNarrativeRead:
 
 
 @dataclass(frozen=True)
+class InventoryComponentRead:
+    """Authorized Application Insights component rows and the time their evidence cites."""
+
+    rows: list[dict[str, Any]]
+    observed_at: str
+
+
+@dataclass(frozen=True)
 class InventoryReadPort:
     """Scope-required internal read port for Fabric-backed inventory consumers."""
 
@@ -79,6 +87,16 @@ class InventoryReadPort:
     def evidence_observed_at(self, scope: Any) -> str:
         """The observation time inventory-derived evidence cites for this scope."""
         return self.service.observed_at
+
+    def list_components(self, scope: Any) -> InventoryComponentRead:
+        """Project the declared component mappings visible in the scope, failing closed."""
+        from operations.service_reliability import authorized_components
+
+        _require_scope(scope)
+        return InventoryComponentRead(
+            rows=authorized_components(self.service.snapshot.resource_observations, scope),
+            observed_at=self.service.observed_at,
+        )
 
     @property
     def eol_review(self) -> Any:
@@ -347,6 +365,7 @@ def _require_scope(scope: Any) -> None:
 
 __all__ = [
     "InventoryAssetRead",
+    "InventoryComponentRead",
     "InventoryExportRead",
     "InventoryNarrativeRead",
     "InventoryOsGroupRead",

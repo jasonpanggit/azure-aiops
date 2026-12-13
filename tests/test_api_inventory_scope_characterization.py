@@ -411,7 +411,8 @@ def _component_client(estate, tmp_path):
         observations=(), source_status=(), resource_observations=tuple(component_observations()),
         observed_at="2026-12-01T00:00:00Z", generation_id="generation-a",
     ))
-    return build_client(estate, _port("sql-routed", estate), export_root=tmp_path,
+    # Components are read through the port, so the port carries the component rows.
+    return build_client(estate, InventoryReadPort(source), export_root=tmp_path,
                         provider=lambda: source)
 
 
@@ -453,12 +454,12 @@ def test_components_route_applies_the_full_effective_scope_per_principal(
     assert _components(client, requested, principal) == (status, names)
 
 
-def test_components_route_needs_the_in_memory_service_and_ignores_the_sql_port(estate, tmp_path):
+def test_components_route_reads_the_port_and_never_the_in_memory_service(estate, tmp_path):
     client = build_client(estate, _port("sql-routed", estate), export_root=tmp_path,
                           provider=lambda: None)
     response = client.get("/api/v1/service-reliability/components", headers=headers("admin"))
-    assert response.status_code == 503
-    assert response.json()["error"]["message"] == "The inventory provider has no loaded snapshot"
+    assert response.status_code == 200, response.text
+    assert response.json()["data"]["components"] == []
 
 
 @pytest.mark.parametrize("implementation", IMPLEMENTATIONS)
