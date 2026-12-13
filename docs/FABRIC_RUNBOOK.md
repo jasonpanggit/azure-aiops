@@ -154,6 +154,48 @@ and the last completed publication stage before diagnosing a failed run.
 | Delta conflict/transient 429/5xx | The writer retries bounded transient failures; investigate persistent concurrent writers or throttling. |
 | State says `started` after interruption | Run refresh. The same source is idempotent; a new completed or failed run is appended. |
 
+### Tables with Delta deletion vectors (`reader features: {'deletionVectors'}`)
+
+Fabric Spark 4.x can create tables with `delta.enableDeletionVectors=true`
+(protocol reader v3 / writer v7, reader feature `deletionVectors`). The pinned
+`deltalake` (delta-rs) can open, commit to, merge into and checkpoint such a
+table, but cannot scan its rows (`DeltaProtocolError: ... reader features:
+{'deletionVectors'} but these are not yet supported by the deltalake reader`).
+An `OVERWRITE` does not depend on prior contents, so the writer now skips its
+"unchanged snapshot" comparison for such a table (logged as
+`delta_overwrite_unchanged_check_skipped`) and overwrites it; the table keeps its
+deletion-vector protocol. Writes that must read prior rows (`APPEND` replay
+validation, `DeltaWriter.read` of remote URIs) fail with
+`DeltaUnsupportedReaderFeatureError`, which names the table and is not retried;
+the failed run is recorded in `metadata_ingestion_state` with that message.
+
+Operator action (needs the lakehouse owner; the code never drops or rewrites
+table protocols). To stop a Spark-created table from being a recurring risk
+for readers that lack deletion-vector support, recreate it without the feature:
+
+1. Preferred: stop the publication job, then in a Fabric notebook run
+   `DROP TABLE <table>` (or delete the `Tables/<table>` folder in OneLake) and
+   run the publication job; delta-rs recreates the table with the 2-column or
+   full schema and no deletion vectors. Only do this for tables whose content is
+   fully derived from the source generation (all `ontology_*` and
+   `gold_*`/`silver_*` snapshot tables); never for append-only history tables.
+2. In place (limited): `ALTER TABLE <table> SET TBLPROPERTIES
+   ('delta.enableDeletionVectors'='false')`, then `REORG TABLE <table> APPLY
+   (PURGE)` to rewrite files that still carry deletion vectors. This stops new
+   deletion vectors but does **not** remove the `deletionVectors` reader feature
+   from the protocol; use `ALTER TABLE <table> DROP FEATURE deletionVectors`
+   (Delta 3.x+ / Spark 4.x, after the PURGE and the retention period) to
+   downgrade the protocol. Confirm in `_delta_log` that `readerFeatures` no
+   longer lists `deletionVectors`.
+3. Verify read-only with `deltalake`: `DeltaTable(uri).to_pyarrow_table()` must
+   succeed, then run the publication job once and confirm the run is
+   `completed`.
+
+Avoid creating lakehouse tables from Spark with the default
+`delta.enableDeletionVectors`; set `spark.databricks.delta.properties.defaults
+.enableDeletionVectors=false` for any notebook that creates tables under
+`Tables/`.
+
 ## Read-only inventory product qualification
 
 `InventoryProductAuthority` in `intelligence.inventory.product_authority`

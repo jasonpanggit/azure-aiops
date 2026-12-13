@@ -10,8 +10,9 @@ from pathlib import Path
 from threading import Lock
 from typing import Any
 
+import pyarrow as pa
 import pytest
-from deltalake import DeltaTable
+from deltalake import DeltaTable, write_deltalake
 from test_container_image_exposure import REGISTRY, _granular_image_row
 from test_incremental_sync import FIXTURE, _source_snapshot
 
@@ -58,6 +59,7 @@ from ontology.relationship_builder import relationship_change_version
 from ontology_discovery.publisher import OntologyGenerationCandidate
 from storage.delta_writer import (
     DeltaHistoryTruncatedError,
+    DeltaUnsupportedReaderFeatureError,
     DeltaWriteMode,
     DeltaWriter,
     DeltaWriteResult,
@@ -3842,6 +3844,53 @@ def test_projection_failure_writes_only_failed_state_and_no_product(
     assert written == ["metadata_ingestion_state"]
     assert [row["status"] for row in service.status()] == ["failed"]
     assert not pointer_store.read(EXPOSURE_GOLD_POINTER_DOCUMENT)
+
+
+def test_sync_overwrites_a_spark_created_deletion_vector_table(
+    tmp_path: Path,
+) -> None:
+    service = _service(tmp_path)
+    uri = service.onelake.table_uri("ontology", "entities")
+    seed = {"resource_id": "stale", "change_version": "old"}
+    write_deltalake(
+        uri,
+        pa.Table.from_pylist([seed]),
+        configuration={"delta.enableDeletionVectors": "true"},
+    )
+    assert DeltaTable(uri).protocol().reader_features == ["deletionVectors"]
+
+    service.sync()
+
+    assert DeltaTable(uri).version() == 1
+    assert [row["status"] for row in service.status()] == ["completed"]
+
+
+def test_unreadable_target_table_failure_is_recorded_with_table_and_remedy(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service = _service(tmp_path)
+    original_write = service.delta.write
+    attempts: list[str] = []
+
+    def write(uri: Any, *args: Any, **kwargs: Any) -> Any:
+        name = Path(str(uri)).name
+        if name == "ontology_entities":
+            attempts.append(name)
+            raise DeltaUnsupportedReaderFeatureError(str(uri), "{'deletionVectors'}")
+        return original_write(uri, *args, **kwargs)
+
+    monkeypatch.setattr(service.delta, "write", write)
+
+    with pytest.raises(DeltaUnsupportedReaderFeatureError):
+        service.sync()
+
+    assert len(attempts) == 1
+    failed = [row for row in service.status() if row["status"] == "failed"]
+    assert len(failed) == 1
+    assert "ontology_entities" in failed[0]["error"]
+    assert "deletionVectors" in failed[0]["error"]
+    assert "enableDeletionVectors=false" in failed[0]["error"]
 
 
 def test_publish_selected_products_never_recomputes_domains(

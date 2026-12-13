@@ -16,6 +16,7 @@ from urllib.parse import unquote, urlparse
 import pyarrow as pa
 import pyarrow.parquet as pq
 from deltalake import CommitProperties, DeltaTable, write_deltalake
+from deltalake.exceptions import DeltaProtocolError
 
 _T = TypeVar("_T")
 _APPEND_INVOCATION_ID = "delta_writer_append_invocation_id"
@@ -36,6 +37,45 @@ class DeltaVersionConflictError(RuntimeError):
 
 class DeltaHistoryTruncatedError(RuntimeError):
     """Raised when bounded Delta history cannot prove an intent's outcome."""
+
+
+class DeltaUnsupportedReaderFeatureError(RuntimeError):
+    """Raised when a table needs a Delta reader feature ``deltalake`` cannot scan.
+
+    Such a table (for example one created by Spark with deletion vectors) can
+    still be committed to by ``deltalake`` but its rows cannot be read back, so
+    any write whose outcome depends on prior contents must fail. This is not
+    transient: retrying cannot succeed.
+    """
+
+    REMEDY = (
+        "Recreate the table without deletion vectors: set "
+        "delta.enableDeletionVectors=false, run REORG TABLE ... APPLY (PURGE) "
+        "in Spark, or drop the table so the publication job recreates it."
+    )
+
+    def __init__(self, table_uri: str, detail: str) -> None:
+        self.table_uri = table_uri
+        self.detail = detail
+        super().__init__(
+            f"Delta table {table_uri} requires a reader feature that this "
+            f"deltalake reader does not support ({detail}). {self.REMEDY}"
+        )
+
+
+def _is_unsupported_reader_feature(exc: BaseException) -> bool:
+    return isinstance(exc, DeltaProtocolError) and "reader features" in str(exc)
+
+
+def _unsupported_reader_error(
+    table_uri: str, exc: BaseException
+) -> DeltaUnsupportedReaderFeatureError:
+    detail = str(exc)
+    marker = "reader features:"
+    start = detail.find(marker)
+    if start >= 0:
+        detail = detail[start + len(marker) :].split(" but ", 1)[0].strip()
+    return DeltaUnsupportedReaderFeatureError(table_uri, detail)
 
 
 def _publication_commit_metadata(
@@ -610,7 +650,12 @@ class DeltaWriter:
                 ]
                 for row in incoming_rows
             ]
-        existing_rows = table.to_pyarrow_table(filters=filters).to_pylist()
+        try:
+            existing_rows = table.to_pyarrow_table(filters=filters).to_pylist()
+        except DeltaProtocolError as exc:
+            if _is_unsupported_reader_feature(exc):
+                raise _unsupported_reader_error(table.table_uri, exc) from exc
+            raise
         existing_keys: set[tuple[str, ...]] = set()
         for existing in existing_rows:
             key = _row_key(existing, key_columns)
@@ -644,7 +689,12 @@ class DeltaWriter:
     ) -> set[tuple[str, ...]]:
         incoming_by_key = {_row_key(row, key_columns): row for row in incoming_rows}
         excluded_columns = {"ingestion_run_id", *replay_columns}
-        dataset = table.to_pyarrow_dataset()
+        try:
+            dataset = table.to_pyarrow_dataset()
+        except DeltaProtocolError as exc:
+            if _is_unsupported_reader_feature(exc):
+                raise _unsupported_reader_error(table.table_uri, exc) from exc
+            raise
         semantic_columns = [
             name
             for name in dataset.schema.names
@@ -757,7 +807,12 @@ class DeltaWriter:
                 if files
                 else []
             )
-        return table.to_pyarrow_table(columns=projected_columns).to_pylist()
+        try:
+            return table.to_pyarrow_table(columns=projected_columns).to_pylist()
+        except DeltaProtocolError as exc:
+            if _is_unsupported_reader_feature(exc):
+                raise _unsupported_reader_error(uri, exc) from exc
+            raise
 
     def exists(self, table_uri: str | Path) -> bool:
         return DeltaTable.is_deltatable(
@@ -974,31 +1029,9 @@ class DeltaWriter:
         } <= set(rows[0])
         if mode is DeltaWriteMode.OVERWRITE and exists and supports_version_compare:
             assert table is not None
-            # A synchronous scan prevents Arrow workers from outliving short-lived
-            # publication processes during interpreter shutdown.
-            current = table.to_pyarrow_dataset().to_table(
-                columns=["resource_id", "change_version"],
-                use_threads=False,
-            )
-            current_versions = sorted(
-                zip(
-                    current.column("resource_id").to_pylist(),
-                    current.column("change_version").to_pylist(),
-                    strict=True,
-                )
-            )
-            incoming_versions = sorted(
-                (str(row["resource_id"]), str(row["change_version"])) for row in rows
-            )
-            schema_unchanged = schema is None or schema.equals(
-                pa.schema(table.schema().to_arrow())
-            )
-            if current_versions == incoming_versions and schema_unchanged:
-                return DeltaWriteResult(
-                    rows_processed=processed_count,
-                    skipped=True,
-                    version=table.version(),
-                )
+            skipped = self._skip_unchanged_overwrite(table, uri, rows, schema)
+            if skipped is not None:
+                return skipped
         source = pa.Table.from_pylist(rows, schema=schema)
         if mode in (DeltaWriteMode.MERGE, DeltaWriteMode.SNAPSHOT_MERGE) and exists:
             if not key_columns:
@@ -1075,6 +1108,58 @@ class DeltaWriter:
             version=table.version(),
         )
 
+    def _skip_unchanged_overwrite(
+        self,
+        table: DeltaTable,
+        uri: str,
+        rows: list[dict[str, Any]],
+        schema: pa.Schema | None,
+    ) -> DeltaWriteResult | None:
+        """Return a skipped result when an overwrite would republish identical rows.
+
+        This is only an optimisation: an overwrite does not depend on the prior
+        contents. If the table cannot be scanned (reader feature unsupported by
+        ``deltalake``) the comparison is skipped and the overwrite proceeds.
+        """
+
+        try:
+            # A synchronous scan prevents Arrow workers from outliving short-lived
+            # publication processes during interpreter shutdown.
+            current = table.to_pyarrow_dataset().to_table(
+                columns=["resource_id", "change_version"],
+                use_threads=False,
+            )
+        except DeltaProtocolError as exc:
+            if not _is_unsupported_reader_feature(exc):
+                raise
+            _LOGGER.warning(
+                "delta_overwrite_unchanged_check_skipped table=%s "
+                "unsupported_reader_features=%s",
+                uri,
+                _unsupported_reader_error(uri, exc).detail,
+            )
+            return None
+        current_versions = sorted(
+            zip(
+                current.column("resource_id").to_pylist(),
+                current.column("change_version").to_pylist(),
+                strict=True,
+            )
+        )
+        incoming_versions = sorted(
+            (str(row["resource_id"]), str(row["change_version"])) for row in rows
+        )
+        schema_unchanged = schema is None or schema.equals(
+            pa.schema(table.schema().to_arrow())
+        )
+        if current_versions == incoming_versions and schema_unchanged:
+            return DeltaWriteResult(
+                rows_processed=len(rows),
+                skipped=True,
+                version=table.version(),
+            )
+        return None
+
     def _validate_columns(
         self,
         rows: Sequence[Mapping[str, Any]],
@@ -1123,7 +1208,7 @@ class DeltaWriter:
 
 
 def _is_transient(exc: Exception) -> bool:
-    if isinstance(exc, DeltaVersionConflictError):
+    if isinstance(exc, (DeltaVersionConflictError, DeltaUnsupportedReaderFeatureError)):
         return False
     if isinstance(exc, (TimeoutError, ConnectionError, OSError)):
         return True
