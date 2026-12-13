@@ -62,7 +62,6 @@ class InventorySnapshot:
     observed_at: str = ""
     query_version: str = "inventory-os-v1"
     generation_id: str = ""
-    software_mapping_suggestions: tuple[dict[str, Any], ...] = ()
 
     @classmethod
     def from_payload(cls, payload: Any) -> InventorySnapshot:
@@ -99,13 +98,6 @@ class InventorySnapshot:
             for row in software_rows
             if isinstance(row, (dict, SoftwareObservation))
         )
-        suggestions_payload = (
-            metadata.get("software_mapping_suggestions")
-            or metadata.get("mapping_suggestions")
-            or []
-        )
-        if not isinstance(suggestions_payload, list):
-            raise TypeError("Inventory mapping suggestions must be a list")
         resource_rows = metadata.get("resource_observations") or []
         if not isinstance(resource_rows, list):
             raise TypeError("Inventory resource observations must be a list")
@@ -179,9 +171,6 @@ class InventorySnapshot:
             observed_at=str(metadata.get("observed_at") or _latest(observations)),
             query_version=query_version,
             generation_id=str(metadata.get("generation_id") or metadata.get("run_id") or ""),
-            software_mapping_suggestions=tuple(
-                dict(item) for item in suggestions_payload if isinstance(item, dict)
-            ),
         )
 
     @classmethod
@@ -215,7 +204,6 @@ class InventoryService:
         self.catalog = catalog or self.eol_review.catalog().catalog
         self.now = now or datetime.now(UTC)
         self.mapping_repository = mapping_repository or SoftwareMappingRepository()
-        self._persist_mapping_suggestions()
 
     @classmethod
     def from_fixture(
@@ -522,41 +510,6 @@ class InventoryService:
 
     def mapping_detail(self, mapping_id: str, scope: Scope) -> dict[str, Any] | None:
         return self.mapping_service.mapping_detail(mapping_id, scope)
-
-    def _persist_mapping_suggestions(self) -> None:
-        from .software_normalization import suggestion_from_model_output
-
-        for suggestion in self.snapshot.software_mapping_suggestions:
-            try:
-                suggestion_from_model_output(
-                    repository=self.mapping_repository,
-                    raw_name=str(
-                        suggestion.get("raw_name")
-                        or suggestion.get("software_name")
-                        or ""
-                    ),
-                    raw_version=str(
-                        suggestion.get("raw_version")
-                        or suggestion.get("software_version")
-                        or ""
-                    ),
-                    publisher=str(suggestion.get("publisher") or ""),
-                    model_output=(
-                        suggestion.get("model_output")
-                        if isinstance(suggestion.get("model_output"), dict)
-                        else suggestion
-                    ),
-                    source_timestamp=str(
-                        suggestion.get("source_timestamp")
-                        or suggestion.get("observed_at")
-                        or self.observed_at
-                    ),
-                    scope_predicate=suggestion.get("scope_predicate"),
-                )
-            except (TypeError, ValueError):
-                # Provider malformation cannot make an otherwise usable
-                # inventory snapshot unavailable.
-                continue
 
     def software_source_status(
         self, rows: tuple[SoftwareObservation, ...] | None = None

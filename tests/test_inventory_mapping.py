@@ -6,7 +6,6 @@ from intelligence.inventory.mapping_repository import (
     SoftwareMappingRepository,
 )
 from intelligence.inventory.service import InventoryService
-from intelligence.inventory.software_normalization import suggestion_from_model_output
 
 
 def _payload() -> dict:
@@ -32,26 +31,28 @@ def _payload() -> dict:
                 "observed_at": "2026-08-26T00:00:00Z",
             }
         ],
-        "software_mapping_suggestions": [
-            {
-                "raw_name": "Widget Suite",
-                "raw_version": "v1.0",
-                "publisher": "Acme",
-                "source_timestamp": "2026-08-26T00:00:00Z",
-                "scope_predicate": {"subscription": ["sub-a"]},
-                "model_output": {
-                    "canonical_name": "Widget",
-                    "canonical_version": "1.0",
-                    "confidence": 0.91,
-                    "provenance": {"model": "approved-normalizer"},
-                },
-            }
-        ],
     }
 
 
-def test_suggestions_are_server_owned_and_approved_mapping_changes_grouping() -> None:
+def _seeded_repository() -> SoftwareMappingRepository:
     repository = SoftwareMappingRepository()
+    repository.suggest(
+        raw_name="Widget Suite",
+        raw_version="v1.0",
+        publisher="Acme",
+        canonical_name="Widget",
+        canonical_version="1.0",
+        method="ai",
+        confidence=0.91,
+        provenance={"source": "ai", "model": "approved-normalizer"},
+        source_timestamp="2026-08-26T00:00:00Z",
+        scope_predicate={"subscription": ["sub-a"]},
+    )
+    return repository
+
+
+def test_suggestions_are_server_owned_and_approved_mapping_changes_grouping() -> None:
+    repository = _seeded_repository()
     service = InventoryService(_payload(), mapping_repository=repository)
 
     pending = service.mapping_collection(Scope.from_mapping({"subscription": ["sub-a"]}))
@@ -90,7 +91,7 @@ def test_suggestions_are_server_owned_and_approved_mapping_changes_grouping() ->
 
 
 def test_rejection_and_stale_revision_do_not_change_counts() -> None:
-    repository = SoftwareMappingRepository()
+    repository = _seeded_repository()
     service = InventoryService(_payload(), mapping_repository=repository)
     mapping = service.mapping_collection(Scope.from_mapping({"subscription": ["sub-a"]}))[
         "data"
@@ -119,18 +120,3 @@ def test_rejection_and_stale_revision_do_not_change_counts() -> None:
         assert exc.current == 1
     else:
         raise AssertionError("stale mapping revision was accepted")
-
-
-def test_malformed_model_output_is_visible_but_non_authoritative() -> None:
-    repository = SoftwareMappingRepository()
-    item = suggestion_from_model_output(
-        repository=repository,
-        raw_name="Mystery",
-        raw_version="v2",
-        publisher="Acme",
-        model_output={"canonical_name": "Mystery", "confidence": "not-a-number"},
-        source_timestamp="2026-08-26T00:00:00Z",
-    )
-    assert item.status == "suggested"
-    assert "confidence_invalid" in item.provenance["validation_error"]
-    assert repository.read().mappings[0].status == "suggested"

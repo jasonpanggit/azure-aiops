@@ -54,23 +54,20 @@ def client(tmp_path: Path) -> TestClient:
         row.to_dict()
         for row in normalize_configuration_data(software_rows, os_service.snapshot.observations)
     ]
-    payload["software_mapping_suggestions"] = [
-        {
-            "raw_name": "Reviewable Agent",
-            "raw_version": "v3.2",
-            "publisher": "Contoso",
-            "source_timestamp": "2026-08-26T00:00:00Z",
-            "scope_predicate": {"subscription": ["sub-a"]},
-            "model_output": {
-                "canonical_name": "Reviewable Agent",
-                "canonical_version": "3.2",
-                "confidence": 0.86,
-                "provenance": {"model": "approved-normalizer"},
-            },
-        }
-    ]
     payload["software_source_status"] = {"logs": {"state": "ready", "query_version": "inventory-software-v1"}}
     mapping_repository = SoftwareMappingRepository(tmp_path / "software-mappings.json")
+    mapping_repository.suggest(
+        raw_name="Reviewable Agent",
+        raw_version="v3.2",
+        publisher="Contoso",
+        canonical_name="Reviewable Agent",
+        canonical_version="3.2",
+        method="ai",
+        confidence=0.86,
+        provenance={"source": "ai", "model": "approved-normalizer"},
+        source_timestamp="2026-08-26T00:00:00Z",
+        scope_predicate={"subscription": ["sub-a"]},
+    )
     context = ApiContext(
         onboarding=SubscriptionOnboardingService(tmp_path / "aiops"),
         authenticator=StaticTokenAuthenticator(
