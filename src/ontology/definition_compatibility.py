@@ -26,7 +26,11 @@ from typing import Any, Literal
 
 DefinitionFormat = Literal["legacy-json", "ontology-tmdl", "mixed", "unknown", "empty"]
 
-MAX_PARTS = 1_000
+# Local safety ceiling, not a Fabric limit: Fabric documents only a 128 MB combined
+# definition size (MAX_TOTAL_BYTES stays well below it).  The legacy publisher emits
+# 2 + 2*entity_types + 2*relationship_types parts (>1,400 today), so this must stay
+# comfortably above what the publisher itself can write.
+MAX_PARTS = 10_000
 MAX_PATH_LENGTH = 512
 MAX_PART_BYTES = 5 * 1024 * 1024
 MAX_TOTAL_BYTES = 64 * 1024 * 1024
