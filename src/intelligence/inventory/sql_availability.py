@@ -42,10 +42,14 @@ class FabricSqlInventoryAvailability:
         max_entries: int = 128,
         monotonic: Callable[[], float] = time.monotonic,
         published_software_counts: bool = False,
+        availability: Callable[[], Mapping[str, Any]] | None = None,
     ) -> None:
         self._reader = reader
         self._generation = generation
         self._source = source
+        # The published availability the served port reports; the per-request comparison
+        # against the source's own then reconciles it.
+        self._availability = availability
         # Published software rows are mapping-independent; the mapped projection drops
         # rejected and suggested rows, so it is only comparable when mappings are empty.
         self._published_software = published_software_counts
@@ -76,6 +80,8 @@ class FabricSqlInventoryAvailability:
             raise InventoryQueryUnavailableError("Inventory scoped family count mismatch")
         if cached is None:
             self._remember_counts(key, actual)
+        if self._availability is not None:
+            return self._availability()
         return self._source.family_availability()
 
     def _expected_software_count(self, scope: Scope) -> int:

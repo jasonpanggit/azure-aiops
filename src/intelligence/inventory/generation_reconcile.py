@@ -159,6 +159,7 @@ def _differs(what: str) -> InventoryQueryUnavailableError:
 def reconcile_generation(
     checked: Any,
     *,
+    served: Any = None,
     deadline_seconds: float = 300.0,
     max_subscriptions: int = _MAX_SUBSCRIPTIONS,
     page_size: int = _PAGE_SIZE,
@@ -167,6 +168,9 @@ def reconcile_generation(
     """Compare the whole SQL generation to its source projection; raise on any difference.
 
     ``checked`` is the per-request-checked reference port (``InventorySqlReadPort``).
+    ``served`` is the port that will serve the generation; it holds no in-memory
+    projection, so every response part it derives from published metadata, the live
+    catalog or SQL group counts is compared here with the reference's own.
     Every step either returns or raises ``InventoryQueryUnavailableError``.
     """
     started = monotonic()
@@ -221,7 +225,8 @@ def reconcile_generation(
     tick()
 
     # 6. Narrative aggregates (OS/software groups, lifecycle, PaaS count) and containment.
-    checked.narrative(everything)
+    narrative = checked.narrative(everything)
+    _reconcile_served(served, checked, everything, scans=True, narrative=narrative)
     tick()
     if checked.list_containment(everything) != checked.source.list_containment(everything):
         raise _differs("containment")
@@ -251,6 +256,7 @@ def reconcile_generation(
     for subscription in subscriptions:
         scope = Scope.from_mapping({"subscription": [subscription]})
         checked.list_resources(scope, offset=0, limit=1)
+        _reconcile_served(served, checked, scope)
         if checked.list_containment(scope) != checked.source.list_containment(scope):
             raise _differs("scoped containment")
         tick()
@@ -262,7 +268,8 @@ def reconcile_generation(
     for scope in probes:
         checked.list_resources(scope, offset=0, limit=1)
         checked.list_all_resources(scope)
-        checked.narrative(scope)
+        narrative = checked.narrative(scope)
+        _reconcile_served(served, checked, scope, narrative=narrative)
         _reconcile_paas_groups(adapter, service, scope)
         _reconcile_os_groups(adapter, service, scope)
         if checked.list_containment(scope) != checked.source.list_containment(scope):
@@ -272,7 +279,7 @@ def reconcile_generation(
     # 9. Non-ASCII text: SQL never casefolds or strips it, so each text filter, identity
     # lookup and group detail over a sample of the generation's own non-ASCII values must
     # equal the source's (bounded by ``_TEXT_PROBES_PER_FIELD`` per field).
-    text_probes = _reconcile_text(checked, service, rows, everything, tick)
+    text_probes = _reconcile_text(checked, service, rows, everything, tick, served)
 
     result = GenerationReconciliation(
         row_count=len(rows), subscription_count=len(subscriptions),
@@ -315,7 +322,7 @@ def _non_ascii(value: Any) -> bool:
 
 def _reconcile_text(
     checked: Any, service: Any, rows: list[dict[str, Any]], everything: Scope,
-    tick: Callable[[], None],
+    tick: Callable[[], None], served: Any = None,
 ) -> int:
     """Probe the generation's non-ASCII text through every text-matching read path."""
     from .service import resource_group_key
@@ -347,6 +354,11 @@ def _reconcile_text(
     ))[:_TEXT_PROBES_PER_FIELD]
     for key in os_keys:
         checked.os_detail(key, everything, offset=0, limit=10)
+        if served is not None:
+            _same_detail(
+                served.os_detail(key, everything, offset=0, limit=10),
+                service.detail(key, everything, offset=0, limit=10), "OS detail",
+            )
         probes += 1
     paas_keys = list(dict.fromkeys(
         resource_group_key(row) for row in service.snapshot.resource_observations
@@ -356,6 +368,11 @@ def _reconcile_text(
     ))[:_TEXT_PROBES_PER_FIELD]
     for key in paas_keys:
         checked.paas_detail(key, everything, offset=0, limit=10)
+        if served is not None:
+            _same_detail(
+                served.paas_detail(key, everything, offset=0, limit=10),
+                service.paas_detail(key, everything, offset=0, limit=10), "PaaS detail",
+            )
         probes += 1
     software = list(dict.fromkeys(
         (item.software_name, item.software_version)
@@ -364,9 +381,187 @@ def _reconcile_text(
     ))[:_TEXT_PROBES_PER_FIELD]
     for name, version in software:
         checked.software_detail(name, version, everything, offset=0, limit=10)
+        if served is not None:
+            _same_detail(
+                served.software_detail(name, version, everything, offset=0, limit=10),
+                service.software_detail(name, version, everything, offset=0, limit=10),
+                "software detail",
+            )
         probes += 1
     tick()
     return probes
+
+
+_DETAIL_SAMPLE = 3
+
+
+def _same_detail(served: Any, expected: Any, what: str) -> None:
+    """A served group detail equals the reference's, except per-row citations.
+
+    Per-row ``evidence`` lists are not published to SQL; the served port cites the
+    generation instead, so they are the one field excluded from the comparison.
+    """
+    if (served is None) != (expected is None):
+        raise _differs(what)
+    if served is None:
+        return
+
+    def comparable(result: dict[str, Any]) -> dict[str, Any]:
+        data = dict(result["data"])
+        for name in ("machines", "installations"):
+            if name in data:
+                data[name] = [
+                    {key: value for key, value in row.items() if key != "evidence"}
+                    for row in data[name]
+                ]
+        return {"data": data, "total": result["total"], "warnings": result["warnings"]}
+
+    if comparable(served) != comparable(expected):
+        raise _differs(what)
+
+
+def _reconcile_served(
+    served: Any, checked: Any, scope: Scope, *, scans: bool = False, narrative: Any = None
+) -> None:
+    """Every response part the served port derives without the source equals the source's.
+
+    ``scans`` adds the full-listing, export and identity comparisons, which read the
+    whole generation and so run once, for the unrestricted scope. ``narrative`` is the
+    checked port's already-verified narrative for the scope, when the caller has it.
+    """
+    if served is None:
+        return
+    try:
+        _compare_served(served, checked, scope, scans, narrative)
+    except (ValueError, TypeError, KeyError) as exc:
+        # A row the served projection cannot even normalize is a difference, never a crash.
+        raise _differs("served projection") from exc
+
+
+def _compare_served(
+    served: Any, checked: Any, scope: Scope, scans: bool, narrative: Any
+) -> None:
+    port, service = checked.source, checked.source.service
+    generation = served.generation
+    if (generation.generation_id, generation.observed_at, generation.query_version) != (
+        service.generation_id, service.observed_at, service.query_version
+    ) or generation.family_availability() != service.family_availability():
+        raise _differs("generation metadata")
+    if served.evidence_observed_at(scope) != service.observed_at:
+        raise _differs("evidence timestamp")
+
+    expected_paas = service.paas_collection(scope, offset=0, limit=10_000)
+    got_paas = served.paas_collection(scope, offset=0, limit=10_000)
+    if (
+        got_paas["data"] != expected_paas["data"] or got_paas["total"] != expected_paas["total"]
+        or got_paas["warnings"] != expected_paas["warnings"]
+    ):
+        raise _differs("PaaS collection")
+    expected_software = service.software_collection(scope, offset=0, limit=10_000)
+    families = [
+        ("software", expected_software["data"]["groups"]),
+        ("paas", expected_paas["data"]["groups"]),
+    ]
+
+    if scans:
+        # Row-by-row classification in the reference is the costly part of a reconciliation,
+        # so the lifecycle-classified OS projections are compared once, for the whole
+        # generation; per-scope OS counts and identities are reconciled by the narrative.
+        expected = service.collection(scope, offset=0, limit=10_000)
+        got = served.os_collection(scope, offset=0, limit=10_000)
+        if (
+            got["data"] != expected["data"] or got["total"] != expected["total"]
+            or got["warnings"] != expected["warnings"]
+        ):
+            raise _differs("OS collection")
+        families.append(("os", expected["data"]["groups"]))
+        for group in expected["data"]["groups"][:_DETAIL_SAMPLE]:
+            _same_detail(
+                served.os_detail(group["key"], scope, offset=0, limit=10),
+                service.detail(group["key"], scope, offset=0, limit=10), "OS detail",
+            )
+            expected_group = service.lifecycle_group(group["key"], scope)
+            got_group = served.os_lifecycle_group(group["key"], scope)
+            got_review = served.os_lifecycle_review(group["key"], scope)
+            if (
+                expected_group is None or got_group is None or got_review is None
+                or [(got_group.os_name, got_group.os_version)] != expected_group["identities"]
+                or got_group.machine_count != expected_group["machine_count"]
+                or got_group.observed_at != service.observed_at
+                or got_review.review != service.eol_review.review(
+                    got_group.os_name, got_group.os_version
+                ).to_dict()
+            ):
+                raise _differs("OS lifecycle review")
+        for group in expected_paas["data"]["groups"][:_DETAIL_SAMPLE]:
+            _same_detail(
+                served.paas_detail(group["key"], scope, offset=0, limit=10),
+                service.paas_detail(group["key"], scope, offset=0, limit=10), "PaaS detail",
+            )
+        for group in expected_software["data"]["groups"][:_DETAIL_SAMPLE]:
+            _same_detail(
+                served.software_detail(
+                    group["software_name"], group["software_version"], scope, offset=0, limit=10
+                ),
+                service.software_detail(
+                    group["software_name"], group["software_version"], scope, offset=0, limit=10
+                ),
+                "software detail",
+            )
+
+    got_list, expected_list = served.list_resources(scope, offset=0, limit=1), port.list_resources(
+        scope, offset=0, limit=1
+    )
+    if any(
+        got_list[name] != expected_list[name] for name in (
+            "groups", "group_total", "family_availability", "scope_qualification",
+            "observed_at", "query_version", "generation_id", "warnings", "facets",
+            "represented_count", "total", "resources",
+        )
+    ):
+        raise _differs("listing metadata")
+    for family, groups in families:
+        listed = served.list_resources(scope, family=family, offset=0, limit=1)
+        if listed["groups"] != groups or listed["group_total"] != len(groups):
+            raise _differs("family groups")
+    if scans:
+        got_all, expected_all = served.list_all_resources(scope), port.list_all_resources(scope)
+        if any(
+            got_all[name] != expected_all[name] for name in (
+                "family_availability", "scope_qualification", "observed_at", "query_version",
+                "generation_id", "warnings", "resources", "total",
+            )
+        ):
+            raise _differs("complete listing metadata")
+        got_export, expected_export = served.export_rows(scope), port.export_rows(scope)
+        if (got_export.generation_id, got_export.query_version, got_export.observed_at) != (
+            expected_export.generation_id, expected_export.query_version,
+            expected_export.observed_at,
+        ):
+            raise _differs("export metadata")
+        if expected_all["resources"]:
+            resource_id = expected_all["resources"][0]["resource_id"]
+            got_asset, expected_asset = (
+                served.resolve_asset(scope, resource_id), port.resolve_asset(scope, resource_id)
+            )
+            if (
+                got_asset.resource != expected_asset.resource
+                or (got_asset.observed_at, got_asset.generation_id, got_asset.query_version)
+                != (
+                    expected_asset.observed_at, expected_asset.generation_id,
+                    expected_asset.query_version,
+                )
+            ):
+                raise _differs("asset metadata")
+    got_narrative = served.narrative(scope)
+    expected_narrative = narrative if narrative is not None else checked.narrative(scope)
+    if (
+        got_narrative.observed_at != expected_narrative.observed_at
+        or got_narrative.query_version != expected_narrative.query_version
+        or {k: v for k, v in got_narrative.aggregates.items() if k != "evidence"}
+        != {k: v for k, v in expected_narrative.aggregates.items() if k != "evidence"}
+    ):
+        raise _differs("narrative")
 
 
 def _reconcile_paas_groups(adapter: Any, service: Any, scope: Scope) -> None:

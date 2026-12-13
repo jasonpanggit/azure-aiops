@@ -16,6 +16,7 @@ from typing import Any
 
 import pytest
 from inventory_query_scenario import SqliteInventorySqlReader, inventory_query_rows
+from inventory_served_parity import served_generation_from, served_port
 from test_inventory_sql_narrative import _load_software, _payload
 
 from api.scope import Scope
@@ -85,10 +86,12 @@ def _ports(rows: list[dict[str, Any]]) -> SimpleNamespace:
         )
 
     def served() -> ReconciledInventorySqlReadPort:
-        """A cold port: its aggregate memo is empty."""
-        return ReconciledInventorySqlReadPort(
-            adapter=adapter(lambda _scope, _generation: source.family_availability()),
-            source=InventoryReadPort(source),
+        """A cold port: its aggregate memo is empty, and it holds no in-memory service."""
+        return served_port(
+            adapter(lambda _scope, _generation: served_generation_from(
+                source, "gen-1"
+            ).family_availability()),
+            source,
         )
 
     checked = InventorySqlReadPort(

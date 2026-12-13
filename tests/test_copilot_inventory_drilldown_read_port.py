@@ -10,7 +10,8 @@ import json
 
 import pytest
 from inventory_scope_scenario import OS_KEY, PAAS_KEY, SOFTWARE_KEY, estate, scope_for
-from test_inventory_sql_routing import _staged, product
+from inventory_served_parity import without_row_evidence
+from test_inventory_sql_routing import product
 
 from api.errors import ApiError, ErrorCode
 from api.routers import copilot
@@ -19,7 +20,10 @@ from api.routers.copilot import (
     _inventory_executor,
     _server_inventory_result,
 )
-from intelligence.inventory.query_adapter import InventorySqlReader
+from intelligence.inventory.query_adapter import (
+    InventoryQueryUnavailableError,
+    InventorySqlReader,
+)
 from intelligence.inventory.software_groups import (
     SoftwareReadMetadata,
     SqlSoftwareGroupReader,
@@ -72,9 +76,8 @@ def _software_reader(estate):
 def _port(name, estate):
     if name == "in-memory":
         return estate.local
-    staged = _staged(estate)
     return SqlRoutedInventoryReadPort(
-        staged.local, staged.product_provider,
+        estate.provider, estate.legacy.eol_review,
         software_group_provider=lambda: _software_reader(estate),
     )
 
@@ -100,7 +103,10 @@ def _legacy(estate, family, key, scope):
 
 
 def _bytes(result):
-    return json.dumps(result.to_dict(), sort_keys=True, default=str)
+    """Serialize a drilldown result without citations, which SQL serves per generation."""
+    payload = without_row_evidence(result.to_dict())
+    payload.pop("evidence", None)
+    return json.dumps(payload, sort_keys=True, default=str)
 
 
 @pytest.mark.parametrize("implementation", ["in-memory", "sql-routed"])
@@ -142,10 +148,6 @@ def test_software_collection_port_methods_agree_across_implementations(estate, s
     routed_raw = _port("sql-routed", estate).software_collection(scope, offset=0, limit=25)
     routed = _server_inventory_result(routed_raw)
     assert _bytes(in_memory) == _bytes(expected)
-    if not scope.is_satisfiable():
-        assert "product_generation_id" not in routed_raw  # answered in memory
-        assert _bytes(routed) == _bytes(expected)
-        return
     assert "product_generation_id" in routed_raw
     assert routed_raw["evidence"][0]["source_engine"].endswith("SqlSoftwareGroupReader")
     assert routed.status == expected.status
@@ -153,12 +155,10 @@ def test_software_collection_port_methods_agree_across_implementations(estate, s
     assert routed.data == expected.data
 
 
-def test_software_collection_without_a_selected_reader_stays_in_memory(estate):
-    staged = _staged(estate)
-    scope = scope_for("sub-a")
-    assert staged.software_collection(scope, offset=0, limit=25) == (
-        estate.local.software_collection(scope, offset=0, limit=25)
-    )
+def test_software_collection_without_a_reader_is_unavailable_never_in_memory(estate):
+    port = SqlRoutedInventoryReadPort(estate.provider, estate.legacy.eol_review)
+    with pytest.raises(InventoryQueryUnavailableError):
+        port.software_collection(scope_for("sub-a"), offset=0, limit=25)
 
 
 def test_selectorless_family_requests_still_use_the_tool_route(estate, monkeypatch):

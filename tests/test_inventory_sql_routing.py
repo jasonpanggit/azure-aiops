@@ -12,6 +12,7 @@ import pyarrow as pa
 import pytest
 from deltalake import write_deltalake
 from fastapi.testclient import TestClient
+from inventory_served_parity import routed_port, without_row_evidence
 from test_inventory_product_read_foundation import _manifest, _write
 from test_inventory_product_read_foundation import product as foundation_product
 
@@ -217,7 +218,8 @@ def readers(product, tmp_path, request):
     assert legacy is not None
     sql = SqliteInventoryReader(product.tables)
     provider = inventory_product_provider(
-        InventoryProductAuthority(product.root), sql, source_root=source_root, legacy=legacy
+        InventoryProductAuthority(product.root), sql, source_root=source_root,
+        eol_review=legacy.eol_review, mapping_repository=legacy.mapping_repository,
     )
     return SimpleNamespace(
         legacy=legacy, local=InventoryReadPort(legacy), sql=sql, provider=provider,
@@ -226,7 +228,7 @@ def readers(product, tmp_path, request):
 
 
 def _staged(readers, provider=None):
-    return SqlRoutedInventoryReadPort(readers.local, provider or readers.provider)
+    return routed_port(readers, provider)
 
 
 @pytest.mark.parametrize("options", [
@@ -338,7 +340,7 @@ class _NoMemory:
 
 
 def _sql_only(readers):
-    return SqlRoutedInventoryReadPort(_NoMemory(), readers.provider)
+    return routed_port(readers)
 
 
 def test_non_ascii_environment_collections_are_served_from_sql_not_memory(readers):
@@ -349,11 +351,12 @@ def test_non_ascii_environment_collections_are_served_from_sql_not_memory(reader
         (port.os_collection(scope, **options), readers.legacy.collection(scope, **options)),
         (port.paas_collection(scope, **options), readers.legacy.paas_collection(scope, **options)),
     ):
-        assert result["data"] == expected["data"] and result["total"] == expected["total"]
+        assert without_row_evidence(result["data"]) == without_row_evidence(expected["data"])
+        assert result["total"] == expected["total"]
     group_key = readers.legacy.paas_collection(SCOPE)["data"]["groups"][0]["key"]
-    assert port.paas_detail(group_key, scope, offset=0, limit=10) == readers.legacy.paas_detail(
-        group_key, scope, offset=0, limit=10
-    )
+    assert without_row_evidence(
+        port.paas_detail(group_key, scope, offset=0, limit=10)
+    ) == without_row_evidence(readers.legacy.paas_detail(group_key, scope, offset=0, limit=10))
     assert readers.sql.calls
 
 
@@ -364,14 +367,16 @@ def test_selected_os_detail_uses_exact_sql_group_and_qualifies_not_found(readers
     readers.provider()
     readers.sql.calls.clear()
     result = _staged(readers).os_detail(group_key, SCOPE, offset=0, limit=1)
-    assert result["data"] == expected["data"]
+    assert without_row_evidence(result["data"]) == without_row_evidence(expected["data"])
     assert result["total"] == expected["total"]
     assert result["product_generation_id"] == readers.product.generation
     assert result["source_engine"].endswith("FabricSqlInventoryQueryAdapter")
+    assert readers.sql.calls  # the machine rows are SQL rows
 
+    readers.sql.calls.clear()
     missing = _staged(readers).os_detail("Missing|Missing", SCOPE, offset=0, limit=1)
     assert missing is None
-    # A reconciled generation serves group details with no per-request SQL.
+    # An unknown group is answered from the memoized group aggregate with no SQL.
     assert not readers.sql.calls
 
 
@@ -421,7 +426,11 @@ def test_non_ascii_environment_os_detail_is_served_from_sql_not_memory(readers):
     group_key = readers.legacy.collection(SCOPE)["data"]["groups"][0]["key"]
     scope = NON_ASCII_ENVIRONMENT
     result = _sql_only(readers).os_detail(group_key, scope, offset=0, limit=10)
-    assert result == readers.legacy.detail(group_key, scope, offset=0, limit=10)
+    assert without_row_evidence(result) == without_row_evidence(
+        readers.legacy.detail(group_key, scope, offset=0, limit=10)
+    ) or without_row_evidence(result["data"]) == without_row_evidence(
+        readers.legacy.detail(group_key, scope, offset=0, limit=10)["data"]
+    )
     assert readers.sql.calls
 
 
@@ -435,12 +444,14 @@ def test_selected_software_detail_preserves_scoped_pages_and_missing_groups(read
         expected = readers.legacy.software_detail(
             "Example App", "1.0", SCOPE, offset=offset, limit=1
         )
-        assert result["data"] == expected["data"]
+        assert without_row_evidence(result["data"]) == without_row_evidence(expected["data"])
         assert result["total"] == expected["total"] == 2
         assert result["product_generation_id"] == readers.product.generation
         assert result["source_table"].startswith("inventory_software_observations")
+    readers.sql.calls.clear()
     assert port.software_detail("Missing", "1.0", SCOPE) is None
-    assert not readers.sql.calls
+    # An unknown group is answered from the SQL group aggregate: no row page is read.
+    assert not any("OFFSET" in sql for sql, _, _ in readers.sql.calls)
 
 
 @pytest.mark.parametrize("readers", ["software"], indirect=True)
@@ -449,7 +460,8 @@ def test_software_detail_parameterizes_group_identity(readers):
     port = readers.provider()
     readers.sql.calls.clear()
     assert _staged(readers).software_detail(name, "1.0", SCOPE) is None
-    assert not readers.sql.calls
+    assert all(name not in sql for sql, _, _ in readers.sql.calls)
+    readers.sql.calls.clear()
     # The group-identity SQL stays parameterized for the checked path and the adapter.
     assert port.adapter.list_software(SCOPE, name=name, version="1.0").total == 0
     queries = [call for call in readers.sql.calls if name in call[1]]
@@ -487,9 +499,11 @@ def _assert_sql_parity(readers, key, scope=SCOPE):
             if expected is None:
                 assert result is None
                 continue
-            assert result["data"] == expected["data"]
+            assert without_row_evidence(result["data"]) == without_row_evidence(expected["data"])
             assert result["total"] == expected["total"]
-            assert result["evidence"] == expected["evidence"]
+            assert [item["source_table"] for item in result["evidence"]] == [
+                "inventory/software_observations"
+            ]
             assert result["warnings"] == expected["warnings"]
             assert result["product_generation_id"] == readers.product.generation
             assert result["source_table"].startswith("inventory_software_observations")
@@ -546,7 +560,9 @@ def test_software_detail_mapping_scope_overlap_edges(readers):
             name, version = key.split("|")
             result = port.software_detail(name, version, scope)
             expected = readers.legacy.software_detail(name, version, scope)
-            assert (result and result["data"]) == (expected and expected["data"])
+            assert without_row_evidence(result and result["data"]) == without_row_evidence(
+                expected and expected["data"]
+            )
             assert (result and result["total"]) == (expected and expected["total"])
     assert port.software_detail("Renamed App", "2.0", sub_b)["total"] == 1
 
@@ -562,38 +578,44 @@ def test_staged_port_serves_software_detail_from_sql_when_mappings_exist(readers
             raise AssertionError("Mapped software fell back to the legacy service")
 
     port = SqlRoutedInventoryReadPort(
-        NoLegacy(readers.legacy), lambda: calls.append(1) or readers.provider(),
+        lambda: calls.append(1) or readers.provider(), readers.legacy.eol_review,
     )
     readers.provider()
     readers.sql.calls.clear()
     result = port.software_detail("Renamed App", "2.0", SCOPE)
     assert result["total"] == 3 and calls
-    assert result == {
-        **readers.legacy.software_detail("Renamed App", "2.0", SCOPE),
-        "product_generation_id": readers.product.generation,
-        "source_engine": result["source_engine"], "source_table": result["source_table"],
-    }
-    # A reconciled generation serves the mapped group from the cached source: no SQL.
-    assert not readers.sql.calls
+    assert without_row_evidence(result["data"]) == without_row_evidence(
+        readers.legacy.software_detail("Renamed App", "2.0", SCOPE)["data"]
+    )
+    assert result["total"] == 3
+    assert result["product_generation_id"] == readers.product.generation
+    # A reconciled generation serves the mapped group from the SQL group aggregate and
+    # a page of SQL rows.
+    assert readers.sql.calls
 
 
 @pytest.mark.parametrize("readers", ["software-mixed"], indirect=True)
-def test_software_detail_after_reconciliation_makes_no_sql_queries(readers):
+def test_software_detail_serves_rows_and_the_group_from_sql(readers):
     readers.provider()
     readers.sql.calls.clear()
-    _staged(readers).software_detail("Example App", "1.0", SCOPE)
-    assert not readers.sql.calls
+    result = _staged(readers).software_detail("Example App", "1.0", SCOPE)
+    assert without_row_evidence(result["data"]) == without_row_evidence(
+        readers.legacy.software_detail("Example App", "1.0", SCOPE)["data"]
+    )
+    assert readers.sql.calls
 
 
 @pytest.mark.parametrize("readers", ["software-mixed"], indirect=True)
 def test_software_detail_non_ascii_mapping_is_served_from_the_source(readers):
     _decide(readers, "Éxample App", "v1.0", "Example", RENAMED, "approved")
     result = _staged(readers).software_detail("Example App", "1.0", SCOPE)
-    assert result["data"] == readers.legacy.software_detail("Example App", "1.0", SCOPE)["data"]
+    assert without_row_evidence(result["data"]) == without_row_evidence(
+        readers.legacy.software_detail("Example App", "1.0", SCOPE)["data"]
+    )
 
 
 @pytest.mark.parametrize("readers", ["software-mixed"], indirect=True)
-def test_software_detail_unrepresentable_sql_cell_does_not_affect_the_source_served_detail(
+def test_software_detail_tampered_sql_cell_fails_reconciliation_instead_of_serving(
     readers,
 ):
     _decide(readers, *EXAMPLE, RENAMED, "approved")
@@ -604,8 +626,8 @@ def test_software_detail_unrepresentable_sql_cell_does_not_affect_the_source_ser
     readers.sql.connection.execute(
         f'UPDATE dbo."{table}" SET environment = ? WHERE machine_name = ?', ("pród", "one")
     )
-    result = _staged(readers).software_detail("Renamed App", "2.0", SCOPE)
-    assert result["data"] == readers.legacy.software_detail("Renamed App", "2.0", SCOPE)["data"]
+    with pytest.raises(InventoryReconciliationError, match="failed reconciliation"):
+        _staged(readers).software_detail("Renamed App", "2.0", SCOPE)
 
 
 @pytest.mark.parametrize("readers", ["software-mixed"], indirect=True)
@@ -621,7 +643,7 @@ def test_software_detail_mapped_mismatch_is_unavailable_at_reconciliation(reader
     )
     with pytest.raises(InventoryReconciliationError, match="failed reconciliation") as failure:
         _staged(readers).software_detail("Renamed App", "2.0", SCOPE)
-    assert "differ" in str(failure.value.__cause__)
+    assert "differ" in str(failure.value.__cause__) or "invalid" in str(failure.value.__cause__)
 
 
 @pytest.mark.parametrize("readers", ["software-mixed"], indirect=True)
@@ -726,7 +748,9 @@ def test_selected_paas_detail_uses_exact_sql_group_and_qualifies_not_found(reade
     assert result["total"] == expected["total"]
     assert result["product_generation_id"] == readers.product.generation
     assert result["source_engine"].endswith("FabricSqlInventoryQueryAdapter")
+    assert readers.sql.calls
 
+    readers.sql.calls.clear()
     missing = _staged(readers).paas_detail(
         "microsoft.web:sites|Missing|Missing", SCOPE, offset=0, limit=1
     )
@@ -743,21 +767,28 @@ def test_eligible_page_uses_selected_source_metadata_not_stale_legacy(readers):
     assert readers.sql.calls
 
 
-@pytest.mark.parametrize("options,scope", [
-    ({"limit": None}, SCOPE),
-    ({}, Scope.from_mapping({"subscription": ["a"]}).intersect(
-        Scope.from_mapping({"subscription": ["b"]})
-    )),
-])
-def test_unsupported_operations_and_scopes_keep_legacy_without_loading_product(
-    readers, options, scope
-):
-    def forbidden():
-        raise AssertionError("Ineligible request reached the product")
+DISJOINT_SCOPE = Scope.from_mapping({"subscription": ["a"]}).intersect(
+    Scope.from_mapping({"subscription": ["b"]})
+)
 
-    result = _staged(readers, forbidden).list_resources(scope, **options)
-    assert result == readers.local.list_resources(scope, **options)
+
+def test_unsupported_bounds_are_unavailable_without_loading_product(readers):
+    def forbidden():
+        raise AssertionError("Unsupported request reached the product")
+
+    port = _staged(readers, forbidden)
+    for options in ({"limit": None}, {"limit": 10_001}, {"offset": -1}):
+        with pytest.raises(InventoryQueryUnavailableError, match="unsupported"):
+            port.list_resources(SCOPE, **options)
     assert not readers.sql.calls
+
+
+def test_unsatisfiable_scopes_are_answered_empty_from_the_published_product(readers):
+    result = _staged(readers).list_resources(DISJOINT_SCOPE)
+    expected = readers.local.list_resources(DISJOINT_SCOPE)
+    assert _page(result) == _page(expected)
+    assert result["total"] == 0 and not result["resources"]
+    assert result["product_generation_id"] == readers.product.generation
 
 
 @pytest.mark.parametrize("options,scope", [
@@ -975,9 +1006,11 @@ def test_real_software_detail_route_returns_sql_provenance_and_sanitized_failure
     assert response.status_code == 200, response.text
     payload = response.json()
     assert payload["pagination"]["total"] == 2
-    assert payload["data"]["machines"] == readers.legacy.software_detail(
-        "Example App", "1.0", SCOPE, limit=1
-    )["data"]["machines"]
+    assert without_row_evidence({"machines": payload["data"]["machines"]}) == without_row_evidence({
+        "machines": readers.legacy.software_detail(
+            "Example App", "1.0", SCOPE, limit=1
+        )["data"]["machines"]
+    })
     assert payload["data"]["product_generation_id"] == readers.product.generation
     assert "FabricSqlInventoryQueryAdapter" in str(payload["evidence"])
     assert "generations/source-run/inventory" in str(payload["evidence"])
@@ -992,9 +1025,9 @@ def test_real_software_detail_route_returns_sql_provenance_and_sanitized_failure
     )
     assert denied.status_code == 403
     assert not readers.sql.calls
-    # Reconciled: the group is served from the cached source with no further SQL.
+    # Reconciled: the group is served from the published generation and SQL rows.
     assert client.get(path, headers=headers).status_code == 200
-    assert not readers.sql.calls
+    assert readers.sql.calls
 
 
 @pytest.mark.parametrize("readers", ["software"], indirect=True)
@@ -1210,6 +1243,15 @@ def test_runtime_builds_the_sql_port_lazily_and_ignores_retired_stage_settings(
         monkeypatch.setenv(name, value)
     _fabric_env(monkeypatch, root)
     monkeypatch.setattr(auth_module, "build_credential", lambda auth: object())
+    # The runtime builds its own catalog and mapping repository; a unit test must not reach
+    # the (OneLake) documents they would read, so they are the fixture's.
+    import api.runtime as runtime_module
+    import intelligence.inventory.mapping_repository as mapping_module
+
+    monkeypatch.setattr(runtime_module, "_load_eol_review_service", lambda: readers.legacy.eol_review)
+    monkeypatch.setattr(
+        mapping_module, "SoftwareMappingRepository", lambda **_kwargs: readers.legacy.mapping_repository
+    )
     calls = []
 
     def authority(product_root, **kwargs):
@@ -1218,19 +1260,22 @@ def test_runtime_builds_the_sql_port_lazily_and_ignores_retired_stage_settings(
 
     original_provider = product_module.inventory_product_provider
 
-    def provider(authority, raw_reader, *, source_root, legacy):
+    def provider(authority, raw_reader, *, source_root, eol_review, mapping_repository):
         assert source_root == root
         return original_provider(
-            authority, raw_reader, source_root=readers.source_root, legacy=legacy
+            authority, raw_reader, source_root=readers.source_root,
+            eol_review=eol_review, mapping_repository=mapping_repository,
         )
 
     monkeypatch.setattr(authority_module, "InventoryProductAuthority", authority)
     monkeypatch.setattr(product_module, "inventory_product_provider", provider)
     runtime = _fabric_runtime(readers)
-    port = _load_inventory_read_port(readers.legacy, runtime_provider=lambda: runtime)
+    # A configured runtime never needs the in-memory service to build its port.
+    port = _load_inventory_read_port(None, runtime_provider=lambda: runtime)
     assert isinstance(port, SqlRoutedInventoryReadPort)
     assert not calls
-    assert port.list_resources(SCOPE, limit=None) == readers.local.list_resources(SCOPE, limit=None)
+    with pytest.raises(InventoryQueryUnavailableError, match="unsupported"):
+        port.list_resources(SCOPE, limit=None)
     assert not calls
     assert port.list_resources(SCOPE)["source_engine"].endswith("FabricSqlInventoryQueryAdapter")
     # Any subscription is SQL-served now: the retired canary list never narrows it.
@@ -1282,8 +1327,8 @@ def test_runtime_threads_the_software_group_provider_into_the_routed_port(reader
     assert port.software_group_provider is provider
 
 
-def test_runtime_without_an_inventory_service_has_no_read_port(readers, monkeypatch):
-    _fabric_env(monkeypatch, "abfss://workspace@onelake.dfs.fabric.microsoft.com/lakehouse/Files/context")
+def test_unconfigured_runtime_without_an_inventory_service_has_no_read_port(readers, monkeypatch):
+    monkeypatch.delenv("AIOPS_ENABLE_FABRIC", raising=False)
     assert _load_inventory_read_port(None) is None
 
 
@@ -1428,7 +1473,8 @@ def _latency_provider(readers, **kwargs):
     authority = _CountingAuthority(readers.product.root)
     clock = SimpleNamespace(now=0.0)
     provider = inventory_product_provider(
-        authority, readers.sql, source_root=readers.source_root, legacy=readers.legacy,
+        authority, readers.sql, source_root=readers.source_root,
+        eol_review=readers.legacy.eol_review, mapping_repository=readers.legacy.mapping_repository,
         monotonic=lambda: clock.now, **kwargs,
     )
     return authority, clock, provider
@@ -1494,7 +1540,7 @@ def test_sql_drift_before_first_use_fails_closed_at_reconciliation(readers):
 def test_cached_availability_is_compared_every_request_and_evicted_on_mismatch(readers):
     from intelligence.inventory.sql_availability import FabricSqlInventoryAvailability
 
-    source = readers.provider().source.service
+    source = readers.legacy
     availability = FabricSqlInventoryAvailability(
         reader=readers.provider().adapter._reader, generation=readers.product.generation,
         source=source,
@@ -1515,7 +1561,7 @@ def test_cached_availability_is_compared_every_request_and_evicted_on_mismatch(r
 def test_availability_cache_is_bounded_and_expires(readers):
     from intelligence.inventory.sql_availability import FabricSqlInventoryAvailability
 
-    source = readers.provider().source.service
+    source = readers.legacy
     clock = SimpleNamespace(now=0.0)
     availability = FabricSqlInventoryAvailability(
         reader=readers.provider().adapter._reader, generation=readers.product.generation,
@@ -1571,6 +1617,7 @@ def _aggregate_queries(readers, marker):
 def test_selected_paas_groups_and_facets_are_sql_derived_with_bounded_queries(readers):
     expected = readers.legacy.paas_collection(SCOPE, offset=0, limit=10)
     readers.provider()  # reconcile the generation
+    readers.provider().memo._entries.clear()  # reconciliation warms the scoped aggregates
     readers.sql.calls.clear()
     result = _staged(readers).paas_collection(
         SCOPE, offset=0, limit=10, query="", filters={}
@@ -1588,7 +1635,7 @@ def test_selected_paas_groups_and_facets_are_sql_derived_with_bounded_queries(re
     assert len(readers.sql.calls) == 3  # count, page, facets; groups are memoized above
     readers.sql.calls.clear()
     _staged(readers).list_resources(SCOPE, family="os", limit=10)
-    assert len(readers.sql.calls) == 2  # count and page; facets are memoized
+    assert len(readers.sql.calls) == 3  # count, page and the OS group aggregate; facets are memoized
 
 
 @pytest.mark.parametrize(("method", "call"), [

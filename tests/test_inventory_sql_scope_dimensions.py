@@ -15,12 +15,12 @@ import pytest
 from inventory_scope_routes import build_client, call, route_shapes
 from inventory_scope_scenario import (
     SCOPE_NAMES,
-    SQL_SERVED,
     VM_PROD,
     estate,
     observe,
     scope_for,
 )
+from inventory_served_parity import routed_port
 from test_inventory_generation_reconcile import _checked
 from test_inventory_sql_routing import _staged, product
 
@@ -40,10 +40,7 @@ from intelligence.inventory.scope_predicate import (
     scope_predicate,
     scope_row_matches,
 )
-from intelligence.inventory.sql_routing import (
-    SqlRoutedInventoryReadPort,
-    inventory_sql_scope_eligible,
-)
+from intelligence.inventory.sql_routing import inventory_sql_scope_eligible
 
 __all__ = ["estate", "product"]
 
@@ -140,7 +137,8 @@ def test_environment_text_sql_cannot_casefold_is_matched_in_python():
     assert not scope_row_matches(scope, {**row, "row_origin": "resource"})  # paas has no environment
     assert scope_row_matches(scope, {**row, "environment": ""}) is False
     for name in SCOPE_NAMES:
-        assert inventory_sql_scope_eligible(scope_for(name)) is (name in SQL_SERVED), name
+        # Every server-derived scope, even an unsatisfiable one, is answered from SQL.
+        assert inventory_sql_scope_eligible(scope_for(name)) is True, name
     assert inventory_sql_scope_eligible(Scope.from_mapping({"environment": ["pr\u00f6d"]}))
 
 
@@ -174,13 +172,8 @@ def test_stored_environment_text_sql_cannot_compare_is_detected_once_per_generat
     assert dirty.calls == 1
 
 
-class _NoMemory:
-    def __getattr__(self, name):
-        raise AssertionError(f"The in-memory service was used for {name}")
-
-
 def test_an_environment_scope_is_answered_from_sql_never_from_memory(estate):
-    port = SqlRoutedInventoryReadPort(_NoMemory(), estate.provider)
+    port = routed_port(estate)
     scope = Scope.from_mapping({"subscription": ["sub-a"], "environment": ["prod"]})
     assert port.list_resources(scope)["resources"] == estate.local.list_resources(scope)["resources"]
     assert port.os_collection(scope)["data"] == estate.local.os_collection(scope)["data"]
@@ -264,6 +257,7 @@ def test_availability_counts_are_keyed_by_the_full_effective_scope(estate):
 
 def test_aggregate_memo_is_keyed_by_the_full_effective_scope(estate):
     served = estate.provider()
+    served.memo._entries.clear()  # reconciliation warms the memo for its own probe scopes
     scopes = [
         Scope.from_mapping({"subscription": ["sub-a"]}),
         Scope.from_mapping({"subscription": ["sub-a"], "business_service": ["x"]}),

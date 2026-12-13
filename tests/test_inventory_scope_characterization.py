@@ -15,7 +15,6 @@ from pathlib import Path
 import pytest
 from inventory_scope_scenario import (
     SCOPE_NAMES,
-    SQL_SERVED,
     SUB_1,
     SUB_2,
     UBUNTU_KEY,
@@ -75,23 +74,18 @@ def test_every_scope_outcome_matches_the_locked_golden(estate, implementation, n
 
 
 @pytest.mark.parametrize("name", SCOPE_NAMES)
-def test_sql_serves_every_satisfiable_scope_and_unattributable_ones_issue_no_sql(estate, name):
+def test_sql_serves_every_scope_and_empty_ones_issue_no_observation_sql(estate, name):
     scope = scope_for(name)
     port = _staged(estate)
     estate.provider()  # reconcile the generation first so only the request's SQL is counted
     routed, sql_calls = _sql_pages(estate, port, scope)
     expected = estate.local.list_resources(scope)
-    if name in SQL_SERVED:
-        assert routed["source_engine"].endswith("FabricSqlInventoryQueryAdapter")
-        assert {key: routed[key] for key in expected} == expected
-        if set(scope.dimensions) & set(NOT_ATTRIBUTABLE):
-            assert sql_calls == 0  # nothing attributes the dimension: empty without SQL
-        else:
-            assert sql_calls > 0
+    assert routed["source_engine"].endswith("FabricSqlInventoryQueryAdapter")
+    assert {key: routed[key] for key in expected} == expected
+    if set(scope.dimensions) & set(NOT_ATTRIBUTABLE) or not scope.is_satisfiable():
+        assert sql_calls == 0  # nothing attributes the dimension: empty without SQL
     else:
-        # Only unsatisfiable scopes stay with the in-memory service, never reaching SQL.
-        assert sql_calls == 0
-        assert routed == expected
+        assert sql_calls > 0
 
 
 @pytest.mark.parametrize("implementation", IMPLEMENTATIONS)
@@ -176,8 +170,9 @@ def test_values_within_a_dimension_are_or_and_dimensions_are_and(estate, impleme
 
 
 @pytest.mark.parametrize("implementation", IMPLEMENTATIONS)
-def test_disjoint_scope_is_empty_supported_and_never_reaches_sql(estate, implementation):
+def test_disjoint_scope_is_empty_supported_and_reads_no_observation_rows(estate, implementation):
     port = _port(implementation, estate)
+    estate.provider()  # reconcile first so only the request's own SQL is counted
     for name in ("disjoint-subscription", "disjoint-subscription-with-env"):
         scope = scope_for(name)
         assert not scope.is_satisfiable()
@@ -185,7 +180,10 @@ def test_disjoint_scope_is_empty_supported_and_never_reaches_sql(estate, impleme
         outcome = observe(port, estate.legacy, scope)
         assert {key: outcome[key] for key in EMPTY} == EMPTY
         assert outcome["scope_qualification"]["status"] == "supported"
-        assert len(estate.sql.calls) == before
+        # Only the software source status is read; no observation table is touched.
+        assert not any(
+            "_observations" in sql for sql, _, _ in estate.sql.calls[before:]
+        )
 
 
 @pytest.mark.parametrize("implementation", IMPLEMENTATIONS)
@@ -209,17 +207,13 @@ def test_absent_and_out_of_scope_lookups_are_indistinguishable(estate, implement
     assert port.os_lifecycle_review("Nope|0", sub_b) is None
 
 
-def test_sql_failure_is_unavailable_for_sql_served_scopes_and_never_an_empty_answer(estate):
+def test_sql_failure_is_unavailable_for_every_scope_and_never_an_empty_answer(estate):
     port = _staged(estate)
     estate.sql.failure = OSError("Server=tcp:secret-host.example")
     for name in SCOPE_NAMES:
-        scope = scope_for(name)
-        if name in SQL_SERVED:
-            with pytest.raises(InventoryQueryUnavailableError):
-                port.list_resources(scope)
-        else:
-            # Representable only in memory: no SQL dependency, so no 'unavailable' outcome.
-            assert port.list_resources(scope) == estate.local.list_resources(scope)
+        # Even a scope that selects nothing is served only from a reconciled generation.
+        with pytest.raises(InventoryQueryUnavailableError):
+            port.list_resources(scope_for(name))
 
 
 def mapping_repository():

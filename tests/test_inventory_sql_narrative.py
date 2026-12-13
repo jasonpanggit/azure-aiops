@@ -202,7 +202,7 @@ def _env(tmp_path: Path, os_rows=None, software=None) -> SimpleNamespace:
     )
     product = InventorySqlReadPort(adapter=adapter, source=InventoryReadPort(source))
     empty = InventoryReadPort(InventoryService({"observations": []}, eol_review=review))
-    staged = SqlRoutedInventoryReadPort(empty, lambda: product)
+    staged = SqlRoutedInventoryReadPort(lambda: product, review)
     return SimpleNamespace(
         source=source, baseline=InventoryReadPort(source), sql=sql, spy=spy, staged=staged,
         empty=empty, mappings=mappings, tmp_path=tmp_path, review=review,

@@ -23,7 +23,6 @@ from api.scope import Scope
 from api.telemetry import ApiTelemetry
 from intelligence.inventory.exports import InventoryExportStore
 from intelligence.inventory.read_port import InventoryReadPort
-from intelligence.inventory.service import InventoryService
 from intelligence.inventory.sql_routing import SqlRoutedInventoryReadPort
 from onboarding.service import SubscriptionOnboardingService
 from storage.onelake_documents import OneLakeDocumentStore
@@ -115,11 +114,12 @@ def test_not_found_scope_details_do_not_need_inmemory_service(readers):
 
 
 def test_generation_and_query_version_come_from_the_port_not_the_legacy_service(readers):
-    stale = InventoryService(replace(
+    port = SqlRoutedInventoryReadPort(readers.provider, readers.legacy.eol_review)
+    # A stale in-memory service cannot influence a response: the port cannot reach one.
+    readers.legacy.snapshot = replace(
         readers.legacy.snapshot, generation_id="legacy-generation", query_version="legacy-v1",
         observed_at="2020-01-01T00:00:00+00:00",
-    ))
-    port = SqlRoutedInventoryReadPort(InventoryReadPort(stale), readers.provider)
+    )
     client = _client(readers, port)
     resources = client.get(
         "/api/v1/inventory/resources", params={"subscription": "sub-a"}, headers=HEADERS
@@ -163,8 +163,7 @@ def export_store(tmp_path):
 
 
 def test_export_guard_uses_the_generation_pages_report_and_keeps_409(readers, export_store):
-    stale = InventoryService(replace(readers.legacy.snapshot, generation_id="legacy-generation"))
-    port = SqlRoutedInventoryReadPort(InventoryReadPort(stale), readers.provider)
+    port = SqlRoutedInventoryReadPort(readers.provider, readers.legacy.eol_review)
     client = _client(readers, port, legacy="raises", export_store=export_store)
     for expected in ("legacy-generation", "other", "source-run-2"):
         response = client.post(

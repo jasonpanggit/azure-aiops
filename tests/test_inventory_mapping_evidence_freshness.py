@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -119,8 +118,8 @@ def test_unresolvable_port_falls_back_instead_of_failing_the_route(tmp_path) -> 
 
 
 def test_selected_scope_cites_the_published_generation_not_the_loaded_snapshot(readers, tmp_path) -> None:  # noqa: F811
-    stale = InventoryService(replace(readers.legacy.snapshot, observed_at="2020-01-01T00:00:00+00:00"))
-    port = SqlRoutedInventoryReadPort(InventoryReadPort(stale), readers.provider)
+    # A stale in-memory service is simply not reachable from the routed port.
+    port = SqlRoutedInventoryReadPort(readers.provider, readers.legacy.eol_review)
     repository = _seeded()
     client = _client(_context(tmp_path, repository, snapshot=False, port=port))
 
@@ -131,11 +130,8 @@ def test_selected_scope_cites_the_published_generation_not_the_loaded_snapshot(r
     assert port.evidence_observed_at(STAGED_SCOPE) == SNAPSHOT_OBSERVED_AT
 
 
-def test_every_satisfiable_scope_cites_the_product_never_the_local_reader(readers) -> None:  # noqa: F811
-    stale = InventoryReadPort(InventoryService(
-        replace(readers.legacy.snapshot, observed_at="2020-01-01T00:00:00+00:00")
-    ))
-    port = SqlRoutedInventoryReadPort(stale, readers.provider)
+def test_every_scope_cites_the_published_generation(readers) -> None:  # noqa: F811
+    port = SqlRoutedInventoryReadPort(readers.provider, readers.legacy.eol_review)
     assert port.evidence_observed_at(STAGED_SCOPE) == SNAPSHOT_OBSERVED_AT
     # Text SQL cannot casefold is matched in Python and is still a SQL-served scope.
     for environment in ("pr\u00f6d", "prod"):
@@ -144,12 +140,13 @@ def test_every_satisfiable_scope_cites_the_product_never_the_local_reader(reader
     unsatisfiable = Scope.from_mapping({"subscription": ["a"]}).intersect(
         Scope.from_mapping({"subscription": ["b"]})
     )
-    assert port.evidence_observed_at(unsatisfiable) == "2020-01-01T00:00:00+00:00"
+    assert port.evidence_observed_at(unsatisfiable) == SNAPSHOT_OBSERVED_AT
 
 
-def test_unavailable_product_cites_the_local_reader(readers) -> None:  # noqa: F811
+def test_unavailable_product_is_an_unavailable_error_for_the_caller_to_handle(readers) -> None:  # noqa: F811
     def broken():
         raise InventoryQueryUnavailableError("No active inventory product")
 
-    port = SqlRoutedInventoryReadPort(readers.local, broken)
-    assert port.evidence_observed_at(STAGED_SCOPE) == readers.legacy.observed_at
+    port = SqlRoutedInventoryReadPort(broken, readers.legacy.eol_review)
+    with pytest.raises(InventoryQueryUnavailableError):
+        port.evidence_observed_at(STAGED_SCOPE)
