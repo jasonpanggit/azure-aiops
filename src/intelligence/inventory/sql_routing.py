@@ -127,6 +127,7 @@ class SqlRoutedInventoryReadPort:
 
     local: InventoryReadPort
     product_provider: Callable[[], InventorySqlReadPort]
+    software_group_provider: Callable[[], Any] | None = None
 
     def _sql(self, eligible: bool, scope: Scope) -> bool:
         """Serve from SQL when the request is representable and the product can match it exactly.
@@ -174,6 +175,31 @@ class SqlRoutedInventoryReadPort:
         if self._sql(inventory_sql_group_collection_eligible(scope, kwargs), scope):
             return self.product_provider().os_collection(scope, **kwargs)
         return self.local.service.collection(scope, **kwargs)
+
+    def software_collection(self, scope: Scope, **kwargs: Any) -> dict[str, Any]:
+        """Use the SQL software group reader, when selected, for eligible collections.
+
+        Without a selected reader the in-memory projection answers, as it does for
+        ``/inventory/software``. SQL citations name the product table, since the
+        reader returns no per-row evidence.
+        """
+        reader = self.software_group_provider() if self.software_group_provider else None
+        if reader is None or not self._sql(
+            inventory_sql_group_collection_eligible(scope, kwargs), scope
+        ):
+            return self.local.software_collection(scope, **kwargs)
+        result = reader.collection(scope, **kwargs)
+        if result.get("evidence"):
+            return result
+        return {
+            **result,
+            "evidence": [{
+                "source_engine": result["source_engine"],
+                "source_table": result["source_table"],
+                "timestamp": str(result["data"]["observed_at"]),
+                "confidence": "high",
+            }],
+        }
 
     def paas_collection(self, scope: Scope, **kwargs: Any) -> dict[str, Any]:
         """Use SQL for eligible PaaS collections, filtered or not."""

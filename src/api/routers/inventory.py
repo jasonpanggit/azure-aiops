@@ -251,6 +251,11 @@ def _inventory_read_port(context: Context) -> Any:
     return port
 
 
+def inventory_read_port(context: Context) -> Any:
+    """Resolve the inventory read port for consumers outside this router."""
+    return _inventory_read_port(context)
+
+
 def _evidence(observed_at: str) -> Evidence:
     return Evidence(
         source_engine="intelligence.inventory.InventoryService",

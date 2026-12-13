@@ -227,6 +227,8 @@ def test_inventory_tools_and_group_executor_share_http_public_projection(tmp_pat
     port = InventoryReadPort(service)
     context = SimpleNamespace(
         provider_runtime=None,
+        inventory_read_port_provider=lambda: port,
+        inventory_read_port=lambda: port,
         resolve_provider=lambda name: port if name == "inventory_read_port" else service,
     )
     internal = port.list_resources(scope, family="paas")["resources"]

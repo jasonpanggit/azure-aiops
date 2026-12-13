@@ -110,6 +110,7 @@ from ..dependencies import Context, CurrentPrincipal, ReadScope, live_subscripti
 from ..errors import ApiError, ErrorCode
 from ..evidence import CONFIDENCE_HIGH, CONFIDENCE_MEDIUM, Evidence, envelope
 from ..scope import Scope, scope_attributes
+from .inventory import inventory_read_port
 
 logger = logging.getLogger("aiops.api.copilot")
 audit_logger = logging.getLogger("aiops.api.copilot.audit")
@@ -772,11 +773,11 @@ def _inventory_executor(
             )
 
         try:
-            service = context.resolve_provider("inventory")
+            port = inventory_read_port(context)
             if validated.family == "software":
                 if resource_selector.startswith("group:"):
                     name_value, version = resource_selector.removeprefix("group:").split("|", 1)
-                    result = service.software_detail(
+                    result = port.software_detail(
                         name_value,
                         version,
                         scope,
@@ -784,16 +785,16 @@ def _inventory_executor(
                         limit=25,
                     )
                 else:
-                    result = service.software_collection(scope, offset=0, limit=25)
+                    result = port.software_collection(scope, offset=0, limit=25)
             elif validated.family == "os":
-                result = service.detail(
+                result = port.os_detail(
                     resource_selector.removeprefix("group:"),
                     scope,
                     offset=0,
                     limit=25,
                 )
             else:
-                result = service.paas_detail(
+                result = port.paas_detail(
                     resource_selector.removeprefix("group:"),
                     scope,
                     offset=0,
