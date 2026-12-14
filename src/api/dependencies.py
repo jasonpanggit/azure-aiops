@@ -160,8 +160,6 @@ class ApiContext:
     # OS inventory is a read-only projection of the active immutable generation.
     inventory_provider: Callable[[], Any] | None = None
     inventory_read_port_provider: Callable[[], Any] | None = None
-    # SQL-native grouped-software reader; None keeps the migration default-off.
-    software_group_provider: Callable[[], Any] | None = None
     # Mapping review needs only the mapping repository, never inventory rows.
     software_mapping_provider: Callable[[], Any] | None = None
     exposure_query_provider: Callable[[], Any] | None = None
@@ -295,11 +293,6 @@ class ApiContext:
     def software_mapping_service(self) -> Any:
         """Return the snapshot-free mapping service, or None when it is not configured."""
         provider = self.software_mapping_provider
-        return provider() if callable(provider) else None
-
-    def software_group_reader(self) -> Any:
-        """Return the SQL-native software group reader, or None when it is not selected."""
-        provider = self.software_group_provider
         return provider() if callable(provider) else None
 
 

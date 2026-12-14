@@ -24,6 +24,7 @@ from intelligence.inventory.publisher_gate import (
 from intelligence.inventory.query_adapter import InventorySqlReader
 from intelligence.inventory.sql_generation import FabricSqlInventoryGenerationVerifier
 from storage.onelake_documents import DocumentConflictError, OneLakeDocumentStore
+from storage.product_reads import ProductReadError
 
 # Re-exported so pytest resolves the shared fixtures by name.
 product = routing.product
@@ -63,6 +64,7 @@ class _DocumentPublisher:
 def _gate(readers: Any, mode: GateMode = GateMode.RECORD, **options: Any) -> tuple[Any, Any]:
     reader = InventorySqlReader(readers.sql)
     publisher = _DocumentPublisher(readers.product.root)
+    options.setdefault("admission_authority", InventoryProductAuthority(readers.product.root))
     gate = InventoryCandidateGate(
         mode=mode, reader=reader,
         verifier=FabricSqlInventoryGenerationVerifier(
@@ -272,8 +274,8 @@ def test_results_never_contain_row_data(readers) -> None:
     assert re.fullmatch(r"[0-9a-f]{12}", diagnostics["rows"][0]["key_id"])
 
 
-def test_gate_settings_default_to_record_and_reject_unknown_values() -> None:
-    assert gate_settings_from_environment({}) == (GateMode.RECORD, 600.0)
+def test_gate_settings_default_to_enforce_and_reject_unknown_values() -> None:
+    assert gate_settings_from_environment({}) == (GateMode.ENFORCE, 600.0)
     assert gate_settings_from_environment(
         {"AIOPS_INVENTORY_PUBLISHER_GATE_MODE": " Enforce ",
          "AIOPS_INVENTORY_PUBLISHER_GATE_DEADLINE_SECONDS": "30"}
@@ -282,6 +284,17 @@ def test_gate_settings_default_to_record_and_reject_unknown_values() -> None:
                 {"AIOPS_INVENTORY_PUBLISHER_GATE_DEADLINE_SECONDS": "0"}):
         with pytest.raises(ValueError):
             gate_settings_from_environment(bad)
+
+
+@pytest.mark.parametrize("mode", ["record", "off"])
+def test_non_enforcing_modes_are_refused_without_the_explicit_test_opt_in(mode) -> None:
+    with pytest.raises(ValueError, match="only enforce"):
+        gate_settings_from_environment({"AIOPS_INVENTORY_PUBLISHER_GATE_MODE": mode})
+    allowed = gate_settings_from_environment({
+        "AIOPS_INVENTORY_PUBLISHER_GATE_MODE": mode,
+        "AIOPS_INVENTORY_PUBLISHER_GATE_ALLOW_NON_ENFORCING": "true",
+    })
+    assert allowed[0] is GateMode(mode)
 
 
 def test_documents_cannot_be_overwritten_by_the_publisher_primitive(tmp_path) -> None:
@@ -400,6 +413,7 @@ def _staged(request, *, oversize=False):
 
     return SimpleNamespace(
         publisher=publisher, first=first, candidate=candidate, sql=sql, gate=gate, submit=submit,
+        first_manifest=publisher.read_manifest("first"),
         results=Path(publisher.product_root) / "generations" / "second" / "gate-results",
     )
 
@@ -477,29 +491,43 @@ def test_combine_builds_the_gate_from_the_environment(monkeypatch, tmp_path) -> 
     store = DatasetStore(tmp_path / "root")
     options = {
         "sql_reader": type("Reader", (), {"endpoint": None})(), "verifier": object(),
-        "publisher": object(), "store": store, "source_manifest": {"runId": "run"},
+        "publisher": type("Publisher", (), {"product_root": tmp_path / "root" / "inventory-products"})(),
+        "store": store, "source_manifest": {"runId": "run"},
         "source_datasets": {}, "assert_lock_held": None,
     }
     monkeypatch.delenv("AIOPS_INVENTORY_PUBLISHER_GATE_MODE", raising=False)
-    assert _build_candidate_gate(**options).mode is GateMode.RECORD
+    monkeypatch.delenv("AIOPS_INVENTORY_PUBLISHER_GATE_ALLOW_NON_ENFORCING", raising=False)
+    gate = _build_candidate_gate(**options)
+    assert gate.mode is GateMode.ENFORCE
+    # The gate admits with the API's own authority at its default cumulative budgets.
+    api_defaults = InventoryProductAuthority(tmp_path / "root" / "inventory-products")
+    assert (gate._admission_authority._max_rows, gate._admission_authority._max_total_bytes) == (
+        api_defaults._max_rows, api_defaults._max_total_bytes
+    ) == (50_000, 128 * 1024 * 1024)
     monkeypatch.setenv("AIOPS_INVENTORY_PUBLISHER_GATE_MODE", "off")
+    with pytest.raises(ValueError, match="refused"):
+        _build_candidate_gate(**options)
+    monkeypatch.setenv("AIOPS_INVENTORY_PUBLISHER_GATE_ALLOW_NON_ENFORCING", "1")
     assert _build_candidate_gate(**options) is None
     monkeypatch.setenv("AIOPS_INVENTORY_PUBLISHER_GATE_MODE", "enforce")
     assert _build_candidate_gate(**options).mode is GateMode.ENFORCE
 
 
-def _truncate_in_sql(staged: Any, characters: int = 4000) -> None:
-    staged.sql.connection.execute(
-        'UPDATE dbo."inventory_resource_observations_product_v1" '
-        "SET provider_payload_json = substr(provider_payload_json, 1, ?)",
-        (characters,),
-    )
+def _truncate_in_sql(staged: Any) -> None:
+    """Cut the payload where the Fabric SQL endpoint does: at 8000 UTF-8 bytes."""
+    table = "inventory_resource_observations_product_v1"
+    (value,) = staged.sql.connection.execute(
+        f'SELECT provider_payload_json FROM dbo."{table}"'
+    ).fetchone()
+    cut = value.encode("utf-8")[:8000].decode("utf-8", errors="ignore")
+    assert 7997 <= len(cut.encode("utf-8")) <= 8000 < len(value.encode("utf-8"))
+    staged.sql.connection.execute(f'UPDATE dbo."{table}" SET provider_payload_json = ?', (cut,))
 
 
 def test_sql_truncated_oversized_payload_is_recovered_like_the_api_and_the_gate_passes(
     staged_oversized,
 ) -> None:
-    _truncate_in_sql(staged_oversized)  # 4000 two-byte characters: SQL's 8000-byte cut
+    _truncate_in_sql(staged_oversized)
     promoted = staged_oversized.submit(staged_oversized.gate(GateMode.ENFORCE))
     assert promoted.pointer.active_generation == "second"
     result = json.loads((staged_oversized.results / "1.json").read_text())
@@ -560,3 +588,337 @@ def test_diagnostic_relations_classify_without_revealing_values() -> None:
         "leading_whitespace": True, "trailing_whitespace": True, "nbsp": True,
         "replacement_char": False, "control_chars": False,
     }
+
+
+def _budget_needs(readers: Any) -> tuple[int, int]:
+    """The cumulative rows and bytes the API's authority consumes loading this candidate."""
+    authority = InventoryProductAuthority(readers.product.root)
+    manifest = readers.product.manifest
+    rows = sum(entry.row_count for entry in manifest.tables)
+    used = sum(
+        authority._read_table(entry, manifest.product_generation_id, 1 << 40)[1]
+        for entry in manifest.tables
+    )
+    return rows, used
+
+
+@pytest.mark.parametrize("budget", ["rows", "bytes"])
+def test_the_gate_applies_the_apis_cumulative_budgets_before_the_pointer_moves(
+    readers, budget
+) -> None:
+    rows, used = _budget_needs(readers)
+    assert rows > 0 and used > 0
+    exact = {"rows": {"max_rows": rows}, "bytes": {"max_total_bytes": used}}[budget]
+    passing = InventoryProductAuthority(readers.product.root, **exact)
+    result = _run(readers, GateMode.ENFORCE, admission_authority=passing)
+    assert result["outcome"] == "passed"
+    assert result["probes"][0] == {**result["probes"][0], "id": "admission.budget", "outcome": "passed"}
+
+
+@pytest.mark.parametrize("budget", ["rows", "bytes"])
+def test_a_candidate_over_the_api_budget_fails_the_gate_with_the_admission_probe(
+    readers, budget
+) -> None:
+    rows, used = _budget_needs(readers)
+    over = {"rows": {"max_rows": rows - 1}, "bytes": {"max_total_bytes": used - 1}}[budget]
+    refusing = InventoryProductAuthority(readers.product.root, **over)
+    gate, publisher = _gate(readers, GateMode.ENFORCE, admission_authority=refusing)
+    with pytest.raises(ProductPublicationSafetyError, match="admission.budget"):
+        gate(readers.product)
+    result = publisher.result(readers.product.generation, "1.json")
+    assert result["outcome"] == "failed" and result["failed_probe"] == "admission.budget"
+    # Enforce stops before any SQL probe, and nothing attests the generation.
+    assert [probe["id"] for probe in result["probes"]] == ["admission.budget"]
+    assert not (Path(readers.product.root) / "generations" / readers.product.generation
+                / "gate-results" / "passed.json").exists()
+    record = _run(readers, GateMode.RECORD, admission_authority=refusing)
+    assert record["failed_probe"] == "admission.budget"
+
+
+def _write_marker(readers: Any, name: str, **overrides: Any) -> Path:
+    generation = readers.product.generation
+    path = Path(readers.product.root) / "generations" / generation / "gate-results" / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    document = {
+        "gate_version": GATE_VERSION, "generation": generation, "outcome": "passed",
+        "product_hash": readers.product.manifest.product_hash, "mode": "record", "attempt": 1,
+        "recorded_at": "2026-12-01T14:30:40+00:00", **overrides,
+    }
+    path.write_text(json.dumps(document), encoding="utf-8")
+    return path
+
+
+STALE_MARKERS = {
+    "lower-gate-version": {"gate_version": 1},
+    "failed-outcome": {"outcome": "failed"},
+    "other-manifest": {"product_hash": "0" * 64},
+    "off-mode": {"mode": "off"},
+}
+
+
+@pytest.mark.parametrize("stale", sorted(STALE_MARKERS))
+def test_a_stale_marker_is_superseded_by_a_versioned_one_after_a_successful_enforce_rerun(
+    readers, stale
+) -> None:
+    legacy = _write_marker(readers, "passed.json", **STALE_MARKERS[stale])
+    authority = InventoryProductAuthority(readers.product.root)
+    with pytest.raises(ProductReadError):
+        authority.read_gate_attestation(readers.product.generation)
+    result = _run(readers, GateMode.ENFORCE)
+    assert result["outcome"] == "passed"
+    # The immutable stale document is untouched; the API admits the versioned replacement.
+    assert json.loads(legacy.read_text())["gate_version"] == STALE_MARKERS[stale].get(
+        "gate_version", GATE_VERSION
+    )
+    assert (legacy.parent / f"passed.v{GATE_VERSION}.json").is_file()
+    admitted = authority.read_gate_attestation(readers.product.generation)
+    assert admitted.gate_version == GATE_VERSION and admitted.mode == "enforce"
+
+
+def test_an_admissible_existing_marker_is_kept_and_no_replacement_is_written(readers) -> None:
+    legacy = _write_marker(readers, "passed.json", mode="record")
+    result = _run(readers, GateMode.ENFORCE)
+    assert result["outcome"] == "passed"
+    assert not (legacy.parent / f"passed.v{GATE_VERSION}.json").exists()
+    assert json.loads(legacy.read_text())["mode"] == "record"
+
+
+def test_enforce_fails_before_the_cas_when_no_admissible_marker_can_result(readers) -> None:
+    _write_marker(readers, "passed.json", gate_version=1)
+
+    class _NeverAdmits:
+        def read_gate_attestation(self, generation: str) -> Any:
+            raise ProductReadError("no admissible marker")
+
+        def read_manifest(self, generation: str) -> Any:
+            return InventoryProductAuthority(readers.product.root).read_manifest(generation)
+
+    gate, _ = _gate(readers, GateMode.ENFORCE, admission_authority=_NeverAdmits())
+    with pytest.raises(ProductPublicationSafetyError, match="gate-result"):
+        gate(readers.product)
+
+
+def test_gate_version_the_publisher_writes_is_one_the_api_reads() -> None:
+    from intelligence.inventory.gate_attestation import MAX_SUPPORTED_GATE_VERSION
+
+    assert GATE_VERSION <= MAX_SUPPORTED_GATE_VERSION
+
+
+def _cut(full: str) -> str:
+    return full.encode("utf-8")[:8000].decode("utf-8", errors="ignore")
+
+
+@pytest.mark.parametrize("full", [
+    "a" * 9000,
+    "\u00e9" * 5000,
+    "a" + "\u00e9" * 5000,  # the cut lands inside a two-byte character
+    "aaa" + "\u20ac" * 3000,  # ... and inside a three-byte character
+    "aa" + "\u20ac" * 3000,
+    "\U0001f600" * 3000 + "z",  # ... and inside a four-byte character
+], ids=["ascii", "two-byte", "two-byte-split", "three-byte-split", "three-byte-exact", "four-byte"])
+def test_the_exact_sql_cut_of_an_oversized_value_is_a_truncation(full) -> None:
+    from intelligence.inventory.publisher_gate import _is_sql_truncation
+
+    cut = _cut(full)
+    assert 7997 <= len(cut.encode("utf-8")) <= 8000
+    assert _is_sql_truncation(cut, full)
+    for replacements in range(1, 4):
+        assert _is_sql_truncation(cut + "\ufffd" * replacements, full)
+    assert not _is_sql_truncation(cut + "\ufffd" * 4, full)
+
+
+@pytest.mark.parametrize("make", [
+    lambda full, cut: "",
+    lambda full, cut: "\ufffd\ufffd",
+    lambda full, cut: cut.encode("utf-8")[:100].decode("utf-8", errors="ignore"),
+    lambda full, cut: cut.encode("utf-8")[:7000].decode("utf-8", errors="ignore"),
+    lambda full, cut: cut[:-1],
+    lambda full, cut: "X" + cut[1:],
+    lambda full, cut: cut[:-3] + "!!!",
+    lambda full, cut: full,
+    lambda full, cut: cut + full[len(cut):][:1],
+    lambda full, cut: None,
+], ids=["empty", "only-replacement", "short", "7000-bytes", "one-char-short", "altered-head",
+        "altered-tail", "uncut-longer-than-limit", "one-char-over", "not-text"])
+def test_anything_but_the_exact_sql_cut_is_not_excused(make) -> None:
+    from intelligence.inventory.publisher_gate import _is_sql_truncation
+
+    full = "caf\u00e9-" * 3000
+    assert len(full.encode("utf-8")) > 8000
+    assert not _is_sql_truncation(make(full, _cut(full)), full)
+
+
+def test_a_value_within_the_limit_is_never_a_truncation() -> None:
+    from intelligence.inventory.publisher_gate import _is_sql_truncation
+
+    assert not _is_sql_truncation("abc", "abcdef")
+    assert not _is_sql_truncation("a" * 100, "a" * 8000)
+
+
+@pytest.mark.parametrize("keep", [0, 100, 7000])
+def test_a_short_or_empty_sql_prefix_of_an_oversized_payload_fails_the_gate(
+    staged_oversized, keep
+) -> None:
+    staged_oversized.sql.connection.execute(
+        'UPDATE dbo."inventory_resource_observations_product_v1" '
+        "SET provider_payload_json = substr(provider_payload_json, 1, ?)", (keep,),
+    )
+    staged_oversized.submit(staged_oversized.gate(GateMode.RECORD))
+    result = json.loads((staged_oversized.results / "1.json").read_text())
+    assert result["outcome"] == "failed" and result["failed_probe"].startswith("g1.content")
+
+
+class _JumpClock:
+    """Advances a tiny step per read and jumps once on demand (a slow query)."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        self.now += 0.001
+        return self.now
+
+
+def _query_count(readers: Any) -> int:
+    calls = []
+    original = readers.sql.query
+
+    def counting(sql: str, parameters: Any = (), **kwargs: Any) -> Any:
+        calls.append(1)
+        return original(sql, parameters, **kwargs)
+
+    readers.sql.query = counting
+    _run(readers, GateMode.RECORD, deadline_seconds=3600.0)
+    readers.sql.query = original
+    return len(calls)
+
+
+def test_a_slow_final_query_cannot_record_a_pass_after_the_deadline(readers) -> None:
+    total = _query_count(readers)
+    clock = _JumpClock()
+    original = readers.sql.query
+    seen = []
+
+    def slow_last(sql: str, parameters: Any = (), **kwargs: Any) -> Any:
+        seen.append(1)
+        rows = original(sql, parameters, **kwargs)
+        if len(seen) == total:
+            clock.now += 10_000.0  # the final probe's last query ran past the deadline
+        return rows
+
+    readers.sql.query = slow_last
+    (Path(readers.product.root) / "generations" / readers.product.generation
+     / "gate-results" / "1.json").unlink()
+    (Path(readers.product.root) / "generations" / readers.product.generation
+     / "gate-results" / "passed.json").unlink(missing_ok=True)
+    gate, publisher = _gate(readers, GateMode.ENFORCE, deadline_seconds=60.0, monotonic=clock)
+    with pytest.raises(ProductPublicationSafetyError, match="timeout|gate.complete"):
+        gate(readers.product)
+    result = publisher.result(readers.product.generation, "1.json")
+    assert result["outcome"] == "timeout" and result["probes"][-1]["id"] == "gate.complete"
+    assert not (Path(readers.product.root) / "generations" / readers.product.generation
+                / "gate-results" / "passed.json").exists()
+
+
+def test_a_lost_lease_after_the_last_probe_is_never_swallowed(readers) -> None:
+    from storage.locking import LeaseLostError
+
+    total_checks: list[int] = []
+    _run(readers, assert_lock_held=lambda: total_checks.append(1))
+    last = len(total_checks)
+    calls: list[int] = []
+
+    def held() -> None:
+        calls.append(1)
+        if len(calls) == last:  # the check that follows the final probe
+            raise LeaseLostError("lost after the final probe")
+
+    for name in ("1.json", "passed.json"):
+        (Path(readers.product.root) / "generations" / readers.product.generation
+         / "gate-results" / name).unlink(missing_ok=True)
+    gate, _ = _gate(readers, GateMode.ENFORCE, assert_lock_held=held)
+    with pytest.raises(LeaseLostError):
+        gate(readers.product)
+    assert not (Path(readers.product.root) / "generations" / readers.product.generation
+                / "gate-results" / "passed.json").exists()
+
+
+def test_the_pre_cas_budget_is_the_visibility_wait_plus_the_gate_deadline() -> None:
+    from intelligence.inventory.combine import (
+        _QUERY_ALLOWANCE_SECONDS,
+        pre_cas_budget_seconds,
+    )
+
+    assert pre_cas_budget_seconds(1, 600.0) == _QUERY_ALLOWANCE_SECONDS + 600.0
+    # 1 + 2 + 4 + 8 + 16 seconds of sleeps between six attempts.
+    assert pre_cas_budget_seconds(6, 0.0) == 31 + 6 * _QUERY_ALLOWANCE_SECONDS
+    # The documented worst case for 20 attempts: 451 s of sleeps.
+    assert pre_cas_budget_seconds(20, 600.0) == 451 + 20 * _QUERY_ALLOWANCE_SECONDS + 600.0
+
+
+def test_the_overall_pre_cas_budget_refuses_promotion_once_spent() -> None:
+    from intelligence.inventory.combine import _PreCasBudget
+
+    clock = _JumpClock()
+    budget = _PreCasBudget(100.0, clock)
+    budget.check()  # not started: nothing to refuse
+    budget.start()
+    budget.check()
+    clock.now += 101.0
+    with pytest.raises(ProductPublicationSafetyError, match="overall time budget"):
+        budget.check()
+    budget.start()  # a new publication attempt gets a fresh budget
+    budget.check()
+
+
+def test_forced_gate_rejection_drill_keeps_serving_and_reports_one_terminal_summary(
+    staged, monkeypatch, capsys, tmp_path
+) -> None:
+    """End to end on a local store: the gate rejects pre-CAS, the job says so and fails."""
+    from intelligence.inventory import publication_cli
+
+    for name, value in (
+        ("AIOPS_CONFIG_PATH", "/app/config.yaml"), ("AIOPS_FABRIC_CONFIG", "/app/fabric.yaml"),
+        ("AIOPS_CONNECTION_HOME", "abfss://workspace/root"),
+    ):
+        monkeypatch.setenv(name, value)
+    monkeypatch.delenv("AIOPS_GRAPH_REFRESH_WORKSPACE_ID", raising=False)
+    monkeypatch.delenv("AIOPS_GRAPH_REFRESH_GRAPH_MODEL_ID", raising=False)
+    output = tmp_path / "job-output"
+    output.mkdir()
+    monkeypatch.setattr(
+        publication_cli.ConnectorConfig, "load",
+        lambda _path: publication_cli.ConnectorConfig(output_dir=output, identity_source="inventory"),
+    )
+    # SQL drifts from the canonical rows: exactly what the forced-failure drill produces.
+    staged.sql.connection.execute(
+        'UPDATE dbo."inventory_resource_observations_product_v1" SET resource_name = resource_name || ?',
+        ("x",),
+    )
+    monkeypatch.setattr(
+        publication_cli, "run_inventory_refresh_all_connections",
+        lambda *_a, **_k: staged.submit(staged.gate(GateMode.ENFORCE)),
+    )
+    monkeypatch.setattr(
+        publication_cli, "run_domain_refresh_locked",
+        lambda *_a, **_k: pytest.fail("a rejected candidate must not reach domain refresh"),
+    )
+    assert publication_cli.main() == 1
+
+    out = [line for line in capsys.readouterr().out.splitlines() if line.strip()]
+    assert len(out) == 1
+    summary = json.loads(out[0])
+    assert summary["outcome"] == "pre_cas_rejection" and summary["status"] == "failed"
+    assert summary["probe"] == "g1.content.resource_observations"
+    assert summary["generation"] == "second"
+    assert "resource_name" not in out[0]
+    # The previous generation is still the one the API's authority qualifies and would serve.
+    authority = InventoryProductAuthority(staged.publisher.product_root)
+    assert authority.read_pointer().pointer.active_generation == "first"
+    assert authority.read_manifest("first") == staged.first_manifest
+    # The rejected candidate stays staged and audited, with a failed (never passed) gate result.
+    assert staged.publisher.read_manifest("second") == staged.candidate.manifest
+    assert list((Path(staged.publisher.product_root) / "publication-audits").glob("promotion-*"))
+    assert json.loads((staged.results / "1.json").read_text())["outcome"] == "failed"
+    assert not (staged.results / "passed.json").exists()
+    assert not (staged.results / f"passed.v{GATE_VERSION}.json").exists()

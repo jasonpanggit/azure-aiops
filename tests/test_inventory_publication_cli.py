@@ -133,6 +133,9 @@ def test_unresolved_refresh_blocks_before_acquisition_or_publication(monkeypatch
             "reason": "graph_refresh_unresolved_intent",
             "operator_review_required": True,
         },
+        "outcome": "blocked",
+        "generation": None,
+        "probe": None,
     }
     assert (root / "graph-refresh/state.json").read_bytes() == before
     with publication_cli.RunLock(tmp_path):
@@ -291,3 +294,115 @@ def test_stale_publication_mode_env_is_ignored(monkeypatch, capsys, tmp_path):
         publication_cli, "run_domain_refresh_locked", lambda *_a, **_k: {"status": "completed"}
     )
     assert publication_cli.main() == 0
+
+
+def _publication_raises(monkeypatch, error):
+    def refresh(*_a, **_k):
+        raise error
+
+    monkeypatch.setattr(publication_cli, "run_inventory_refresh_all_connections", refresh)
+    monkeypatch.setattr(
+        publication_cli, "run_domain_refresh_locked",
+        lambda *_a, **_k: pytest.fail("no domain refresh without a promotion"),
+    )
+
+
+def _only_summary(capsys):
+    lines = [line for line in capsys.readouterr().out.splitlines() if line.strip()]
+    assert len(lines) == 1
+    return json.loads(lines[0])
+
+
+def test_a_pre_cas_rejection_emits_one_sanitized_summary_and_fails(
+    monkeypatch, capsys, caplog, tmp_path
+):
+    import logging
+
+    from fabric.product_publisher import PreCasRejectionError
+
+    _product_environment(monkeypatch, tmp_path)
+    _publication_raises(monkeypatch, PreCasRejectionError(
+        "gate failed: private-row-text", probe="admission.budget", generation="activation-9",
+    ))
+    with caplog.at_level(logging.INFO):
+        assert publication_cli.main() == 1
+    summary = _only_summary(capsys)
+    assert summary["outcome"] == "pre_cas_rejection" and summary["status"] == "failed"
+    assert summary["probe"] == "admission.budget" and summary["generation"] == "activation-9"
+    assert "private-row-text" not in json.dumps(summary)
+    assert any(
+        record.getMessage()
+        == "inventory_publication_outcome outcome=pre_cas_rejection generation=activation-9 "
+        "probe=admission.budget"
+        for record in caplog.records
+    )
+    with publication_cli.RunLock(tmp_path):
+        pass
+
+
+def test_an_uncertain_promotion_is_distinguished_from_a_rejection(monkeypatch, capsys, tmp_path):
+    from fabric.product_publisher import ProductPublicationUncertainError
+
+    _product_environment(monkeypatch, tmp_path)
+    _publication_raises(monkeypatch, ProductPublicationUncertainError("outcome is uncertain"))
+    assert publication_cli.main() == 1
+    summary = _only_summary(capsys)
+    assert summary["outcome"] == "uncertain_promotion" and summary["probe"] is None
+
+
+def test_an_unsafe_probe_identifier_is_never_echoed(monkeypatch, capsys, tmp_path):
+    from fabric.product_publisher import PreCasRejectionError
+
+    _product_environment(monkeypatch, tmp_path)
+    _publication_raises(monkeypatch, PreCasRejectionError(
+        "x", probe="row text with spaces", generation="/subscriptions/secret",
+    ))
+    assert publication_cli.main() == 1
+    summary = _only_summary(capsys)
+    assert summary["probe"] is None and summary["generation"] is None
+
+
+def test_a_domain_refresh_crash_after_promotion_is_a_downstream_failure(
+    monkeypatch, capsys, tmp_path
+):
+    _product_environment(monkeypatch, tmp_path)
+    monkeypatch.setattr(
+        publication_cli, "run_inventory_refresh_all_connections", lambda *_a, **_k: _product_result()
+    )
+
+    def crash(*_a, **_k):
+        raise OSError("table read failed")
+
+    monkeypatch.setattr(publication_cli, "run_domain_refresh_locked", crash)
+    with pytest.raises(OSError, match="table read failed"):
+        publication_cli.main()
+    summary = _only_summary(capsys)
+    assert summary["outcome"] == "downstream_failure" and summary["generation"] == "activation-1"
+
+
+def test_failed_domain_refresh_and_success_carry_their_outcomes(monkeypatch, capsys, tmp_path):
+    _product_environment(monkeypatch, tmp_path)
+    monkeypatch.setattr(
+        publication_cli, "run_inventory_refresh_all_connections", lambda *_a, **_k: _product_result()
+    )
+    monkeypatch.setattr(
+        publication_cli, "run_domain_refresh_locked", lambda *_a, **_k: {"status": "failed"}
+    )
+    assert publication_cli.main() == 1
+    assert _only_summary(capsys)["outcome"] == "downstream_failure"
+    monkeypatch.setattr(
+        publication_cli, "run_domain_refresh_locked", lambda *_a, **_k: {"status": "completed"}
+    )
+    assert publication_cli.main() == 0
+    summary = _only_summary(capsys)
+    assert summary["outcome"] == "success" and summary["generation"] == "activation-1"
+
+
+def test_incomplete_acquisition_is_reported_as_such(monkeypatch, capsys, tmp_path):
+    _product_environment(monkeypatch, tmp_path)
+    monkeypatch.setattr(
+        publication_cli, "run_inventory_refresh_all_connections",
+        lambda *_a, **_k: {**_product_result(), "status": "partial"},
+    )
+    assert publication_cli.main() == 1
+    assert _only_summary(capsys)["outcome"] == "acquisition_incomplete"

@@ -803,11 +803,16 @@ def software_inventory(
     }
     from intelligence.inventory.query_adapter import InventoryQueryUnavailableError
 
+    port = _inventory_read_port(context)
     try:
-        reader = context.software_group_reader()
+        # A SQL-routed port hands out the reader of the generation it admitted (publisher
+        # gate attestation included); no other path to the software tables exists.
+        resolve_reader = getattr(port, "software_group_reader", None)
         result = (
-            reader.collection(scope, offset=page.offset, limit=page.limit, query=q, filters=filters)
-            if reader is not None else None
+            resolve_reader().collection(
+                scope, offset=page.offset, limit=page.limit, query=q, filters=filters
+            )
+            if resolve_reader is not None else None
         )
     except InventoryQueryUnavailableError as exc:
         raise _sql_unavailable("software_groups", exc, "The inventory SQL software groups are unavailable") from exc
@@ -824,8 +829,7 @@ def software_inventory(
             warnings=result["warnings"],
             pagination=page.to_dict(result["total"]),
         )
-    # Only runtimes without SQL routing reach this: a configured one always has a reader.
-    port = _inventory_read_port(context)
+    # Only runtimes without SQL routing reach this.
     result = port.software_collection(scope, offset=page.offset, limit=page.limit, query=q, filters=filters)
     return envelope(
         result["data"],

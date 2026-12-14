@@ -821,6 +821,18 @@ class ReconciledInventorySqlReadPort(_SqlProductReads):
             metadata=lambda: self.generation.metadata, mappings=lambda: mapping.mappings,
         )
 
+    def software_group_reader(self) -> SqlSoftwareGroupReader:
+        """The software group reader pinned to this already admitted generation.
+
+        Every software read is built from the port the admission function returned, so
+        no read resolves the pointer or verifies a generation on its own.
+        """
+        return SqlSoftwareGroupReader(
+            reader=self.adapter.sql_reader, generation=self.generation.product_generation_id,
+            metadata=lambda: self.generation.metadata,
+            mappings=lambda: self.mapping_repository.read().mappings,
+        )
+
     def _software_groups(self, scope: Any, **options: Any) -> tuple[dict[str, Any], Any]:
         """The SQL software group collection under one consistent mapping revision."""
         mapping = self.mapping_repository.read()

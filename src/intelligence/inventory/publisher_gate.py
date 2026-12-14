@@ -5,6 +5,10 @@ rows it wrote, and the candidate generation is readable from Fabric SQL before t
 pointer moves. The gate proves, before promotion, what the API otherwise proves on its
 first request for a generation:
 
+* **Admission** - the API's own bounded admission of a generation (the read-only
+  ``InventoryProductAuthority`` with its cumulative row and byte budgets, schema and
+  integrity checks) runs against the candidate, so the gate cannot pass a generation the
+  API would refuse to load. The SQL schema and COUNT half of that admission is G1.
 * **G1 data fidelity** - every row of each of the five product tables is streamed back
   from SQL for the candidate generation, projected to the SQL-represented columns and
   compared as a multiset with the canonical product rows. No second implementation.
@@ -13,9 +17,11 @@ first request for a generation:
   engine the API reconciler uses (``reconcile_generation``), then checked against
   oracle-free metamorphic invariants.
 
-``record`` mode runs the gate and records the outcome but never blocks promotion and
-swallows (while recording) any gate crash or timeout. ``enforce`` mode raises
-``ProductPublicationSafetyError`` before the pointer CAS on any non-passing outcome.
+``enforce`` mode (the only production mode) raises ``ProductPublicationSafetyError``
+before the pointer CAS on any non-passing outcome. ``record`` mode runs the gate and
+records the outcome but never blocks promotion and swallows (while recording) any gate
+crash or timeout; with an attesting API that promotes unservable generations, so it and
+``off`` are refused unless explicitly allowed (tests and local experiments).
 Results are written once per attempt as counts, probe ids and timings only - never rows.
 """
 
@@ -37,13 +43,16 @@ from typing import Any
 import pyarrow as pa
 
 from api.scope import Scope
-from fabric.product_publisher import ProductPublicationSafetyError
+from fabric.product_publisher import PreCasRejectionError, ProductPublicationSafetyError
 from storage.locking import LeaseLostError
 from storage.onelake_documents import DocumentConflictError
 from storage.product_reads import ProductReadError, read_bounded_verified_generation
 
 from .fabric_contracts import generation_qualified_inventory_contracts
-from .gate_attestation import ATTESTATION_DOCUMENT
+from .gate_attestation import (
+    ATTESTATION_DOCUMENT,
+    versioned_attestation_document,
+)
 from .gate_diagnostics import SAMPLE_ROWS, diagnose
 from .generation_reconcile import InventoryReconciliationError, reconcile_generation
 from .models import resource_payload_hash
@@ -58,6 +67,11 @@ _LOGGER = logging.getLogger(__name__)
 GATE_VERSION = 2
 ENV_GATE_MODE = "AIOPS_INVENTORY_PUBLISHER_GATE_MODE"
 ENV_GATE_DEADLINE = "AIOPS_INVENTORY_PUBLISHER_GATE_DEADLINE_SECONDS"
+# The API serves a generation only with this gate's attestation, so a gate that does not
+# block promotion (record) or does not run (off) promotes generations the API refuses.
+# Both exist for tests and local experiments and need this explicit opt-in; production
+# configuration (Terraform) never sets it and the job refuses them without it.
+ENV_ALLOW_NON_ENFORCING = "AIOPS_INVENTORY_PUBLISHER_GATE_ALLOW_NON_ENFORCING"
 DEFAULT_DEADLINE_SECONDS = 600.0
 DEFAULT_PAGE_SIZE = 2_000
 _MAX_ATTEMPTS = 1_000
@@ -85,13 +99,22 @@ class GateMode(str, Enum):
 def gate_settings_from_environment(
     environ: Mapping[str, str] | None = None,
 ) -> tuple[GateMode, float]:
-    """Read the gate mode (default ``record``) and its deadline; reject bad values early."""
+    """Read the gate mode (default ``enforce``) and its deadline; reject bad values early.
+
+    ``record`` and ``off`` are refused unless ``ENV_ALLOW_NON_ENFORCING`` is truthy.
+    """
     environ = os.environ if environ is None else environ
-    raw_mode = str(environ.get(ENV_GATE_MODE, "") or "").strip().lower() or GateMode.RECORD.value
+    raw_mode = str(environ.get(ENV_GATE_MODE, "") or "").strip().lower() or GateMode.ENFORCE.value
     try:
         mode = GateMode(raw_mode)
     except ValueError as exc:
-        raise ValueError(f"{ENV_GATE_MODE} must be one of off, record or enforce") from exc
+        raise ValueError(f"{ENV_GATE_MODE} must be enforce") from exc
+    allowed = str(environ.get(ENV_ALLOW_NON_ENFORCING, "") or "").strip().lower()
+    if mode is not GateMode.ENFORCE and allowed not in {"1", "true", "yes"}:
+        raise ValueError(
+            f"{ENV_GATE_MODE}={mode.value} is refused: the API requires the gate's attestation, "
+            "so only enforce is a valid production mode"
+        )
     raw_deadline = str(environ.get(ENV_GATE_DEADLINE, "") or "").strip()
     if not raw_deadline:
         return mode, DEFAULT_DEADLINE_SECONDS
@@ -115,16 +138,23 @@ def read_source_datasets(
 
 
 def _is_sql_truncation(sql_value: Any, full: str) -> bool:
-    """True when SQL's ``varchar(8000)`` could have produced ``sql_value`` from ``full``."""
+    """True only when SQL's ``varchar(8000)`` cut of ``full`` is exactly ``sql_value``.
+
+    The cut keeps the first 8000 UTF-8 bytes of a longer value. A cut inside a multi-byte
+    character leaves up to three undecodable bytes, which the endpoint drops or shows as
+    trailing replacement characters. So SQL text must be a non-empty prefix that is
+    byte-for-byte the longest whole-character prefix of ``full`` within 8000 bytes (its
+    length therefore lies in 7997..8000), optionally followed by at most three replacement
+    characters. Anything else (empty, short, altered, longer) is a real difference.
+    """
     if not isinstance(sql_value, str):
         return False
-    # A cut inside a multi-byte character decodes to trailing replacement characters.
-    prefix = sql_value.rstrip("\ufffd").encode("utf-8")
-    return (
-        len(sql_value.encode("utf-8")) <= _SQL_STRING_BYTES
-        and len(full.encode("utf-8")) > _SQL_STRING_BYTES
-        and full.encode("utf-8").startswith(prefix)
-    )
+    full_bytes = full.encode("utf-8")
+    if len(full_bytes) <= _SQL_STRING_BYTES:
+        return False
+    expected = full_bytes[:_SQL_STRING_BYTES].decode("utf-8", errors="ignore")
+    shown = sql_value.rstrip("\ufffd")
+    return bool(expected) and shown == expected and len(sql_value) - len(shown) <= 3
 
 
 class _GateTimeout(Exception):
@@ -201,6 +231,7 @@ class InventoryCandidateGate:
         assert_lock_held: Callable[[], None] | None = None,
         deadline_seconds: float = DEFAULT_DEADLINE_SECONDS,
         page_size: int = DEFAULT_PAGE_SIZE,
+        admission_authority: Any = None,
         monotonic: Callable[[], float] = time.monotonic,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
@@ -216,8 +247,14 @@ class InventoryCandidateGate:
         self._assert_lock_held = assert_lock_held
         self._deadline_seconds = deadline_seconds
         self._page_size = page_size
+        self._admission_authority = admission_authority
         self._monotonic = monotonic
         self._now = now
+
+    @property
+    def deadline_seconds(self) -> float:
+        """The gate's own time budget, which starts when the gate itself starts."""
+        return self._deadline_seconds
 
     def __call__(self, product: Any) -> None:
         if self.mode is GateMode.OFF:
@@ -232,6 +269,12 @@ class InventoryCandidateGate:
         try:
             self._tick()
             self._run(product, probes, tables)
+            # The deadline and the lease are cooperative checks between probes; without one
+            # after the last probe a pass could be recorded (and attest) after both ran out.
+            if not probes.failed:
+                probes.begin("gate.complete")
+                self._tick()
+                probes.close("passed")
             outcome = "failed" if probes.failed else "passed"
         except LeaseLostError:
             raise
@@ -283,8 +326,9 @@ class InventoryCandidateGate:
         )
         if self.mode is GateMode.ENFORCE and (outcome != "passed" or not recorded):
             probe = failed_probe or ("gate-result" if not recorded else outcome)
-            raise ProductPublicationSafetyError(
-                f"inventory product failed the SQL candidate gate: {probe}"
+            raise PreCasRejectionError(
+                f"inventory product failed the SQL candidate gate: {probe}",
+                probe=probe, generation=generation,
             )
 
     # -- orchestration -------------------------------------------------------
@@ -297,6 +341,9 @@ class InventoryCandidateGate:
 
     def _run(self, product: Any, probes: _Probes, tables: dict[str, dict[str, Any]]) -> None:
         enforce = self.mode is GateMode.ENFORCE
+        self._admission(product, probes)
+        if probes.failed and enforce:
+            return
         self._g1(product, probes, tables)
         if probes.failed and enforce:
             return
@@ -311,6 +358,20 @@ class InventoryCandidateGate:
         if (probes.failed and enforce) or self._served is None:
             return
         self._g2_metamorphic(product, probes)
+
+    # -- API admission -------------------------------------------------------
+
+    def _admission(self, product: Any, probes: _Probes) -> None:
+        """Load the candidate exactly as the API's read-only authority would."""
+        if self._admission_authority is None:
+            return
+        probes.begin("admission.budget")
+        self._tick()
+        try:
+            self._admission_authority.read_manifest(product.manifest.product_generation_id)
+        except ProductReadError:
+            probes.close("failed")
+        probes.close("passed")
 
     # -- G1: data fidelity ---------------------------------------------------
 
@@ -555,6 +616,49 @@ class InventoryCandidateGate:
 
     # -- durable result ------------------------------------------------------
 
+    def _attest(self, generation: str, result: dict[str, Any], attempt: int) -> None:
+        """Make sure an attestation the API admits exists; documents are never rewritten.
+
+        The legacy ``passed.json`` is written first so an older API revision keeps
+        working. If one already exists it is only trusted after the API's own admission
+        policy accepts it; a stale or inadmissible one (a lower gate version, another
+        mode, a failed outcome) is superseded by the immutable versioned marker, and the
+        run fails (before the CAS in enforce mode) if no admissible marker results.
+        """
+        document = {
+            "gate_version": GATE_VERSION,
+            "generation": generation,
+            "outcome": "passed",
+            "product_hash": result["product_hash"],
+            "mode": result["mode"],
+            "attempt": attempt,
+            "recorded_at": result["recorded_at"],
+        }
+        try:
+            self._publisher.create_generation_document(generation, ATTESTATION_DOCUMENT, document)
+            return
+        except DocumentConflictError:
+            pass  # an earlier run already wrote the immutable legacy marker
+        if self._admission_authority is None:
+            return
+        if self._admitted(generation):
+            return
+        try:
+            self._publisher.create_generation_document(
+                generation, versioned_attestation_document(GATE_VERSION), document
+            )
+        except DocumentConflictError:
+            pass  # a concurrent rerun wrote it; the check below decides
+        if not self._admitted(generation):
+            raise ProductPublicationSafetyError("inventory gate attestation is not admissible")
+
+    def _admitted(self, generation: str) -> bool:
+        try:
+            self._admission_authority.read_gate_attestation(generation)
+        except ProductReadError:
+            return False
+        return True
+
     def _record(self, generation: str, result: dict[str, Any]) -> bool:
         """Write the next-attempt result (and, when passed, the attestation); never row data."""
         try:
@@ -569,21 +673,7 @@ class InventoryCandidateGate:
             else:
                 raise ProductPublicationSafetyError("gate result attempts exhausted")
             if result["outcome"] == "passed":
-                try:
-                    self._publisher.create_generation_document(
-                        generation, ATTESTATION_DOCUMENT,
-                        {
-                            "gate_version": GATE_VERSION,
-                            "generation": generation,
-                            "outcome": "passed",
-                            "product_hash": result["product_hash"],
-                            "mode": result["mode"],
-                            "attempt": attempt,
-                            "recorded_at": result["recorded_at"],
-                        },
-                    )
-                except DocumentConflictError:
-                    pass  # an earlier pass already attested this immutable generation
+                self._attest(generation, result, attempt)
         except LeaseLostError:
             raise
         except Exception as exc:  # noqa: BLE001 - recording must not block a record-mode run

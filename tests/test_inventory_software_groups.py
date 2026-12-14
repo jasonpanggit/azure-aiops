@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from types import SimpleNamespace
-
 import pytest
 from fastapi.testclient import TestClient
 from test_inventory_sql_routing import (  # noqa: F401  (fixtures)
@@ -17,23 +15,13 @@ from api.app import create_app
 from api.auth import StaticTokenAuthenticator
 from api.dependencies import ApiContext
 from api.rbac import Authorizer, Grant, Principal
-from api.runtime import (
-    _load_inventory_read_port,
-    _load_software_group_provider,
-    _software_group_reader,
-)
+from api.runtime import _load_inventory_read_port
 from api.scope import Scope
 from api.telemetry import ApiTelemetry
-from intelligence.inventory.query_adapter import (
-    InventoryQueryUnavailableError,
-    InventorySqlReader,
-)
+from intelligence.inventory.query_adapter import InventoryQueryUnavailableError
 from intelligence.inventory.read_port import InventoryReadPort
-from intelligence.inventory.software_groups import (
-    SOFTWARE_GROUP_ENGINE,
-    SoftwareReadMetadata,
-    SqlSoftwareGroupReader,
-)
+from intelligence.inventory.software_groups import SOFTWARE_GROUP_ENGINE
+from intelligence.inventory.sql_routing import SqlRoutedInventoryReadPort
 from onboarding.service import SubscriptionOnboardingService
 
 _PARITY_KEYS = (
@@ -43,12 +31,8 @@ _PARITY_KEYS = (
 
 
 def _reader(readers):  # noqa: F811
-    legacy = readers.legacy
-    return SqlSoftwareGroupReader(
-        reader=InventorySqlReader(readers.sql), generation=readers.product.generation,
-        metadata=lambda: SoftwareReadMetadata(legacy.generation_id, legacy.observed_at, legacy.query_version),
-        mappings=lambda: legacy.mapping_repository.read().mappings,
-    )
+    """The reader of the generation the attested provider admitted."""
+    return readers.provider().software_group_reader()
 
 
 def _assert_parity(readers, scope, **options):  # noqa: F811
@@ -84,7 +68,9 @@ def test_software_groups_match_legacy_for_every_scope_and_page(readers, scope, o
 
 @pytest.mark.parametrize("readers", ["software"], indirect=True)
 def test_one_aggregate_query_with_parameterized_scope_and_no_row_transfer(readers):  # noqa: F811
-    result = _reader(readers).collection(SCOPE)
+    reader = _reader(readers)
+    readers.sql.calls.clear()  # admission's own COUNT checks are not the collection query
+    result = reader.collection(SCOPE)
     sql_calls = [call for call in readers.sql.calls if "software_observations" in call[0]]
     assert len(sql_calls) == 1
     sql, parameters, _ = sql_calls[0]
@@ -146,7 +132,7 @@ def test_unknown_filter_and_bad_page_are_rejected(readers):  # noqa: F811
         reader.collection(SCOPE, limit=0)
 
 
-def _client(readers, *, reader=None, legacy=None):  # noqa: F811
+def _client(readers, *, port=True, legacy=None):  # noqa: F811
     context = ApiContext(
         onboarding=SubscriptionOnboardingService(readers.source_root / "onboarding"),
         authenticator=StaticTokenAuthenticator({
@@ -154,7 +140,10 @@ def _client(readers, *, reader=None, legacy=None):  # noqa: F811
         }),
         authorizer=Authorizer(), telemetry=ApiTelemetry(),
         inventory_provider=lambda: legacy,
-        software_group_provider=(lambda: reader) if reader is not None else None,
+        inventory_read_port_provider=(
+            (lambda: SqlRoutedInventoryReadPort(readers.provider, readers.legacy.eol_review))
+            if port else None
+        ),
     )
     return TestClient(create_app(context), raise_server_exceptions=False)
 
@@ -165,7 +154,7 @@ _HEADERS = {"Authorization": f"Bearer {TOKEN}"}
 
 @pytest.mark.parametrize("readers", ["software"], indirect=True)
 def test_route_is_sql_only_and_needs_no_legacy_provider(readers):  # noqa: F811
-    client = _client(readers, reader=_reader(readers), legacy=None)
+    client = _client(readers)
     response = client.get(f"{_PATH}&limit=5", headers=_HEADERS)
     assert response.status_code == 200, response.text
     payload = response.json()
@@ -179,14 +168,14 @@ def test_route_is_sql_only_and_needs_no_legacy_provider(readers):  # noqa: F811
 @pytest.mark.parametrize("readers", ["software"], indirect=True)
 def test_route_fails_closed_with_a_sanitized_503(readers):  # noqa: F811
     readers.sql.failure = OSError("private SQL error")
-    response = _client(readers, reader=_reader(readers), legacy=readers.legacy).get(_PATH, headers=_HEADERS)
+    response = _client(readers, legacy=readers.legacy).get(_PATH, headers=_HEADERS)
     assert response.status_code == 503
     assert "private SQL error" not in response.text
 
 
 @pytest.mark.parametrize("readers", ["software"], indirect=True)
 def test_route_denies_out_of_scope_requests_before_any_sql(readers):  # noqa: F811
-    client = _client(readers, reader=_reader(readers))
+    client = _client(readers)
     readers.sql.calls.clear()
     response = client.get("/api/v1/inventory/software?subscription=sub-b", headers=_HEADERS)
     assert response.status_code == 403
@@ -196,7 +185,7 @@ def test_route_denies_out_of_scope_requests_before_any_sql(readers):  # noqa: F8
 
 @pytest.mark.parametrize("readers", ["software"], indirect=True)
 def test_route_keeps_existing_behaviour_when_the_sql_reader_is_not_selected(readers):  # noqa: F811
-    response = _client(readers, reader=None, legacy=readers.legacy).get(_PATH, headers=_HEADERS)
+    response = _client(readers, port=False, legacy=readers.legacy).get(_PATH, headers=_HEADERS)
     assert response.status_code == 200, response.text
     assert "InventoryService" in str(response.json()["evidence"])
     assert not readers.sql.calls
@@ -223,34 +212,19 @@ def test_configured_runtime_always_selects_the_sql_reader_whatever_the_retired_f
         monkeypatch.delenv("AIOPS_INVENTORY_SOFTWARE_READER", raising=False)
     else:
         monkeypatch.setenv("AIOPS_INVENTORY_SOFTWARE_READER", flag)
-    provider = _load_software_group_provider(runtime_provider=lambda: None)
-    assert provider is not None
+    port = _load_inventory_read_port(None, runtime_provider=lambda: None)
+    assert isinstance(port, SqlRoutedInventoryReadPort)
+    # No reader exists outside the admitted generation: an unresolvable runtime fails closed.
     with pytest.raises(InventoryQueryUnavailableError):
-        provider()
+        port.software_group_reader()
 
 
-@pytest.mark.parametrize("flag", [None, "sql"])
-def test_unconfigured_runtime_has_no_sql_reader_even_with_the_retired_flag(monkeypatch, flag):
+def test_unconfigured_runtime_has_no_sql_reader_even_with_the_retired_flag(readers, monkeypatch):  # noqa: F811
     _routing(monkeypatch, "/var/aiops-local")
-    if flag:
-        monkeypatch.setenv("AIOPS_INVENTORY_SOFTWARE_READER", flag)
-    assert _load_software_group_provider() is None
-
-
-def test_configured_read_port_always_carries_the_software_reader(readers, monkeypatch):  # noqa: F811
-    _routing(monkeypatch, _ONELAKE_HOME)
-    monkeypatch.setenv("AIOPS_INVENTORY_SOFTWARE_READER", "memory")
-    port = _load_inventory_read_port(readers.legacy, runtime_provider=lambda: None)
-    assert port.software_group_provider is not None
-
-
-def test_configured_runtime_fails_closed_when_the_software_reader_is_unresolvable(monkeypatch):
-    _routing(monkeypatch, _ONELAKE_HOME)
-    providers = SimpleNamespace(get=lambda name, optional=False: None)
-    with pytest.raises(InventoryQueryUnavailableError):
-        _software_group_reader(providers)
-    _routing(monkeypatch, "/var/aiops-local")
-    assert _software_group_reader(providers) is None
+    monkeypatch.setenv("AIOPS_INVENTORY_SOFTWARE_READER", "sql")
+    port = _load_inventory_read_port(readers.legacy)
+    assert type(port) is InventoryReadPort
+    assert not hasattr(port, "software_group_reader")
 
 
 @pytest.mark.parametrize("readers", ["software"], indirect=True)

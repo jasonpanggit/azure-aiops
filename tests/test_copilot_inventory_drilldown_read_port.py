@@ -22,11 +22,6 @@ from api.routers.copilot import (
 )
 from intelligence.inventory.query_adapter import (
     InventoryQueryUnavailableError,
-    InventorySqlReader,
-)
-from intelligence.inventory.software_groups import (
-    SoftwareReadMetadata,
-    SqlSoftwareGroupReader,
 )
 from intelligence.inventory.sql_routing import SqlRoutedInventoryReadPort
 from operations.tools import STATUS_UNAVAILABLE
@@ -62,24 +57,10 @@ class _Context:
         raise AssertionError(f"drilldown must not resolve provider {name!r}")
 
 
-def _software_reader(estate):
-    legacy = estate.legacy
-    return SqlSoftwareGroupReader(
-        reader=InventorySqlReader(estate.sql), generation=estate.product.generation,
-        metadata=lambda: SoftwareReadMetadata(
-            legacy.generation_id, legacy.observed_at, legacy.query_version
-        ),
-        mappings=lambda: legacy.mapping_repository.read().mappings,
-    )
-
-
 def _port(name, estate):
     if name == "in-memory":
         return estate.local
-    return SqlRoutedInventoryReadPort(
-        estate.provider, estate.legacy.eol_review,
-        software_group_provider=lambda: _software_reader(estate),
-    )
+    return SqlRoutedInventoryReadPort(estate.provider, estate.legacy.eol_review)
 
 
 def _drilldown(port, family, key, scope):
@@ -155,12 +136,6 @@ def test_software_collection_port_methods_agree_across_implementations(estate, s
     assert routed.data == expected.data
 
 
-def test_software_collection_without_a_reader_is_unavailable_never_in_memory(estate):
-    port = SqlRoutedInventoryReadPort(estate.provider, estate.legacy.eol_review)
-    with pytest.raises(InventoryQueryUnavailableError):
-        port.software_collection(scope_for("sub-a"), offset=0, limit=25)
-
-
 def test_selectorless_family_requests_still_use_the_tool_route(estate, monkeypatch):
     seen = []
     monkeypatch.setattr(
@@ -197,7 +172,6 @@ def test_api_errors_map_to_an_unavailable_result_with_the_error_message(estate):
 
 
 def test_provider_failures_map_to_the_generic_warning(estate):
-    from intelligence.inventory.query_adapter import InventoryQueryUnavailableError
 
     class Failing:
         def paas_detail(self, *args, **kwargs):

@@ -1245,17 +1245,6 @@ def test_runtime_with_fabric_but_a_local_home_keeps_the_in_memory_port(readers, 
     assert type(_load_inventory_read_port(readers.legacy)) is InventoryReadPort
 
 
-def test_runtime_threads_the_software_group_provider_into_the_routed_port(readers, monkeypatch):
-    _fabric_env(monkeypatch, "abfss://workspace@onelake.dfs.fabric.microsoft.com/lakehouse/Files/context")
-
-    def provider():
-        return None
-
-    port = _load_inventory_read_port(readers.legacy, software_group_provider=provider)
-    assert isinstance(port, SqlRoutedInventoryReadPort)
-    assert port.software_group_provider is provider
-
-
 def test_unconfigured_runtime_without_an_inventory_service_has_no_read_port(readers, monkeypatch):
     monkeypatch.delenv("AIOPS_ENABLE_FABRIC", raising=False)
     assert _load_inventory_read_port(None) is None

@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
+import re
+from typing import Any
 
 import httpx
 
@@ -16,10 +19,44 @@ from fabric.graph_refresh import (
     GraphRefreshAmbiguousError,
     GraphRefresher,
 )
+from fabric.product_publisher import (
+    PreCasRejectionError,
+    ProductPublicationSafetyError,
+    ProductPublicationUncertainError,
+)
 from onboarding.config import ConnectorConfig
 from storage.locking import RunLock
 from storage.onelake_documents import OneLakeDocumentStore
 from storage.renewing_run import renewing_run_lock
+
+_LOGGER = logging.getLogger(__name__)
+_SAFE_ID = re.compile(r"[A-Za-z0-9_.-]{1,128}\Z")
+
+
+def _safe_id(value: object) -> str | None:
+    return value if isinstance(value, str) and _SAFE_ID.fullmatch(value) else None
+
+
+def _emit(summary: dict[str, Any], outcome: str, *, generation: object = None, probe: object = None) -> None:
+    """Print the single terminal JSON line and log the same classification.
+
+    ``outcome`` is one of ``success``, ``pre_cas_rejection`` (the candidate was refused
+    before the pointer moved; the previous generation still serves), ``uncertain_promotion``
+    (the pointer may or may not have moved; inspect it before retrying),
+    ``downstream_failure`` (the product was promoted but a later step failed),
+    ``acquisition_incomplete``, ``blocked`` or ``failure``. Only fixed identifiers appear,
+    never exception text or row data.
+    """
+    generation_id, probe_id = _safe_id(generation), _safe_id(probe)
+    print(json.dumps(
+        {**summary, "outcome": outcome, "generation": generation_id, "probe": probe_id},
+        sort_keys=True,
+    ))
+    log = _LOGGER.info if outcome == "success" else _LOGGER.warning
+    log(
+        "inventory_publication_outcome outcome=%s generation=%s probe=%s",
+        outcome, generation_id or "none", probe_id or "none",
+    )
 
 
 def _graph_refresher(state_root: str, guard=lambda: None) -> GraphRefresher | None:
@@ -63,7 +100,7 @@ def main() -> int:
             try:
                 refresher.assert_ready()
             except GraphRefreshAmbiguousError as exc:
-                print(json.dumps({
+                _emit({
                     "status": "blocked",
                     "connections": {},
                     "source_generation": None,
@@ -74,36 +111,55 @@ def main() -> int:
                         "operator_review_required": True,
                         "reason": str(exc),
                     },
-                }, sort_keys=True))
+                }, "blocked")
                 return 1
         lock.assert_held()
-        result = run_inventory_refresh_all_connections(
-            config["AIOPS_CONFIG_PATH"],
-            fabric_config_path=config["AIOPS_FABRIC_CONFIG"],
-            registry_root=config["AIOPS_CONNECTION_HOME"],
-            require_all_connections=True,
-            assert_lock_held=lock.assert_held,
-        )
+        failed: dict[str, Any] = {"status": "failed", "connections": {}, "tables": []}
+        try:
+            result = run_inventory_refresh_all_connections(
+                config["AIOPS_CONFIG_PATH"],
+                fabric_config_path=config["AIOPS_FABRIC_CONFIG"],
+                registry_root=config["AIOPS_CONNECTION_HOME"],
+                require_all_connections=True,
+                assert_lock_held=lock.assert_held,
+            )
+        except PreCasRejectionError as exc:
+            _emit(failed, "pre_cas_rejection", generation=exc.generation, probe=exc.probe)
+            return 1
+        except ProductPublicationUncertainError:
+            _emit(failed, "uncertain_promotion")
+            return 1
+        except ProductPublicationSafetyError:
+            _emit(failed, "failure")
+            return 1
+        except Exception:
+            _emit(failed, "failure")
+            raise
         publication = result.get("fabric_publication") or {}
         published = (
             result["status"] == "completed"
             and publication.get("status") == "completed"
         )
+        promoted_generation = (publication.get("inventoryProduct") or {}).get("generationId")
         graph_refresh: dict[str, object] | None = None
         domain_refresh: dict[str, object] | None = None
         if published:
-            combined = result.get("combined_manifest") or {}
-            validate_inventory_product_receipt(publication, str(combined.get("runId") or ""))
-            domain_refresh = run_domain_refresh_locked(
-                source_config,
-                fabric_config_path=config["AIOPS_FABRIC_CONFIG"],
-                registry_root=config["AIOPS_CONNECTION_HOME"],
-                assert_lock_held=lock.assert_held,
-                graph_refresher=refresher,
-                combined_bootstrap_generation=combined_bootstrap_generation,
-            )
-            lock.assert_held()
-            graph_refresh = domain_refresh.get("graph_refresh")
+            try:
+                combined = result.get("combined_manifest") or {}
+                validate_inventory_product_receipt(publication, str(combined.get("runId") or ""))
+                domain_refresh = run_domain_refresh_locked(
+                    source_config,
+                    fabric_config_path=config["AIOPS_FABRIC_CONFIG"],
+                    registry_root=config["AIOPS_CONNECTION_HOME"],
+                    assert_lock_held=lock.assert_held,
+                    graph_refresher=refresher,
+                    combined_bootstrap_generation=combined_bootstrap_generation,
+                )
+                lock.assert_held()
+                graph_refresh = domain_refresh.get("graph_refresh")
+            except Exception:
+                _emit(failed, "downstream_failure", generation=promoted_generation)
+                raise
     summary = {
         "status": result["status"],
         "connections": {
@@ -116,12 +172,19 @@ def main() -> int:
         "graph_refresh": graph_refresh,
         "domain_refresh": domain_refresh,
     }
-    print(json.dumps(summary, sort_keys=True))
     refresh_ok = graph_refresh is None or graph_refresh.get("status") == "Completed"
     domain_ok = (
         domain_refresh is not None and domain_refresh.get("status") == "completed"
     )
-    return 0 if published and domain_ok and refresh_ok else 1
+    succeeded = published and domain_ok and refresh_ok
+    if succeeded:
+        outcome = "success"
+    elif published:
+        outcome = "downstream_failure"
+    else:
+        outcome = "acquisition_incomplete"
+    _emit(summary, outcome, generation=promoted_generation)
+    return 0 if succeeded else 1
 
 
 if __name__ == "__main__":

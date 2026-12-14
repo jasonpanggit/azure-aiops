@@ -127,7 +127,6 @@ class SqlRoutedInventoryReadPort:
 
     product_provider: Callable[[], ReconciledInventorySqlReadPort]
     eol_review: Any
-    software_group_provider: Callable[[], Any] | None = None
 
     def list_resources(self, scope: Scope, **kwargs: Any) -> dict[str, Any]:
         """Serve a bounded page from SQL; SQL errors are never an in-memory fallback."""
@@ -159,17 +158,17 @@ class SqlRoutedInventoryReadPort:
         _supported(inventory_sql_group_collection_eligible(scope, kwargs))
         return self.product_provider().os_collection(scope, **kwargs)
 
-    def software_collection(self, scope: Scope, **kwargs: Any) -> dict[str, Any]:
-        """Serve software collections from the SQL software group reader.
+    def software_group_reader(self) -> Any:
+        """The software group reader of the admitted generation (never a second resolution)."""
+        return self.product_provider().software_group_reader()
 
-        The runtime always supplies the reader to a configured port. SQL citations
-        name the product table, since the reader returns no per-row evidence.
+    def software_collection(self, scope: Scope, **kwargs: Any) -> dict[str, Any]:
+        """Serve software collections from the admitted generation's SQL group reader.
+
+        SQL citations name the product table, since the reader returns no per-row evidence.
         """
-        reader = self.software_group_provider() if self.software_group_provider else None
-        if reader is None:
-            raise InventoryQueryUnavailableError("Inventory software reader is unavailable")
         _supported(inventory_sql_group_collection_eligible(scope, kwargs))
-        result = reader.collection(scope, **kwargs)
+        result = self.software_group_reader().collection(scope, **kwargs)
         if result.get("evidence"):
             return result
         return {

@@ -290,6 +290,15 @@ without a matching attestation (for example a rollback to one promoted before th
 gate existed) returns the sanitized 503 and logs
 `inventory_generation_unattested generation=<id>`; a served generation logs
 `inventory_generation_attested generation=<id> gate_version=<n> mode=<m>` once.
+Attestation documents are immutable. If a stale `passed.json` exists (for example a
+lower `gate_version`, another mode or a failed outcome) a later successful run does not
+rewrite it: after checking the existing marker against the API's admission policy it
+writes `gate-results/passed.v<gate_version>.json`, and the API reads the highest
+supported versioned marker first, then `passed.json`, serving the first that satisfies
+the policy (the run fails before the CAS if none does). A missing `outcome` is accepted
+only for legacy `gate_version` 2 documents written before `outcome` existed
+(`LEGACY_OUTCOME_FREE_VERSIONS`; delete that clause once every live generation has been
+re-gated by a current build); every other version must state `outcome: passed`.
 The API still verifies the pointer/manifest/receipt authority (ETag-memoized, 30
 seconds) and, once per generation per process, that the five SQL tables have the
 manifest's schema and row counts. A generation that is not yet fully visible in SQL,
@@ -297,6 +306,40 @@ or not attested, is remembered for 10 seconds so requests do not repeat those ch
 No replica reconciles anything: a cold replica serves as soon as these structural
 checks pass. Selected requests run only their page/count queries (aggregates are
 memoized for 60 seconds per exact scope).
+
+**Publisher mode, image and rollback are coupled to the API.** Because the API refuses
+every generation without a valid attestation, the job must always run `enforce`
+(`inventory_publication_gate_mode` accepts only `enforce`; `record` and `off` are refused
+by Terraform validation and by the job itself unless the test-only
+`AIOPS_INVENTORY_PUBLISHER_GATE_ALLOW_NON_ENFORCING` is set, which no release sets) and
+an immutable `inventory_publication_image_digest` (required when the job is enabled;
+there is no discovery-image fallback). Out-of-band `az containerapp job update` changes to
+the mode or image are drift: re-apply Terraform rather than relying on them. Rolling back
+the publisher image or mode alone is unsafe, because an older publisher writes no
+attestation (or a lower `gate_version`) and every generation it promotes would return
+503. Roll back in this order: the API reader first (to a revision that accepts the
+attestations your generations carry), then the publisher image. A pointer rollback target
+must carry an attestation the current API accepts: `FabricProductPublisher.rollback`
+refuses a target without one (`rollback target is not admissible to the product reader`)
+before auditing or moving the pointer. Every generation promoted before the gate existed
+needs a successful gated republish, not a rollback.
+
+**Publication outcome signal.** The job prints exactly one terminal JSON line and logs
+`inventory_publication_outcome outcome=<o> generation=<id|none> probe=<id|none>`
+(warning level unless `success`), then exits non-zero for every non-success outcome:
+`pre_cas_rejection` (the gate, admission, visibility or time budget refused the candidate
+before the pointer moved: the previous generation still serves; `probe` names the step,
+for example `g1.content.resource_observations` or `admission.budget`),
+`uncertain_promotion` (a pointer write may or may not have landed: read `current.json`
+before retrying), `downstream_failure` (the product was promoted but domain or graph
+refresh failed), `acquisition_incomplete`, `blocked` and `failure`. Fields are fixed
+identifiers only (no exception text or row data). No alert rule ships with the
+repository; recommended: a Log Analytics scheduled query rule on the job's console logs,
+for example
+`ContainerAppConsoleLogs_CL | where ContainerJobName_s == "<job>" | where Log_s has "inventory_publication_outcome" and not(Log_s has "outcome=success")`,
+severity 2, evaluated hourly, plus a second rule on API logs for
+`inventory_generation_unattested`, and a staleness rule when no `outcome=success` appears
+within the expected publication interval.
 
 A SQL-configured runtime (Fabric configured, OneLake home) registers no in-memory
 inventory provider and never constructs an `InventoryService` or reads the five

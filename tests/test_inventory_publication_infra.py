@@ -1,5 +1,6 @@
 """Source contracts for isolated inventory producer release configuration."""
 
+import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -50,6 +51,10 @@ def test_image_pin_is_immutable_and_changes_only_inventory_job():
     assert 'default     = ""' in image
     assert "^sha256:[0-9a-f]{64}$" in image
     assert "local.inventory_publication_image" in SOURCE
+    # The API requires the gate's attestation, so the job never runs a fallback image.
+    assert "!var.enable_inventory_publication_job || var.inventory_publication_image_digest != \"\"" in image
+    image_local = SOURCE.split("inventory_publication_image =", 1)[1].split("\n", 1)[0]
+    assert "ontology_discovery_image" not in image_local and "?" not in image_local
     assert "var.api_image_repository}@${var.inventory_publication_image_digest}" in SOURCE
     consumers = {
         path.name for path in INFRA.glob("*.tf")
@@ -154,10 +159,11 @@ def test_api_declares_the_inventory_reader_environment():
     assert "ontology_rows_reader_stage" not in variables
 
 
-def test_gate_mode_is_a_job_only_validated_input_defaulting_to_record():
+def test_gate_mode_is_a_job_only_input_that_accepts_only_enforce():
     gate = _variable("inventory_publication_gate_mode")
-    assert 'default     = "record"' in gate
-    assert 'contains(["record", "enforce", "off"], var.inventory_publication_gate_mode)' in gate
+    assert 'default     = "enforce"' in gate
+    assert 'condition     = var.inventory_publication_gate_mode == "enforce"' in gate
+    assert '"record"' not in gate.split("validation", 1)[1] and '"off"' not in gate.split("validation", 1)[1]
     assert "AIOPS_INVENTORY_PUBLISHER_GATE_MODE = var.inventory_publication_gate_mode" in SOURCE
     consumers = {
         path.name for path in INFRA.glob("*.tf")
@@ -166,3 +172,39 @@ def test_gate_mode_is_a_job_only_validated_input_defaulting_to_record():
     }
     assert consumers == {"inventory_publication_job.tf"}
     assert "enforce" not in (INFRA / "environments/dev.native-ontology.tfvars").read_text()
+
+
+_ASSIGNMENT = re.compile(r"^\s*([A-Za-z0-9_]+)\s*=\s*(.+?)\s*$", re.MULTILINE)
+
+
+def release_configuration_problems(name: str, text: str) -> list[str]:
+    """Reasons a release variable file would let the job undo attestation enforcement."""
+    values = {key: value.strip().strip('"') for key, value in _ASSIGNMENT.findall(text)}
+    problems = []
+    mode = values.get("inventory_publication_gate_mode")
+    if mode is not None and mode != "enforce":
+        problems.append(f"{name}: inventory_publication_gate_mode must be enforce, not {mode}")
+    if values.get("enable_inventory_publication_job") == "true" and not re.fullmatch(
+        r"sha256:[0-9a-f]{64}", values.get("inventory_publication_image_digest", "")
+    ):
+        problems.append(f"{name}: the enabled inventory job requires an immutable image digest")
+    return problems
+
+
+def test_no_committed_release_configuration_weakens_the_job():
+    problems = []
+    for path in sorted(INFRA.rglob("*.tfvars")) + sorted(INFRA.rglob("*.tfvars.example")):
+        problems += release_configuration_problems(path.name, path.read_text(encoding="utf-8"))
+    assert problems == []
+
+
+def test_the_release_check_rejects_record_off_and_a_missing_digest():
+    digest = "sha256:" + "a" * 64
+    assert release_configuration_problems("ok", f'inventory_publication_gate_mode = "enforce"\n'
+        f'enable_inventory_publication_job = true\ninventory_publication_image_digest = "{digest}"') == []
+    for mode in ("record", "off", "shadow", ""):
+        assert release_configuration_problems("bad", f'inventory_publication_gate_mode = "{mode}"')
+    assert release_configuration_problems("bad", "enable_inventory_publication_job = true")
+    assert release_configuration_problems(
+        "bad", 'enable_inventory_publication_job = true\ninventory_publication_image_digest = ""'
+    )
