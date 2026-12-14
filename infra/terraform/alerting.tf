@@ -869,8 +869,8 @@ resource "azurerm_monitor_scheduled_query_rules_alert_v2" "inventory_publication
       ContainerAppConsoleLogs_CL
       | extend JobName = coalesce(column_ifexists("ContainerJobName_s", ""), column_ifexists("ContainerAppName_s", ""))
       | where JobName == "${local.inventory_publication_job_name}"
-      | where Log_s contains "inventory_publication_outcome outcome="
-      | where not(Log_s contains "outcome=success")
+      | where (Log_s contains "inventory_publication_outcome outcome=" and not(Log_s contains "outcome=success"))
+          or (Log_s startswith "{" and Log_s contains "\"outcome\": \"" and not(Log_s contains "\"outcome\": \"success\""))
       | project TimeGenerated, Log_s
     KQL
 
@@ -911,7 +911,7 @@ resource "azurerm_monitor_scheduled_query_rules_alert_v2" "inventory_publication
       ContainerAppSystemLogs_CL
       | extend JobName = coalesce(column_ifexists("ContainerJobName_s", ""), column_ifexists("ContainerAppName_s", ""))
       | where JobName == "${local.inventory_publication_job_name}" or Log_s contains "${local.inventory_publication_job_name}"
-      | where (Log_s contains "terminated with exit code" and not(Log_s contains "exit code '0'")) or Log_s contains "DeadlineExceeded"
+      | where Log_s contains "has exited with status Failed" or Log_s contains "has a failed container" or Log_s contains "DeadlineExceeded"
       | project TimeGenerated, Log_s
     KQL
 
@@ -989,7 +989,7 @@ resource "azurerm_monitor_scheduled_query_rules_alert_v2" "inventory_publication
       ContainerAppConsoleLogs_CL
       | extend JobName = coalesce(column_ifexists("ContainerJobName_s", ""), column_ifexists("ContainerAppName_s", ""))
       | where JobName == "${local.inventory_publication_job_name}"
-      | where Log_s contains "inventory_publication_outcome outcome=success"
+      | where Log_s startswith "{" and Log_s contains "\"outcome\": \"success\""
       | summarize Successes = count()
       | where Successes == 0
     KQL

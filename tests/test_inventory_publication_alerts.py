@@ -31,8 +31,8 @@ def test_outcome_alert_targets_job_local_and_non_success_marker() -> None:
     assert "azurerm_log_analytics_workspace.main.id" in block
     assert "ContainerAppConsoleLogs_CL" in block
     assert '== "${local.inventory_publication_job_name}"' in block
-    assert 'Log_s contains "inventory_publication_outcome outcome="' in block
-    assert 'not(Log_s contains "outcome=success")' in block
+    assert 'Log_s contains "inventory_publication_outcome outcome=" and not(Log_s contains "outcome=success")' in block
+    assert '"outcome\\": \\"success\\"' in block
     assert "action_groups = [local.alert_action_group_id]" in block
     assert "local.inventory_publication_alert_frequency" in block
     assert "local.inventory_publication_alert_window" in block
@@ -45,7 +45,9 @@ def test_job_failed_alert_uses_system_logs_for_the_job() -> None:
     assert "severity              = 2" in block
     assert "ContainerAppSystemLogs_CL" in block
     assert "${local.inventory_publication_job_name}" in block
-    assert "terminated with exit code" in block
+    assert "has exited with status Failed" in block
+    assert "has a failed container" in block
+    assert "DeadlineExceeded" in block
     assert "action_groups = [local.alert_action_group_id]" in block
 
 
@@ -63,7 +65,7 @@ def test_staleness_alert_is_off_unless_hours_are_configured() -> None:
     block = _block("inventory_publication_stale")
 
     assert "local.inventory_publication_job_alerts_enabled && var.inventory_publication_staleness_hours > 0" in block
-    assert 'Log_s contains "inventory_publication_outcome outcome=success"' in block
+    assert '"outcome\\": \\"success\\"' in block
     assert "Successes == 0" in block
     assert "local.inventory_publication_stale_window" in block
     assert re.search(r"default\s+=\s+0\b", _variable("inventory_publication_staleness_hours"))

@@ -342,10 +342,10 @@ job). Names are `<base>-...`:
 
 | Alert | Severity | Fires when |
 | --- | --- | --- |
-| `inventory-publication-outcome` | 2 | the job logs any `inventory_publication_outcome outcome=<o>` other than `success` |
-| `inventory-publication-job-failed` | 2 | the Container Apps system log reports the job container exiting non-zero or `DeadlineExceeded` (covers crashes with no outcome line) |
+| `inventory-publication-outcome` | 2 | the job logs any `inventory_publication_outcome outcome=<o>` (warning line) or terminal JSON line with `"outcome": "<o>"` other than `success` |
+| `inventory-publication-job-failed` | 2 | the Container Apps system log reports a failed job pod/container (`has a failed container`, `has exited with status Failed`) or `DeadlineExceeded` (covers crashes with no outcome line) |
 | `inventory-generation-unattested` | 1 | the API logs `inventory_generation_unattested` (reads return 503 until the generation is attested or the pointer is rolled back) |
-| `inventory-publication-stale` | 2 | no `outcome=success` within `inventory_publication_staleness_hours`; disabled by default (`0`) while the schedule is parked |
+| `inventory-publication-stale` | 2 | no terminal JSON line with `"outcome": "success"` within `inventory_publication_staleness_hours`; disabled by default (`0`) while the schedule is parked |
 
 Frequency and window are `inventory_publication_alert_evaluation_minutes` (default 15) and
 `inventory_publication_alert_window_minutes` (default 60).
