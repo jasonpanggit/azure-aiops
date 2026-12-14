@@ -765,3 +765,106 @@ def test_a_short_or_empty_sql_prefix_of_an_oversized_payload_fails_the_gate(
     staged_oversized.submit(staged_oversized.gate(GateMode.RECORD))
     result = json.loads((staged_oversized.results / "1.json").read_text())
     assert result["outcome"] == "failed" and result["failed_probe"].startswith("g1.content")
+
+
+class _JumpClock:
+    """Advances a tiny step per read and jumps once on demand (a slow query)."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        self.now += 0.001
+        return self.now
+
+
+def _query_count(readers: Any) -> int:
+    calls = []
+    original = readers.sql.query
+
+    def counting(sql: str, parameters: Any = (), **kwargs: Any) -> Any:
+        calls.append(1)
+        return original(sql, parameters, **kwargs)
+
+    readers.sql.query = counting
+    _run(readers, GateMode.RECORD, deadline_seconds=3600.0)
+    readers.sql.query = original
+    return len(calls)
+
+
+def test_a_slow_final_query_cannot_record_a_pass_after_the_deadline(readers) -> None:
+    total = _query_count(readers)
+    clock = _JumpClock()
+    original = readers.sql.query
+    seen = []
+
+    def slow_last(sql: str, parameters: Any = (), **kwargs: Any) -> Any:
+        seen.append(1)
+        rows = original(sql, parameters, **kwargs)
+        if len(seen) == total:
+            clock.now += 10_000.0  # the final probe's last query ran past the deadline
+        return rows
+
+    readers.sql.query = slow_last
+    (Path(readers.product.root) / "generations" / readers.product.generation
+     / "gate-results" / "1.json").unlink()
+    (Path(readers.product.root) / "generations" / readers.product.generation
+     / "gate-results" / "passed.json").unlink(missing_ok=True)
+    gate, publisher = _gate(readers, GateMode.ENFORCE, deadline_seconds=60.0, monotonic=clock)
+    with pytest.raises(ProductPublicationSafetyError, match="timeout|gate.complete"):
+        gate(readers.product)
+    result = publisher.result(readers.product.generation, "1.json")
+    assert result["outcome"] == "timeout" and result["probes"][-1]["id"] == "gate.complete"
+    assert not (Path(readers.product.root) / "generations" / readers.product.generation
+                / "gate-results" / "passed.json").exists()
+
+
+def test_a_lost_lease_after_the_last_probe_is_never_swallowed(readers) -> None:
+    from storage.locking import LeaseLostError
+
+    total_checks: list[int] = []
+    _run(readers, assert_lock_held=lambda: total_checks.append(1))
+    last = len(total_checks)
+    calls: list[int] = []
+
+    def held() -> None:
+        calls.append(1)
+        if len(calls) == last:  # the check that follows the final probe
+            raise LeaseLostError("lost after the final probe")
+
+    for name in ("1.json", "passed.json"):
+        (Path(readers.product.root) / "generations" / readers.product.generation
+         / "gate-results" / name).unlink(missing_ok=True)
+    gate, _ = _gate(readers, GateMode.ENFORCE, assert_lock_held=held)
+    with pytest.raises(LeaseLostError):
+        gate(readers.product)
+    assert not (Path(readers.product.root) / "generations" / readers.product.generation
+                / "gate-results" / "passed.json").exists()
+
+
+def test_the_pre_cas_budget_is_the_visibility_wait_plus_the_gate_deadline() -> None:
+    from intelligence.inventory.combine import (
+        _QUERY_ALLOWANCE_SECONDS,
+        pre_cas_budget_seconds,
+    )
+
+    assert pre_cas_budget_seconds(1, 600.0) == _QUERY_ALLOWANCE_SECONDS + 600.0
+    # 1 + 2 + 4 + 8 + 16 seconds of sleeps between six attempts.
+    assert pre_cas_budget_seconds(6, 0.0) == 31 + 6 * _QUERY_ALLOWANCE_SECONDS
+    # The documented worst case for 20 attempts: 451 s of sleeps.
+    assert pre_cas_budget_seconds(20, 600.0) == 451 + 20 * _QUERY_ALLOWANCE_SECONDS + 600.0
+
+
+def test_the_overall_pre_cas_budget_refuses_promotion_once_spent() -> None:
+    from intelligence.inventory.combine import _PreCasBudget
+
+    clock = _JumpClock()
+    budget = _PreCasBudget(100.0, clock)
+    budget.check()  # not started: nothing to refuse
+    budget.start()
+    budget.check()
+    clock.now += 101.0
+    with pytest.raises(ProductPublicationSafetyError, match="overall time budget"):
+        budget.check()
+    budget.start()  # a new publication attempt gets a fresh budget
+    budget.check()

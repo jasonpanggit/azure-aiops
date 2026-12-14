@@ -74,6 +74,47 @@ def _wait_for_product_sql_visibility(
     )
 
 
+# Each visibility attempt issues SQL queries that are not themselves time-bounded.
+_QUERY_ALLOWANCE_SECONDS = 30.0
+
+
+def pre_cas_budget_seconds(visibility_attempts: int, gate_deadline_seconds: float) -> float:
+    """Explicit overall bound on everything that runs between staging and the pointer CAS.
+
+    The SQL visibility wait (its sleeps plus a per-attempt query allowance) and the
+    candidate gate (its own deadline, which only starts once visibility is established)
+    run back to back; their sum is the longest the publisher may hold an unpromoted
+    candidate before it refuses to promote it.
+    """
+    sleeps = sum(min(2 ** attempt, 30) for attempt in range(max(visibility_attempts - 1, 0)))
+    return sleeps + visibility_attempts * _QUERY_ALLOWANCE_SECONDS + gate_deadline_seconds
+
+
+class _PreCasBudget:
+    """Starts with the first pre-CAS step and refuses promotion once the budget is spent."""
+
+    def __init__(self, seconds: float, monotonic: Callable[[], float] = time.monotonic) -> None:
+        self.seconds = seconds
+        self._monotonic = monotonic
+        self._started: float | None = None
+
+    def start(self) -> None:
+        """Begin counting at the first pre-CAS step of a publication attempt."""
+        self._started = self._monotonic()
+
+    def ensure_started(self) -> None:
+        if self._started is None:
+            self.start()
+
+    def check(self) -> None:
+        from fabric.product_publisher import ProductPublicationSafetyError
+
+        if self._started is not None and self._monotonic() - self._started > self.seconds:
+            raise ProductPublicationSafetyError(
+                "inventory pre-promotion work exceeded its overall time budget"
+            )
+
+
 def _build_candidate_gate(
     *,
     sql_reader: Any,
@@ -542,15 +583,19 @@ def _publish_combined_snapshot_to_fabric(
             reader=sql_reader, publisher=product_publisher
         )
 
+        budget = _PreCasBudget(0.0)
+
         def visibility_check(generation: str) -> None:
+            budget.start()
             _wait_for_product_sql_visibility(
                 generation,
                 verifier,
                 attempts=fabric_config.registration_attempts,
                 lease_guard=assert_lock_held,
             )
+            budget.check()
 
-        candidate_gate = _build_candidate_gate(
+        gate = _build_candidate_gate(
             sql_reader=gate_sql_reader or sql_reader,
             verifier=verifier,
             publisher=product_publisher,
@@ -561,6 +606,14 @@ def _publish_combined_snapshot_to_fabric(
             table_root=remote_table_root,
             storage_options_provider=storage_options_provider,
         )
+        budget.seconds = pre_cas_budget_seconds(
+            fabric_config.registration_attempts, gate.deadline_seconds if gate else 0.0
+        )
+        if gate is not None:
+            def candidate_gate(candidate_product: Any) -> None:
+                budget.ensure_started()
+                gate(candidate_product)
+                budget.check()
 
     if assert_lock_held is not None:
         assert_lock_held()

@@ -251,6 +251,11 @@ class InventoryCandidateGate:
         self._monotonic = monotonic
         self._now = now
 
+    @property
+    def deadline_seconds(self) -> float:
+        """The gate's own time budget, which starts when the gate itself starts."""
+        return self._deadline_seconds
+
     def __call__(self, product: Any) -> None:
         if self.mode is GateMode.OFF:
             return
@@ -264,6 +269,12 @@ class InventoryCandidateGate:
         try:
             self._tick()
             self._run(product, probes, tables)
+            # The deadline and the lease are cooperative checks between probes; without one
+            # after the last probe a pass could be recorded (and attest) after both ran out.
+            if not probes.failed:
+                probes.begin("gate.complete")
+                self._tick()
+                probes.close("passed")
             outcome = "failed" if probes.failed else "passed"
         except LeaseLostError:
             raise
