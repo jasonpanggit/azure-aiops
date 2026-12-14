@@ -333,13 +333,31 @@ for example `g1.content.resource_observations` or `admission.budget`),
 `uncertain_promotion` (a pointer write may or may not have landed: read `current.json`
 before retrying), `downstream_failure` (the product was promoted but domain or graph
 refresh failed), `acquisition_incomplete`, `blocked` and `failure`. Fields are fixed
-identifiers only (no exception text or row data). No alert rule ships with the
-repository; recommended: a Log Analytics scheduled query rule on the job's console logs,
-for example
-`ContainerAppConsoleLogs_CL | where ContainerJobName_s == "<job>" | where Log_s has "inventory_publication_outcome" and not(Log_s has "outcome=success")`,
-severity 2, evaluated hourly, plus a second rule on API logs for
-`inventory_generation_unattested`, and a staleness rule when no `outcome=success` appears
-within the expected publication interval.
+identifiers only (no exception text or row data).
+
+**Alerts.** `infra/terraform/alerting.tf` ships Log Analytics scheduled query rules
+(workspace-scoped, existing platform action group, created only when platform alerting is
+enabled and `enable_inventory_publication_alerts` is true; the job-bound rules also need the
+job). Names are `<base>-...`:
+
+| Alert | Severity | Fires when |
+| --- | --- | --- |
+| `inventory-publication-outcome` | 2 | the job logs any `inventory_publication_outcome outcome=<o>` other than `success` |
+| `inventory-publication-job-failed` | 2 | the Container Apps system log reports the job container exiting non-zero or `DeadlineExceeded` (covers crashes with no outcome line) |
+| `inventory-generation-unattested` | 1 | the API logs `inventory_generation_unattested` (reads return 503 until the generation is attested or the pointer is rolled back) |
+| `inventory-publication-stale` | 2 | no `outcome=success` within `inventory_publication_staleness_hours`; disabled by default (`0`) while the schedule is parked |
+
+Frequency and window are `inventory_publication_alert_evaluation_minutes` (default 15) and
+`inventory_publication_alert_window_minutes` (default 60).
+
+First response: (1) read the outcome line (`outcome`, `generation`, `probe`) in the job's
+console logs and the execution status; (2) read
+`generations/<id>/gate-results/` (`passed.json` / `passed.v<n>.json`) for the generation;
+(3) read `current.json` to see whether the pointer moved (mandatory after
+`uncertain_promotion`); `pre_cas_rejection` means the previous generation still serves;
+(4) for an unattested generation, either run a successful gated republish or roll the
+pointer back to an attested generation, and if a rollback of images is needed follow the
+reader-before-publisher order above.
 
 A SQL-configured runtime (Fabric configured, OneLake home) registers no in-memory
 inventory provider and never constructs an `InventoryService` or reads the five

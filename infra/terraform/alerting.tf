@@ -805,3 +805,208 @@ resource "azurerm_monitor_scheduled_query_rules_alert_v2" "exposure_query_slo" {
 
   tags = local.tags
 }
+
+# Inventory publication gate alerts
+#
+# Workspace-scoped log alerts over the Container Apps console/system logs; they
+# touch neither the API nor the job templates. They reuse the platform action
+# group and are created only when alerting is enabled and
+# `enable_inventory_publication_alerts` is true. The job-bound rules also
+# require the inventory publication job to exist. Markers come from
+# `publication_cli.py` (`inventory_publication_outcome`) and
+# `product_reader.py` (`inventory_generation_unattested`).
+locals {
+  inventory_publication_alert_iso8601 = {
+    "5"    = "PT5M"
+    "10"   = "PT10M"
+    "15"   = "PT15M"
+    "30"   = "PT30M"
+    "45"   = "PT45M"
+    "60"   = "PT1H"
+    "120"  = "PT2H"
+    "180"  = "PT3H"
+    "240"  = "PT4H"
+    "300"  = "PT5H"
+    "360"  = "PT6H"
+    "1440" = "P1D"
+    "2880" = "P2D"
+  }
+  inventory_publication_alert_frequency = local.inventory_publication_alert_iso8601[
+    tostring(var.inventory_publication_alert_evaluation_minutes)
+  ]
+  inventory_publication_alert_window = local.inventory_publication_alert_iso8601[
+    tostring(var.inventory_publication_alert_window_minutes)
+  ]
+  inventory_publication_stale_window = (
+    var.inventory_publication_staleness_hours > 0
+    ? local.inventory_publication_alert_iso8601[tostring(var.inventory_publication_staleness_hours * 60)]
+    : ""
+  )
+  inventory_publication_alerts_enabled = (
+    local.alerting_enabled && var.enable_inventory_publication_alerts
+  )
+  inventory_publication_job_alerts_enabled = (
+    local.inventory_publication_alerts_enabled && local.inventory_job_dispatch_enabled
+  )
+  inventory_publication_job_name = try(one(azurerm_container_app_job.inventory_publication[*].name), "")
+  inventory_api_app_name         = azurerm_container_app.api.name
+}
+
+resource "azurerm_monitor_scheduled_query_rules_alert_v2" "inventory_publication_outcome" {
+  count                 = local.inventory_publication_job_alerts_enabled ? 1 : 0
+  name                  = "${local.base}-inventory-publication-outcome"
+  resource_group_name   = azurerm_resource_group.main.name
+  location              = azurerm_resource_group.main.location
+  evaluation_frequency  = local.inventory_publication_alert_frequency
+  window_duration       = local.inventory_publication_alert_window
+  scopes                = [azurerm_log_analytics_workspace.main.id]
+  severity              = 2
+  description           = "Inventory publication job logged a non-success inventory_publication_outcome (candidate refused or promotion/downstream failure). See docs/FABRIC_RUNBOOK.md 'Publication outcome signal'."
+  skip_query_validation = true
+
+  criteria {
+    query = <<-KQL
+      ContainerAppConsoleLogs_CL
+      | extend JobName = coalesce(column_ifexists("ContainerJobName_s", ""), column_ifexists("ContainerAppName_s", ""))
+      | where JobName == "${local.inventory_publication_job_name}"
+      | where Log_s contains "inventory_publication_outcome outcome="
+      | where not(Log_s contains "outcome=success")
+      | project TimeGenerated, Log_s
+    KQL
+
+    time_aggregation_method = "Count"
+    threshold               = 0
+    operator                = "GreaterThan"
+
+    failing_periods {
+      minimum_failing_periods_to_trigger_alert = 1
+      number_of_evaluation_periods             = 1
+    }
+  }
+
+  action {
+    action_groups = [local.alert_action_group_id]
+  }
+
+  tags = local.tags
+}
+
+# Covers executions that die before printing an outcome line (crash, OOM,
+# replica timeout); non-zero container exits and deadline expiry are reported
+# by the Container Apps system log.
+resource "azurerm_monitor_scheduled_query_rules_alert_v2" "inventory_publication_job_failed" {
+  count                 = local.inventory_publication_job_alerts_enabled ? 1 : 0
+  name                  = "${local.base}-inventory-publication-job-failed"
+  resource_group_name   = azurerm_resource_group.main.name
+  location              = azurerm_resource_group.main.location
+  evaluation_frequency  = local.inventory_publication_alert_frequency
+  window_duration       = local.inventory_publication_alert_window
+  scopes                = [azurerm_log_analytics_workspace.main.id]
+  severity              = 2
+  description           = "Inventory publication job execution exited non-zero or exceeded its deadline, possibly without an inventory_publication_outcome line."
+  skip_query_validation = true
+
+  criteria {
+    query = <<-KQL
+      ContainerAppSystemLogs_CL
+      | extend JobName = coalesce(column_ifexists("ContainerJobName_s", ""), column_ifexists("ContainerAppName_s", ""))
+      | where JobName == "${local.inventory_publication_job_name}" or Log_s contains "${local.inventory_publication_job_name}"
+      | where (Log_s contains "terminated with exit code" and not(Log_s contains "exit code '0'")) or Log_s contains "DeadlineExceeded"
+      | project TimeGenerated, Log_s
+    KQL
+
+    time_aggregation_method = "Count"
+    threshold               = 0
+    operator                = "GreaterThan"
+
+    failing_periods {
+      minimum_failing_periods_to_trigger_alert = 1
+      number_of_evaluation_periods             = 1
+    }
+  }
+
+  action {
+    action_groups = [local.alert_action_group_id]
+  }
+
+  tags = local.tags
+}
+
+resource "azurerm_monitor_scheduled_query_rules_alert_v2" "inventory_generation_unattested" {
+  count                 = local.inventory_publication_alerts_enabled ? 1 : 0
+  name                  = "${local.base}-inventory-generation-unattested"
+  resource_group_name   = azurerm_resource_group.main.name
+  location              = azurerm_resource_group.main.location
+  evaluation_frequency  = local.inventory_publication_alert_frequency
+  window_duration       = local.inventory_publication_alert_window
+  scopes                = [azurerm_log_analytics_workspace.main.id]
+  severity              = 1
+  description           = "The inventory API refused a generation without a valid gate attestation (reads return 503 until it is attested or the pointer is rolled back). See docs/FABRIC_RUNBOOK.md."
+  skip_query_validation = true
+
+  criteria {
+    query = <<-KQL
+      ContainerAppConsoleLogs_CL
+      | where ContainerAppName_s == "${local.inventory_api_app_name}"
+      | where Log_s contains "inventory_generation_unattested"
+      | project TimeGenerated, Log_s
+    KQL
+
+    time_aggregation_method = "Count"
+    threshold               = 0
+    operator                = "GreaterThan"
+
+    failing_periods {
+      minimum_failing_periods_to_trigger_alert = 1
+      number_of_evaluation_periods             = 1
+    }
+  }
+
+  action {
+    action_groups = [local.alert_action_group_id]
+  }
+
+  tags = local.tags
+}
+
+# Disabled by default (`inventory_publication_staleness_hours = 0`) because the
+# job schedule is parked; set it to the expected publication interval when the
+# schedule is enabled.
+resource "azurerm_monitor_scheduled_query_rules_alert_v2" "inventory_publication_stale" {
+  count                 = local.inventory_publication_job_alerts_enabled && var.inventory_publication_staleness_hours > 0 ? 1 : 0
+  name                  = "${local.base}-inventory-publication-stale"
+  resource_group_name   = azurerm_resource_group.main.name
+  location              = azurerm_resource_group.main.location
+  evaluation_frequency  = "PT1H"
+  window_duration       = local.inventory_publication_stale_window
+  scopes                = [azurerm_log_analytics_workspace.main.id]
+  severity              = 2
+  description           = "No successful inventory publication outcome within ${var.inventory_publication_staleness_hours} hour(s)."
+  skip_query_validation = true
+
+  criteria {
+    query = <<-KQL
+      ContainerAppConsoleLogs_CL
+      | extend JobName = coalesce(column_ifexists("ContainerJobName_s", ""), column_ifexists("ContainerAppName_s", ""))
+      | where JobName == "${local.inventory_publication_job_name}"
+      | where Log_s contains "inventory_publication_outcome outcome=success"
+      | summarize Successes = count()
+      | where Successes == 0
+    KQL
+
+    time_aggregation_method = "Count"
+    threshold               = 0
+    operator                = "GreaterThan"
+
+    failing_periods {
+      minimum_failing_periods_to_trigger_alert = 1
+      number_of_evaluation_periods             = 1
+    }
+  }
+
+  action {
+    action_groups = [local.alert_action_group_id]
+  }
+
+  tags = local.tags
+}
