@@ -63,6 +63,7 @@ class _DocumentPublisher:
 def _gate(readers: Any, mode: GateMode = GateMode.RECORD, **options: Any) -> tuple[Any, Any]:
     reader = InventorySqlReader(readers.sql)
     publisher = _DocumentPublisher(readers.product.root)
+    options.setdefault("admission_authority", InventoryProductAuthority(readers.product.root))
     gate = InventoryCandidateGate(
         mode=mode, reader=reader,
         verifier=FabricSqlInventoryGenerationVerifier(
@@ -477,11 +478,18 @@ def test_combine_builds_the_gate_from_the_environment(monkeypatch, tmp_path) -> 
     store = DatasetStore(tmp_path / "root")
     options = {
         "sql_reader": type("Reader", (), {"endpoint": None})(), "verifier": object(),
-        "publisher": object(), "store": store, "source_manifest": {"runId": "run"},
+        "publisher": type("Publisher", (), {"product_root": tmp_path / "root" / "inventory-products"})(),
+        "store": store, "source_manifest": {"runId": "run"},
         "source_datasets": {}, "assert_lock_held": None,
     }
     monkeypatch.delenv("AIOPS_INVENTORY_PUBLISHER_GATE_MODE", raising=False)
-    assert _build_candidate_gate(**options).mode is GateMode.RECORD
+    gate = _build_candidate_gate(**options)
+    assert gate.mode is GateMode.RECORD
+    # The gate admits with the API's own authority at its default cumulative budgets.
+    api_defaults = InventoryProductAuthority(tmp_path / "root" / "inventory-products")
+    assert (gate._admission_authority._max_rows, gate._admission_authority._max_total_bytes) == (
+        api_defaults._max_rows, api_defaults._max_total_bytes
+    ) == (50_000, 128 * 1024 * 1024)
     monkeypatch.setenv("AIOPS_INVENTORY_PUBLISHER_GATE_MODE", "off")
     assert _build_candidate_gate(**options) is None
     monkeypatch.setenv("AIOPS_INVENTORY_PUBLISHER_GATE_MODE", "enforce")
@@ -560,3 +568,48 @@ def test_diagnostic_relations_classify_without_revealing_values() -> None:
         "leading_whitespace": True, "trailing_whitespace": True, "nbsp": True,
         "replacement_char": False, "control_chars": False,
     }
+
+
+def _budget_needs(readers: Any) -> tuple[int, int]:
+    """The cumulative rows and bytes the API's authority consumes loading this candidate."""
+    authority = InventoryProductAuthority(readers.product.root)
+    manifest = readers.product.manifest
+    rows = sum(entry.row_count for entry in manifest.tables)
+    used = sum(
+        authority._read_table(entry, manifest.product_generation_id, 1 << 40)[1]
+        for entry in manifest.tables
+    )
+    return rows, used
+
+
+@pytest.mark.parametrize("budget", ["rows", "bytes"])
+def test_the_gate_applies_the_apis_cumulative_budgets_before_the_pointer_moves(
+    readers, budget
+) -> None:
+    rows, used = _budget_needs(readers)
+    assert rows > 0 and used > 0
+    exact = {"rows": {"max_rows": rows}, "bytes": {"max_total_bytes": used}}[budget]
+    passing = InventoryProductAuthority(readers.product.root, **exact)
+    result = _run(readers, GateMode.ENFORCE, admission_authority=passing)
+    assert result["outcome"] == "passed"
+    assert result["probes"][0] == {**result["probes"][0], "id": "admission.budget", "outcome": "passed"}
+
+
+@pytest.mark.parametrize("budget", ["rows", "bytes"])
+def test_a_candidate_over_the_api_budget_fails_the_gate_with_the_admission_probe(
+    readers, budget
+) -> None:
+    rows, used = _budget_needs(readers)
+    over = {"rows": {"max_rows": rows - 1}, "bytes": {"max_total_bytes": used - 1}}[budget]
+    refusing = InventoryProductAuthority(readers.product.root, **over)
+    gate, publisher = _gate(readers, GateMode.ENFORCE, admission_authority=refusing)
+    with pytest.raises(ProductPublicationSafetyError, match="admission.budget"):
+        gate(readers.product)
+    result = publisher.result(readers.product.generation, "1.json")
+    assert result["outcome"] == "failed" and result["failed_probe"] == "admission.budget"
+    # Enforce stops before any SQL probe, and nothing attests the generation.
+    assert [probe["id"] for probe in result["probes"]] == ["admission.budget"]
+    assert not (Path(readers.product.root) / "generations" / readers.product.generation
+                / "gate-results" / "passed.json").exists()
+    record = _run(readers, GateMode.RECORD, admission_authority=refusing)
+    assert record["failed_probe"] == "admission.budget"

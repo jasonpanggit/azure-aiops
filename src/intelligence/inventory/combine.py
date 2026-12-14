@@ -83,8 +83,11 @@ def _build_candidate_gate(
     source_manifest: Mapping[str, Any],
     source_datasets: Mapping[str, Any],
     assert_lock_held: Callable[[], None] | None,
+    table_root: str | None = None,
+    storage_options_provider: Callable[[], Mapping[str, str]] | None = None,
 ) -> Callable[[Any], None] | None:
     """Build the pre-promotion candidate gate, or None when its mode is ``off``."""
+    from .product_authority import InventoryProductAuthority
     from .publisher_gate import (
         GateMode,
         InventoryCandidateGate,
@@ -117,6 +120,11 @@ def _build_candidate_gate(
         reference_services=lambda: default_reference_services(root),
         assert_lock_held=assert_lock_held,
         deadline_seconds=deadline,
+        # The API's own authority with its default budgets: what the gate passes the API loads.
+        admission_authority=InventoryProductAuthority(
+            publisher.product_root, table_root=table_root,
+            storage_options_provider=storage_options_provider,
+        ),
     )
 
 
@@ -543,6 +551,8 @@ def _publish_combined_snapshot_to_fabric(
             source_manifest=manifest,
             source_datasets=datasets,
             assert_lock_held=assert_lock_held,
+            table_root=remote_table_root,
+            storage_options_provider=storage_options_provider,
         )
 
     if assert_lock_held is not None:

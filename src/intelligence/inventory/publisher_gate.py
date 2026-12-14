@@ -5,6 +5,10 @@ rows it wrote, and the candidate generation is readable from Fabric SQL before t
 pointer moves. The gate proves, before promotion, what the API otherwise proves on its
 first request for a generation:
 
+* **Admission** - the API's own bounded admission of a generation (the read-only
+  ``InventoryProductAuthority`` with its cumulative row and byte budgets, schema and
+  integrity checks) runs against the candidate, so the gate cannot pass a generation the
+  API would refuse to load. The SQL schema and COUNT half of that admission is G1.
 * **G1 data fidelity** - every row of each of the five product tables is streamed back
   from SQL for the candidate generation, projected to the SQL-represented columns and
   compared as a multiset with the canonical product rows. No second implementation.
@@ -201,6 +205,7 @@ class InventoryCandidateGate:
         assert_lock_held: Callable[[], None] | None = None,
         deadline_seconds: float = DEFAULT_DEADLINE_SECONDS,
         page_size: int = DEFAULT_PAGE_SIZE,
+        admission_authority: Any = None,
         monotonic: Callable[[], float] = time.monotonic,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
@@ -216,6 +221,7 @@ class InventoryCandidateGate:
         self._assert_lock_held = assert_lock_held
         self._deadline_seconds = deadline_seconds
         self._page_size = page_size
+        self._admission_authority = admission_authority
         self._monotonic = monotonic
         self._now = now
 
@@ -297,6 +303,9 @@ class InventoryCandidateGate:
 
     def _run(self, product: Any, probes: _Probes, tables: dict[str, dict[str, Any]]) -> None:
         enforce = self.mode is GateMode.ENFORCE
+        self._admission(product, probes)
+        if probes.failed and enforce:
+            return
         self._g1(product, probes, tables)
         if probes.failed and enforce:
             return
@@ -311,6 +320,20 @@ class InventoryCandidateGate:
         if (probes.failed and enforce) or self._served is None:
             return
         self._g2_metamorphic(product, probes)
+
+    # -- API admission -------------------------------------------------------
+
+    def _admission(self, product: Any, probes: _Probes) -> None:
+        """Load the candidate exactly as the API's read-only authority would."""
+        if self._admission_authority is None:
+            return
+        probes.begin("admission.budget")
+        self._tick()
+        try:
+            self._admission_authority.read_manifest(product.manifest.product_generation_id)
+        except ProductReadError:
+            probes.close("failed")
+        probes.close("passed")
 
     # -- G1: data fidelity ---------------------------------------------------
 
