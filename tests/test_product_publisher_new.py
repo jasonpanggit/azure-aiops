@@ -128,6 +128,51 @@ def test_delta_retention_retry_and_rollback(tmp_path):
     assert table.count() == 4
 
 
+def test_rollback_refuses_a_target_the_reader_would_not_admit(tmp_path):
+    from storage.product_reads import ProductReadError
+
+    checked = []
+
+    def reader_admits(generation):
+        checked.append(generation)
+        raise ProductReadError("no attestation the reader accepts")
+
+    store = DatasetStore(tmp_path)
+    publisher = FabricProductPublisher(
+        store, product_name="inventory", table_contracts=TABLE_CONTRACTS,
+        rollback_target_check=reader_admits,
+    )
+    first, second = product("first"), product("second", "b")
+    publisher.publish(first, pointer_conditions=conditions(publisher), owner_id="a", fence=1)
+    publisher.publish(second, pointer_conditions=conditions(publisher), owner_id="b", fence=2)
+    with pytest.raises(ProductPublicationSafetyError, match="not admissible"):
+        publisher.rollback(
+            target_generation="first", pointer_conditions=conditions(publisher),
+            owner_id="a", fence=3,
+        )
+    assert checked == ["first"]
+    assert publisher.read_pointer().pointer.active_generation == "second"
+    assert publisher.read_pointer().pointer.fence == 2  # no audit, CAS or receipt happened
+
+
+def test_rollback_to_an_admitted_target_proceeds(tmp_path):
+    checked = []
+    publisher = FabricProductPublisher(
+        DatasetStore(tmp_path), product_name="inventory", table_contracts=TABLE_CONTRACTS,
+        rollback_target_check=checked.append,
+    )
+    publisher.publish(product("first"), pointer_conditions=conditions(publisher), owner_id="a", fence=1)
+    publisher.publish(
+        product("second", "b"), pointer_conditions=conditions(publisher), owner_id="b", fence=2
+    )
+    publisher.rollback(
+        target_generation="first", pointer_conditions=conditions(publisher),
+        owner_id="a", fence=3,
+    )
+    assert checked == ["first"]
+    assert publisher.read_pointer().pointer.active_generation == "first"
+
+
 @pytest.mark.parametrize("failure_point", ["stage", "verification"])
 def test_failed_stage_or_verification_does_not_count_verified_tables(
     tmp_path, monkeypatch, failure_point

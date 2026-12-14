@@ -17,9 +17,11 @@ first request for a generation:
   engine the API reconciler uses (``reconcile_generation``), then checked against
   oracle-free metamorphic invariants.
 
-``record`` mode runs the gate and records the outcome but never blocks promotion and
-swallows (while recording) any gate crash or timeout. ``enforce`` mode raises
-``ProductPublicationSafetyError`` before the pointer CAS on any non-passing outcome.
+``enforce`` mode (the only production mode) raises ``ProductPublicationSafetyError``
+before the pointer CAS on any non-passing outcome. ``record`` mode runs the gate and
+records the outcome but never blocks promotion and swallows (while recording) any gate
+crash or timeout; with an attesting API that promotes unservable generations, so it and
+``off`` are refused unless explicitly allowed (tests and local experiments).
 Results are written once per attempt as counts, probe ids and timings only - never rows.
 """
 
@@ -62,6 +64,11 @@ _LOGGER = logging.getLogger(__name__)
 GATE_VERSION = 2
 ENV_GATE_MODE = "AIOPS_INVENTORY_PUBLISHER_GATE_MODE"
 ENV_GATE_DEADLINE = "AIOPS_INVENTORY_PUBLISHER_GATE_DEADLINE_SECONDS"
+# The API serves a generation only with this gate's attestation, so a gate that does not
+# block promotion (record) or does not run (off) promotes generations the API refuses.
+# Both exist for tests and local experiments and need this explicit opt-in; production
+# configuration (Terraform) never sets it and the job refuses them without it.
+ENV_ALLOW_NON_ENFORCING = "AIOPS_INVENTORY_PUBLISHER_GATE_ALLOW_NON_ENFORCING"
 DEFAULT_DEADLINE_SECONDS = 600.0
 DEFAULT_PAGE_SIZE = 2_000
 _MAX_ATTEMPTS = 1_000
@@ -89,13 +96,22 @@ class GateMode(str, Enum):
 def gate_settings_from_environment(
     environ: Mapping[str, str] | None = None,
 ) -> tuple[GateMode, float]:
-    """Read the gate mode (default ``record``) and its deadline; reject bad values early."""
+    """Read the gate mode (default ``enforce``) and its deadline; reject bad values early.
+
+    ``record`` and ``off`` are refused unless ``ENV_ALLOW_NON_ENFORCING`` is truthy.
+    """
     environ = os.environ if environ is None else environ
-    raw_mode = str(environ.get(ENV_GATE_MODE, "") or "").strip().lower() or GateMode.RECORD.value
+    raw_mode = str(environ.get(ENV_GATE_MODE, "") or "").strip().lower() or GateMode.ENFORCE.value
     try:
         mode = GateMode(raw_mode)
     except ValueError as exc:
-        raise ValueError(f"{ENV_GATE_MODE} must be one of off, record or enforce") from exc
+        raise ValueError(f"{ENV_GATE_MODE} must be enforce") from exc
+    allowed = str(environ.get(ENV_ALLOW_NON_ENFORCING, "") or "").strip().lower()
+    if mode is not GateMode.ENFORCE and allowed not in {"1", "true", "yes"}:
+        raise ValueError(
+            f"{ENV_GATE_MODE}={mode.value} is refused: the API requires the gate's attestation, "
+            "so only enforce is a valid production mode"
+        )
     raw_deadline = str(environ.get(ENV_GATE_DEADLINE, "") or "").strip()
     if not raw_deadline:
         return mode, DEFAULT_DEADLINE_SECONDS

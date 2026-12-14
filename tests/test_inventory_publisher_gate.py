@@ -273,8 +273,8 @@ def test_results_never_contain_row_data(readers) -> None:
     assert re.fullmatch(r"[0-9a-f]{12}", diagnostics["rows"][0]["key_id"])
 
 
-def test_gate_settings_default_to_record_and_reject_unknown_values() -> None:
-    assert gate_settings_from_environment({}) == (GateMode.RECORD, 600.0)
+def test_gate_settings_default_to_enforce_and_reject_unknown_values() -> None:
+    assert gate_settings_from_environment({}) == (GateMode.ENFORCE, 600.0)
     assert gate_settings_from_environment(
         {"AIOPS_INVENTORY_PUBLISHER_GATE_MODE": " Enforce ",
          "AIOPS_INVENTORY_PUBLISHER_GATE_DEADLINE_SECONDS": "30"}
@@ -283,6 +283,17 @@ def test_gate_settings_default_to_record_and_reject_unknown_values() -> None:
                 {"AIOPS_INVENTORY_PUBLISHER_GATE_DEADLINE_SECONDS": "0"}):
         with pytest.raises(ValueError):
             gate_settings_from_environment(bad)
+
+
+@pytest.mark.parametrize("mode", ["record", "off"])
+def test_non_enforcing_modes_are_refused_without_the_explicit_test_opt_in(mode) -> None:
+    with pytest.raises(ValueError, match="only enforce"):
+        gate_settings_from_environment({"AIOPS_INVENTORY_PUBLISHER_GATE_MODE": mode})
+    allowed = gate_settings_from_environment({
+        "AIOPS_INVENTORY_PUBLISHER_GATE_MODE": mode,
+        "AIOPS_INVENTORY_PUBLISHER_GATE_ALLOW_NON_ENFORCING": "true",
+    })
+    assert allowed[0] is GateMode(mode)
 
 
 def test_documents_cannot_be_overwritten_by_the_publisher_primitive(tmp_path) -> None:
@@ -483,14 +494,18 @@ def test_combine_builds_the_gate_from_the_environment(monkeypatch, tmp_path) -> 
         "source_datasets": {}, "assert_lock_held": None,
     }
     monkeypatch.delenv("AIOPS_INVENTORY_PUBLISHER_GATE_MODE", raising=False)
+    monkeypatch.delenv("AIOPS_INVENTORY_PUBLISHER_GATE_ALLOW_NON_ENFORCING", raising=False)
     gate = _build_candidate_gate(**options)
-    assert gate.mode is GateMode.RECORD
+    assert gate.mode is GateMode.ENFORCE
     # The gate admits with the API's own authority at its default cumulative budgets.
     api_defaults = InventoryProductAuthority(tmp_path / "root" / "inventory-products")
     assert (gate._admission_authority._max_rows, gate._admission_authority._max_total_bytes) == (
         api_defaults._max_rows, api_defaults._max_total_bytes
     ) == (50_000, 128 * 1024 * 1024)
     monkeypatch.setenv("AIOPS_INVENTORY_PUBLISHER_GATE_MODE", "off")
+    with pytest.raises(ValueError, match="refused"):
+        _build_candidate_gate(**options)
+    monkeypatch.setenv("AIOPS_INVENTORY_PUBLISHER_GATE_ALLOW_NON_ENFORCING", "1")
     assert _build_candidate_gate(**options) is None
     monkeypatch.setenv("AIOPS_INVENTORY_PUBLISHER_GATE_MODE", "enforce")
     assert _build_candidate_gate(**options).mode is GateMode.ENFORCE

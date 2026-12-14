@@ -11,7 +11,7 @@ variable "inventory_publication_schedule" {
 }
 
 variable "inventory_publication_image_digest" {
-  description = "Optional immutable API image digest for this producer only; empty preserves the discovery image selection."
+  description = "Immutable API image digest for this producer only. Required whenever the job is enabled: the API requires the publisher gate's attestation, so the job must never run an image that predates or lacks the enforcing gate, and it never falls back to the discovery image."
   type        = string
   default     = ""
   nullable    = false
@@ -19,6 +19,11 @@ variable "inventory_publication_image_digest" {
   validation {
     condition     = var.inventory_publication_image_digest == "" || can(regex("^sha256:[0-9a-f]{64}$", var.inventory_publication_image_digest))
     error_message = "inventory_publication_image_digest must be empty or a sha256 digest."
+  }
+
+  validation {
+    condition     = !var.enable_inventory_publication_job || var.inventory_publication_image_digest != ""
+    error_message = "inventory_publication_image_digest is required when enable_inventory_publication_job is true; the inventory job does not fall back to the discovery image."
   }
 }
 
@@ -47,14 +52,14 @@ variable "inventory_publication_memory" {
 }
 
 variable "inventory_publication_gate_mode" {
-  description = "Pre-promotion candidate gate for the inventory publication job: record runs it and records the result without blocking promotion, enforce blocks promotion on failure, off disables it."
+  description = "Pre-promotion candidate gate mode for the inventory publication job. Only enforce is accepted: the API serves a generation only with the gate's attestation, so record or off would promote generations the API then refuses."
   type        = string
-  default     = "record"
+  default     = "enforce"
   nullable    = false
 
   validation {
-    condition     = contains(["record", "enforce", "off"], var.inventory_publication_gate_mode)
-    error_message = "inventory_publication_gate_mode must be record, enforce or off."
+    condition     = var.inventory_publication_gate_mode == "enforce"
+    error_message = "inventory_publication_gate_mode must be enforce; record and off promote generations the attesting API refuses to serve."
   }
 }
 
@@ -95,7 +100,7 @@ variable "inventory_publication_graph_refresh_target" {
 }
 
 locals {
-  inventory_publication_image = var.inventory_publication_image_digest != "" ? "${local.registry_server}/${var.api_image_repository}@${var.inventory_publication_image_digest}" : local.ontology_discovery_image
+  inventory_publication_image = "${local.registry_server}/${var.api_image_repository}@${var.inventory_publication_image_digest}"
   inventory_publication_runtime_config = var.enable_fabric ? merge(local.fabric_publisher_runtime_config, {
     table_schema = var.inventory_publication_native_registry_mapping ? "" : local.fabric_publisher_runtime_config.table_schema
     ontology = merge(local.fabric_publisher_runtime_config.ontology, {

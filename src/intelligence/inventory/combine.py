@@ -499,6 +499,7 @@ def _publish_combined_snapshot_to_fabric(
         submit_inventory_domain_product,
     )
     from .payload_store import InventoryPayloadStager
+    from .product_authority import InventoryProductAuthority
     from .status_store import InventoryStatusStager
 
     metrics = FabricMetrics()
@@ -525,6 +526,12 @@ def _publish_combined_snapshot_to_fabric(
         table_root=remote_table_root,
         storage_options_provider=storage_options_provider,
         inventory_metrics=metrics,
+        # Restoring a generation the API would refuse (no acceptable attestation) would
+        # take serving down, so rollback checks the API's own admission evidence first.
+        rollback_target_check=lambda generation: InventoryProductAuthority(
+            product_publisher.product_root, table_root=remote_table_root,
+            storage_options_provider=storage_options_provider,
+        ).read_gate_attestation(generation),
     )
     visibility_check = None
     candidate_gate = None

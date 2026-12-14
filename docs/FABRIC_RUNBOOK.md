@@ -298,6 +298,23 @@ No replica reconciles anything: a cold replica serves as soon as these structura
 checks pass. Selected requests run only their page/count queries (aggregates are
 memoized for 60 seconds per exact scope).
 
+**Publisher mode, image and rollback are coupled to the API.** Because the API refuses
+every generation without a valid attestation, the job must always run `enforce`
+(`inventory_publication_gate_mode` accepts only `enforce`; `record` and `off` are refused
+by Terraform validation and by the job itself unless the test-only
+`AIOPS_INVENTORY_PUBLISHER_GATE_ALLOW_NON_ENFORCING` is set, which no release sets) and
+an immutable `inventory_publication_image_digest` (required when the job is enabled;
+there is no discovery-image fallback). Out-of-band `az containerapp job update` changes to
+the mode or image are drift: re-apply Terraform rather than relying on them. Rolling back
+the publisher image or mode alone is unsafe, because an older publisher writes no
+attestation (or a lower `gate_version`) and every generation it promotes would return
+503. Roll back in this order: the API reader first (to a revision that accepts the
+attestations your generations carry), then the publisher image. A pointer rollback target
+must carry an attestation the current API accepts: `FabricProductPublisher.rollback`
+refuses a target without one (`rollback target is not admissible to the product reader`)
+before auditing or moving the pointer. Every generation promoted before the gate existed
+needs a successful gated republish, not a rollback.
+
 A SQL-configured runtime (Fabric configured, OneLake home) registers no in-memory
 inventory provider and never constructs an `InventoryService` or reads the five
 datasets into memory. The service remains the publisher gate's reference and the

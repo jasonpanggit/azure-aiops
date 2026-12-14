@@ -178,6 +178,7 @@ class FabricProductPublisher:
         table_root: str | None = None,
         storage_options_provider: Callable[[], Mapping[str, str]] | None = None,
         inventory_metrics: FabricMetrics | None = None,
+        rollback_target_check: Callable[[str], None] | None = None,
     ) -> None:
         if not _safe_name(product_name):
             raise ProductPublicationSafetyError("invalid product namespace")
@@ -223,6 +224,9 @@ class FabricProductPublisher:
             logical.add(contract.logical_name)
             physical.add(contract.physical_name.casefold())
         self._table_contracts = frozenset(table_contracts)
+        # A reader may refuse generations the publisher itself considers valid; restoring one
+        # would swap a healthy pointer for one the reader rejects.
+        self._rollback_target_check = rollback_target_check
         self.product_name = product_name
         self._inventory_metrics = inventory_metrics
         self._remote = remote
@@ -1203,6 +1207,13 @@ class FabricProductPublisher:
         self._guard(cancellation_check, lease_guard)
         self._assert_conditions(conditions)
         target = self._load_manifest(target_generation)
+        if self._rollback_target_check is not None:
+            try:
+                self._rollback_target_check(target_generation)
+            except (RuntimeError, *_DATA_ERRORS) as exc:
+                raise ProductPublicationSafetyError(
+                    "rollback target is not admissible to the product reader"
+                ) from exc
         try:
             self._require_receipt(target)
             self._audit("rollback", target, owner_id, fence, conditions)

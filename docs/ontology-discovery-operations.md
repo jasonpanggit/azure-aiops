@@ -18,7 +18,8 @@ workspace/lakehouse/capacity IDs from resources. It contains no credentials.
 Malformed overrides fail closed rather than falling back to deleted resources.
 
 The inventory producer has independent opt-ins:
-`inventory_publication_image_digest` pins only this Job, while
+`inventory_publication_image_digest` (required whenever the Job is enabled; there is
+no discovery-image fallback) pins only this Job, while
 `inventory_publication_native_registry_mapping` selects the qualified two-column
 registry mapping and forces Ontology definition publication off for this Job.
 The API, coordinator and dedicated ontology publisher configurations are not
