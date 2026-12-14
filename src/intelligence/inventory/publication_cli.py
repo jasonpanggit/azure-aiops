@@ -188,4 +188,6 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    # Without a handler only WARNING+ reaches stderr, so the success outcome line was lost.
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s %(message)s")
     raise SystemExit(main())
