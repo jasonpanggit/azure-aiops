@@ -188,6 +188,9 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    # Without a handler only WARNING+ reaches stderr, so the success outcome line was lost.
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s %(message)s")
+    # Only our own loggers go to INFO so the success outcome line is kept. Third-party SDKs stay
+    # at WARNING: azure-core's per-request HTTP logging produced ~139k lines in 5 minutes.
+    logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s %(message)s")
+    for _name in ("intelligence", "fabric", "storage", "ontology", "onboarding"):
+        logging.getLogger(_name).setLevel(logging.INFO)
     raise SystemExit(main())
