@@ -175,7 +175,6 @@ from .providers import (
     GenerationKeyCache,
     ProviderRuntime,
     ProviderSpec,
-    ProviderUnavailableError,
     ProviderValue,
 )
 from .rbac import Authorizer, Principal
@@ -3887,7 +3886,6 @@ def _build_provider_runtime(
             None if _inventory_sql_configured()
             else provider_runtime.get("inventory", optional=True),
             runtime_provider=fabric,
-            software_group_provider=lambda: _software_group_reader(provider_runtime),
         )
 
     specs["inventory_read_port"] = ProviderSpec(
@@ -3898,19 +3896,6 @@ def _build_provider_runtime(
         cache_key=(
             (lambda: fabric_provider_cache_key("inventory"))
             if use_fabric else None
-        ),
-    )
-    # Keyed on the inventory generation like the providers above: without a key
-    # every provider refresh discarded this reader's warmed state, so requests
-    # after each refresh re-read the published tables for minutes.
-    specs["software_groups"] = ProviderSpec(
-        loader=lambda: _load_software_group_provider(runtime_provider=fabric),
-        configured=True,
-        required=False,
-        cache_key=(
-            (lambda: fabric_provider_cache_key("inventory"))
-            if use_fabric
-            else None
         ),
     )
     specs["exposure_read_port"] = ProviderSpec(
@@ -4695,7 +4680,6 @@ def _load_inventory_read_port(
     service: Any,
     *,
     runtime_provider: Callable[[], FabricRuntime | None] | None = None,
-    software_group_provider: Callable[[], Any] | None = None,
 ) -> Any:
     """Build the inventory read port, initializing Fabric lazily on first use.
 
@@ -4754,8 +4738,6 @@ def _load_inventory_read_port(
 
     return SqlRoutedInventoryReadPort(
         product_provider=lambda: initialize()(), eol_review=eol_review,
-        software_group_provider=software_group_provider
-        or _load_software_group_provider(runtime_provider=runtime_provider),
     )
 
 
@@ -4776,120 +4758,6 @@ def _software_mapping_provider() -> Callable[[], Any]:
         )
 
     return service
-
-
-def _software_group_reader(providers: ProviderRuntime) -> Any:
-    """Resolve the SQL-native software reader for the active generation.
-
-    None only for runtimes without SQL routing; a configured runtime that cannot
-    resolve its reader fails closed rather than answering from memory.
-    """
-    from intelligence.inventory.query_adapter import InventoryQueryUnavailableError
-
-    try:
-        getter = providers.get("software_groups", optional=True)
-    except ProviderUnavailableError as exc:
-        raise InventoryQueryUnavailableError("Inventory software reader is unavailable") from exc
-    if getter is None and _inventory_sql_configured():
-        raise InventoryQueryUnavailableError("Inventory software reader is unavailable")
-    return getter() if getter is not None else None
-
-
-def _load_software_group_provider(
-    *, runtime_provider: Callable[[], FabricRuntime | None] | None = None
-) -> Callable[[], Any] | None:
-    """Build the SQL-native software group reader; it never loads an inventory snapshot.
-
-    Selected whenever SQL routing is configured, like the rest of the inventory read
-    port. The retired ``AIOPS_INVENTORY_SOFTWARE_READER`` setting is never read: a
-    revision that still carries it, with any value, behaves identically.
-    """
-    if not _inventory_sql_configured():
-        return None
-    from functools import cache, lru_cache
-
-    from azure.core.exceptions import AzureError
-
-    from fabric.auth import build_credential, build_delta_storage_options
-    from intelligence.inventory.mapping_repository import SoftwareMappingRepository
-    from intelligence.inventory.product_authority import InventoryProductAuthority
-    from intelligence.inventory.query_adapter import (
-        InventoryQueryUnavailableError,
-        InventorySqlReader,
-    )
-    from intelligence.inventory.software_groups import (
-        SoftwareReadMetadata,
-        SqlSoftwareGroupReader,
-    )
-    from intelligence.inventory.sql_generation import (
-        FabricSqlInventoryGenerationVerifier,
-    )
-    from storage.fs import ONELAKE_HOST, is_onelake_uri
-    from storage.product_reads import ProductReadError
-
-    @cache
-    def initialize() -> Callable[[], Any]:
-        runtime = (runtime_provider or _fabric_runtime_from_environment)()
-        root = aiops_home()
-        if runtime is None or not is_onelake_uri(root):
-            raise InventoryQueryUnavailableError("Inventory SQL product runtime is unavailable")
-        if runtime.service.sql_reader is None:
-            raise InventoryQueryUnavailableError("Inventory SQL endpoint is unavailable")
-        table_root = (
-            f"abfss://{runtime.workspace['id']}@{ONELAKE_HOST}/"
-            f"{runtime.lakehouse['id']}/Tables"
-        )
-        if schema := runtime.config.table_schema.strip():
-            table_root = f"{table_root}/{schema}"
-        credential = build_credential(runtime.config.auth)
-        authority = InventoryProductAuthority(
-            f"{str(root).rstrip('/')}/inventory-products", table_root=table_root,
-            storage_options_provider=lambda: build_delta_storage_options(credential),
-        )
-        reader = InventorySqlReader(runtime.service.sql_reader)
-        verifier = FabricSqlInventoryGenerationVerifier(reader=reader, authority=authority)
-        documents = OneLakeDocumentStore(str(root))
-        mappings = SoftwareMappingRepository(
-            document_store=documents, document_name="state/software_mappings.json"
-        )
-
-        @lru_cache(maxsize=2)
-        def load(generation: str) -> tuple[Any, SoftwareReadMetadata]:
-            manifest = verifier.manifest_for(generation)
-            snapshot = documents.read_snapshot(
-                f"generations/{manifest.source_generation}/manifest.json"
-            )
-            payload = snapshot.payload if snapshot.exists else {}
-            observed_at = str(payload.get("startedAt") or "")
-            if not observed_at:
-                raise InventoryQueryUnavailableError("Inventory source timestamp is missing")
-            return manifest, SoftwareReadMetadata(
-                generation_id=str(payload.get("runId") or manifest.source_generation),
-                observed_at=observed_at,
-                query_version=str(payload.get("queryVersion") or "inventory-os-v1"),
-            )
-
-        def get() -> Any:
-            try:
-                pointer = authority.read_pointer().pointer
-                if pointer is None:
-                    raise InventoryQueryUnavailableError("No active inventory product")
-                manifest, metadata = load(pointer.active_generation)
-                if manifest.source_generation != pointer.source_generation:
-                    raise InventoryQueryUnavailableError("Inventory pointer source changed")
-            except (ProductReadError, AzureError, OSError, ValueError, TypeError) as exc:
-                raise InventoryQueryUnavailableError(
-                    "Inventory product evidence is unavailable"
-                ) from exc
-            return SqlSoftwareGroupReader(
-                reader=reader, generation=pointer.active_generation,
-                metadata=lambda: metadata,
-                mappings=lambda: mappings.read().mappings,
-            )
-
-        return get
-
-    return lambda: initialize()()
 
 
 def _load_exposure_read_port() -> ExposureReadPort | None:
@@ -5968,7 +5836,6 @@ def build_context() -> ApiContext:
         inventory_read_port_provider=lambda: providers.get(
             "inventory_read_port", optional=True
         ),
-        software_group_provider=lambda: _software_group_reader(providers),
         software_mapping_provider=_software_mapping_provider(),
         incident_history_read_port_provider=lambda: ArmIncidentHistoryReader(
             lambda: onboarding.registry.list(include_disabled=False),

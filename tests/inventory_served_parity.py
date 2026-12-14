@@ -12,30 +12,11 @@ from intelligence.inventory.software_groups import SoftwareReadMetadata
 ROW_LISTS = ("machines", "installations")
 
 
-def software_reader_for(readers: Any) -> Any:
-    """The SQL software group reader a configured runtime supplies to its routed port."""
-    from intelligence.inventory.query_adapter import InventorySqlReader
-    from intelligence.inventory.software_groups import SqlSoftwareGroupReader
-
-    legacy = readers.legacy
-    metadata = SoftwareReadMetadata(
-        legacy.generation_id, legacy.observed_at, legacy.query_version
-    )
-    repository = legacy.mapping_repository
-    return SqlSoftwareGroupReader(
-        reader=InventorySqlReader(readers.sql), generation=readers.product.generation,
-        metadata=lambda: metadata, mappings=lambda: repository.read().mappings,
-    )
-
-
 def routed_port(readers: Any, provider: Any = None) -> Any:
-    """The routed port of a configured runtime: SQL product, catalog and software reader only."""
+    """The routed port of a configured runtime: SQL product and catalog only."""
     from intelligence.inventory.sql_routing import SqlRoutedInventoryReadPort
 
-    reader = software_reader_for(readers)
-    return SqlRoutedInventoryReadPort(
-        provider or readers.provider, readers.legacy.eol_review, lambda: reader
-    )
+    return SqlRoutedInventoryReadPort(provider or readers.provider, readers.legacy.eol_review)
 
 
 def served_generation_from(service: Any, product_generation_id: str) -> ServedGeneration:

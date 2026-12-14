@@ -35,11 +35,6 @@ from intelligence.inventory.generation_reconcile import (
 from intelligence.inventory.query_adapter import (
     FabricSqlInventoryQueryAdapter,
     InventoryQueryUnavailableError,
-    InventorySqlReader,
-)
-from intelligence.inventory.software_groups import (
-    SoftwareReadMetadata,
-    SqlSoftwareGroupReader,
 )
 from intelligence.inventory.sql_routing import SqlRoutedInventoryReadPort
 from intelligence.inventory.text_parity import listing_row_matches, sql_text_safe
@@ -60,16 +55,7 @@ class _NoMemory:
 def uni(product, tmp_path):
     estate = build_unicode_readers(product, tmp_path)
     legacy = estate.legacy
-    software = SqlSoftwareGroupReader(
-        reader=InventorySqlReader(estate.sql), generation=product.generation,
-        metadata=lambda: SoftwareReadMetadata(
-            legacy.generation_id, legacy.observed_at, legacy.query_version
-        ),
-        mappings=lambda: legacy.mapping_repository.read().mappings,
-    )
-    routed = SqlRoutedInventoryReadPort(
-        estate.provider, legacy.eol_review, lambda: software
-    )
+    routed = SqlRoutedInventoryReadPort(estate.provider, legacy.eol_review)
     return SimpleNamespace(
         routed=routed, memory=estate.local, legacy=legacy, sql=estate.sql, estate=estate,
         provider=estate.provider, product=product,

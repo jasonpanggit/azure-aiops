@@ -217,5 +217,5 @@ def test_a_sql_runtime_builds_its_read_port_without_a_service(monkeypatch, tmp_p
         raise AssertionError("an InventoryService was constructed in a SQL runtime")
 
     monkeypatch.setattr(InventoryService, "__init__", forbidden)
-    port = runtime_module._load_inventory_read_port(None, software_group_provider=lambda: None)
+    port = runtime_module._load_inventory_read_port(None)
     assert type(port).__name__ == "SqlRoutedInventoryReadPort"
