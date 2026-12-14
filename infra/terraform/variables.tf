@@ -1207,6 +1207,50 @@ variable "alert_provider_stale_threshold_hours" {
   default     = 6
 }
 
+variable "enable_inventory_publication_alerts" {
+  description = "Create the inventory publication gate alerts (non-success outcome, job failure, unattested generation, optional staleness). Effective only when platform alerting is enabled; the job-bound rules also require the inventory publication job."
+  type        = bool
+  default     = true
+}
+
+variable "inventory_publication_alert_evaluation_minutes" {
+  description = "Azure Monitor evaluation frequency for the inventory publication alerts; must not exceed inventory_publication_alert_window_minutes."
+  type        = number
+  default     = 15
+
+  validation {
+    condition     = contains([5, 10, 15, 30, 60], var.inventory_publication_alert_evaluation_minutes)
+    error_message = "inventory_publication_alert_evaluation_minutes must be one of 5, 10, 15, 30, or 60."
+  }
+
+  validation {
+    condition     = var.inventory_publication_alert_evaluation_minutes <= var.inventory_publication_alert_window_minutes
+    error_message = "inventory_publication_alert_evaluation_minutes must not exceed inventory_publication_alert_window_minutes."
+  }
+}
+
+variable "inventory_publication_alert_window_minutes" {
+  description = "Look-back window for the inventory publication outcome, job-failure and unattested-generation alerts."
+  type        = number
+  default     = 60
+
+  validation {
+    condition     = contains([15, 30, 45, 60, 120, 180, 240, 300, 360, 1440, 2880], var.inventory_publication_alert_window_minutes)
+    error_message = "inventory_publication_alert_window_minutes must be one of 15, 30, 45, 60, 120, 180, 240, 300, 360, 1440, or 2880."
+  }
+}
+
+variable "inventory_publication_staleness_hours" {
+  description = "Hours without an inventory_publication_outcome outcome=success before the staleness alert fires. 0 (default) disables it because the job schedule is parked; set it to the expected publication interval once the schedule is enabled."
+  type        = number
+  default     = 0
+
+  validation {
+    condition     = contains([0, 1, 2, 3, 4, 5, 6, 24, 48], var.inventory_publication_staleness_hours)
+    error_message = "inventory_publication_staleness_hours must be one of 0 (disabled), 1, 2, 3, 4, 5, 6, 24, or 48."
+  }
+}
+
 variable "exposure_ingestion_cadence_minutes" {
   description = "Configured duration of one Exposure ingestion cycle; every Exposure alert window uses exactly this duration."
   type        = number
