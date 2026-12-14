@@ -33,9 +33,9 @@ from .fabric_contracts import (
     generation_qualified_inventory_contracts,
 )
 from .gate_attestation import (
-    ATTESTATION_DOCUMENT,
     ATTESTATION_MAX_BYTES,
     GateAttestation,
+    attestation_documents,
     verify_gate_attestation,
 )
 
@@ -223,14 +223,20 @@ class InventoryProductAuthority:
         """
         try:
             manifest = self._declared_manifest(generation)
-            snapshot = self._attestation_documents.read_snapshot(
-                f"generations/{generation}/{ATTESTATION_DOCUMENT}"
-            )
-            if not snapshot.exists:
-                raise ProductReadError("Inventory product gate attestation is missing")
-            return verify_gate_attestation(
-                snapshot.payload, generation=generation, product_hash=manifest.product_hash
-            )
+            rejected: ProductReadError | None = None
+            for document in attestation_documents():
+                snapshot = self._attestation_documents.read_snapshot(
+                    f"generations/{generation}/{document}"
+                )
+                if not snapshot.exists:
+                    continue
+                try:
+                    return verify_gate_attestation(
+                        snapshot.payload, generation=generation, product_hash=manifest.product_hash
+                    )
+                except ProductReadError as exc:
+                    rejected = exc  # an inadmissible marker never hides a later valid one
+            raise rejected or ProductReadError("Inventory product gate attestation is missing")
         except _READ_ERRORS as exc:
             raise ProductReadError("Inventory product gate attestation is unavailable") from exc
 

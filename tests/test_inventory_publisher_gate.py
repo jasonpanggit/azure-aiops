@@ -24,6 +24,7 @@ from intelligence.inventory.publisher_gate import (
 from intelligence.inventory.query_adapter import InventorySqlReader
 from intelligence.inventory.sql_generation import FabricSqlInventoryGenerationVerifier
 from storage.onelake_documents import DocumentConflictError, OneLakeDocumentStore
+from storage.product_reads import ProductReadError
 
 # Re-exported so pytest resolves the shared fixtures by name.
 product = routing.product
@@ -628,3 +629,72 @@ def test_a_candidate_over_the_api_budget_fails_the_gate_with_the_admission_probe
                 / "gate-results" / "passed.json").exists()
     record = _run(readers, GateMode.RECORD, admission_authority=refusing)
     assert record["failed_probe"] == "admission.budget"
+
+
+def _write_marker(readers: Any, name: str, **overrides: Any) -> Path:
+    generation = readers.product.generation
+    path = Path(readers.product.root) / "generations" / generation / "gate-results" / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    document = {
+        "gate_version": GATE_VERSION, "generation": generation, "outcome": "passed",
+        "product_hash": readers.product.manifest.product_hash, "mode": "record", "attempt": 1,
+        "recorded_at": "2026-12-01T14:30:40+00:00", **overrides,
+    }
+    path.write_text(json.dumps(document), encoding="utf-8")
+    return path
+
+
+STALE_MARKERS = {
+    "lower-gate-version": {"gate_version": 1},
+    "failed-outcome": {"outcome": "failed"},
+    "other-manifest": {"product_hash": "0" * 64},
+    "off-mode": {"mode": "off"},
+}
+
+
+@pytest.mark.parametrize("stale", sorted(STALE_MARKERS))
+def test_a_stale_marker_is_superseded_by_a_versioned_one_after_a_successful_enforce_rerun(
+    readers, stale
+) -> None:
+    legacy = _write_marker(readers, "passed.json", **STALE_MARKERS[stale])
+    authority = InventoryProductAuthority(readers.product.root)
+    with pytest.raises(ProductReadError):
+        authority.read_gate_attestation(readers.product.generation)
+    result = _run(readers, GateMode.ENFORCE)
+    assert result["outcome"] == "passed"
+    # The immutable stale document is untouched; the API admits the versioned replacement.
+    assert json.loads(legacy.read_text())["gate_version"] == STALE_MARKERS[stale].get(
+        "gate_version", GATE_VERSION
+    )
+    assert (legacy.parent / f"passed.v{GATE_VERSION}.json").is_file()
+    admitted = authority.read_gate_attestation(readers.product.generation)
+    assert admitted.gate_version == GATE_VERSION and admitted.mode == "enforce"
+
+
+def test_an_admissible_existing_marker_is_kept_and_no_replacement_is_written(readers) -> None:
+    legacy = _write_marker(readers, "passed.json", mode="record")
+    result = _run(readers, GateMode.ENFORCE)
+    assert result["outcome"] == "passed"
+    assert not (legacy.parent / f"passed.v{GATE_VERSION}.json").exists()
+    assert json.loads(legacy.read_text())["mode"] == "record"
+
+
+def test_enforce_fails_before_the_cas_when_no_admissible_marker_can_result(readers) -> None:
+    _write_marker(readers, "passed.json", gate_version=1)
+
+    class _NeverAdmits:
+        def read_gate_attestation(self, generation: str) -> Any:
+            raise ProductReadError("no admissible marker")
+
+        def read_manifest(self, generation: str) -> Any:
+            return InventoryProductAuthority(readers.product.root).read_manifest(generation)
+
+    gate, _ = _gate(readers, GateMode.ENFORCE, admission_authority=_NeverAdmits())
+    with pytest.raises(ProductPublicationSafetyError, match="gate-result"):
+        gate(readers.product)
+
+
+def test_gate_version_the_publisher_writes_is_one_the_api_reads() -> None:
+    from intelligence.inventory.gate_attestation import MAX_SUPPORTED_GATE_VERSION
+
+    assert GATE_VERSION <= MAX_SUPPORTED_GATE_VERSION

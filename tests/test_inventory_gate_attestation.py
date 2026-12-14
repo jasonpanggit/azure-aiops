@@ -219,3 +219,66 @@ def test_a_sql_runtime_builds_its_read_port_without_a_service(monkeypatch, tmp_p
     monkeypatch.setattr(InventoryService, "__init__", forbidden)
     port = runtime_module._load_inventory_read_port(None)
     assert type(port).__name__ == "SqlRoutedInventoryReadPort"
+
+
+def _versioned(readers: Any, version: int = GATE_VERSION) -> Path:
+    return _document(readers).with_name(f"passed.v{version}.json")
+
+
+def _legacy_document_without_outcome(readers: Any, **overrides: Any) -> None:
+    document = {
+        "gate_version": 2, "generation": readers.product.generation,
+        "product_hash": readers.product.manifest.product_hash, "mode": "record",
+        "attempt": 1, "recorded_at": "2026-12-01T14:30:40+00:00", **overrides,
+    }
+    _document(readers).write_text(json.dumps(document), encoding="utf-8")
+
+
+def test_a_version_two_document_without_an_outcome_is_the_accepted_legacy_form(readers) -> None:
+    _legacy_document_without_outcome(readers)
+    assert _provider(readers)().list_resources(SCOPE, limit=5)["total"] > 0
+
+
+@pytest.mark.parametrize("version", [3, 4, 99])
+def test_a_missing_outcome_is_never_accepted_for_another_gate_version(readers, version) -> None:
+    _legacy_document_without_outcome(readers, gate_version=version)
+    with pytest.raises(InventoryQueryUnavailableError, match="attestation is unavailable"):
+        _provider(readers)()
+
+
+def test_an_explicit_null_outcome_is_not_the_legacy_form(readers) -> None:
+    _legacy_document_without_outcome(readers, outcome=None)
+    with pytest.raises(InventoryQueryUnavailableError, match="attestation is unavailable"):
+        _provider(readers)()
+
+
+def test_the_versioned_marker_is_served_when_the_legacy_one_is_inadmissible(readers) -> None:
+    _rewrite(readers, gate_version=MIN_ATTESTED_GATE_VERSION - 1)
+    _versioned(readers).write_text(
+        json.dumps({
+            "gate_version": GATE_VERSION, "generation": readers.product.generation,
+            "outcome": "passed", "product_hash": readers.product.manifest.product_hash,
+            "mode": "enforce", "attempt": 2, "recorded_at": "2026-12-01T14:30:40+00:00",
+        }), encoding="utf-8",
+    )
+    assert _provider(readers)().list_resources(SCOPE, limit=5)["total"] > 0
+
+
+def test_an_inadmissible_versioned_marker_does_not_hide_a_valid_legacy_one(readers) -> None:
+    _versioned(readers).write_text(
+        json.dumps({"gate_version": GATE_VERSION, "generation": "other", "outcome": "passed"}),
+        encoding="utf-8",
+    )
+    assert _provider(readers)().list_resources(SCOPE, limit=5)["total"] > 0
+
+
+def test_a_marker_for_a_future_gate_version_is_never_read(readers) -> None:
+    _document(readers).unlink()
+    _versioned(readers, 3).write_text(
+        json.dumps({
+            "gate_version": 3, "generation": readers.product.generation, "outcome": "passed",
+            "product_hash": readers.product.manifest.product_hash, "mode": "enforce",
+        }), encoding="utf-8",
+    )
+    with pytest.raises(InventoryQueryUnavailableError, match="attestation is unavailable"):
+        _provider(readers)()

@@ -290,6 +290,15 @@ without a matching attestation (for example a rollback to one promoted before th
 gate existed) returns the sanitized 503 and logs
 `inventory_generation_unattested generation=<id>`; a served generation logs
 `inventory_generation_attested generation=<id> gate_version=<n> mode=<m>` once.
+Attestation documents are immutable. If a stale `passed.json` exists (for example a
+lower `gate_version`, another mode or a failed outcome) a later successful run does not
+rewrite it: after checking the existing marker against the API's admission policy it
+writes `gate-results/passed.v<gate_version>.json`, and the API reads the highest
+supported versioned marker first, then `passed.json`, serving the first that satisfies
+the policy (the run fails before the CAS if none does). A missing `outcome` is accepted
+only for legacy `gate_version` 2 documents written before `outcome` existed
+(`LEGACY_OUTCOME_FREE_VERSIONS`; delete that clause once every live generation has been
+re-gated by a current build); every other version must state `outcome: passed`.
 The API still verifies the pointer/manifest/receipt authority (ETag-memoized, 30
 seconds) and, once per generation per process, that the five SQL tables have the
 manifest's schema and row counts. A generation that is not yet fully visible in SQL,

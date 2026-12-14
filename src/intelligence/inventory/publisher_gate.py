@@ -49,7 +49,10 @@ from storage.onelake_documents import DocumentConflictError
 from storage.product_reads import ProductReadError, read_bounded_verified_generation
 
 from .fabric_contracts import generation_qualified_inventory_contracts
-from .gate_attestation import ATTESTATION_DOCUMENT
+from .gate_attestation import (
+    ATTESTATION_DOCUMENT,
+    versioned_attestation_document,
+)
 from .gate_diagnostics import SAMPLE_ROWS, diagnose
 from .generation_reconcile import InventoryReconciliationError, reconcile_generation
 from .models import resource_payload_hash
@@ -594,6 +597,49 @@ class InventoryCandidateGate:
 
     # -- durable result ------------------------------------------------------
 
+    def _attest(self, generation: str, result: dict[str, Any], attempt: int) -> None:
+        """Make sure an attestation the API admits exists; documents are never rewritten.
+
+        The legacy ``passed.json`` is written first so an older API revision keeps
+        working. If one already exists it is only trusted after the API's own admission
+        policy accepts it; a stale or inadmissible one (a lower gate version, another
+        mode, a failed outcome) is superseded by the immutable versioned marker, and the
+        run fails (before the CAS in enforce mode) if no admissible marker results.
+        """
+        document = {
+            "gate_version": GATE_VERSION,
+            "generation": generation,
+            "outcome": "passed",
+            "product_hash": result["product_hash"],
+            "mode": result["mode"],
+            "attempt": attempt,
+            "recorded_at": result["recorded_at"],
+        }
+        try:
+            self._publisher.create_generation_document(generation, ATTESTATION_DOCUMENT, document)
+            return
+        except DocumentConflictError:
+            pass  # an earlier run already wrote the immutable legacy marker
+        if self._admission_authority is None:
+            return
+        if self._admitted(generation):
+            return
+        try:
+            self._publisher.create_generation_document(
+                generation, versioned_attestation_document(GATE_VERSION), document
+            )
+        except DocumentConflictError:
+            pass  # a concurrent rerun wrote it; the check below decides
+        if not self._admitted(generation):
+            raise ProductPublicationSafetyError("inventory gate attestation is not admissible")
+
+    def _admitted(self, generation: str) -> bool:
+        try:
+            self._admission_authority.read_gate_attestation(generation)
+        except ProductReadError:
+            return False
+        return True
+
     def _record(self, generation: str, result: dict[str, Any]) -> bool:
         """Write the next-attempt result (and, when passed, the attestation); never row data."""
         try:
@@ -608,21 +654,7 @@ class InventoryCandidateGate:
             else:
                 raise ProductPublicationSafetyError("gate result attempts exhausted")
             if result["outcome"] == "passed":
-                try:
-                    self._publisher.create_generation_document(
-                        generation, ATTESTATION_DOCUMENT,
-                        {
-                            "gate_version": GATE_VERSION,
-                            "generation": generation,
-                            "outcome": "passed",
-                            "product_hash": result["product_hash"],
-                            "mode": result["mode"],
-                            "attempt": attempt,
-                            "recorded_at": result["recorded_at"],
-                        },
-                    )
-                except DocumentConflictError:
-                    pass  # an earlier pass already attested this immutable generation
+                self._attest(generation, result, attempt)
         except LeaseLostError:
             raise
         except Exception as exc:  # noqa: BLE001 - recording must not block a record-mode run
