@@ -14,6 +14,7 @@ from typing import Any, ClassVar, TypeVar
 from urllib.parse import unquote, urlparse
 
 import pyarrow as pa
+import pyarrow.dataset as pads
 import pyarrow.parquet as pq
 from deltalake import CommitProperties, DeltaTable, write_deltalake
 from deltalake.exceptions import DeltaProtocolError
@@ -813,6 +814,53 @@ class DeltaWriter:
             if _is_unsupported_reader_feature(exc):
                 raise _unsupported_reader_error(uri, exc) from exc
             raise
+
+    def iter_row_batches(
+        self,
+        table_uri: str | Path,
+        *,
+        columns: Sequence[str] | None = None,
+        batch_rows: int = 4096,
+    ) -> Iterator[list[dict[str, Any]]]:
+        """Stream a Delta table as bounded lists of row dicts.
+
+        Unlike :meth:`read`, no more than one batch is materialised at a time,
+        so memory is independent of the table size. A missing table yields
+        nothing.
+        """
+        if batch_rows < 1:
+            raise ValueError("Delta batch size must be positive")
+        self._refresh_storage_options()
+        if not self.exists(table_uri):
+            return
+        uri = str(table_uri)
+        table = DeltaTable(uri, storage_options=self.storage_options)
+        projected_columns = list(columns) if columns is not None else None
+        if urlparse(uri).scheme in {"", "file"}:
+            actions = pa.table(table.get_add_actions(flatten=True))
+            files = [
+                str(Path(uri) / path) for path in actions.column("path").to_pylist()
+            ]
+            if not files:
+                return
+            # Hive partitioning mirrors read(): partition columns are not
+            # stored in the data files.
+            dataset = pads.dataset(files, format="parquet", partitioning="hive")
+        else:
+            try:
+                dataset = table.to_pyarrow_dataset()
+            except DeltaProtocolError as exc:
+                if _is_unsupported_reader_feature(exc):
+                    raise _unsupported_reader_error(uri, exc) from exc
+                raise
+        for batch in dataset.to_batches(
+            columns=projected_columns,
+            batch_size=batch_rows,
+            batch_readahead=1,
+            fragment_readahead=1,
+            use_threads=False,
+        ):
+            yield batch.to_pylist()
 
     def exists(self, table_uri: str | Path) -> bool:
         return DeltaTable.is_deltatable(

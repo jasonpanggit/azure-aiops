@@ -24,6 +24,8 @@ from fabric_pipelines import (
     predictive_pipeline,
 )
 from fabric_pipelines.vulnerability_pipeline import (
+    OBSERVATION_HISTORY_COLUMNS,
+    load_exposure_observation_history,
     materialize_container_exposure_tables,
     materialize_temporal_exposure_tables,
 )
@@ -43,7 +45,6 @@ from .sync_service import (
     _merge_granular_ontology_entities,
     _merge_granular_ontology_relationships,
     _notify_stage_progress,
-    _observation_rows_at_or_before,
     _table_source_status_rows,
     _utc_now,
     _with_source_partition_defaults,
@@ -274,23 +275,27 @@ class FabricProjectionCoordinator:
         exposure_gold_observation_rows: list[dict[str, Any]] | None = None
         if project_exposure:
             observation_uri = service.onelake.table_uri("silver", "exposure_observations")
-            persisted_observations = (
-                service.delta.read(observation_uri)
-                if service.delta.version(observation_uri) is not None
-                else []
-            )
-            existing_observations = _observation_rows_at_or_before(
-                persisted_observations,
-                projected_at=source_projected_at,
-            )
             _notify_stage_progress(
                 stage_progress_callback, "temporal_retained_load", "started"
+            )
+            # Stream the append-only history once, in bounded batches, keeping
+            # only the validated rows visible to this generation plus a digest
+            # per persisted id; the full table is never materialised.
+            history = load_exposure_observation_history(
+                (
+                    service.delta.iter_row_batches(
+                        observation_uri, columns=OBSERVATION_HISTORY_COLUMNS
+                    )
+                    if service.delta.version(observation_uri) is not None
+                    else ()
+                ),
+                visible_until=source_projected_at,
             )
             _notify_stage_progress(
                 stage_progress_callback,
                 "temporal_retained_load",
                 "completed",
-                row_count=len(existing_observations),
+                row_count=history.visible_count,
                 failure_count=0,
             )
             _notify_stage_progress(
@@ -313,8 +318,7 @@ class FabricProjectionCoordinator:
             )
             temporal = materialize_temporal_exposure_tables(
                 legacy_temporal,
-                existing_rows=existing_observations,
-                known_observation_rows=persisted_observations,
+                history=history,
                 stage_callback=lambda stage, status, row_count: _notify_stage_progress(
                     stage_progress_callback,
                     stage,
@@ -326,7 +330,7 @@ class FabricProjectionCoordinator:
                     ),
                 ),
             )
-            del persisted_observations, existing_observations
+            del history
             temporal_tables = temporal.write_tables(copy_rows=False)
             datasets.update(temporal_tables)
             claim("temporal_exposure", temporal_tables)
