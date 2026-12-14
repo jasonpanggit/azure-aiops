@@ -138,16 +138,23 @@ def read_source_datasets(
 
 
 def _is_sql_truncation(sql_value: Any, full: str) -> bool:
-    """True when SQL's ``varchar(8000)`` could have produced ``sql_value`` from ``full``."""
+    """True only when SQL's ``varchar(8000)`` cut of ``full`` is exactly ``sql_value``.
+
+    The cut keeps the first 8000 UTF-8 bytes of a longer value. A cut inside a multi-byte
+    character leaves up to three undecodable bytes, which the endpoint drops or shows as
+    trailing replacement characters. So SQL text must be a non-empty prefix that is
+    byte-for-byte the longest whole-character prefix of ``full`` within 8000 bytes (its
+    length therefore lies in 7997..8000), optionally followed by at most three replacement
+    characters. Anything else (empty, short, altered, longer) is a real difference.
+    """
     if not isinstance(sql_value, str):
         return False
-    # A cut inside a multi-byte character decodes to trailing replacement characters.
-    prefix = sql_value.rstrip("\ufffd").encode("utf-8")
-    return (
-        len(sql_value.encode("utf-8")) <= _SQL_STRING_BYTES
-        and len(full.encode("utf-8")) > _SQL_STRING_BYTES
-        and full.encode("utf-8").startswith(prefix)
-    )
+    full_bytes = full.encode("utf-8")
+    if len(full_bytes) <= _SQL_STRING_BYTES:
+        return False
+    expected = full_bytes[:_SQL_STRING_BYTES].decode("utf-8", errors="ignore")
+    shown = sql_value.rstrip("\ufffd")
+    return bool(expected) and shown == expected and len(sql_value) - len(shown) <= 3
 
 
 class _GateTimeout(Exception):

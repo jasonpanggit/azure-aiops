@@ -512,18 +512,21 @@ def test_combine_builds_the_gate_from_the_environment(monkeypatch, tmp_path) -> 
     assert _build_candidate_gate(**options).mode is GateMode.ENFORCE
 
 
-def _truncate_in_sql(staged: Any, characters: int = 4000) -> None:
-    staged.sql.connection.execute(
-        'UPDATE dbo."inventory_resource_observations_product_v1" '
-        "SET provider_payload_json = substr(provider_payload_json, 1, ?)",
-        (characters,),
-    )
+def _truncate_in_sql(staged: Any) -> None:
+    """Cut the payload where the Fabric SQL endpoint does: at 8000 UTF-8 bytes."""
+    table = "inventory_resource_observations_product_v1"
+    (value,) = staged.sql.connection.execute(
+        f'SELECT provider_payload_json FROM dbo."{table}"'
+    ).fetchone()
+    cut = value.encode("utf-8")[:8000].decode("utf-8", errors="ignore")
+    assert 7997 <= len(cut.encode("utf-8")) <= 8000 < len(value.encode("utf-8"))
+    staged.sql.connection.execute(f'UPDATE dbo."{table}" SET provider_payload_json = ?', (cut,))
 
 
 def test_sql_truncated_oversized_payload_is_recovered_like_the_api_and_the_gate_passes(
     staged_oversized,
 ) -> None:
-    _truncate_in_sql(staged_oversized)  # 4000 two-byte characters: SQL's 8000-byte cut
+    _truncate_in_sql(staged_oversized)
     promoted = staged_oversized.submit(staged_oversized.gate(GateMode.ENFORCE))
     assert promoted.pointer.active_generation == "second"
     result = json.loads((staged_oversized.results / "1.json").read_text())
@@ -698,3 +701,67 @@ def test_gate_version_the_publisher_writes_is_one_the_api_reads() -> None:
     from intelligence.inventory.gate_attestation import MAX_SUPPORTED_GATE_VERSION
 
     assert GATE_VERSION <= MAX_SUPPORTED_GATE_VERSION
+
+
+def _cut(full: str) -> str:
+    return full.encode("utf-8")[:8000].decode("utf-8", errors="ignore")
+
+
+@pytest.mark.parametrize("full", [
+    "a" * 9000,
+    "\u00e9" * 5000,
+    "a" + "\u00e9" * 5000,  # the cut lands inside a two-byte character
+    "aaa" + "\u20ac" * 3000,  # ... and inside a three-byte character
+    "aa" + "\u20ac" * 3000,
+    "\U0001f600" * 3000 + "z",  # ... and inside a four-byte character
+], ids=["ascii", "two-byte", "two-byte-split", "three-byte-split", "three-byte-exact", "four-byte"])
+def test_the_exact_sql_cut_of_an_oversized_value_is_a_truncation(full) -> None:
+    from intelligence.inventory.publisher_gate import _is_sql_truncation
+
+    cut = _cut(full)
+    assert 7997 <= len(cut.encode("utf-8")) <= 8000
+    assert _is_sql_truncation(cut, full)
+    for replacements in range(1, 4):
+        assert _is_sql_truncation(cut + "\ufffd" * replacements, full)
+    assert not _is_sql_truncation(cut + "\ufffd" * 4, full)
+
+
+@pytest.mark.parametrize("make", [
+    lambda full, cut: "",
+    lambda full, cut: "\ufffd\ufffd",
+    lambda full, cut: cut.encode("utf-8")[:100].decode("utf-8", errors="ignore"),
+    lambda full, cut: cut.encode("utf-8")[:7000].decode("utf-8", errors="ignore"),
+    lambda full, cut: cut[:-1],
+    lambda full, cut: "X" + cut[1:],
+    lambda full, cut: cut[:-3] + "!!!",
+    lambda full, cut: full,
+    lambda full, cut: cut + full[len(cut):][:1],
+    lambda full, cut: None,
+], ids=["empty", "only-replacement", "short", "7000-bytes", "one-char-short", "altered-head",
+        "altered-tail", "uncut-longer-than-limit", "one-char-over", "not-text"])
+def test_anything_but_the_exact_sql_cut_is_not_excused(make) -> None:
+    from intelligence.inventory.publisher_gate import _is_sql_truncation
+
+    full = "caf\u00e9-" * 3000
+    assert len(full.encode("utf-8")) > 8000
+    assert not _is_sql_truncation(make(full, _cut(full)), full)
+
+
+def test_a_value_within_the_limit_is_never_a_truncation() -> None:
+    from intelligence.inventory.publisher_gate import _is_sql_truncation
+
+    assert not _is_sql_truncation("abc", "abcdef")
+    assert not _is_sql_truncation("a" * 100, "a" * 8000)
+
+
+@pytest.mark.parametrize("keep", [0, 100, 7000])
+def test_a_short_or_empty_sql_prefix_of_an_oversized_payload_fails_the_gate(
+    staged_oversized, keep
+) -> None:
+    staged_oversized.sql.connection.execute(
+        'UPDATE dbo."inventory_resource_observations_product_v1" '
+        "SET provider_payload_json = substr(provider_payload_json, 1, ?)", (keep,),
+    )
+    staged_oversized.submit(staged_oversized.gate(GateMode.RECORD))
+    result = json.loads((staged_oversized.results / "1.json").read_text())
+    assert result["outcome"] == "failed" and result["failed_probe"].startswith("g1.content")
