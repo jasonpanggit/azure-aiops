@@ -413,6 +413,7 @@ def _staged(request, *, oversize=False):
 
     return SimpleNamespace(
         publisher=publisher, first=first, candidate=candidate, sql=sql, gate=gate, submit=submit,
+        first_manifest=publisher.read_manifest("first"),
         results=Path(publisher.product_root) / "generations" / "second" / "gate-results",
     )
 
@@ -868,3 +869,56 @@ def test_the_overall_pre_cas_budget_refuses_promotion_once_spent() -> None:
         budget.check()
     budget.start()  # a new publication attempt gets a fresh budget
     budget.check()
+
+
+def test_forced_gate_rejection_drill_keeps_serving_and_reports_one_terminal_summary(
+    staged, monkeypatch, capsys, tmp_path
+) -> None:
+    """End to end on a local store: the gate rejects pre-CAS, the job says so and fails."""
+    from intelligence.inventory import publication_cli
+
+    for name, value in (
+        ("AIOPS_CONFIG_PATH", "/app/config.yaml"), ("AIOPS_FABRIC_CONFIG", "/app/fabric.yaml"),
+        ("AIOPS_CONNECTION_HOME", "abfss://workspace/root"),
+    ):
+        monkeypatch.setenv(name, value)
+    monkeypatch.delenv("AIOPS_GRAPH_REFRESH_WORKSPACE_ID", raising=False)
+    monkeypatch.delenv("AIOPS_GRAPH_REFRESH_GRAPH_MODEL_ID", raising=False)
+    output = tmp_path / "job-output"
+    output.mkdir()
+    monkeypatch.setattr(
+        publication_cli.ConnectorConfig, "load",
+        lambda _path: publication_cli.ConnectorConfig(output_dir=output, identity_source="inventory"),
+    )
+    # SQL drifts from the canonical rows: exactly what the forced-failure drill produces.
+    staged.sql.connection.execute(
+        'UPDATE dbo."inventory_resource_observations_product_v1" SET resource_name = resource_name || ?',
+        ("x",),
+    )
+    monkeypatch.setattr(
+        publication_cli, "run_inventory_refresh_all_connections",
+        lambda *_a, **_k: staged.submit(staged.gate(GateMode.ENFORCE)),
+    )
+    monkeypatch.setattr(
+        publication_cli, "run_domain_refresh_locked",
+        lambda *_a, **_k: pytest.fail("a rejected candidate must not reach domain refresh"),
+    )
+    assert publication_cli.main() == 1
+
+    out = [line for line in capsys.readouterr().out.splitlines() if line.strip()]
+    assert len(out) == 1
+    summary = json.loads(out[0])
+    assert summary["outcome"] == "pre_cas_rejection" and summary["status"] == "failed"
+    assert summary["probe"] == "g1.content.resource_observations"
+    assert summary["generation"] == "second"
+    assert "resource_name" not in out[0]
+    # The previous generation is still the one the API's authority qualifies and would serve.
+    authority = InventoryProductAuthority(staged.publisher.product_root)
+    assert authority.read_pointer().pointer.active_generation == "first"
+    assert authority.read_manifest("first") == staged.first_manifest
+    # The rejected candidate stays staged and audited, with a failed (never passed) gate result.
+    assert staged.publisher.read_manifest("second") == staged.candidate.manifest
+    assert list((Path(staged.publisher.product_root) / "publication-audits").glob("promotion-*"))
+    assert json.loads((staged.results / "1.json").read_text())["outcome"] == "failed"
+    assert not (staged.results / "passed.json").exists()
+    assert not (staged.results / f"passed.v{GATE_VERSION}.json").exists()

@@ -59,6 +59,23 @@ class ProductPublicationSafetyError(RuntimeError):
     """Publication could not safely establish or change product visibility."""
 
 
+class ProductPublicationUncertainError(ProductPublicationSafetyError):
+    """A write may or may not have taken effect; the pointer must be inspected before retrying."""
+
+
+class PreCasRejectionError(ProductPublicationSafetyError):
+    """The candidate was refused before the pointer CAS, so the previous generation still serves.
+
+    ``probe`` is a fixed identifier of the failed step (never data) and ``generation`` the
+    candidate's id.
+    """
+
+    def __init__(self, message: str, *, probe: str = "", generation: str = "") -> None:
+        super().__init__(message)
+        self.probe = probe
+        self.generation = generation
+
+
 @dataclass(frozen=True)
 class ProductStageResult:
     """Identity of a complete, verified immutable stage."""
@@ -869,7 +886,7 @@ class FabricProductPublisher:
         except ProductPublicationSafetyError:
             raise
         except RuntimeError as exc:
-            raise ProductPublicationSafetyError("product staging outcome is uncertain") from exc
+            raise ProductPublicationUncertainError("product staging outcome is uncertain") from exc
         except _STORAGE_ERRORS as exc:
             raise ProductPublicationSafetyError("product staging failed") from exc
 
@@ -1024,11 +1041,11 @@ class FabricProductPublisher:
         except RuntimeError as exc:
             if isinstance(exc, ProductPublicationSafetyError):
                 raise
-            raise ProductPublicationSafetyError(
+            raise ProductPublicationUncertainError(
                 "product pointer transition outcome is uncertain"
             ) from exc
         except _STORAGE_ERRORS as exc:
-            raise ProductPublicationSafetyError(
+            raise ProductPublicationUncertainError(
                 "product pointer transition outcome is uncertain"
             ) from exc
 
@@ -1188,7 +1205,7 @@ class FabricProductPublisher:
         except ProductPublicationSafetyError:
             raise
         except RuntimeError as exc:
-            raise ProductPublicationSafetyError(
+            raise ProductPublicationUncertainError(
                 "product publication outcome is uncertain"
             ) from exc
         except _STORAGE_ERRORS as exc:
@@ -1259,7 +1276,7 @@ class FabricProductPublisher:
         except ProductPublicationSafetyError:
             raise
         except RuntimeError as exc:
-            raise ProductPublicationSafetyError(
+            raise ProductPublicationUncertainError(
                 "product rollback outcome is uncertain"
             ) from exc
         except _STORAGE_ERRORS as exc:
@@ -1298,7 +1315,7 @@ class FabricProductPublisher:
         except ProductPublicationSafetyError:
             raise
         except RuntimeError as exc:
-            raise ProductPublicationSafetyError(
+            raise ProductPublicationUncertainError(
                 "product recovery outcome is uncertain"
             ) from exc
         except _STORAGE_ERRORS as exc:

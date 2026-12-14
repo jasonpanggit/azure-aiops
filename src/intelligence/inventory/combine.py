@@ -49,7 +49,7 @@ def _wait_for_product_sql_visibility(
     lease_guard: Callable[[], None] | None = None,
 ) -> None:
     """Wait for all staged product relations to become SQL-visible."""
-    from fabric.product_publisher import ProductPublicationSafetyError
+    from fabric.product_publisher import PreCasRejectionError
 
     from .query_adapter import InventoryQueryUnavailableError
 
@@ -59,8 +59,9 @@ def _wait_for_product_sql_visibility(
         try:
             visible = verifier(generation)
         except InventoryQueryUnavailableError as exc:
-            raise ProductPublicationSafetyError(
-                "inventory product SQL visibility check failed before promotion"
+            raise PreCasRejectionError(
+                "inventory product SQL visibility check failed before promotion",
+                probe="visibility", generation=generation,
             ) from exc
         if visible:
             return
@@ -68,9 +69,10 @@ def _wait_for_product_sql_visibility(
             time.sleep(min(2 ** attempt, 30))
     detail = getattr(verifier, "last_failure", None)
     suffix = f" ({detail})" if isinstance(detail, str) and detail else ""
-    raise ProductPublicationSafetyError(
+    raise PreCasRejectionError(
         "inventory product SQL visibility was not established before promotion"
-        + suffix
+        + suffix,
+        probe="visibility", generation=generation,
     )
 
 
@@ -106,12 +108,13 @@ class _PreCasBudget:
         if self._started is None:
             self.start()
 
-    def check(self) -> None:
-        from fabric.product_publisher import ProductPublicationSafetyError
+    def check(self, generation: str = "") -> None:
+        from fabric.product_publisher import PreCasRejectionError
 
         if self._started is not None and self._monotonic() - self._started > self.seconds:
-            raise ProductPublicationSafetyError(
-                "inventory pre-promotion work exceeded its overall time budget"
+            raise PreCasRejectionError(
+                "inventory pre-promotion work exceeded its overall time budget",
+                probe="budget", generation=generation,
             )
 
 
@@ -593,7 +596,7 @@ def _publish_combined_snapshot_to_fabric(
                 attempts=fabric_config.registration_attempts,
                 lease_guard=assert_lock_held,
             )
-            budget.check()
+            budget.check(generation)
 
         gate = _build_candidate_gate(
             sql_reader=gate_sql_reader or sql_reader,
@@ -613,7 +616,7 @@ def _publish_combined_snapshot_to_fabric(
             def candidate_gate(candidate_product: Any) -> None:
                 budget.ensure_started()
                 gate(candidate_product)
-                budget.check()
+                budget.check(candidate_product.manifest.product_generation_id)
 
     if assert_lock_held is not None:
         assert_lock_held()

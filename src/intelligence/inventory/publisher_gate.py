@@ -43,7 +43,7 @@ from typing import Any
 import pyarrow as pa
 
 from api.scope import Scope
-from fabric.product_publisher import ProductPublicationSafetyError
+from fabric.product_publisher import PreCasRejectionError, ProductPublicationSafetyError
 from storage.locking import LeaseLostError
 from storage.onelake_documents import DocumentConflictError
 from storage.product_reads import ProductReadError, read_bounded_verified_generation
@@ -326,8 +326,9 @@ class InventoryCandidateGate:
         )
         if self.mode is GateMode.ENFORCE and (outcome != "passed" or not recorded):
             probe = failed_probe or ("gate-result" if not recorded else outcome)
-            raise ProductPublicationSafetyError(
-                f"inventory product failed the SQL candidate gate: {probe}"
+            raise PreCasRejectionError(
+                f"inventory product failed the SQL candidate gate: {probe}",
+                probe=probe, generation=generation,
             )
 
     # -- orchestration -------------------------------------------------------

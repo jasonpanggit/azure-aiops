@@ -324,6 +324,23 @@ refuses a target without one (`rollback target is not admissible to the product 
 before auditing or moving the pointer. Every generation promoted before the gate existed
 needs a successful gated republish, not a rollback.
 
+**Publication outcome signal.** The job prints exactly one terminal JSON line and logs
+`inventory_publication_outcome outcome=<o> generation=<id|none> probe=<id|none>`
+(warning level unless `success`), then exits non-zero for every non-success outcome:
+`pre_cas_rejection` (the gate, admission, visibility or time budget refused the candidate
+before the pointer moved: the previous generation still serves; `probe` names the step,
+for example `g1.content.resource_observations` or `admission.budget`),
+`uncertain_promotion` (a pointer write may or may not have landed: read `current.json`
+before retrying), `downstream_failure` (the product was promoted but domain or graph
+refresh failed), `acquisition_incomplete`, `blocked` and `failure`. Fields are fixed
+identifiers only (no exception text or row data). No alert rule ships with the
+repository; recommended: a Log Analytics scheduled query rule on the job's console logs,
+for example
+`ContainerAppConsoleLogs_CL | where ContainerJobName_s == "<job>" | where Log_s has "inventory_publication_outcome" and not(Log_s has "outcome=success")`,
+severity 2, evaluated hourly, plus a second rule on API logs for
+`inventory_generation_unattested`, and a staleness rule when no `outcome=success` appears
+within the expected publication interval.
+
 A SQL-configured runtime (Fabric configured, OneLake home) registers no in-memory
 inventory provider and never constructs an `InventoryService` or reads the five
 datasets into memory. The service remains the publisher gate's reference and the
