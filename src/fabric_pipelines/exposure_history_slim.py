@@ -25,6 +25,10 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Final
 
+from fabric_pipelines.exposure_observation_dedupe import (
+    DedupeReport,
+    ObservationDedupeIndex,
+)
 from fabric_pipelines.vulnerability_pipeline import (
     EXPOSURE_CURRENT_TABLE,
     EXPOSURE_OBSERVATIONS_TABLE,
@@ -169,6 +173,8 @@ class SlimExposureHistory:
     visible_ids: set[str] = field(default_factory=set)
     visible_count: int = 0
     known_count: int = 0
+    # Latest stable digest per key; only built when observation dedupe is on.
+    dedupe: ObservationDedupeIndex | None = None
     _first_visible_digest: dict[str, bytes] = field(default_factory=dict, repr=False)
     _strings: dict[str, str] = field(default_factory=dict, repr=False)
     _identities: dict[tuple, tuple] = field(default_factory=dict, repr=False)
@@ -243,6 +249,8 @@ class SlimExposureHistory:
         )
         self.provenance.add_history_digest(history_input_digest(observation, digest))
         self.provenance.add_observation(observation)
+        if self.dedupe is not None:
+            self.dedupe.note(observation)
 
 
 def load_slim_exposure_history(
@@ -250,10 +258,13 @@ def load_slim_exposure_history(
     *,
     generation_id: str,
     visible_until: str | None = None,
+    observation_dedupe: str = "off",
 ) -> SlimExposureHistory:
     """Stream persisted observation batches into a slim, validated history."""
     history = SlimExposureHistory(
-        generation_id=generation_id, visible_until=visible_until
+        generation_id=generation_id,
+        visible_until=visible_until,
+        dedupe=None if observation_dedupe == "off" else ObservationDedupeIndex(),
     )
     history.add_batches(batches)
     return history
@@ -266,6 +277,7 @@ class SlimTemporalExposureMaterialization:
     observation_rows: tuple[dict[str, Any], ...]
     current_rows: tuple[dict[str, Any], ...]
     provenance: ExposureProvenanceIndex
+    dedupe: DedupeReport | None = None
 
     def write_tables(
         self,
@@ -288,15 +300,36 @@ def materialize_temporal_exposure_tables_slim(
     *,
     history: SlimExposureHistory,
     stage_callback: Callable[[str, str, int], None] | None = None,
+    observation_dedupe: str = "off",
 ) -> SlimTemporalExposureMaterialization:
     """Slim equivalent of ``materialize_temporal_exposure_tables``.
 
     Produces the same ``observation_rows`` and ``current_rows`` and the same
     stage callbacks; Gold's history input is the provenance index instead of
     ``all_observation_rows``.
+
+    ``observation_dedupe`` (``off`` | ``shadow`` | ``on``) is documented in
+    ``fabric_pipelines.exposure_observation_dedupe``; ``off`` is unchanged.
     """
     if projection.generation_id != history.generation_id:
         raise ValueError("Slim history was built for a different generation")
+    dedupe_plan = None
+    if observation_dedupe != "off":
+        if history.dedupe is None:
+            raise ValueError("Observation dedupe requires a history with a dedupe index")
+        dedupe_plan = history.dedupe.plan(
+            projection.observations,
+            is_known=lambda observation_id: (
+                observation_id in history.visible_ids
+                or observation_id in history.known_digests
+            ),
+            mode=observation_dedupe,
+        )
+    drop_ids = (
+        dedupe_plan.drop_ids
+        if dedupe_plan is not None and observation_dedupe == "on"
+        else frozenset()
+    )
     if stage_callback is not None:
         stage_callback("temporal_observation_combination", "started", 0)
     incoming: list[tuple[ExposureObservation, bytes]] = []
@@ -319,6 +352,8 @@ def materialize_temporal_exposure_tables_slim(
                     "Conflicting immutable observation content for "
                     f"{observation.observation_id}"
                 )
+            continue
+        if observation.observation_id in drop_ids:
             continue
         incoming_rows[observation.observation_id] = observation
         history._index(observation, digest)
@@ -367,6 +402,7 @@ def materialize_temporal_exposure_tables_slim(
         observation_rows=observation_rows,
         current_rows=current_rows,
         provenance=history.provenance.freeze(),
+        dedupe=None if dedupe_plan is None else dedupe_plan.report,
     )
 
 

@@ -12,6 +12,7 @@ is detected under the lock and the stale projection is rejected.
 
 from __future__ import annotations
 
+import logging
 import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -28,6 +29,10 @@ from fabric_pipelines.exposure_history_slim import (
     assert_slim_matches_legacy_temporal,
     load_slim_exposure_history,
     materialize_temporal_exposure_tables_slim,
+)
+from fabric_pipelines.exposure_observation_dedupe import (
+    DedupeReport,
+    dedupe_log_line,
 )
 from fabric_pipelines.vulnerability_pipeline import (
     OBSERVATION_HISTORY_COLUMNS,
@@ -59,6 +64,30 @@ from .sync_service import (
 
 if TYPE_CHECKING:
     from .sync_service import FabricStageProgress, FabricSyncService
+
+_LOGGER = logging.getLogger(__name__)
+
+
+def _report_observation_dedupe(
+    report: DedupeReport,
+    stage_progress_callback: Callable[[FabricStageProgress], None] | None,
+) -> None:
+    """Emit counts only (log line + stage progress); never fails the stage."""
+    try:
+        _LOGGER.info(dedupe_log_line(report))
+        _notify_stage_progress(
+            stage_progress_callback, "temporal_observation_dedupe", "started"
+        )
+        _notify_stage_progress(
+            stage_progress_callback,
+            "temporal_observation_dedupe",
+            "completed",
+            dedupe_incoming=report.incoming,
+            dedupe_would_drop=report.dropped,
+            dedupe_would_keep=report.kept,
+        )
+    except Exception:  # noqa: BLE001 - observability must remain best-effort.
+        _LOGGER.warning("exposure_dedupe_report_failed")
 
 #: Product groups that own the tables a projection stage produced. Tables that
 #: no stage claims belong to the ``inventory`` base and are always published.
@@ -288,6 +317,7 @@ class FabricProjectionCoordinator:
         exposure_gold_observation_rows: list[dict[str, Any]] | None = None
         exposure_gold_provenance: ExposureProvenanceIndex | None = None
         history_mode = getattr(service, "exposure_history_mode", "legacy")
+        dedupe_mode = getattr(service, "exposure_observation_dedupe", "off")
         if project_exposure:
             observation_uri = service.onelake.table_uri("silver", "exposure_observations")
             _notify_stage_progress(
@@ -310,6 +340,7 @@ class FabricProjectionCoordinator:
                 else load_exposure_observation_history(
                     history_batches(OBSERVATION_HISTORY_COLUMNS),
                     visible_until=source_projected_at,
+                    observation_dedupe=dedupe_mode,
                 )
             )
             slim_history = (
@@ -317,6 +348,7 @@ class FabricProjectionCoordinator:
                     history_batches(SLIM_HISTORY_COLUMNS),
                     generation_id=source_run_id,
                     visible_until=source_projected_at,
+                    observation_dedupe=dedupe_mode,
                 )
                 if history_mode in {"slim", "shadow"}
                 else None
@@ -363,6 +395,7 @@ class FabricProjectionCoordinator:
                     legacy_temporal,
                     history=slim_history,
                     stage_callback=notify_stage,
+                    observation_dedupe=dedupe_mode,
                 )
                 exposure_gold_provenance = temporal.provenance
             else:
@@ -370,10 +403,13 @@ class FabricProjectionCoordinator:
                     legacy_temporal,
                     history=history,
                     stage_callback=notify_stage,
+                    observation_dedupe=dedupe_mode,
                 )
                 if history_mode == "shadow":
                     slim_temporal = materialize_temporal_exposure_tables_slim(
-                        legacy_temporal, history=slim_history
+                        legacy_temporal,
+                        history=slim_history,
+                        observation_dedupe=dedupe_mode,
                     )
                     assert_slim_matches_legacy_temporal(
                         temporal.observation_rows,
@@ -383,6 +419,8 @@ class FabricProjectionCoordinator:
                     exposure_gold_provenance = slim_temporal.provenance
                     del slim_temporal
             del history, slim_history
+            if temporal.dedupe is not None:
+                _report_observation_dedupe(temporal.dedupe, stage_progress_callback)
             temporal_tables = temporal.write_tables(copy_rows=False)
             datasets.update(temporal_tables)
             claim("temporal_exposure", temporal_tables)

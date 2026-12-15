@@ -53,13 +53,16 @@ def run_legacy(
     *,
     extra: Mapping[str, list[dict[str, Any]]] | None = None,
     projected_at: str = PROJECTED_AT,
+    observation_dedupe: str = "off",
 ) -> tuple[Any, ...]:
     try:
         history = load_exposure_observation_history(
-            _batches(persisted), visible_until=projected_at
+            _batches(persisted),
+            visible_until=projected_at,
+            observation_dedupe=observation_dedupe,
         )
         materialized = materialize_temporal_exposure_tables(
-            projection, history=history
+            projection, history=history, observation_dedupe=observation_dedupe
         )
         datasets = {
             **(extra or {}),
@@ -87,6 +90,7 @@ def run_slim(
     *,
     extra: Mapping[str, list[dict[str, Any]]] | None = None,
     projected_at: str = PROJECTED_AT,
+    observation_dedupe: str = "off",
 ) -> tuple[Any, ...]:
     try:
         # Only the slim columns are streamed, like the production reader.
@@ -94,10 +98,13 @@ def run_slim(
             {name: row[name] for name in SLIM_HISTORY_COLUMNS} for row in persisted
         ]
         history = load_slim_exposure_history(
-            _batches(pruned), generation_id=GENERATION, visible_until=projected_at
+            _batches(pruned),
+            generation_id=GENERATION,
+            visible_until=projected_at,
+            observation_dedupe=observation_dedupe,
         )
         materialized = materialize_temporal_exposure_tables_slim(
-            projection, history=history
+            projection, history=history, observation_dedupe=observation_dedupe
         )
         datasets = {
             **(extra or {}),
