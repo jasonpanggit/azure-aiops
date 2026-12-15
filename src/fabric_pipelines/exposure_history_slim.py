@@ -60,7 +60,6 @@ SLIM_HISTORY_COLUMNS: Final = tuple(
     for column in OBSERVATION_HISTORY_COLUMNS
     if column not in {"run_at", "published_at"}
 )
-_UNIQUE_COLUMNS: Final = frozenset({"observation_id", "resource_id", "change_version"})
 
 
 class ExposureHistoryShadowMismatch(RuntimeError):
@@ -183,16 +182,7 @@ class SlimExposureHistory:
             self.visible_until is None
             or str(row.get("ingested_at") or "") <= self.visible_until
         )
-        strings = self._strings
-        interned = {
-            key: (
-                strings.setdefault(value, value)
-                if type(value) is str and key not in _UNIQUE_COLUMNS
-                else value
-            )
-            for key, value in row.items()
-        }
-        observation = ExposureObservation.from_dict(interned)
+        observation = ExposureObservation.from_dict(row)
         digest = identity_digest(observation)
         observation_id = observation.observation_id
         previous = self.known_digests.get(observation_id)
@@ -233,20 +223,21 @@ class SlimExposureHistory:
             observation.weakness_kind,
         )
         identity = self._identities.setdefault(identity, identity)
+        intern = self._strings.setdefault
+        # Only the small retained fields are interned; payloads and other
+        # per-row strings are never kept.
         self.by_key.setdefault(observation.current_key, []).append(
             (
                 observation.observation_id,
-                observation.event,
+                intern(observation.event, observation.event),
                 observation.event_time,
                 observation.operation_succeeded,
-                observation.source_sequence,
-                observation.source_generation,
-                observation.ingested_at,
-                observation.source_family,
-                self._strings.setdefault(
-                    observation.evidence_family, observation.evidence_family
-                ),
-                observation.connection_id,
+                intern(observation.source_sequence, observation.source_sequence),
+                intern(observation.source_generation, observation.source_generation),
+                intern(observation.ingested_at, observation.ingested_at),
+                intern(observation.source_family, observation.source_family),
+                intern(observation.evidence_family, observation.evidence_family),
+                intern(observation.connection_id, observation.connection_id),
                 identity,
             )
         )

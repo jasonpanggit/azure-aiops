@@ -437,3 +437,130 @@ def test_shadow_gold_comparison_matches_and_detects_a_difference() -> None:
             projected_at=PROJECTED_AT,
         )
     assert "gold_exposure_facts" in str(raised.value)
+
+
+def _memory_probe(mode: str, uri, rows: int):
+    from tests.test_exposure_history_streaming import _probe, _probe_result
+
+    return _probe_result(_probe(mode, uri, rows))
+
+
+def test_slim_path_peak_memory_is_a_small_fraction_of_legacy(tmp_path) -> None:
+    """>=300k x 30-column history, end to end including Gold projection."""
+    import os
+
+    rows = int(os.environ.get("AIOPS_EXPOSURE_MEMORY_ROWS", "300000"))
+    assert rows >= 300_000
+    uri = tmp_path / "silver_exposure_observations"
+    assert _memory_probe("build", uri, rows) == {"built": rows}
+    legacy = _memory_probe("legacy", uri, rows)
+    slim = _memory_probe("slim", uri, rows)
+    assert legacy["rows"] == slim["rows"]
+    assert (legacy["current"], legacy["new"], legacy["facts"]) == (
+        slim["current"],
+        slim["new"],
+        slim["facts"],
+    )
+    legacy_peak = legacy["peak"] - legacy["baseline"]
+    slim_peak = slim["peak"] - slim["baseline"]
+    print(
+        f"legacy {legacy_peak / 2**20:.0f} MiB {legacy['seconds']}s, "
+        f"slim {slim_peak / 2**20:.0f} MiB {slim['seconds']}s"
+    )
+    # The history-proportional part (load) is a small fraction; the rest of the
+    # peak is the key-proportional Gold projection both paths share.
+    assert slim["phases"]["load"] < 0.55 * legacy["phases"]["load"]
+    assert slim_peak < 0.65 * legacy_peak
+    assert slim["seconds"] < legacy["seconds"]
+
+
+@pytest.mark.skipif(
+    not __import__("os").environ.get("AIOPS_EXPOSURE_SLOW"),
+    reason="4M-row bound test; set AIOPS_EXPOSURE_SLOW=1",
+)
+def test_slim_path_memory_is_bounded_at_four_million_rows() -> None:
+    import resource
+    import sys
+
+    from fabric_pipelines.exposure_history_slim import SlimExposureHistory
+    from fabric_pipelines.vulnerability_pipeline import _observation_fabric_row
+
+    keys, runs = 28_000, 150
+    history = SlimExposureHistory(generation_id=GENERATION)
+    baseline = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    for run in range(runs):
+        for key in range(keys):
+            history.add(
+                _observation_fabric_row(
+                    observation(
+                        key,
+                        event_time=iso(run),
+                        ingested_at=iso(run),
+                        generation=f"g-{run}",
+                        sequence=str(key % 9),
+                        payload={"severity": "High", "pad": "x" * 600},
+                    )
+                )
+            )
+    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    divisor = 1 if sys.platform == "darwin" else 1024
+    used_gib = (peak - baseline) / divisor / 2**30
+    assert history.visible_count == keys * runs
+    assert used_gib < 3.5
+
+
+def _compare_script():
+    import importlib.util
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parents[1] / "scripts" / "compare_exposure_history_modes.py"
+    spec = importlib.util.spec_from_file_location("compare_exposure_history_modes", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_offline_compare_script_reports_equal_and_prints_no_row_data(
+    tmp_path, capsys
+) -> None:
+    import json
+
+    from fabric.schema_registry import schema_for
+    from storage.delta_writer import DeltaWriteMode, DeltaWriter
+
+    script = _compare_script()
+    persisted, _ = random_scenario(11, keys=25)
+    unique = list({row["observation_id"]: row for row in persisted}.values())
+    table = tmp_path / "silver_exposure_observations"
+    DeltaWriter().write(
+        table,
+        unique,
+        mode=DeltaWriteMode.APPEND,
+        key_columns=("resource_id",),
+        schema=schema_for("silver_exposure_observations"),
+        required_columns=None,
+    )
+
+    assert script.main(["--table-uri", str(table)]) == 0
+    output = capsys.readouterr().out
+    assert "EQUAL" in output
+    assert not any(row["target_id"] in output for row in unique)
+    assert not any(row["observation_id"] in output for row in unique)
+
+    legacy_json, slim_json = tmp_path / "legacy.json", tmp_path / "slim.json"
+    assert script.main(
+        ["--table-uri", str(table), "--mode", "legacy", "--output", str(legacy_json)]
+    ) == 0
+    assert script.main(
+        ["--table-uri", str(table), "--mode", "slim", "--output", str(slim_json)]
+    ) == 0
+    capsys.readouterr()
+    assert script.main(["--compare", str(legacy_json), str(slim_json)]) == 0
+
+    tampered = json.loads(slim_json.read_text())
+    key = next(iter(tampered["key_digests"]["gold_exposure_current"]))
+    tampered["key_digests"]["gold_exposure_current"][key] = "0" * 16
+    slim_json.write_text(json.dumps(tampered))
+    capsys.readouterr()
+    assert script.main(["--compare", str(legacy_json), str(slim_json)]) == 1
+    assert key in capsys.readouterr().out
