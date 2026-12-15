@@ -80,8 +80,8 @@ def test_alerts_share_the_existing_alerting_gate_and_resolve_names_from_resource
         r"inventory_publication_job_alerts_enabled = \(\s*local\.inventory_publication_alerts_enabled && local\.inventory_job_dispatch_enabled\s*\)",
         ALERTING,
     )
-    assert "one(azurerm_container_app_job.inventory_publication[*].name)" in ALERTING
-    assert "azurerm_container_app.api.name" in ALERTING
+    assert '"${local.base}-inventory-publication"' in ALERTING
+    assert 'inventory_api_app_name         = "${local.base}-api"' in ALERTING
     assert re.search(
         r"variable \"enable_inventory_publication_alerts\" \{.*?default\s+=\s+true",
         VARIABLES,
@@ -95,4 +95,6 @@ def test_alerts_share_the_existing_alerting_gate_and_resolve_names_from_resource
     # The rules must not introduce a new receiver or touch API/job templates.
     new_section = ALERTING.split("# Inventory publication gate alerts", 1)[1]
     assert "azurerm_monitor_action_group" not in new_section
-    assert "azurerm_container_app." not in new_section.replace("azurerm_container_app.api.name", "")
+    # No reference to the API app or job resources at all: the rules must be applicable with
+    # -target without pulling those (and their unrelated changes) into the plan.
+    assert "azurerm_container_app" not in new_section
