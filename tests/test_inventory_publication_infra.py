@@ -174,6 +174,18 @@ def test_gate_mode_is_a_job_only_input_that_accepts_only_enforce():
     assert "enforce" not in (INFRA / "environments/dev.native-ontology.tfvars").read_text()
 
 
+def test_exposure_history_mode_is_a_job_only_validated_input_defaulting_to_slim():
+    mode = _variable("inventory_publication_exposure_history_mode")
+    assert 'default     = "slim"' in mode
+    assert 'contains(["legacy", "slim", "shadow"], var.inventory_publication_exposure_history_mode)' in mode
+    assert "FABRIC_EXPOSURE_HISTORY_MODE = var.inventory_publication_exposure_history_mode" in SOURCE
+    consumers = {
+        path.name for path in INFRA.glob("*.tf")
+        if "FABRIC_EXPOSURE_HISTORY_MODE" in path.read_text()
+    }
+    assert consumers == {"inventory_publication_job.tf"}
+
+
 _ASSIGNMENT = re.compile(r"^\s*([A-Za-z0-9_]+)\s*=\s*(.+?)\s*$", re.MULTILINE)
 
 
