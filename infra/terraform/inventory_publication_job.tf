@@ -75,6 +75,18 @@ variable "inventory_publication_exposure_history_mode" {
   }
 }
 
+variable "inventory_publication_exposure_observation_dedupe" {
+  description = "Write-time dedupe of unchanged Exposure observations in the inventory publication job: off (default, previous behaviour), shadow (computes and logs what would be dropped, publishes everything) or on (drops redundant observations; changes observation_count/last_observed_at semantics, requires the owner decisions D1-D4). See docs/EXPOSURE_HISTORY_MODES.md."
+  type        = string
+  default     = "off"
+  nullable    = false
+
+  validation {
+    condition     = contains(["off", "shadow", "on"], var.inventory_publication_exposure_observation_dedupe)
+    error_message = "inventory_publication_exposure_observation_dedupe must be off, shadow or on."
+  }
+}
+
 variable "inventory_publication_native_registry_mapping" {
   description = "Publish the qualified native registry pair table without enabling legacy Ontology definition writes."
   type        = bool
@@ -125,6 +137,7 @@ locals {
     { AIOPS_IDENTITY_SOURCE = "inventory" },
     { AIOPS_INVENTORY_PUBLISHER_GATE_MODE = var.inventory_publication_gate_mode },
     { FABRIC_EXPOSURE_HISTORY_MODE = var.inventory_publication_exposure_history_mode },
+    { FABRIC_EXPOSURE_OBSERVATION_DEDUPE = var.inventory_publication_exposure_observation_dedupe },
     var.inventory_publication_domain_bootstrap_source_generation != "" ? {
       AIOPS_DOMAIN_BOOTSTRAP_SOURCE_GENERATION = var.inventory_publication_domain_bootstrap_source_generation
     } : {},
