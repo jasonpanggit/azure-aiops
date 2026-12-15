@@ -191,6 +191,7 @@ if __name__ == "__main__":
     # Only our own loggers go to INFO so the success outcome line is kept. Third-party SDKs stay
     # at WARNING: azure-core's per-request HTTP logging produced ~139k lines in 5 minutes.
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s %(message)s")
-    for _name in ("intelligence", "fabric", "storage", "ontology", "onboarding"):
+    # "__main__" is this module's logger name when run with `python -m`, as the job does.
+    for _name in ("__main__", "intelligence", "fabric", "storage", "ontology", "onboarding"):
         logging.getLogger(_name).setLevel(logging.INFO)
     raise SystemExit(main())
