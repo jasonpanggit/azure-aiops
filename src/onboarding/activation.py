@@ -54,6 +54,9 @@ _COMPLETION_FIELDS: dict[str, frozenset[str]] = {
     "temporal_observation_combination": frozenset({"row_count", "failure_count"}),
     "temporal_current_projection": frozenset({"row_count", "failure_count"}),
     "temporal_immutable_checks": frozenset({"row_count", "failure_count"}),
+    "temporal_observation_dedupe": frozenset(
+        {"dedupe_incoming", "dedupe_would_drop", "dedupe_would_keep"}
+    ),
     "container_projection": frozenset(
         {"entity_count", "relationship_count", "failure_count"}
     ),
@@ -143,6 +146,9 @@ _COUNT_FIELDS = frozenset(
         "completed",
         "total",
         "row_count",
+        "dedupe_incoming",
+        "dedupe_would_drop",
+        "dedupe_would_keep",
         "dataset_count",
         "entity_count",
         "relationship_count",

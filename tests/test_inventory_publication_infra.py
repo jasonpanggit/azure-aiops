@@ -186,6 +186,24 @@ def test_exposure_history_mode_is_a_job_only_validated_input_defaulting_to_slim(
     assert consumers == {"inventory_publication_job.tf"}
 
 
+def test_exposure_observation_dedupe_is_a_job_only_validated_input_defaulting_to_off():
+    dedupe = _variable("inventory_publication_exposure_observation_dedupe")
+    assert 'default     = "off"' in dedupe
+    assert 'contains(["off", "shadow", "on"], var.inventory_publication_exposure_observation_dedupe)' in dedupe
+    assert (
+        "FABRIC_EXPOSURE_OBSERVATION_DEDUPE = var.inventory_publication_exposure_observation_dedupe"
+        in SOURCE
+    )
+    consumers = {
+        path.name for path in INFRA.glob("*.tf")
+        if "FABRIC_EXPOSURE_OBSERVATION_DEDUPE" in path.read_text()
+    }
+    assert consumers == {"inventory_publication_job.tf"}
+    # Not enabled by any committed environment file.
+    for path in [*INFRA.rglob("*.tfvars"), *INFRA.rglob("*.tfvars.example")]:
+        assert "inventory_publication_exposure_observation_dedupe" not in path.read_text(encoding="utf-8")
+
+
 _ASSIGNMENT = re.compile(r"^\s*([A-Za-z0-9_]+)\s*=\s*(.+?)\s*$", re.MULTILINE)
 
 

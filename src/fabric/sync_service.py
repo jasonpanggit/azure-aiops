@@ -24,6 +24,10 @@ from fabric_pipelines.exposure_history_slim import (
     assert_shadow_gold_matches,
     resolve_exposure_history_mode,
 )
+from fabric_pipelines.exposure_observation_dedupe import (
+    EXPOSURE_OBSERVATION_DEDUPE_ENV,
+    resolve_exposure_observation_dedupe_mode,
+)
 from fabric_pipelines.topology_pipeline import derive_edges, to_topology_edge_row
 from fabric_pipelines.vulnerability_pipeline import (
     EXPOSURE_GOLD_GENERATIONS_TABLE,
@@ -172,6 +176,9 @@ class FabricStageProgress(TypedDict, total=False):
     relationship_count: int
     failure_count: int
     row_count: int
+    dedupe_incoming: int
+    dedupe_would_drop: int
+    dedupe_would_keep: int
     checkpoint_rows_written: int
     checkpoint_bytes_written: int
     completed: int
@@ -198,6 +205,9 @@ _FABRIC_STAGE_FIELDS: dict[str, frozenset[str]] = {
     "temporal_observation_combination": frozenset({"row_count", "failure_count"}),
     "temporal_current_projection": frozenset({"row_count", "failure_count"}),
     "temporal_immutable_checks": frozenset({"row_count", "failure_count"}),
+    "temporal_observation_dedupe": frozenset(
+        {"dedupe_incoming", "dedupe_would_drop", "dedupe_would_keep"}
+    ),
     "container_projection": frozenset(
         {"entity_count", "relationship_count", "failure_count"}
     ),
@@ -692,7 +702,18 @@ class FabricSyncService:
         semantic_evolution_callback: Callable[..., None] | None = None,
         native_registry_mapping: bool = False,
         exposure_history_mode: str | None = None,
+        exposure_observation_dedupe: str | None = None,
     ) -> None:
+        # ``off`` (default) | ``shadow`` | ``on``; see
+        # ``fabric_pipelines.exposure_observation_dedupe``. ``None`` reads
+        # FABRIC_EXPOSURE_OBSERVATION_DEDUPE.
+        self.exposure_observation_dedupe = (
+            resolve_exposure_observation_dedupe_mode()
+            if exposure_observation_dedupe is None
+            else resolve_exposure_observation_dedupe_mode(
+                {EXPOSURE_OBSERVATION_DEDUPE_ENV: exposure_observation_dedupe}
+            )
+        )
         # ``legacy`` (default) | ``slim`` | ``shadow``; see
         # ``fabric_pipelines.exposure_history_slim``. ``None`` reads
         # FABRIC_EXPOSURE_HISTORY_MODE.
