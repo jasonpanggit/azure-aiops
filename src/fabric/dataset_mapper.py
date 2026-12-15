@@ -15,6 +15,7 @@ from intelligence.vulnerability.exposure_projection import (
     build_temporal_projection,
     project_exposure_gold,
 )
+from intelligence.vulnerability.exposure_provenance import ExposureProvenanceIndex
 from intelligence.vulnerability.observations import current_key_for
 from intelligence.vulnerability.read_port import ExposureReadPort
 from intelligence.vulnerability.workload_inventory import workload_generation_matches
@@ -312,6 +313,7 @@ def exposure_gold_products_from_datasets(
     *,
     generation_id: str,
     projected_at: str,
+    provenance_index: ExposureProvenanceIndex | None = None,
 ) -> dict[str, list[dict[str, Any]]]:
     """Map current typed Exposure products into one validated Gold generation."""
 
@@ -319,6 +321,7 @@ def exposure_gold_products_from_datasets(
         datasets,
         generation_id=generation_id,
         projected_at=projected_at,
+        provenance_index=provenance_index,
     )
     return projection.as_tables()
 
