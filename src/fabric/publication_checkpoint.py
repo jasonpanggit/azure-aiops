@@ -11,6 +11,7 @@ from contextlib import closing
 from dataclasses import dataclass
 from typing import Any
 
+from intelligence.vulnerability.exposure_provenance import ExposureProvenanceIndex
 from storage.delta_writer import DeltaWriteResult
 from storage.onelake_documents import (
     DocumentConflictError,
@@ -79,6 +80,9 @@ class PreparedPublicationCheckpoint:
     manifest_digest: str
     persisted_row_count: int
     persisted_utf8_bytes: int
+    # Compact O(keys) Gold history input written by the ``slim``/``shadow``
+    # exposure history modes; legacy checkpoints carry the full rows instead.
+    exposure_gold_provenance: ExposureProvenanceIndex | None = None
 
 
 @dataclass(frozen=True)
@@ -154,6 +158,7 @@ class PublicationCheckpointStore:
 
         datasets: dict[str, list[dict[str, Any]]] = {}
         exposure_rows: list[dict[str, Any]] | None = None
+        provenance: ExposureProvenanceIndex | None = None
         persisted_row_count = 0
         persisted_utf8_bytes = 0
         for artifact in manifest["artifacts"]:
@@ -171,6 +176,13 @@ class PublicationCheckpointStore:
                 datasets[table_name] = rows
             elif artifact["kind"] == "exposure_gold_observations":
                 exposure_rows = rows
+            elif artifact["kind"] == "exposure_gold_provenance":
+                try:
+                    provenance = ExposureProvenanceIndex.from_rows(rows)
+                except (KeyError, TypeError, ValueError) as exc:
+                    raise PublicationCheckpointError(
+                        "Publication checkpoint Exposure provenance is invalid"
+                    ) from exc
             else:
                 raise PublicationCheckpointError(
                     "Publication checkpoint contains an unknown artifact kind"
@@ -185,6 +197,8 @@ class PublicationCheckpointStore:
             )
         if bool(manifest.get("has_exposure_gold_observations")) != (
             exposure_rows is not None
+        ) or bool(manifest.get("has_exposure_gold_provenance")) != (
+            provenance is not None
         ):
             raise PublicationCheckpointError(
                 "Publication checkpoint Exposure history is incomplete"
@@ -227,6 +241,7 @@ class PublicationCheckpointStore:
             manifest_digest=str(manifest["manifest_digest"]),
             persisted_row_count=persisted_row_count,
             persisted_utf8_bytes=persisted_utf8_bytes,
+            exposure_gold_provenance=provenance,
         )
 
     def persist(
@@ -244,6 +259,7 @@ class PublicationCheckpointStore:
         ontology_relationship_count: int,
         datasets: Mapping[str, list[dict[str, Any]]],
         exposure_gold_observation_rows: list[dict[str, Any]] | None,
+        exposure_gold_provenance: ExposureProvenanceIndex | None = None,
     ) -> PreparedPublicationCheckpoint:
         """Stream prepared tables to immutable artifacts, writing the manifest last."""
 
@@ -303,6 +319,16 @@ class PublicationCheckpointStore:
                     rows=exposure_gold_observation_rows,
                 )
             )
+        if exposure_gold_provenance is not None:
+            artifacts.append(
+                self._write_artifact(
+                    prefix=prefix,
+                    key="exposure_gold_provenance",
+                    kind="exposure_gold_provenance",
+                    table_name=None,
+                    rows=exposure_gold_provenance.to_rows(),
+                )
+            )
         persisted_row_count = sum(int(item["row_count"]) for item in artifacts)
         persisted_utf8_bytes = sum(int(item["utf8_bytes"]) for item in artifacts)
         manifest: dict[str, Any] = {
@@ -342,6 +368,8 @@ class PublicationCheckpointStore:
             "persisted_utf8_bytes": persisted_utf8_bytes,
             "artifacts": artifacts,
         }
+        if exposure_gold_provenance is not None:
+            manifest["has_exposure_gold_provenance"] = True
         manifest["manifest_digest"] = _digest_json(manifest)
         progress = {
             "revision": 1,
@@ -381,6 +409,7 @@ class PublicationCheckpointStore:
             manifest_digest=str(manifest["manifest_digest"]),
             persisted_row_count=persisted_row_count,
             persisted_utf8_bytes=persisted_utf8_bytes,
+            exposure_gold_provenance=exposure_gold_provenance,
         )
 
     def prepare_table_plan(

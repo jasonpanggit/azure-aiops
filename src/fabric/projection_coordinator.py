@@ -23,12 +23,19 @@ from fabric_pipelines import (
     incident_pipeline,
     predictive_pipeline,
 )
+from fabric_pipelines.exposure_history_slim import (
+    SLIM_HISTORY_COLUMNS,
+    assert_slim_matches_legacy_temporal,
+    load_slim_exposure_history,
+    materialize_temporal_exposure_tables_slim,
+)
 from fabric_pipelines.vulnerability_pipeline import (
     OBSERVATION_HISTORY_COLUMNS,
     load_exposure_observation_history,
     materialize_container_exposure_tables,
     materialize_temporal_exposure_tables,
 )
+from intelligence.vulnerability.exposure_provenance import ExposureProvenanceIndex
 
 from .data_quality import QualityReport
 from .dataset_mapper import (
@@ -94,6 +101,7 @@ class ProjectedFabricProducts:
     datasets: Mapping[str, list[dict[str, Any]]] = field(default_factory=dict)
     groups: Mapping[str, frozenset[str]] = field(default_factory=dict)
     exposure_gold_observation_rows: list[dict[str, Any]] | None = None
+    exposure_gold_provenance: ExposureProvenanceIndex | None = None
     ontology_health: Mapping[str, Any] = field(default_factory=dict)
     ontology_entity_count: int = 0
     ontology_relationship_count: int = 0
@@ -132,6 +140,11 @@ class ProjectedFabricProducts:
             groups=self.groups,
             exposure_gold_observation_rows=(
                 self.exposure_gold_observation_rows
+                if "temporal_exposure" in wanted
+                else None
+            ),
+            exposure_gold_provenance=(
+                self.exposure_gold_provenance
                 if "temporal_exposure" in wanted
                 else None
             ),
@@ -273,29 +286,46 @@ class FabricProjectionCoordinator:
         )
 
         exposure_gold_observation_rows: list[dict[str, Any]] | None = None
+        exposure_gold_provenance: ExposureProvenanceIndex | None = None
+        history_mode = getattr(service, "exposure_history_mode", "legacy")
         if project_exposure:
             observation_uri = service.onelake.table_uri("silver", "exposure_observations")
             _notify_stage_progress(
                 stage_progress_callback, "temporal_retained_load", "started"
             )
+
+            def history_batches(columns: tuple[str, ...]) -> Any:
+                return (
+                    service.delta.iter_row_batches(observation_uri, columns=columns)
+                    if service.delta.version(observation_uri) is not None
+                    else ()
+                )
+
             # Stream the append-only history once, in bounded batches, keeping
             # only the validated rows visible to this generation plus a digest
             # per persisted id; the full table is never materialised.
-            history = load_exposure_observation_history(
-                (
-                    service.delta.iter_row_batches(
-                        observation_uri, columns=OBSERVATION_HISTORY_COLUMNS
-                    )
-                    if service.delta.version(observation_uri) is not None
-                    else ()
-                ),
-                visible_until=source_projected_at,
+            history = (
+                None
+                if history_mode == "slim"
+                else load_exposure_observation_history(
+                    history_batches(OBSERVATION_HISTORY_COLUMNS),
+                    visible_until=source_projected_at,
+                )
+            )
+            slim_history = (
+                load_slim_exposure_history(
+                    history_batches(SLIM_HISTORY_COLUMNS),
+                    generation_id=source_run_id,
+                    visible_until=source_projected_at,
+                )
+                if history_mode in {"slim", "shadow"}
+                else None
             )
             _notify_stage_progress(
                 stage_progress_callback,
                 "temporal_retained_load",
                 "completed",
-                row_count=history.visible_count,
+                row_count=(history or slim_history).visible_count,
                 failure_count=0,
             )
             _notify_stage_progress(
@@ -316,10 +346,8 @@ class FabricProjectionCoordinator:
                 row_count=len(legacy_temporal.observations),
                 failure_count=0,
             )
-            temporal = materialize_temporal_exposure_tables(
-                legacy_temporal,
-                history=history,
-                stage_callback=lambda stage, status, row_count: _notify_stage_progress(
+            def notify_stage(stage: str, status: str, row_count: int) -> None:
+                _notify_stage_progress(
                     stage_progress_callback,
                     stage,
                     status,
@@ -328,9 +356,33 @@ class FabricProjectionCoordinator:
                         if status == "completed"
                         else {}
                     ),
-                ),
-            )
-            del history
+                )
+
+            if history_mode == "slim":
+                temporal = materialize_temporal_exposure_tables_slim(
+                    legacy_temporal,
+                    history=slim_history,
+                    stage_callback=notify_stage,
+                )
+                exposure_gold_provenance = temporal.provenance
+            else:
+                temporal = materialize_temporal_exposure_tables(
+                    legacy_temporal,
+                    history=history,
+                    stage_callback=notify_stage,
+                )
+                if history_mode == "shadow":
+                    slim_temporal = materialize_temporal_exposure_tables_slim(
+                        legacy_temporal, history=slim_history
+                    )
+                    assert_slim_matches_legacy_temporal(
+                        temporal.observation_rows,
+                        temporal.current_rows,
+                        slim_temporal,
+                    )
+                    exposure_gold_provenance = slim_temporal.provenance
+                    del slim_temporal
+            del history, slim_history
             temporal_tables = temporal.write_tables(copy_rows=False)
             datasets.update(temporal_tables)
             claim("temporal_exposure", temporal_tables)
@@ -377,7 +429,8 @@ class FabricProjectionCoordinator:
             _merge_granular_ontology_relationships(
                 datasets["ontology_relationships"], granular_relationships
             )
-            exposure_gold_observation_rows = list(temporal.all_observation_rows)
+            if history_mode != "slim":
+                exposure_gold_observation_rows = list(temporal.all_observation_rows)
             del (
                 container_tables,
                 granular_entities,
@@ -516,6 +569,7 @@ class FabricProjectionCoordinator:
             datasets=datasets,
             groups={group: frozenset(names) for group, names in groups.items()},
             exposure_gold_observation_rows=exposure_gold_observation_rows,
+            exposure_gold_provenance=exposure_gold_provenance,
             ontology_health=ontology_health,
             ontology_entity_count=ontology_entity_count,
             ontology_relationship_count=ontology_relationship_count,

@@ -20,6 +20,10 @@ from typing import TYPE_CHECKING, Any, TypedDict
 import pyarrow as pa
 from deltalake import DeltaTable
 
+from fabric_pipelines.exposure_history_slim import (
+    assert_shadow_gold_matches,
+    resolve_exposure_history_mode,
+)
 from fabric_pipelines.topology_pipeline import derive_edges, to_topology_edge_row
 from fabric_pipelines.vulnerability_pipeline import (
     EXPOSURE_GOLD_GENERATIONS_TABLE,
@@ -27,6 +31,7 @@ from fabric_pipelines.vulnerability_pipeline import (
     ExposureGoldFabricPublisher,
     ExposureGoldStageResult,
 )
+from intelligence.vulnerability.exposure_provenance import ExposureProvenanceIndex
 from ontology.entity_builder import entity_change_version
 from ontology.ontology_sync import OntologyGraphSynchronizer
 from ontology.ontology_validator import OntologyValidator
@@ -686,7 +691,18 @@ class FabricSyncService:
         publication_checkpoint_store: PublicationCheckpointStore | None = None,
         semantic_evolution_callback: Callable[..., None] | None = None,
         native_registry_mapping: bool = False,
+        exposure_history_mode: str | None = None,
     ) -> None:
+        # ``legacy`` (default) | ``slim`` | ``shadow``; see
+        # ``fabric_pipelines.exposure_history_slim``. ``None`` reads
+        # FABRIC_EXPOSURE_HISTORY_MODE.
+        self.exposure_history_mode = (
+            resolve_exposure_history_mode()
+            if exposure_history_mode is None
+            else resolve_exposure_history_mode(
+                {"FABRIC_EXPOSURE_HISTORY_MODE": exposure_history_mode}
+            )
+        )
         # ``source_root`` is normally a local disk path (CLI/manual sync), but
         # the API-triggered refresh path (``inventory_orchestration.
         # run_inventory_refresh_all_connections``) passes the connection
@@ -1082,6 +1098,7 @@ class FabricSyncService:
         ontology_started = source.started_clock
         ontology_health: dict[str, Any] = {}
         exposure_gold_observation_rows: list[dict[str, Any]] | None = None
+        exposure_gold_provenance: ExposureProvenanceIndex | None = None
         exposure_gold_publisher: ExposureGoldFabricPublisher | None = None
         exposure_gold_stage = None
         data_committed = False
@@ -1092,6 +1109,7 @@ class FabricSyncService:
                 exposure_gold_observation_rows = (
                     projection.exposure_gold_observation_rows
                 )
+                exposure_gold_provenance = projection.exposure_gold_provenance
                 ontology_entity_count = projection.ontology_entity_count
                 ontology_relationship_count = projection.ontology_relationship_count
                 source_watermark = projection.source_watermark
@@ -1119,6 +1137,7 @@ class FabricSyncService:
                 exposure_gold_observation_rows = (
                     prepared_checkpoint.exposure_gold_observation_rows
                 )
+                exposure_gold_provenance = prepared_checkpoint.exposure_gold_provenance
                 source_watermark = prepared_checkpoint.source_watermark
                 _notify_stage_progress(
                     stage_progress_callback,
@@ -1259,6 +1278,7 @@ class FabricSyncService:
                     ontology_relationship_count=ontology_relationship_count,
                     datasets=datasets,
                     exposure_gold_observation_rows=(exposure_gold_observation_rows),
+                    exposure_gold_provenance=exposure_gold_provenance,
                 )
                 _notify_stage_progress(
                     stage_progress_callback,
@@ -1382,7 +1402,10 @@ class FabricSyncService:
             )
             gold_table_count = (
                 len(EXPOSURE_GOLD_TABLES) + 1
-                if exposure_gold_observation_rows is not None
+                if (
+                    exposure_gold_observation_rows is not None
+                    or exposure_gold_provenance is not None
+                )
                 and exposure_pointer_store is not None
                 else 0
             )
@@ -1709,11 +1732,26 @@ class FabricSyncService:
             )
             if (
                 exposure_gold_observation_rows is not None
-                and exposure_pointer_store is not None
-            ):
+                or exposure_gold_provenance is not None
+            ) and exposure_pointer_store is not None:
+                # A checkpoint that carries the full history rows (legacy or
+                # shadow, including checkpoints written before this contract)
+                # is always finished by the legacy algorithm so a resumed
+                # generation keeps the identity it was staged under. Only a
+                # rows-free (slim) checkpoint uses the provenance index.
+                slim_gold_index = (
+                    exposure_gold_provenance
+                    if exposure_gold_observation_rows is None
+                    else None
+                )
+                # The legacy call shapes stay exactly as they were.
+                slim_gold_kwargs: dict[str, Any] = (
+                    {} if slim_gold_index is None
+                    else {"provenance_index": slim_gold_index}
+                )
                 exposure_gold_datasets = {
                     table_name: (
-                        exposure_gold_observation_rows
+                        exposure_gold_observation_rows or []
                         if table_name == "silver_exposure_observations"
                         else datasets.get(table_name, [])
                     )
@@ -1726,11 +1764,23 @@ class FabricSyncService:
                 gold_generation_id = _exposure_gold_generation_id(
                     source_run_id,
                     exposure_gold_datasets,
+                    **slim_gold_kwargs,
                 )
+                if (
+                    exposure_gold_observation_rows is not None
+                    and exposure_gold_provenance is not None
+                ):
+                    assert_shadow_gold_matches(
+                        exposure_gold_datasets,
+                        exposure_gold_provenance,
+                        generation_id=gold_generation_id,
+                        projected_at=source_projected_at,
+                    )
                 gold_tables = exposure_gold_products_from_datasets(
                     exposure_gold_datasets,
                     generation_id=gold_generation_id,
                     projected_at=source_projected_at,
+                    **slim_gold_kwargs,
                 )
                 exposure_gold_publisher = ExposureGoldFabricPublisher(
                     table_root=exposure_table_root,
@@ -1830,6 +1880,7 @@ class FabricSyncService:
                         },
                         table_write_intent_callback=begin_gold_table_write,
                         table_result_callback=record_gold_table_result,
+                        **slim_gold_kwargs,
                     )
                 assert_lock_held()
                 _notify_stage_progress(
@@ -4554,8 +4605,16 @@ def _observation_rows_at_or_before(
 def _exposure_gold_generation_id(
     source_run_id: str,
     datasets: Mapping[str, list[dict[str, Any]]],
+    *,
+    provenance_index: ExposureProvenanceIndex | None = None,
 ) -> str:
-    """Bind Gold identity to every deterministic projection input."""
+    """Bind Gold identity to every deterministic projection input.
+
+    With ``provenance_index`` the observation history is bound through its
+    streamed, order-independent digest instead of re-hashing every row. That
+    changes the id's value once (not its meaning); ids are only ever compared
+    for equality, so retained generations and the pointer stay valid.
+    """
     import hashlib
 
     source_coordinates = {
@@ -4570,6 +4629,8 @@ def _exposure_gold_generation_id(
         for row in datasets.get(table_name, ())
         if str(row.get("source_family") or "").strip()
     }
+    if provenance_index is not None:
+        source_coordinates |= provenance_index.source_coordinates
     input_tables = (
         "gold_exposure_current",
         "silver_exposure_observations",
@@ -4586,6 +4647,16 @@ def _exposure_gold_generation_id(
         if table_index:
             digest.update(b",")
         digest.update(json.dumps(table_name).encode())
+        if (
+            provenance_index is not None
+            and table_name == "silver_exposure_observations"
+        ):
+            digest.update(
+                b':{"history_digest":'
+                + json.dumps(provenance_index.history_digest).encode()
+                + b"}"
+            )
+            continue
         digest.update(b":[")
         ordered_rows = sorted(
             (
