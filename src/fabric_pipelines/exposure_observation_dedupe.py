@@ -149,6 +149,11 @@ _NESTED_COMMON: Final[Mapping[str, str]] = {
     "connectionId": STABLE,
     "subscription_connection_id": STABLE,
     "subscriptionConnectionId": STABLE,
+    # Connection context stamped on every raw entity. Classified stable on purpose: a change
+    # in any of them is kept as a real observation (environment_name flips in ~1% of live pairs).
+    "connection_health_status": STABLE,
+    "criticality": STABLE,
+    "environment_name": STABLE,
 }
 
 FAMILY_CLASSES: Final = ("aum", "defender_subassessment", "defender_image")
