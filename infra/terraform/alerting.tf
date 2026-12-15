@@ -848,8 +848,10 @@ locals {
   inventory_publication_job_alerts_enabled = (
     local.inventory_publication_alerts_enabled && local.inventory_job_dispatch_enabled
   )
-  inventory_publication_job_name = try(one(azurerm_container_app_job.inventory_publication[*].name), "")
-  inventory_api_app_name         = azurerm_container_app.api.name
+  # Derived from the same naming convention as the resources, not read from them, so the alert
+  # rules do not depend on the API app or the job and can be applied on their own with -target.
+  inventory_publication_job_name = local.inventory_job_dispatch_enabled ? "${local.base}-inventory-publication" : ""
+  inventory_api_app_name         = "${local.base}-api"
 }
 
 resource "azurerm_monitor_scheduled_query_rules_alert_v2" "inventory_publication_outcome" {
