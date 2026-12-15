@@ -76,9 +76,9 @@ variable "inventory_publication_exposure_history_mode" {
 }
 
 variable "inventory_publication_exposure_observation_dedupe" {
-  description = "Write-time dedupe of unchanged Exposure observations in the inventory publication job: off (default, previous behaviour), shadow (computes and logs what would be dropped, publishes everything) or on (drops redundant observations; changes observation_count/last_observed_at semantics, requires the owner decisions D1-D4). See docs/EXPOSURE_HISTORY_MODES.md."
+  description = "Write-time dedupe of unchanged Exposure observations in the inventory publication job: on (default; the owner accepted D1/D2/D4 on 2026-12-15; drops redundant observations, so observation_count counts recorded changes and last_observed_at is the last change), shadow (computes and logs what would be dropped, publishes everything) or off (previous behaviour). See docs/EXPOSURE_HISTORY_MODES.md."
   type        = string
-  default     = "off"
+  default     = "on"
   nullable    = false
 
   validation {
