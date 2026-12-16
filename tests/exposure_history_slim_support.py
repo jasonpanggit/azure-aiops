@@ -1,4 +1,4 @@
-"""Legacy-vs-slim differential harness for the Exposure history paths."""
+"""Full-history oracle vs slim differential harness for the Exposure history paths."""
 
 from __future__ import annotations
 
@@ -53,7 +53,7 @@ def run_legacy(
     *,
     extra: Mapping[str, list[dict[str, Any]]] | None = None,
     projected_at: str = PROJECTED_AT,
-    observation_dedupe: str = "off",
+    observation_dedupe: bool = True,
 ) -> tuple[Any, ...]:
     try:
         history = load_exposure_observation_history(
@@ -90,7 +90,6 @@ def run_slim(
     *,
     extra: Mapping[str, list[dict[str, Any]]] | None = None,
     projected_at: str = PROJECTED_AT,
-    observation_dedupe: str = "off",
 ) -> tuple[Any, ...]:
     try:
         # Only the slim columns are streamed, like the production reader.
@@ -101,10 +100,9 @@ def run_slim(
             _batches(pruned),
             generation_id=GENERATION,
             visible_until=projected_at,
-            observation_dedupe=observation_dedupe,
         )
         materialized = materialize_temporal_exposure_tables_slim(
-            projection, history=history, observation_dedupe=observation_dedupe
+            projection, history=history
         )
         datasets = {
             **(extra or {}),

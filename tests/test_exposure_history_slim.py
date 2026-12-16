@@ -3,13 +3,8 @@ from __future__ import annotations
 import pytest
 
 from fabric_pipelines.exposure_history_slim import (
-    EXPOSURE_HISTORY_MODE_ENV,
-    ExposureHistoryShadowMismatch,
-    assert_shadow_gold_matches,
-    assert_slim_matches_legacy_temporal,
     load_slim_exposure_history,
     materialize_temporal_exposure_tables_slim,
-    resolve_exposure_history_mode,
 )
 from fabric_pipelines.vulnerability_pipeline import (
     load_exposure_observation_history,
@@ -53,14 +48,6 @@ def _base_history():
             observation(key, event="reintroduced", event_time=iso(4), ingested_at=iso(4)),
         ]
     return persisted_rows(rows)
-
-
-def test_mode_flag_defaults_to_legacy_and_rejects_unknown_values() -> None:
-    assert resolve_exposure_history_mode({}) == "legacy"
-    assert resolve_exposure_history_mode({EXPOSURE_HISTORY_MODE_ENV: " Slim "}) == "slim"
-    assert resolve_exposure_history_mode({EXPOSURE_HISTORY_MODE_ENV: "shadow"}) == "shadow"
-    with pytest.raises(ValueError, match=EXPOSURE_HISTORY_MODE_ENV):
-        resolve_exposure_history_mode({EXPOSURE_HISTORY_MODE_ENV: "fast"})
 
 
 def test_duplicates_versions_future_rows_and_reintroductions() -> None:
@@ -359,86 +346,6 @@ def test_provenance_index_rejects_a_foreign_generation_and_bad_rows() -> None:
         ExposureProvenanceIndex.from_rows([{"type": "header", "contract": "x"}])
 
 
-def test_shadow_helpers_pass_on_equal_and_fail_without_row_data() -> None:
-    persisted, projection = next(
-        scenario
-        for scenario in map(random_scenario, range(40))
-        if run_legacy(*scenario)[0] == "ok"
-    )
-    legacy = materialize_temporal_exposure_tables(
-        projection,
-        history=load_exposure_observation_history([persisted], visible_until=PROJECTED_AT),
-    )
-    slim = materialize_temporal_exposure_tables_slim(
-        projection,
-        history=load_slim_exposure_history(
-            [persisted], generation_id=GENERATION, visible_until=PROJECTED_AT
-        ),
-    )
-    assert_slim_matches_legacy_temporal(
-        legacy.observation_rows, legacy.current_rows, slim
-    )
-    tampered = [dict(row) for row in legacy.current_rows]
-    tampered[0]["observation_count"] += 1
-    with pytest.raises(ExposureHistoryShadowMismatch) as raised:
-        assert_slim_matches_legacy_temporal(
-            legacy.observation_rows, tampered, slim
-        )
-    message = str(raised.value)
-    assert "gold_exposure_current" in message and "1 changed" in message
-    assert tampered[0]["current_key"] not in message
-    assert tampered[0]["target_id"] not in message
-
-
-def test_shadow_gold_comparison_matches_and_detects_a_difference() -> None:
-    persisted, projection, extra = _aum_scenario()
-    legacy = materialize_temporal_exposure_tables(
-        projection,
-        history=load_exposure_observation_history([persisted], visible_until=PROJECTED_AT),
-    )
-    slim = materialize_temporal_exposure_tables_slim(
-        projection,
-        history=load_slim_exposure_history(
-            [persisted], generation_id=GENERATION, visible_until=PROJECTED_AT
-        ),
-    )
-    datasets = {
-        **extra,
-        "gold_exposure_current": list(legacy.current_rows),
-        "silver_exposure_observations": list(legacy.all_observation_rows),
-    }
-    assert_shadow_gold_matches(
-        datasets, slim.provenance, generation_id=GOLD_GENERATION, projected_at=PROJECTED_AT
-    )
-    # An index missing the newest source observations diverges from full history.
-    base = _base_history()
-    base_projection = projection_of([])
-    base_legacy = materialize_temporal_exposure_tables(
-        base_projection,
-        history=load_exposure_observation_history([base], visible_until=PROJECTED_AT),
-    )
-    short = load_slim_exposure_history(
-        [[row for row in base if row["ingested_at"] != iso(4)]],
-        generation_id=GENERATION,
-        visible_until=PROJECTED_AT,
-    )
-    short_index = materialize_temporal_exposure_tables_slim(
-        base_projection, history=short
-    ).provenance
-    base_datasets = {
-        "gold_exposure_current": list(base_legacy.current_rows),
-        "silver_exposure_observations": list(base_legacy.all_observation_rows),
-    }
-    with pytest.raises(ExposureHistoryShadowMismatch) as raised:
-        assert_shadow_gold_matches(
-            base_datasets,
-            short_index,
-            generation_id=GOLD_GENERATION,
-            projected_at=PROJECTED_AT,
-        )
-    assert "gold_exposure_facts" in str(raised.value)
-
-
 def _memory_probe(mode: str, uri, rows: int):
     from tests.test_exposure_history_streaming import _probe, _probe_result
 
@@ -507,60 +414,3 @@ def test_slim_path_memory_is_bounded_at_four_million_rows() -> None:
     used_gib = (peak - baseline) / divisor / 2**30
     assert history.visible_count == keys * runs
     assert used_gib < 3.5
-
-
-def _compare_script():
-    import importlib.util
-    from pathlib import Path
-
-    path = Path(__file__).resolve().parents[1] / "scripts" / "compare_exposure_history_modes.py"
-    spec = importlib.util.spec_from_file_location("compare_exposure_history_modes", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-def test_offline_compare_script_reports_equal_and_prints_no_row_data(
-    tmp_path, capsys
-) -> None:
-    import json
-
-    from fabric.schema_registry import schema_for
-    from storage.delta_writer import DeltaWriteMode, DeltaWriter
-
-    script = _compare_script()
-    persisted, _ = random_scenario(11, keys=25)
-    unique = list({row["observation_id"]: row for row in persisted}.values())
-    table = tmp_path / "silver_exposure_observations"
-    DeltaWriter().write(
-        table,
-        unique,
-        mode=DeltaWriteMode.APPEND,
-        key_columns=("resource_id",),
-        schema=schema_for("silver_exposure_observations"),
-        required_columns=None,
-    )
-
-    assert script.main(["--table-uri", str(table)]) == 0
-    output = capsys.readouterr().out
-    assert "EQUAL" in output
-    assert not any(row["target_id"] in output for row in unique)
-    assert not any(row["observation_id"] in output for row in unique)
-
-    legacy_json, slim_json = tmp_path / "legacy.json", tmp_path / "slim.json"
-    assert script.main(
-        ["--table-uri", str(table), "--mode", "legacy", "--output", str(legacy_json)]
-    ) == 0
-    assert script.main(
-        ["--table-uri", str(table), "--mode", "slim", "--output", str(slim_json)]
-    ) == 0
-    capsys.readouterr()
-    assert script.main(["--compare", str(legacy_json), str(slim_json)]) == 0
-
-    tampered = json.loads(slim_json.read_text())
-    key = next(iter(tampered["key_digests"]["gold_exposure_current"]))
-    tampered["key_digests"]["gold_exposure_current"][key] = "0" * 16
-    slim_json.write_text(json.dumps(tampered))
-    capsys.readouterr()
-    assert script.main(["--compare", str(legacy_json), str(slim_json)]) == 1
-    assert key in capsys.readouterr().out

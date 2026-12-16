@@ -1022,6 +1022,7 @@ def test_exposure_gold_input_view_retains_only_projection_tables(
     def capture_generation(
         _source_run_id: str,
         datasets: Mapping[str, list[dict[str, Any]]],
+        **_kwargs: Any,
     ) -> str:
         captured_keys.update(datasets)
         raise RuntimeError("stop after Gold input construction")
@@ -1187,6 +1188,7 @@ def test_sync_emits_exact_fabric_stage_contract_and_shared_table_total(
         "temporal_observation_combination",
         "temporal_current_projection",
         "temporal_immutable_checks",
+        "temporal_observation_dedupe",
         "container_projection",
         "ontology_construction",
         "ontology_validation",
@@ -1218,6 +1220,11 @@ def test_sync_emits_exact_fabric_stage_contract_and_shared_table_total(
         "temporal_observation_combination": {"row_count", "failure_count"},
         "temporal_current_projection": {"row_count", "failure_count"},
         "temporal_immutable_checks": {"row_count", "failure_count"},
+        "temporal_observation_dedupe": {
+            "dedupe_incoming",
+            "dedupe_dropped",
+            "dedupe_kept",
+        },
         "container_projection": {
             "entity_count",
             "relationship_count",
@@ -1534,7 +1541,7 @@ def test_rerun_restores_prepared_state_and_skips_completed_writes(
     )
     monkeypatch.setattr(
         projection_module,
-        "materialize_temporal_exposure_tables",
+        "materialize_temporal_exposure_tables_slim",
         lambda *_args, **_kwargs: pytest.fail("temporal projection was repeated"),
     )
     monkeypatch.setattr(
@@ -1756,7 +1763,7 @@ def test_fresh_process_exact_replay_survives_prepare_and_high_count_deaths(
 
     monkeypatch.setattr(
         projection_module,
-        "materialize_temporal_exposure_tables",
+        "materialize_temporal_exposure_tables_slim",
         lambda *_args, **_kwargs: pytest.fail(
             "temporal projection was repeated"
         ),
@@ -3771,7 +3778,7 @@ def _record_projector_lock_state(
     ):
         wrap(service, method, method)
     for function in (
-        "materialize_temporal_exposure_tables",
+        "materialize_temporal_exposure_tables_slim",
         "materialize_container_exposure_tables",
     ):
         wrap(projection_module, function, function)
@@ -3811,7 +3818,7 @@ def test_every_domain_projector_runs_before_the_publication_lock(
         "_incident_pipeline_snapshot",
         "_synchronize_ontology",
         "_validate",
-        "materialize_temporal_exposure_tables",
+        "materialize_temporal_exposure_tables_slim",
         "materialize_container_exposure_tables",
     } <= set(calls)
     assert all(state is False for states in calls.values() for state in states)

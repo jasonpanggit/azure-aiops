@@ -1,5 +1,5 @@
-"""Observation dedupe (``FABRIC_EXPOSURE_OBSERVATION_DEDUPE``): allow-list,
-decision rule and off/shadow/on differential equivalence."""
+"""Observation dedupe (always on): allow-list, decision rule and differential
+equivalence against the full-history oracle without dedupe."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ from exposure_history_slim_support import (
     run_legacy,
     run_slim,
 )
-from test_exposure_history_modes import GOLD_TABLES, _Lake
+from test_exposure_history_resume import GOLD_TABLES, _Lake
 
 from fabric.dataset_mapper import (
     _container_image_exposure_row,
@@ -28,10 +28,7 @@ from fabric.dataset_mapper import (
     temporal_products_from_legacy,
 )
 from fabric.schema_registry import schema_for
-from fabric.sync_service import FabricSyncService
-from fabric_pipelines.exposure_history_slim import SLIM_HISTORY_COLUMNS
 from fabric_pipelines.exposure_observation_dedupe import (
-    EXPOSURE_OBSERVATION_DEDUPE_ENV,
     NESTED_FIELD_CLASSIFICATION,
     OBSERVATION_FIELD_CLASSIFICATION,
     PAYLOAD_FIELD_CLASSIFICATION,
@@ -40,11 +37,7 @@ from fabric_pipelines.exposure_observation_dedupe import (
     ObservationDedupeIndex,
     dedupe_log_line,
     family_class,
-    resolve_exposure_observation_dedupe_mode,
     stable_content_digest,
-)
-from fabric_pipelines.vulnerability_pipeline import (
-    materialize_temporal_exposure_tables,
 )
 from intelligence.vulnerability.observations import ExposureObservation
 from onboarding.defender_normalize import (
@@ -66,45 +59,6 @@ EXPECTED_CURRENT_DIFF = {
     "timestamp",
 }
 EXPECTED_FACT_DIFF = {"source_observation_id", "source_generation_id"}
-
-
-# --------------------------------------------------------------------------- #
-# Mode flag
-# --------------------------------------------------------------------------- #
-
-
-def test_mode_defaults_to_off_and_rejects_unknown_values() -> None:
-    assert resolve_exposure_observation_dedupe_mode({}) == "off"
-    assert resolve_exposure_observation_dedupe_mode({EXPOSURE_OBSERVATION_DEDUPE_ENV: " ON "}) == "on"
-    assert resolve_exposure_observation_dedupe_mode({EXPOSURE_OBSERVATION_DEDUPE_ENV: "shadow"}) == "shadow"
-    with pytest.raises(ValueError, match="FABRIC_EXPOSURE_OBSERVATION_DEDUPE"):
-        resolve_exposure_observation_dedupe_mode({EXPOSURE_OBSERVATION_DEDUPE_ENV: "yes"})
-
-
-def test_sync_service_resolves_the_mode_from_env_and_argument(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    lake = _Lake(tmp_path)
-    monkeypatch.delenv(EXPOSURE_OBSERVATION_DEDUPE_ENV, raising=False)
-    assert _service(lake).exposure_observation_dedupe == "off"
-    monkeypatch.setenv(EXPOSURE_OBSERVATION_DEDUPE_ENV, "shadow")
-    assert _service(lake).exposure_observation_dedupe == "shadow"
-    assert _service(lake, "on").exposure_observation_dedupe == "on"
-    with pytest.raises(ValueError, match="FABRIC_EXPOSURE_OBSERVATION_DEDUPE"):
-        _service(lake, "maybe")
-
-
-def _service(lake: _Lake, dedupe: str | None = None, mode: str = "slim") -> FabricSyncService:
-    service = lake.service(mode)
-    return FabricSyncService(
-        source_root=service.source_root,
-        onelake=service.onelake,
-        delta_writer=service.delta,
-        validator=service.validator,
-        write_workers=1,
-        exposure_history_mode=mode,
-        exposure_observation_dedupe=dedupe,
-    )
 
 
 # --------------------------------------------------------------------------- #
@@ -409,12 +363,12 @@ def _obs(
     )
 
 
-def _plan(persisted: list[ExposureObservation], incoming: list[ExposureObservation], mode: str = "on"):
+def _plan(persisted: list[ExposureObservation], incoming: list[ExposureObservation]):
     index = ObservationDedupeIndex()
     for item in persisted:
         index.note(item)
     known = {item.observation_id for item in persisted}
-    return index.plan(incoming, is_known=known.__contains__, mode=mode)
+    return index.plan(incoming, is_known=known.__contains__)
 
 
 def test_unchanged_reobservations_are_dropped_including_inside_one_batch() -> None:
@@ -455,22 +409,20 @@ def test_known_and_unclassifiable_observations_are_never_dropped() -> None:
     index = ObservationDedupeIndex()
     index.note(persisted[0])
     repeat = _obs(1, 2)
-    assert index.plan([repeat], is_known={repeat.observation_id}.__contains__, mode="on").drop_ids == frozenset()
+    assert index.plan([repeat], is_known={repeat.observation_id}.__contains__).drop_ids == frozenset()
     unknown = observation(1, family="Other-Provider", event_time=iso(3), ingested_at=iso(3), payload=_payload("High"))
     assert _plan([unknown], [observation(1, family="Other-Provider", event_time=iso(4), ingested_at=iso(4), payload=_payload("High"))]).drop_ids == frozenset()
 
 
 def test_log_line_is_counts_and_family_names_only() -> None:
-    plan = _plan([_obs(1, 1)], [_obs(1, 2), _obs(2, 2)], mode="shadow")
+    plan = _plan([_obs(1, 1)], [_obs(1, 2), _obs(2, 2)])
     assert dedupe_log_line(plan.report) == (
-        "exposure_dedupe_shadow families=defender incoming=2 would_drop=1 would_keep=1"
+        "exposure_dedupe families=defender incoming=2 dropped=1 kept=1"
     )
-    on = _plan([_obs(1, 1)], [_obs(1, 2)], mode="on")
-    assert dedupe_log_line(on.report).startswith("exposure_dedupe_on families=defender incoming=1 dropped=1 kept=0")
 
 
 # --------------------------------------------------------------------------- #
-# Multi-run differential: off vs on (legacy and slim paths)
+# Multi-run differential: no dedupe (oracle) vs dedupe (oracle and slim paths)
 # --------------------------------------------------------------------------- #
 
 FAMILIES = ("defender_subassessment", "defender_image", "azure_update_manager_missing")
@@ -526,9 +478,9 @@ def _history_scenario(seed: int, runs: int = 14, keys: int = 14) -> list[list[Ex
 def _replay(
     runs: list[list[ExposureObservation]],
     runner: Runner,
-    mode: str,
     *,
     extra_for: Callable[[int, list[ExposureObservation]], dict[str, Any]] | None = None,
+    **runner_kwargs: Any,
 ) -> list[tuple[Any, ...]]:
     persisted: list[dict[str, Any]] = []
     results = []
@@ -538,7 +490,7 @@ def _replay(
             list(persisted),
             projection_of(incoming, **extra.get("projection", {})),
             extra=extra.get("datasets"),
-            observation_dedupe=mode,
+            **runner_kwargs,
         )
         assert result[0] == "ok", result
         results.append(result)
@@ -567,8 +519,8 @@ def test_dedupe_on_keeps_every_replay_column_except_count_and_last_observed(
 ) -> None:
     runs = _history_scenario(seed)
     runner = RUNNERS[path]
-    baseline = _replay(runs, runner, "off")
-    deduped = _replay(runs, runner, "on")
+    baseline = _replay(runs, run_legacy, observation_dedupe=False)
+    deduped = _replay(runs, runner)
     total_off = total_on = 0
     for before, after in zip(baseline, deduped, strict=True):
         total_off += len(before[1])
@@ -588,7 +540,7 @@ def test_dedupe_on_keeps_every_replay_column_except_count_and_last_observed(
 def test_scenarios_cover_flips_reintroduction_unknown_times_and_disappearance() -> None:
     seen: set[str] = set()
     for seed in range(6):
-        for result in _replay(_history_scenario(seed), run_legacy, "off"):
+        for result in _replay(_history_scenario(seed), run_legacy, observation_dedupe=False):
             for row in result[2]:
                 seen.add(f"state:{row['state']}")
                 seen.add(f"quality:{row['first_detection_quality']}")
@@ -604,8 +556,8 @@ def test_scenarios_cover_flips_reintroduction_unknown_times_and_disappearance() 
 def test_dedupe_on_replay_is_identical_to_a_run_that_only_kept_the_kept_rows(path: str) -> None:
     """``observation_count``/``last_observed_at`` follow recorded changes only."""
     runs = _history_scenario(11)
-    deduped = _replay(runs, RUNNERS[path], "on")
-    baseline = _replay(runs, RUNNERS[path], "off")
+    deduped = _replay(runs, RUNNERS[path])
+    baseline = _replay(runs, run_legacy, observation_dedupe=False)
     final_on = _by(deduped[-1][2], "current_key")
     final_off = _by(baseline[-1][2], "current_key")
     assert all(final_on[key]["observation_count"] <= final_off[key]["observation_count"] for key in final_on)
@@ -621,84 +573,19 @@ def test_dedupe_on_replay_is_identical_to_a_run_that_only_kept_the_kept_rows(pat
 
 def test_dedupe_on_is_identical_on_the_legacy_and_slim_paths() -> None:
     runs = _history_scenario(3)
-    legacy = _replay(runs, run_legacy, "on")
-    slim = _replay(runs, run_slim, "on")
+    legacy = _replay(runs, run_legacy)
+    slim = _replay(runs, run_slim)
     for left, right in zip(legacy, slim, strict=True):
         assert left[1] == right[1]
         assert left[2] == right[2]
         assert left[3]["gold_exposure_facts"] == right[3]["gold_exposure_facts"]
 
 
-@pytest.mark.parametrize("path", ["legacy", "slim"])
-@pytest.mark.parametrize("seed", range(3))
-def test_shadow_publishes_exactly_what_off_publishes(seed: int, path: str) -> None:
-    runs = _history_scenario(seed)
-    baseline = _replay(runs, RUNNERS[path], "off")
-    shadow = _replay(runs, RUNNERS[path], "shadow")
-    for left, right in zip(baseline, shadow, strict=True):
-        assert left == right
-
-
-@pytest.mark.parametrize("path", ["legacy", "slim"])
-def test_shadow_counts_match_what_on_drops(path: str) -> None:
-    runs = _history_scenario(5)
-    persisted_on: list[dict[str, Any]] = []
-    persisted_shadow: list[dict[str, Any]] = []
-    for incoming in runs:
-        projection = projection_of(incoming)
-        on = _materialize(persisted_on, projection, "on", path)
-        shadow = _materialize(persisted_shadow, projection, "shadow", path)
-        assert on.dedupe.mode == "on" and shadow.dedupe.mode == "shadow"
-        assert (on.dedupe.incoming, on.dedupe.dropped, on.dedupe.kept) == (
-            shadow.dedupe.incoming,
-            shadow.dedupe.dropped,
-            shadow.dedupe.kept,
-        )
-        assert len(on.observation_rows) + on.dedupe.dropped == len(shadow.observation_rows)
-        # on and shadow persisted histories diverge by design; keep both.
-        persisted_on.extend(on.observation_rows)
-        persisted_shadow.extend(shadow.observation_rows)
-
-
-def _materialize(persisted: list[dict[str, Any]], projection, mode: str, path: str):
-    from fabric_pipelines.exposure_history_slim import (
-        load_slim_exposure_history,
-        materialize_temporal_exposure_tables_slim,
-    )
-    from fabric_pipelines.vulnerability_pipeline import (
-        load_exposure_observation_history,
-    )
-
-    batches = [list(persisted)]
-    if path == "legacy":
-        history = load_exposure_observation_history(batches, observation_dedupe=mode)
-        return materialize_temporal_exposure_tables(projection, history=history, observation_dedupe=mode)
-    pruned = [[{name: row[name] for name in SLIM_HISTORY_COLUMNS} for row in persisted]]
-    history = load_slim_exposure_history(pruned, generation_id=GENERATION, observation_dedupe=mode)
-    return materialize_temporal_exposure_tables_slim(projection, history=history, observation_dedupe=mode)
-
-
-def test_off_builds_no_index_and_reports_nothing() -> None:
-    from fabric_pipelines.vulnerability_pipeline import (
-        load_exposure_observation_history,
-    )
-
-    assert load_exposure_observation_history([[]]).dedupe is None
-    materialized = materialize_temporal_exposure_tables(projection_of([_obs(1, 1)]))
-    assert materialized.dedupe is None
-    with pytest.raises(ValueError, match="dedupe index"):
-        materialize_temporal_exposure_tables(
-            projection_of([_obs(1, 1)]),
-            history=load_exposure_observation_history([[]]),
-            observation_dedupe="on",
-        )
-
-
 def test_dedupe_on_is_a_noop_for_ids_and_for_rows_that_are_kept() -> None:
     """Golden ids: the kept rows are byte-identical to the rows ``off`` writes."""
     runs = _history_scenario(2)
-    off = _replay(runs, run_legacy, "off")
-    on = _replay(runs, run_legacy, "on")
+    off = _replay(runs, run_legacy, observation_dedupe=False)
+    on = _replay(runs, run_legacy)
     off_rows = {row["observation_id"]: row for result in off for row in result[1]}
     for result in on:
         for row in result[1]:
@@ -778,8 +665,8 @@ def test_aum_scopes_and_authoritative_absence_are_unchanged_by_dedupe() -> None:
         }
 
     for path in ("legacy", "slim"):
-        baseline = _replay(runs, RUNNERS[path], "off", extra_for=extra_for)
-        deduped = _replay(runs, RUNNERS[path], "on", extra_for=extra_for)
+        baseline = _replay(runs, run_legacy, extra_for=extra_for, observation_dedupe=False)
+        deduped = _replay(runs, RUNNERS[path], extra_for=extra_for)
         dropped = 0
         for before, after in zip(baseline, deduped, strict=True):
             dropped += len(before[1]) - len(after[1])
@@ -789,163 +676,44 @@ def test_aum_scopes_and_authoritative_absence_are_unchanged_by_dedupe() -> None:
 
 
 # --------------------------------------------------------------------------- #
-# End to end through the sync service: shadow progress/log, kill and resume
+# End to end through the sync service: progress/log, kill and resume
 # --------------------------------------------------------------------------- #
 
 
-class _DedupeLake(_Lake):
-    dedupe = "off"
-
-    def service(self, mode: str) -> FabricSyncService:
-        base = super().service(mode)
-        return FabricSyncService(
-            source_root=base.source_root,
-            onelake=base.onelake,
-            delta_writer=base.delta,
-            validator=base.validator,
-            write_workers=1,
-            exposure_history_mode=mode,
-            exposure_observation_dedupe=self.dedupe,
-        )
-
-
-def _lake(tmp_path: Path, dedupe: str) -> _DedupeLake:
-    lake = _DedupeLake(tmp_path)
-    lake.dedupe = dedupe
-    return lake
-
-
-@pytest.mark.parametrize("history_mode", ["legacy", "slim", "shadow"])
-def test_shadow_reports_counts_in_log_and_stage_progress_and_publishes_like_off(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture, history_mode: str
+def test_dedupe_reports_counts_in_log_and_stage_progress(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     caplog.set_level(logging.INFO)
-    off_lake = _lake(tmp_path / "off", "off")
-    shadow_lake = _lake(tmp_path / "shadow", "shadow")
-    off_events: list[dict[str, Any]] = []
-    shadow_events: list[dict[str, Any]] = []
-    off_lake.sync(history_mode, stage_progress_callback=off_events.append)
-    shadow_lake.sync(history_mode, stage_progress_callback=shadow_events.append)
-    assert all(event["stage"] != "temporal_observation_dedupe" for event in off_events)
+    lake = _Lake(tmp_path)
+    events: list[dict[str, Any]] = []
+    lake.sync(stage_progress_callback=events.append)
     completed = [
         event
-        for event in shadow_events
+        for event in events
         if event["stage"] == "temporal_observation_dedupe" and event["status"] == "completed"
     ]
     assert len(completed) == 1
     event = completed[0]
-    assert event["dedupe_would_drop"] + event["dedupe_would_keep"] == event["dedupe_incoming"] > 0
-    lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("exposure_dedupe_shadow ")]
+    assert event["dedupe_dropped"] + event["dedupe_kept"] == event["dedupe_incoming"] > 0
+    lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("exposure_dedupe ")]
     assert len(lines) == 1
     assert lines[0].endswith(
-        f" incoming={event['dedupe_incoming']} would_drop={event['dedupe_would_drop']} "
-        f"would_keep={event['dedupe_would_keep']}"
+        f" incoming={event['dedupe_incoming']} dropped={event['dedupe_dropped']} "
+        f"kept={event['dedupe_kept']}"
     )
-    for table in ("gold_exposure_current", "silver_exposure_observations"):
-        assert sorted(shadow_lake.table(table), key=lambda row: row["resource_id"]) == sorted(
-            off_lake.table(table), key=lambda row: row["resource_id"]
-        )
-    for name in GOLD_TABLES:
-        assert len(shadow_lake.table(name)) == len(off_lake.table(name))
 
 
-def test_dedupe_on_resumes_a_killed_publication_to_the_same_result(
+def test_a_killed_publication_resumes_to_the_same_result(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    reference = _lake(tmp_path / "reference", "on")
-    reference.sync("slim")
-    killed = _lake(tmp_path / "killed", "on")
-    killed.crash_after_checkpoint("slim", monkeypatch)
-    resumed = killed.sync("slim", replay_source_run_id="source-run-1")
+    reference = _Lake(tmp_path / "reference")
+    reference.sync()
+    killed = _Lake(tmp_path / "killed")
+    killed.crash_after_checkpoint(monkeypatch)
+    resumed = killed.sync(replay_source_run_id="source-run-1")
     assert resumed.status == "completed"
     assert killed.generation() == reference.generation()
     for name in (*GOLD_TABLES, "gold_exposure_current", "silver_exposure_observations"):
         assert sorted(killed.table(name), key=lambda r: json.dumps(r, sort_keys=True, default=str)) == sorted(
             reference.table(name), key=lambda r: json.dumps(r, sort_keys=True, default=str)
         )
-
-
-# --------------------------------------------------------------------------- #
-# scripts/compare_exposure_history_modes.py --simulate-dedupe
-# --------------------------------------------------------------------------- #
-
-
-def _compare_script():
-    import importlib.util
-
-    path = Path(__file__).resolve().parents[1] / "scripts" / "compare_exposure_history_modes.py"
-    spec = importlib.util.spec_from_file_location("compare_exposure_history_modes_sim", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-def _write_table(tmp_path: Path, rows: list[dict[str, Any]]) -> Path:
-    from storage.delta_writer import DeltaWriteMode, DeltaWriter
-
-    table = tmp_path / "silver_exposure_observations"
-    DeltaWriter().write(
-        table,
-        rows,
-        mode=DeltaWriteMode.APPEND,
-        key_columns=("resource_id",),
-        schema=schema_for("silver_exposure_observations"),
-        required_columns=None,
-    )
-    return table
-
-
-@pytest.mark.parametrize("seed", [4, 5, 6])
-def test_simulate_dedupe_reports_counts_only_and_matches_the_real_on_mode(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], seed: int
-) -> None:
-    script = _compare_script()
-    runs = _history_scenario(seed)
-    off = _replay(runs, run_slim, "off")
-    on = _replay(runs, run_slim, "on")
-    rows = [row for result in off for row in result[1]]
-    table = _write_table(tmp_path, rows)
-    output = tmp_path / "sim.json"
-
-    assert script.main(["--table-uri", str(table), "--simulate-dedupe", "--output", str(output)]) == 0
-    printed = capsys.readouterr().out
-    result = json.loads(output.read_text())
-
-    assert "OK:" in printed and result["ok"] and result["violations"] == []
-    for row in rows:
-        assert row["target_id"] not in printed
-        assert row["observation_id"] not in printed
-    classification = result["classification"]
-    assert classification["rows"] == len(rows)
-    per_family = classification["per_family"]
-    kept = sum(item.get("kept", 0) for item in per_family.values())
-    dropped = sum(item.get("dropped", 0) for item in per_family.values())
-    assert kept + dropped == len(rows)
-    # The offline simulation over the full history equals what real ``on`` runs kept.
-    assert kept == sum(len(result[1]) for result in on)
-    movement = classification["field_movement"]["defender_subassessment"]
-    assert movement["pairs"] > 0
-    assert "payload.last_assessed_at [volatile]" in movement["field_diff_counts"]
-    assert "observation.event_time [volatile]" in movement["field_diff_counts"]
-    differences = result["replay_differences"]
-    current = differences["gold_exposure_current"]
-    assert current["unexpected_column_diffs"] == []
-    assert set(current["column_diff_key_counts"]) <= script.CURRENT_EXPECTED_DIFF
-    assert "observation_count" in current["column_diff_key_counts"]
-    facts = differences["gold_exposure_facts"]
-    assert set(facts["column_diff_key_counts"]) <= script.GOLD_EXPECTED_DIFF
-    assert result["observation_count"]["deduped"]["max"] <= result["observation_count"]["full"]["max"]
-
-
-def test_simulate_dedupe_fails_when_a_must_be_identical_column_moves(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    script = _compare_script()
-    runs = _history_scenario(4)
-    table = _write_table(tmp_path, [row for result in _replay(runs, run_slim, "off") for row in result[1]])
-    # A rule that treats every observation of a key as identical loses state flips.
-    monkeypatch.setattr(script, "stable_content_digest", lambda observation: b"same")
-
-    assert script.main(["--table-uri", str(table), "--simulate-dedupe"]) == 1
-    printed = capsys.readouterr().out
-    assert "VIOLATIONS:" in printed

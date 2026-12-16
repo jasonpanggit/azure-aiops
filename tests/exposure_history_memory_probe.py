@@ -4,8 +4,8 @@ Usage: python -m tests.exposure_history_memory_probe
 <build|old|new|legacy|slim> <table_uri> <rows>
 Prints one JSON line. ``old`` is the pre-streaming algorithm (whole table as
 Python rows); ``new`` is the streaming history load. ``legacy`` and ``slim``
-are the two FABRIC_EXPOSURE_HISTORY_MODE paths measured end to end (history
-load, temporal projection, Gold projection and reconciliation).
+are the full-history oracle (with dedupe) and the production slim path, measured
+end to end (history load, temporal projection, Gold projection and reconciliation).
 """
 
 from __future__ import annotations
@@ -116,9 +116,12 @@ def _run_gold(mode: str, uri: str, rows: int) -> dict[str, int]:
         history = load_exposure_observation_history(
             writer.iter_row_batches(Path(uri), columns=OBSERVATION_HISTORY_COLUMNS),
             visible_until=PROJECTED_AT,
+            observation_dedupe=True,
         )
         phases["load"] = _peak_rss_bytes() - baseline
-        result = materialize_temporal_exposure_tables(projection, history=history)
+        result = materialize_temporal_exposure_tables(
+            projection, history=history, observation_dedupe=True
+        )
         del history
         phases["temporal"] = _peak_rss_bytes() - baseline
         datasets = {

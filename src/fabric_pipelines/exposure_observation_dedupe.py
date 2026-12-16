@@ -1,34 +1,21 @@
-"""Write-time dedupe of unchanged Exposure observations (``FABRIC_EXPOSURE_OBSERVATION_DEDUPE``).
+"""Write-time dedupe of unchanged Exposure observations.
 
 Why: for Defender families the provider time that feeds ``event_time`` (and the
-payload's ``last_assessed_at``) moves on every run, so every run mints a new
+payload's ``last_assessed_at``) moves on every run, so every run would mint a new
 ``observation_id`` for every key although nothing about the finding changed
-(~28k new rows per run). Identity is deliberately NOT changed (see
-``docs/EXPOSURE_HISTORY_MODES.md``); instead an incoming observation is dropped
-when its *stable content* equals the stable content of the latest persisted
-observation of the same ``current_key``.
+(~28k new rows per run). Identity is deliberately NOT changed; instead an
+incoming observation is dropped when its *stable content* equals the stable
+content of the latest persisted observation of the same ``current_key``.
 
-Modes
------
-``off`` (default)
-    Byte-for-byte the previous behaviour; no index is built.
-``shadow``
-    Computes what ``on`` would drop, publishes everything exactly like ``off``
-    and reports counts only.
-``on``
-    Drops the redundant observations before they are written. **Not enabled
-    anywhere by default.** It changes the meaning of derived values; see the
-    owner decisions D1-D4 below.
+Dedupe is always on. It changes the meaning of derived values (owner decisions
+D1, D2 and D4 accepted on 2026-12-15):
 
-Owner decisions required before ``on`` (design: exposure-churn-fix-design.md)
------------------------------------------------------------------------------
-D1  ``observation_count`` becomes "recorded state changes", not "runs seen";
-    Gold fact ``source_generation_id`` / ``source_observation_id`` and the
-    findings' ``ingested_at`` / ``run_at`` / ``published_at`` mean "as of the
-    last recorded change". Existing keys keep their historic (inflated) counts.
+D1  ``observation_count`` is "recorded state changes", not "runs seen"; Gold
+    fact ``source_generation_id`` / ``source_observation_id`` and the findings'
+    ``ingested_at`` / ``run_at`` / ``published_at`` mean "as of the last recorded
+    change". Existing keys keep their historic (inflated) counts.
 D2  ``last_observed_at`` and the Gold current ``timestamp`` freeze at the last
     recorded change (no ``silver_exposure_last_seen`` heartbeat table).
-D3  Whether to compact the existing redundant history (not done here).
 D4  Ownership of the per-family allow-list below: adding a field is a reviewed
     change (``tests/test_exposure_observation_dedupe.py`` fails until every
     observation/payload field is classified).
@@ -58,15 +45,11 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any, Final
 
 from intelligence.vulnerability.observations import ExposureObservation
-
-EXPOSURE_OBSERVATION_DEDUPE_ENV: Final = "FABRIC_EXPOSURE_OBSERVATION_DEDUPE"
-EXPOSURE_OBSERVATION_DEDUPE_MODES: Final = ("off", "shadow", "on")
 
 STABLE: Final = "stable"
 VOLATILE: Final = "volatile"
@@ -286,21 +269,6 @@ NESTED_FIELD_CLASSIFICATION: Final[Mapping[str, Mapping[str, str]]] = {
 _NESTED_PAYLOAD_KEY: Final = "payload_json"
 
 
-def resolve_exposure_observation_dedupe_mode(
-    environ: Mapping[str, str] | None = None,
-) -> str:
-    environment = os.environ if environ is None else environ
-    mode = (
-        environment.get(EXPOSURE_OBSERVATION_DEDUPE_ENV, "").strip().lower() or "off"
-    )
-    if mode not in EXPOSURE_OBSERVATION_DEDUPE_MODES:
-        raise ValueError(
-            f"{EXPOSURE_OBSERVATION_DEDUPE_ENV} must be one of "
-            f"{', '.join(EXPOSURE_OBSERVATION_DEDUPE_MODES)}"
-        )
-    return mode
-
-
 def family_class(source_family: str) -> str | None:
     """Map a source family onto an allow-list class; unknown families -> None."""
     normalized = str(source_family or "").strip().casefold()
@@ -396,7 +364,6 @@ def stable_content_digest(observation: ExposureObservation) -> bytes | None:
 class DedupeReport:
     """Counts only; never row data."""
 
-    mode: str
     incoming: int
     dropped: int
     kept: int
@@ -439,7 +406,6 @@ class ObservationDedupeIndex:
         observations: Iterable[ExposureObservation],
         *,
         is_known: Callable[[str], bool],
-        mode: str,
     ) -> DedupePlan:
         """Decide which new observations are redundant; pure (index untouched).
 
@@ -472,7 +438,6 @@ class ObservationDedupeIndex:
         return DedupePlan(
             drop_ids=frozenset(dropped),
             report=DedupeReport(
-                mode=mode,
                 incoming=len(ordered),
                 dropped=len(dropped),
                 kept=len(ordered) - len(dropped),
@@ -484,20 +449,13 @@ class ObservationDedupeIndex:
 def dedupe_log_line(report: DedupeReport) -> str:
     """Sanitized one-line summary: counts and family names only."""
     families = ",".join(report.families) or "none"
-    if report.mode == "shadow":
-        return (
-            f"exposure_dedupe_shadow families={families} incoming={report.incoming} "
-            f"would_drop={report.dropped} would_keep={report.kept}"
-        )
     return (
-        f"exposure_dedupe_{report.mode} families={families} incoming={report.incoming} "
+        f"exposure_dedupe families={families} incoming={report.incoming} "
         f"dropped={report.dropped} kept={report.kept}"
     )
 
 
 __all__ = [
-    "EXPOSURE_OBSERVATION_DEDUPE_ENV",
-    "EXPOSURE_OBSERVATION_DEDUPE_MODES",
     "FAMILY_CLASSES",
     "NESTED_FIELD_CLASSIFICATION",
     "OBSERVATION_FIELD_CLASSIFICATION",
@@ -509,6 +467,5 @@ __all__ = [
     "ObservationDedupeIndex",
     "dedupe_log_line",
     "family_class",
-    "resolve_exposure_observation_dedupe_mode",
     "stable_content_digest",
 ]
