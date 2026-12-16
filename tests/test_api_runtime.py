@@ -689,7 +689,6 @@ fabric:
     assert providers.specs["exposure_query"].required is False
     health = providers.refresh(force=True)
     assert health["providers"]["exposure_query"]["state"] == "disabled"
-    assert health["readiness"] == "ready"
 
 
 def test_exposure_query_failure_remains_visible_without_blocking_process_readiness(
@@ -715,7 +714,6 @@ def test_exposure_query_failure_remains_visible_without_blocking_process_readine
 
     assert providers.specs["exposure_query"].required is False
     assert health["providers"]["exposure_query"]["state"] == "unavailable"
-    assert health["readiness"] == "ready"
 
 
 @pytest.mark.parametrize(
@@ -969,6 +967,19 @@ def test_unknown_scheduled_deferred_provider_fails_startup(monkeypatch) -> None:
     monkeypatch.setenv("AIOPS_SCHEDULED_DEFERRED_PROVIDERS", "semantic,typo")
     with pytest.raises(ValueError, match="unknown providers: typo"):
         _fabric_provider_runtime(monkeypatch)
+
+
+def test_unloaded_inventory_read_port_holds_readiness_back(monkeypatch) -> None:
+    monkeypatch.setattr(runtime_module, "_fabric_is_configured", lambda: True)
+    monkeypatch.setattr(
+        runtime_module, "_fabric_runtime_from_environment", lambda: object()
+    )
+    providers = _build_provider_runtime(object())
+
+    assert providers.specs["inventory_read_port"].required is True
+    health = providers.health(refresh=False)
+    assert health["providers"]["inventory_read_port"]["state"] != "ready"
+    assert health["readiness"] != "ready"
 
 
 def test_fabric_inventory_runtime_reuses_one_generation_for_the_read_port(

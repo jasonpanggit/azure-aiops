@@ -3891,7 +3891,8 @@ def _build_provider_runtime(
     specs["inventory_read_port"] = ProviderSpec(
         loader=load_inventory_read_port,
         configured=True,
-        required=False,
+        # Every inventory route resolves this port; /ready must hold traffic until it loads.
+        required=use_fabric,
         depends_on=() if _inventory_sql_configured() else ("inventory",),
         cache_key=(
             (lambda: fabric_provider_cache_key("inventory"))
