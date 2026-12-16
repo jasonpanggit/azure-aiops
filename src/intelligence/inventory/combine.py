@@ -131,6 +131,7 @@ def _build_candidate_gate(
     storage_options_provider: Callable[[], Mapping[str, str]] | None = None,
 ) -> Callable[[Any], None] | None:
     """Build the pre-promotion candidate gate, or None when its mode is ``off``."""
+    from .attestation_signing import signing_from_environment
     from .product_authority import InventoryProductAuthority
     from .publisher_gate import (
         GateMode,
@@ -144,6 +145,7 @@ def _build_candidate_gate(
     mode, deadline = gate_settings_from_environment()
     if mode is GateMode.OFF:
         return None
+    attestation_signer, attestation_verifier, signature_mode = signing_from_environment()
     root = store.document_root
     resident_run = str(source_manifest.get("runId") or "")
 
@@ -168,7 +170,10 @@ def _build_candidate_gate(
         admission_authority=InventoryProductAuthority(
             publisher.product_root, table_root=table_root,
             storage_options_provider=storage_options_provider,
+            attestation_verifier=attestation_verifier, signature_mode=signature_mode,
         ),
+        attestation_signer=attestation_signer,
+        signature_mode=signature_mode,
     )
 
 
@@ -536,6 +541,7 @@ def _publish_combined_snapshot_to_fabric(
     from storage.locking import MonotonicFenceAllocator
     from storage.onelake_documents import OneLakeDocumentStore
 
+    from .attestation_signing import signing_from_environment
     from .fabric_publication import (
         InventoryProductSubmission,
         build_inventory_domain_product,
@@ -547,6 +553,7 @@ def _publish_combined_snapshot_to_fabric(
     from .status_store import InventoryStatusStager
 
     metrics = FabricMetrics()
+    _signer, attestation_verifier, signature_mode = signing_from_environment()
     with metrics.inventory_product_phase("projection"):
         product = build_inventory_domain_product(
             datasets=datasets,
@@ -575,6 +582,7 @@ def _publish_combined_snapshot_to_fabric(
         rollback_target_check=lambda generation: InventoryProductAuthority(
             product_publisher.product_root, table_root=remote_table_root,
             storage_options_provider=storage_options_provider,
+            attestation_verifier=attestation_verifier, signature_mode=signature_mode,
         ).read_gate_attestation(generation),
     )
     visibility_check = None

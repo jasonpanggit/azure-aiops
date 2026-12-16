@@ -48,6 +48,7 @@ from storage.locking import LeaseLostError
 from storage.onelake_documents import DocumentConflictError
 from storage.product_reads import ProductReadError, read_bounded_verified_generation
 
+from .attestation_signing import AttestationSigner, SignatureMode, sign_document
 from .fabric_contracts import generation_qualified_inventory_contracts
 from .gate_attestation import (
     ATTESTATION_DOCUMENT,
@@ -232,6 +233,8 @@ class InventoryCandidateGate:
         deadline_seconds: float = DEFAULT_DEADLINE_SECONDS,
         page_size: int = DEFAULT_PAGE_SIZE,
         admission_authority: Any = None,
+        attestation_signer: AttestationSigner | None = None,
+        signature_mode: SignatureMode = SignatureMode.OFF,
         monotonic: Callable[[], float] = time.monotonic,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
@@ -248,6 +251,8 @@ class InventoryCandidateGate:
         self._deadline_seconds = deadline_seconds
         self._page_size = page_size
         self._admission_authority = admission_authority
+        self._attestation_signer = attestation_signer
+        self._signature_mode = signature_mode
         self._monotonic = monotonic
         self._now = now
 
@@ -634,6 +639,8 @@ class InventoryCandidateGate:
             "attempt": attempt,
             "recorded_at": result["recorded_at"],
         }
+        if self._signature_mode is not SignatureMode.OFF and self._attestation_signer is not None:
+            document = sign_document(document, self._attestation_signer)
         try:
             self._publisher.create_generation_document(generation, ATTESTATION_DOCUMENT, document)
             return

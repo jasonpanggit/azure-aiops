@@ -4705,6 +4705,10 @@ def _load_inventory_read_port(
     from intelligence.inventory.mapping_repository import SoftwareMappingRepository
 
     eol_review = _load_eol_review_service()
+    # Refuse to start on a bad signature mode or key id; mode off builds nothing.
+    from intelligence.inventory.attestation_signing import signing_from_environment
+
+    _signer, attestation_verifier, signature_mode = signing_from_environment()
     mapping_repository = SoftwareMappingRepository(
         document_store=OneLakeDocumentStore(str(aiops_home())),
         document_name="state/software_mappings.json",
@@ -4731,6 +4735,7 @@ def _load_inventory_read_port(
         authority = InventoryProductAuthority(
             f"{str(root).rstrip('/')}/inventory-products", table_root=table_root,
             storage_options_provider=lambda: build_delta_storage_options(credential),
+            attestation_verifier=attestation_verifier, signature_mode=signature_mode,
         )
         return inventory_product_provider(
             authority, runtime.service.sql_reader, source_root=root,

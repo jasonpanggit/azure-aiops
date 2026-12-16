@@ -28,6 +28,11 @@ from storage.datasets import GenerationPointer, GenerationPointerSnapshot
 from storage.fs import ONELAKE_HOST, is_onelake_uri
 from storage.product_reads import BoundedProductDocuments, ProductReadError
 
+from .attestation_signing import (
+    AttestationVerifier,
+    SignatureMode,
+    verify_document,
+)
 from .fabric_contracts import (
     INVENTORY_PRODUCT_SCHEMA_VERSION,
     generation_qualified_inventory_contracts,
@@ -142,6 +147,8 @@ class InventoryProductAuthority:
         max_rows: int = 50_000,
         max_total_bytes: int = 128 * 1024 * 1024,
         max_document_bytes: int = 4 * 1024 * 1024,
+        attestation_verifier: AttestationVerifier | None = None,
+        signature_mode: SignatureMode = SignatureMode.OFF,
     ) -> None:
         for value in (max_rows, max_total_bytes, max_document_bytes):
             if type(value) is not int or value < 1:
@@ -163,6 +170,8 @@ class InventoryProductAuthority:
         self._attestation_documents = BoundedProductDocuments(
             product_root, max_document_bytes=ATTESTATION_MAX_BYTES
         )
+        self._attestation_verifier = attestation_verifier
+        self._signature_mode = signature_mode
         self._max_rows = max_rows
         self._max_total_bytes = max_total_bytes
 
@@ -231,9 +240,14 @@ class InventoryProductAuthority:
                 if not snapshot.exists:
                     continue
                 try:
-                    return verify_gate_attestation(
+                    attestation = verify_gate_attestation(
                         snapshot.payload, generation=generation, product_hash=manifest.product_hash
                     )
+                    verify_document(
+                        snapshot.payload, self._attestation_verifier, self._signature_mode,
+                        generation=generation,
+                    )
+                    return attestation
                 except ProductReadError as exc:
                     rejected = exc  # an inadmissible marker never hides a later valid one
             raise rejected or ProductReadError("Inventory product gate attestation is missing")
