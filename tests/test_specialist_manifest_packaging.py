@@ -2266,6 +2266,22 @@ def test_live_parity_azure_cli_mode_does_not_require_client_secret_env(tmp_path)
     assert report["reason"] == "candidate_mapping_invalid"
 
 
+def test_live_parity_accepts_the_terraform_client_credentials_auth_mode(tmp_path):
+    module = _parity_module()
+    report = module.run_live(
+        env=_live_env(
+            FOUNDRY_AUTH_MODE="client_credentials",
+            FOUNDRY_CANDIDATE_MAPPING=str(tmp_path / "missing.json"),
+        )
+    )
+
+    assert report["reason"] == "candidate_mapping_invalid"
+
+    blocked = module.run_live(env=_live_env(FOUNDRY_AUTH_MODE="bogus"))
+    assert blocked["status"] == "blocked"
+    assert "FOUNDRY_AUTH_MODE" in blocked["missing_configuration"]
+
+
 def test_live_parity_blocks_disabled_ai_search_configuration(tmp_path):
     module = _parity_module()
     report = module.run_live(
