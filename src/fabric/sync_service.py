@@ -20,14 +20,6 @@ from typing import TYPE_CHECKING, Any, TypedDict
 import pyarrow as pa
 from deltalake import DeltaTable
 
-from fabric_pipelines.exposure_history_slim import (
-    assert_shadow_gold_matches,
-    resolve_exposure_history_mode,
-)
-from fabric_pipelines.exposure_observation_dedupe import (
-    EXPOSURE_OBSERVATION_DEDUPE_ENV,
-    resolve_exposure_observation_dedupe_mode,
-)
 from fabric_pipelines.topology_pipeline import derive_edges, to_topology_edge_row
 from fabric_pipelines.vulnerability_pipeline import (
     EXPOSURE_GOLD_GENERATIONS_TABLE,
@@ -177,8 +169,8 @@ class FabricStageProgress(TypedDict, total=False):
     failure_count: int
     row_count: int
     dedupe_incoming: int
-    dedupe_would_drop: int
-    dedupe_would_keep: int
+    dedupe_dropped: int
+    dedupe_kept: int
     checkpoint_rows_written: int
     checkpoint_bytes_written: int
     completed: int
@@ -206,7 +198,7 @@ _FABRIC_STAGE_FIELDS: dict[str, frozenset[str]] = {
     "temporal_current_projection": frozenset({"row_count", "failure_count"}),
     "temporal_immutable_checks": frozenset({"row_count", "failure_count"}),
     "temporal_observation_dedupe": frozenset(
-        {"dedupe_incoming", "dedupe_would_drop", "dedupe_would_keep"}
+        {"dedupe_incoming", "dedupe_dropped", "dedupe_kept"}
     ),
     "container_projection": frozenset(
         {"entity_count", "relationship_count", "failure_count"}
@@ -701,29 +693,7 @@ class FabricSyncService:
         publication_checkpoint_store: PublicationCheckpointStore | None = None,
         semantic_evolution_callback: Callable[..., None] | None = None,
         native_registry_mapping: bool = False,
-        exposure_history_mode: str | None = None,
-        exposure_observation_dedupe: str | None = None,
     ) -> None:
-        # ``off`` (default) | ``shadow`` | ``on``; see
-        # ``fabric_pipelines.exposure_observation_dedupe``. ``None`` reads
-        # FABRIC_EXPOSURE_OBSERVATION_DEDUPE.
-        self.exposure_observation_dedupe = (
-            resolve_exposure_observation_dedupe_mode()
-            if exposure_observation_dedupe is None
-            else resolve_exposure_observation_dedupe_mode(
-                {EXPOSURE_OBSERVATION_DEDUPE_ENV: exposure_observation_dedupe}
-            )
-        )
-        # ``legacy`` (default) | ``slim`` | ``shadow``; see
-        # ``fabric_pipelines.exposure_history_slim``. ``None`` reads
-        # FABRIC_EXPOSURE_HISTORY_MODE.
-        self.exposure_history_mode = (
-            resolve_exposure_history_mode()
-            if exposure_history_mode is None
-            else resolve_exposure_history_mode(
-                {"FABRIC_EXPOSURE_HISTORY_MODE": exposure_history_mode}
-            )
-        )
         # ``source_root`` is normally a local disk path (CLI/manual sync), but
         # the API-triggered refresh path (``inventory_orchestration.
         # run_inventory_refresh_all_connections``) passes the connection
@@ -1755,11 +1725,11 @@ class FabricSyncService:
                 exposure_gold_observation_rows is not None
                 or exposure_gold_provenance is not None
             ) and exposure_pointer_store is not None:
-                # A checkpoint that carries the full history rows (legacy or
-                # shadow, including checkpoints written before this contract)
-                # is always finished by the legacy algorithm so a resumed
-                # generation keeps the identity it was staged under. Only a
-                # rows-free (slim) checkpoint uses the provenance index.
+                # A checkpoint written before the slim cut-over can still carry
+                # the full history rows; it is finished by the full-history
+                # algorithm so a resumed generation keeps the identity it was
+                # staged under. A rows-free checkpoint uses the provenance
+                # index.
                 slim_gold_index = (
                     exposure_gold_provenance
                     if exposure_gold_observation_rows is None
@@ -1787,16 +1757,6 @@ class FabricSyncService:
                     exposure_gold_datasets,
                     **slim_gold_kwargs,
                 )
-                if (
-                    exposure_gold_observation_rows is not None
-                    and exposure_gold_provenance is not None
-                ):
-                    assert_shadow_gold_matches(
-                        exposure_gold_datasets,
-                        exposure_gold_provenance,
-                        generation_id=gold_generation_id,
-                        projected_at=source_projected_at,
-                    )
                 gold_tables = exposure_gold_products_from_datasets(
                     exposure_gold_datasets,
                     generation_id=gold_generation_id,

@@ -63,30 +63,6 @@ variable "inventory_publication_gate_mode" {
   }
 }
 
-variable "inventory_publication_exposure_history_mode" {
-  description = "Exposure observation history path for the inventory publication job's domain refresh: slim (single streaming pass, bounded memory, default), legacy (previous whole-history path) or shadow (runs both, fails on any difference, publishes legacy). See docs/EXPOSURE_HISTORY_MODES.md."
-  type        = string
-  default     = "slim"
-  nullable    = false
-
-  validation {
-    condition     = contains(["legacy", "slim", "shadow"], var.inventory_publication_exposure_history_mode)
-    error_message = "inventory_publication_exposure_history_mode must be legacy, slim or shadow."
-  }
-}
-
-variable "inventory_publication_exposure_observation_dedupe" {
-  description = "Write-time dedupe of unchanged Exposure observations in the inventory publication job: on (default; the owner accepted D1/D2/D4 on 2026-12-15; drops redundant observations, so observation_count counts recorded changes and last_observed_at is the last change), shadow (computes and logs what would be dropped, publishes everything) or off (previous behaviour). See docs/EXPOSURE_HISTORY_MODES.md."
-  type        = string
-  default     = "on"
-  nullable    = false
-
-  validation {
-    condition     = contains(["off", "shadow", "on"], var.inventory_publication_exposure_observation_dedupe)
-    error_message = "inventory_publication_exposure_observation_dedupe must be off, shadow or on."
-  }
-}
-
 variable "inventory_publication_native_registry_mapping" {
   description = "Publish the qualified native registry pair table without enabling legacy Ontology definition writes."
   type        = bool
@@ -136,8 +112,6 @@ locals {
   inventory_publication_product_env = merge(
     { AIOPS_IDENTITY_SOURCE = "inventory" },
     { AIOPS_INVENTORY_PUBLISHER_GATE_MODE = var.inventory_publication_gate_mode },
-    { FABRIC_EXPOSURE_HISTORY_MODE = var.inventory_publication_exposure_history_mode },
-    { FABRIC_EXPOSURE_OBSERVATION_DEDUPE = var.inventory_publication_exposure_observation_dedupe },
     var.inventory_publication_domain_bootstrap_source_generation != "" ? {
       AIOPS_DOMAIN_BOOTSTRAP_SOURCE_GENERATION = var.inventory_publication_domain_bootstrap_source_generation
     } : {},

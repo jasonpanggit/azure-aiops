@@ -94,9 +94,9 @@ def _block_unrelated_projectors(monkeypatch):
         projection.incident_pipeline,
     ):
         monkeypatch.setattr(pipeline, "run", forbidden)
-    for name in ("materialize_temporal_exposure_tables", "materialize_container_exposure_tables"):
-        monkeypatch.setattr(projection, name, forbidden)
-        monkeypatch.setattr(vulnerability, name, forbidden)
+    monkeypatch.setattr(projection, "materialize_temporal_exposure_tables_slim", forbidden)
+    monkeypatch.setattr(projection, "materialize_container_exposure_tables", forbidden)
+    monkeypatch.setattr(vulnerability, "materialize_container_exposure_tables", forbidden)
 
 
 @pytest.fixture

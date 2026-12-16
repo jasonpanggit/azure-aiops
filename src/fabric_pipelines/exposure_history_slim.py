@@ -1,26 +1,24 @@
-"""Single-pass, bounded temporal Exposure history (the ``slim`` replay path).
+"""Single-pass, bounded temporal Exposure history.
 
-The legacy path keeps every visible observation as a 30-key dict, validates it
-two or three times per run and hands the whole history to Gold and to the
-checkpoint. This module folds the same persisted history once, streaming:
+The publication replay folds the persisted append-only history once,
+streaming, instead of keeping every visible observation as a 30-key dict:
 
 * each persisted row is validated exactly once (``from_dict`` →
   ``validate_integrity``) and reduced to a small tuple holding only what the
   replay reads;
 * the unchanged ``project_current`` fold runs over stand-in objects built from
-  those tuples, so replay semantics cannot drift from the legacy algorithm;
+  those tuples, so replay semantics cannot drift from the full-history
+  algorithm kept in ``fabric_pipelines.vulnerability_pipeline`` as a test
+  oracle and for the backfill writer;
 * Gold provenance is reduced on the fly into an O(keys)
   :class:`ExposureProvenanceIndex` instead of retaining history rows.
 
-``FABRIC_EXPOSURE_HISTORY_MODE`` selects ``legacy`` (default), ``slim`` or
-``shadow`` (runs both, publishes legacy, fails on any difference).
+Unchanged observations are always deduplicated at write time; see
+``fabric_pipelines.exposure_observation_dedupe``.
 """
 
 from __future__ import annotations
 
-import hashlib
-import json
-import os
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Final
@@ -39,11 +37,7 @@ from fabric_pipelines.vulnerability_pipeline import (
     _validate_temporal_rows,
 )
 from intelligence.vulnerability.exposure_projection import (
-    EXPOSURE_GOLD_TABLES,
-    ExposureGoldProjection,
     ExposureTemporalProjection,
-    project_exposure_gold,
-    reconcile_exposure_gold,
 )
 from intelligence.vulnerability.exposure_provenance import (
     ExposureProvenanceIndex,
@@ -55,8 +49,6 @@ from intelligence.vulnerability.observations import (
 )
 from intelligence.vulnerability.projector import project_current
 
-EXPOSURE_HISTORY_MODE_ENV: Final = "FABRIC_EXPOSURE_HISTORY_MODE"
-EXPOSURE_HISTORY_MODES: Final = ("legacy", "slim", "shadow")
 # run_at/published_at are neither validated, hashed into identity nor read by
 # the replay or Gold; everything else is needed to validate a row once.
 SLIM_HISTORY_COLUMNS: Final = tuple(
@@ -64,25 +56,6 @@ SLIM_HISTORY_COLUMNS: Final = tuple(
     for column in OBSERVATION_HISTORY_COLUMNS
     if column not in {"run_at", "published_at"}
 )
-
-
-class ExposureHistoryShadowMismatch(RuntimeError):
-    """Raised when the slim result differs from the legacy result.
-
-    The message names the first differing table and a digest of the differing
-    key; it never contains row data.
-    """
-
-
-def resolve_exposure_history_mode(environ: Mapping[str, str] | None = None) -> str:
-    environment = os.environ if environ is None else environ
-    mode = environment.get(EXPOSURE_HISTORY_MODE_ENV, "").strip().lower() or "legacy"
-    if mode not in EXPOSURE_HISTORY_MODES:
-        raise ValueError(
-            f"{EXPOSURE_HISTORY_MODE_ENV} must be one of "
-            f"{', '.join(EXPOSURE_HISTORY_MODES)}"
-        )
-    return mode
 
 
 class _ReplayObservation:
@@ -173,8 +146,8 @@ class SlimExposureHistory:
     visible_ids: set[str] = field(default_factory=set)
     visible_count: int = 0
     known_count: int = 0
-    # Latest stable digest per key; only built when observation dedupe is on.
-    dedupe: ObservationDedupeIndex | None = None
+    # Latest stable digest per key, used to drop unchanged re-observations.
+    dedupe: ObservationDedupeIndex = field(default_factory=ObservationDedupeIndex)
     _first_visible_digest: dict[str, bytes] = field(default_factory=dict, repr=False)
     _strings: dict[str, str] = field(default_factory=dict, repr=False)
     _identities: dict[tuple, tuple] = field(default_factory=dict, repr=False)
@@ -249,8 +222,7 @@ class SlimExposureHistory:
         )
         self.provenance.add_history_digest(history_input_digest(observation, digest))
         self.provenance.add_observation(observation)
-        if self.dedupe is not None:
-            self.dedupe.note(observation)
+        self.dedupe.note(observation)
 
 
 def load_slim_exposure_history(
@@ -258,13 +230,11 @@ def load_slim_exposure_history(
     *,
     generation_id: str,
     visible_until: str | None = None,
-    observation_dedupe: str = "off",
 ) -> SlimExposureHistory:
     """Stream persisted observation batches into a slim, validated history."""
     history = SlimExposureHistory(
         generation_id=generation_id,
         visible_until=visible_until,
-        dedupe=None if observation_dedupe == "off" else ObservationDedupeIndex(),
     )
     history.add_batches(batches)
     return history
@@ -277,7 +247,7 @@ class SlimTemporalExposureMaterialization:
     observation_rows: tuple[dict[str, Any], ...]
     current_rows: tuple[dict[str, Any], ...]
     provenance: ExposureProvenanceIndex
-    dedupe: DedupeReport | None = None
+    dedupe: DedupeReport
 
     def write_tables(
         self,
@@ -300,36 +270,24 @@ def materialize_temporal_exposure_tables_slim(
     *,
     history: SlimExposureHistory,
     stage_callback: Callable[[str, str, int], None] | None = None,
-    observation_dedupe: str = "off",
 ) -> SlimTemporalExposureMaterialization:
-    """Slim equivalent of ``materialize_temporal_exposure_tables``.
+    """Slim equivalent of ``materialize_temporal_exposure_tables`` (dedupe on).
 
     Produces the same ``observation_rows`` and ``current_rows`` and the same
     stage callbacks; Gold's history input is the provenance index instead of
-    ``all_observation_rows``.
-
-    ``observation_dedupe`` (``off`` | ``shadow`` | ``on``) is documented in
-    ``fabric_pipelines.exposure_observation_dedupe``; ``off`` is unchanged.
+    ``all_observation_rows``. Unchanged re-observations are dropped before
+    they are written (``fabric_pipelines.exposure_observation_dedupe``).
     """
     if projection.generation_id != history.generation_id:
         raise ValueError("Slim history was built for a different generation")
-    dedupe_plan = None
-    if observation_dedupe != "off":
-        if history.dedupe is None:
-            raise ValueError("Observation dedupe requires a history with a dedupe index")
-        dedupe_plan = history.dedupe.plan(
-            projection.observations,
-            is_known=lambda observation_id: (
-                observation_id in history.visible_ids
-                or observation_id in history.known_digests
-            ),
-            mode=observation_dedupe,
-        )
-    drop_ids = (
-        dedupe_plan.drop_ids
-        if dedupe_plan is not None and observation_dedupe == "on"
-        else frozenset()
+    dedupe_plan = history.dedupe.plan(
+        projection.observations,
+        is_known=lambda observation_id: (
+            observation_id in history.visible_ids
+            or observation_id in history.known_digests
+        ),
     )
+    drop_ids = dedupe_plan.drop_ids
     if stage_callback is not None:
         stage_callback("temporal_observation_combination", "started", 0)
     incoming: list[tuple[ExposureObservation, bytes]] = []
@@ -402,130 +360,14 @@ def materialize_temporal_exposure_tables_slim(
         observation_rows=observation_rows,
         current_rows=current_rows,
         provenance=history.provenance.freeze(),
-        dedupe=None if dedupe_plan is None else dedupe_plan.report,
+        dedupe=dedupe_plan.report,
     )
-
-
-def _key_digest(*parts: object) -> str:
-    material = json.dumps([str(part) for part in parts], separators=(",", ":"))
-    return hashlib.sha256(material.encode("utf-8")).hexdigest()[:16]
-
-
-def _row_digest(row: Mapping[str, Any]) -> str:
-    return hashlib.sha256(
-        json.dumps(
-            dict(row), sort_keys=True, separators=(",", ":"), default=str
-        ).encode("utf-8")
-    ).hexdigest()
-
-
-def _compare_keyed(
-    label: str,
-    legacy: Mapping[str, str],
-    slim: Mapping[str, str],
-) -> None:
-    if legacy == slim:
-        return
-    only_legacy = sorted(set(legacy) - set(slim))
-    only_slim = sorted(set(slim) - set(legacy))
-    changed = sorted(key for key in set(legacy) & set(slim) if legacy[key] != slim[key])
-    first = (only_legacy or only_slim or changed)[0]
-    raise ExposureHistoryShadowMismatch(
-        f"Exposure history shadow mismatch in {label}: "
-        f"{len(only_legacy)} legacy-only, {len(only_slim)} slim-only, "
-        f"{len(changed)} changed keys; first differing key digest "
-        f"{_key_digest(first)}"
-    )
-
-
-def assert_slim_matches_legacy_temporal(
-    legacy_observation_rows: Iterable[Mapping[str, Any]],
-    legacy_current_rows: Iterable[Mapping[str, Any]],
-    slim: SlimTemporalExposureMaterialization,
-) -> None:
-    """Fail unless the slim temporal tables equal the legacy tables."""
-    _compare_keyed(
-        EXPOSURE_CURRENT_TABLE,
-        {str(row["current_key"]): _row_digest(row) for row in legacy_current_rows},
-        {str(row["current_key"]): _row_digest(row) for row in slim.current_rows},
-    )
-    _compare_keyed(
-        EXPOSURE_OBSERVATIONS_TABLE,
-        {str(row["observation_id"]): _row_digest(row) for row in legacy_observation_rows},
-        {str(row["observation_id"]): _row_digest(row) for row in slim.observation_rows},
-    )
-
-
-_GOLD_IDENTITY_FIELDS: Final = {
-    "gold_exposure_facts": "fact_id",
-    "gold_exposure_dimensions": "dimension_key",
-    "gold_exposure_facets": "facet_key",
-    "gold_exposure_summaries": "summary_key",
-    "gold_exposure_evidence": "evidence_id",
-}
-
-
-def assert_slim_matches_legacy_gold(
-    legacy: ExposureGoldProjection,
-    slim: ExposureGoldProjection,
-) -> None:
-    """Fail unless every serving table and the reconciliation manifest match."""
-    legacy_tables = legacy.as_tables()
-    slim_tables = slim.as_tables()
-    for table_name in EXPOSURE_GOLD_TABLES:
-        identity = _GOLD_IDENTITY_FIELDS[table_name]
-        _compare_keyed(
-            table_name,
-            {str(row[identity]): _row_digest(row) for row in legacy_tables[table_name]},
-            {str(row[identity]): _row_digest(row) for row in slim_tables[table_name]},
-        )
-    if _row_digest(legacy.reconciliation) != _row_digest(slim.reconciliation):
-        raise ExposureHistoryShadowMismatch(
-            "Exposure history shadow mismatch in the Gold projection reconciliation"
-        )
-
-
-def assert_shadow_gold_matches(
-    datasets: Mapping[str, Iterable[Mapping[str, Any]]],
-    provenance: ExposureProvenanceIndex,
-    *,
-    generation_id: str,
-    projected_at: str,
-) -> None:
-    """Project Gold from full history and from the index; fail on any difference.
-
-    ``datasets`` carries the full ``silver_exposure_observations`` history the
-    legacy algorithm needs. Nothing is published from the slim result.
-    """
-    legacy = project_exposure_gold(
-        datasets, generation_id=generation_id, projected_at=projected_at
-    )
-    slim = project_exposure_gold(
-        datasets,
-        generation_id=generation_id,
-        projected_at=projected_at,
-        provenance_index=provenance,
-    )
-    assert_slim_matches_legacy_gold(legacy, slim)
-    legacy_manifest = reconcile_exposure_gold(datasets, legacy)
-    slim_manifest = reconcile_exposure_gold(datasets, slim, provenance)
-    if _row_digest(legacy_manifest) != _row_digest(slim_manifest):
-        raise ExposureHistoryShadowMismatch(
-            "Exposure history shadow mismatch in the Gold reconciliation manifest"
-        )
 
 
 __all__ = [
-    "EXPOSURE_HISTORY_MODES",
-    "EXPOSURE_HISTORY_MODE_ENV",
     "SLIM_HISTORY_COLUMNS",
-    "ExposureHistoryShadowMismatch",
     "SlimExposureHistory",
     "SlimTemporalExposureMaterialization",
-    "assert_shadow_gold_matches",
-    "assert_slim_matches_legacy_gold",
-    "assert_slim_matches_legacy_temporal",
     "load_slim_exposure_history",
     "materialize_temporal_exposure_tables_slim",
-    "resolve_exposure_history_mode",
 ]

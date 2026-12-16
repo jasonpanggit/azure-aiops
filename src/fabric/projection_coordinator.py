@@ -26,7 +26,6 @@ from fabric_pipelines import (
 )
 from fabric_pipelines.exposure_history_slim import (
     SLIM_HISTORY_COLUMNS,
-    assert_slim_matches_legacy_temporal,
     load_slim_exposure_history,
     materialize_temporal_exposure_tables_slim,
 )
@@ -35,10 +34,7 @@ from fabric_pipelines.exposure_observation_dedupe import (
     dedupe_log_line,
 )
 from fabric_pipelines.vulnerability_pipeline import (
-    OBSERVATION_HISTORY_COLUMNS,
-    load_exposure_observation_history,
     materialize_container_exposure_tables,
-    materialize_temporal_exposure_tables,
 )
 from intelligence.vulnerability.exposure_provenance import ExposureProvenanceIndex
 
@@ -83,8 +79,8 @@ def _report_observation_dedupe(
             "temporal_observation_dedupe",
             "completed",
             dedupe_incoming=report.incoming,
-            dedupe_would_drop=report.dropped,
-            dedupe_would_keep=report.kept,
+            dedupe_dropped=report.dropped,
+            dedupe_kept=report.kept,
         )
     except Exception:  # noqa: BLE001 - observability must remain best-effort.
         _LOGGER.warning("exposure_dedupe_report_failed")
@@ -314,10 +310,7 @@ class FabricProjectionCoordinator:
             failure_count=0,
         )
 
-        exposure_gold_observation_rows: list[dict[str, Any]] | None = None
         exposure_gold_provenance: ExposureProvenanceIndex | None = None
-        history_mode = getattr(service, "exposure_history_mode", "legacy")
-        dedupe_mode = getattr(service, "exposure_observation_dedupe", "off")
         if project_exposure:
             observation_uri = service.onelake.table_uri("silver", "exposure_observations")
             _notify_stage_progress(
@@ -334,30 +327,16 @@ class FabricProjectionCoordinator:
             # Stream the append-only history once, in bounded batches, keeping
             # only the validated rows visible to this generation plus a digest
             # per persisted id; the full table is never materialised.
-            history = (
-                None
-                if history_mode == "slim"
-                else load_exposure_observation_history(
-                    history_batches(OBSERVATION_HISTORY_COLUMNS),
-                    visible_until=source_projected_at,
-                    observation_dedupe=dedupe_mode,
-                )
-            )
-            slim_history = (
-                load_slim_exposure_history(
-                    history_batches(SLIM_HISTORY_COLUMNS),
-                    generation_id=source_run_id,
-                    visible_until=source_projected_at,
-                    observation_dedupe=dedupe_mode,
-                )
-                if history_mode in {"slim", "shadow"}
-                else None
+            slim_history = load_slim_exposure_history(
+                history_batches(SLIM_HISTORY_COLUMNS),
+                generation_id=source_run_id,
+                visible_until=source_projected_at,
             )
             _notify_stage_progress(
                 stage_progress_callback,
                 "temporal_retained_load",
                 "completed",
-                row_count=(history or slim_history).visible_count,
+                row_count=slim_history.visible_count,
                 failure_count=0,
             )
             _notify_stage_progress(
@@ -390,37 +369,14 @@ class FabricProjectionCoordinator:
                     ),
                 )
 
-            if history_mode == "slim":
-                temporal = materialize_temporal_exposure_tables_slim(
-                    legacy_temporal,
-                    history=slim_history,
-                    stage_callback=notify_stage,
-                    observation_dedupe=dedupe_mode,
-                )
-                exposure_gold_provenance = temporal.provenance
-            else:
-                temporal = materialize_temporal_exposure_tables(
-                    legacy_temporal,
-                    history=history,
-                    stage_callback=notify_stage,
-                    observation_dedupe=dedupe_mode,
-                )
-                if history_mode == "shadow":
-                    slim_temporal = materialize_temporal_exposure_tables_slim(
-                        legacy_temporal,
-                        history=slim_history,
-                        observation_dedupe=dedupe_mode,
-                    )
-                    assert_slim_matches_legacy_temporal(
-                        temporal.observation_rows,
-                        temporal.current_rows,
-                        slim_temporal,
-                    )
-                    exposure_gold_provenance = slim_temporal.provenance
-                    del slim_temporal
-            del history, slim_history
-            if temporal.dedupe is not None:
-                _report_observation_dedupe(temporal.dedupe, stage_progress_callback)
+            temporal = materialize_temporal_exposure_tables_slim(
+                legacy_temporal,
+                history=slim_history,
+                stage_callback=notify_stage,
+            )
+            exposure_gold_provenance = temporal.provenance
+            del slim_history
+            _report_observation_dedupe(temporal.dedupe, stage_progress_callback)
             temporal_tables = temporal.write_tables(copy_rows=False)
             datasets.update(temporal_tables)
             claim("temporal_exposure", temporal_tables)
@@ -467,8 +423,6 @@ class FabricProjectionCoordinator:
             _merge_granular_ontology_relationships(
                 datasets["ontology_relationships"], granular_relationships
             )
-            if history_mode != "slim":
-                exposure_gold_observation_rows = list(temporal.all_observation_rows)
             del (
                 container_tables,
                 granular_entities,
@@ -606,7 +560,6 @@ class FabricProjectionCoordinator:
             computed=True,
             datasets=datasets,
             groups={group: frozenset(names) for group, names in groups.items()},
-            exposure_gold_observation_rows=exposure_gold_observation_rows,
             exposure_gold_provenance=exposure_gold_provenance,
             ontology_health=ontology_health,
             ontology_entity_count=ontology_entity_count,
