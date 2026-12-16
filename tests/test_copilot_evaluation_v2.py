@@ -2154,6 +2154,8 @@ def test_every_integrated_fixture_uses_exact_canonical_v2_dispatch(monkeypatch):
 
     def urlopen(request, *, timeout):
         assert timeout == evaluate_agents.REQUEST_TIMEOUT_SECONDS
+        if request.data is None:
+            return _vnet_inventory_response([_DEMO_VNET_ID])
         requests.append(
             (
                 request.full_url,
@@ -2190,9 +2192,236 @@ def test_every_integrated_fixture_uses_exact_canonical_v2_dispatch(monkeypatch):
         assert body["snapshot"]["page_id"] == evaluate_agents._EVALUATION_PAGE_IDS.get(
             case.page_kind, f"eval-{case.case_id}"
         )
-        assert body["snapshot"]["selected_entities"] == []
+        if case.case_id in evaluate_agents._NETWORK_VNET_CASE_IDS:
+            assert body["snapshot"]["selected_entities"] == [
+                {"type": "azure", "resource_id": _DEMO_VNET_ID}
+            ]
+            assert body["snapshot"]["coverage"] == {
+                "visible_count": 1,
+                "total_count": 1,
+                "complete": True,
+            }
+        else:
+            assert body["snapshot"]["selected_entities"] == []
         assert body["snapshot"]["evidence"] == []
         assert body["snapshot"]["material_claims"] == []
+
+
+_DEMO_VNET_ID = (
+    "/subscriptions/sub-a/resourceGroups/rg-net/providers/"
+    "Microsoft.Network/virtualNetworks/demo-vnet"
+)
+
+
+def _vnet_inventory_response(resource_ids: list[str], *, total: int | None = None):
+    rows = [
+        {
+            "resource_id": resource_id,
+            "resource_name": resource_id.rsplit("/", 1)[-1],
+            "resource_type": "Microsoft.Network/virtualNetworks",
+        }
+        for resource_id in resource_ids
+    ]
+    return io.BytesIO(
+        json.dumps(
+            {
+                "data": {"resources": rows},
+                "pagination": {"total": len(rows) if total is None else total},
+            }
+        ).encode()
+    )
+
+
+@pytest.fixture
+def vnet_cache(monkeypatch):
+    evaluate_agents = _load_evaluate_agents()
+    monkeypatch.delenv("AIOPS_EVALUATION_VNET_RESOURCE_ID", raising=False)
+    evaluate_agents._RESOLVED_VNETS.clear()
+    yield evaluate_agents
+    evaluate_agents._RESOLVED_VNETS.clear()
+
+
+def _stub_inventory(monkeypatch, evaluate_agents, resource_ids, **kwargs):
+    requests = []
+
+    def urlopen(request, *, timeout):
+        requests.append(request)
+        return _vnet_inventory_response(resource_ids, **kwargs)
+
+    monkeypatch.setattr(evaluate_agents.urllib.request, "urlopen", urlopen)
+    return requests
+
+
+def test_network_cases_carry_one_scoped_vnet_and_resolve_once(
+    monkeypatch, vnet_cache
+):
+    from operations.orchestration_contract import AzureEntityRef, EvidenceSnapshotV2
+
+    evaluate_agents = vnet_cache
+    requests = _stub_inventory(
+        monkeypatch,
+        evaluate_agents,
+        [_DEMO_VNET_ID.replace("demo-vnet", "other-vnet"), _DEMO_VNET_ID],
+    )
+    cases = {
+        case.case_id: case for case in evaluate_agents.load_cases(_CASES_PATH)
+    }
+    assert evaluate_agents._NETWORK_VNET_CASE_IDS <= set(cases)
+    scope = {"subscription": ["sub-a"]}
+
+    for case_id in sorted(evaluate_agents._NETWORK_VNET_CASE_IDS):
+        case = cases[case_id]
+        assert case.diagnostic_snapshot is None
+        vnet_id = evaluate_agents._resolve_evaluation_vnet(
+            "https://example.invalid", "token", scope
+        )
+        body = evaluate_agents._canonical_evaluation_body(
+            case, scope, vnet_resource_id=vnet_id
+        )
+        snapshot = EvidenceSnapshotV2.model_validate(body["snapshot"])
+        assert len(snapshot.selected_entities) == 1
+        entity = snapshot.selected_entities[0]
+        assert isinstance(entity, AzureEntityRef)
+        assert entity.resource_id == _DEMO_VNET_ID
+        assert "/providers/Microsoft.Network/virtualNetworks/" in entity.resource_id
+
+    assert len(requests) == 1
+    assert "resource_type=microsoft.network%2Fvirtualnetworks" in requests[0].full_url
+    assert "subscription=sub-a" in requests[0].full_url
+    assert requests[0].get_header("Authorization") == "Bearer token"
+
+
+@pytest.mark.parametrize(
+    "resource_ids",
+    [
+        [],
+        [_DEMO_VNET_ID, _DEMO_VNET_ID.replace("rg-net", "rg-other")],
+    ],
+)
+def test_vnet_resolver_rejects_zero_or_many_candidates_with_counts_only(
+    monkeypatch, vnet_cache, resource_ids
+):
+    evaluate_agents = vnet_cache
+    _stub_inventory(monkeypatch, evaluate_agents, resource_ids)
+
+    with pytest.raises(evaluate_agents.EvaluationConfigurationError) as raised:
+        evaluate_agents._resolve_evaluation_vnet(
+            "https://example.invalid", "token", {"subscription": ["sub-a"]}
+        )
+
+    assert "/subscriptions" not in str(raised.value)
+    assert "demo-vnet" in str(raised.value)
+    assert f"{len(resource_ids)} of {len(resource_ids)}" in str(raised.value)
+
+
+def test_vnet_resolver_rejects_truncated_inventory_page(monkeypatch, vnet_cache):
+    evaluate_agents = vnet_cache
+    _stub_inventory(monkeypatch, evaluate_agents, [_DEMO_VNET_ID], total=900)
+
+    with pytest.raises(evaluate_agents.EvaluationConfigurationError, match="900"):
+        evaluate_agents._resolve_evaluation_vnet(
+            "https://example.invalid", "token", {"subscription": ["sub-a"]}
+        )
+
+
+def test_vnet_override_must_appear_in_the_scoped_result(monkeypatch, vnet_cache):
+    evaluate_agents = vnet_cache
+    other = _DEMO_VNET_ID.replace("demo-vnet", "hub-vnet")
+    _stub_inventory(monkeypatch, evaluate_agents, [_DEMO_VNET_ID, other])
+    scope = {"subscription": ["sub-a"]}
+
+    monkeypatch.setenv(
+        "AIOPS_EVALUATION_VNET_RESOURCE_ID", other.upper().replace("/SUBSCRIPTIONS", "/subscriptions")
+    )
+    assert (
+        evaluate_agents._resolve_evaluation_vnet("https://example.invalid", "t", scope)
+        == other
+    )
+
+    evaluate_agents._RESOLVED_VNETS.clear()
+    foreign = other.replace("sub-a", "sub-z")
+    monkeypatch.setenv("AIOPS_EVALUATION_VNET_RESOURCE_ID", foreign)
+    with pytest.raises(evaluate_agents.EvaluationConfigurationError) as raised:
+        evaluate_agents._resolve_evaluation_vnet("https://example.invalid", "t", scope)
+    assert "sub-z" not in str(raised.value)
+
+
+def test_override_vnet_name_replaces_corpus_name_on_the_wire_only(
+    monkeypatch, vnet_cache
+):
+    evaluate_agents = vnet_cache
+    hub = _DEMO_VNET_ID.replace("demo-vnet", "aiops-dev-vnet")
+    _stub_inventory(monkeypatch, evaluate_agents, [hub])
+    monkeypatch.setenv("AIOPS_EVALUATION_VNET_RESOURCE_ID", hub)
+    cases = {
+        case.case_id: case for case in evaluate_agents.load_cases(_CASES_PATH)
+    }
+    corpus_questions = {case_id: case.question for case_id, case in cases.items()}
+    scope = {"subscription": ["sub-a"]}
+    vnet_id = evaluate_agents._resolve_evaluation_vnet(
+        "https://example.invalid", "token", scope
+    )
+
+    for case_id in sorted(evaluate_agents._NETWORK_VNET_CASE_IDS):
+        body = evaluate_agents._canonical_evaluation_body(
+            cases[case_id], scope, vnet_resource_id=vnet_id
+        )
+        assert body["snapshot"]["selected_entities"] == [
+            {"type": "azure", "resource_id": hub}
+        ]
+        assert "demo-vnet" not in body["question"].casefold()
+        if "demo-vnet" in corpus_questions[case_id]:
+            assert body["question"] == "What depends on aiops-dev-vnet?"
+        else:
+            assert body["question"] == corpus_questions[case_id]
+
+    other = next(
+        case
+        for case in cases.values()
+        if case.case_id not in evaluate_agents._NETWORK_VNET_CASE_IDS
+        and case.disposition == "integrated"
+    )
+    other_body = evaluate_agents._canonical_evaluation_body(
+        other, scope, vnet_resource_id=vnet_id
+    )
+    assert other_body["question"] == other.question
+    assert other_body["snapshot"]["selected_entities"] == []
+    # Cases and the corpus keep their recorded question.
+    assert {
+        case.case_id: case.question
+        for case in evaluate_agents.load_cases(_CASES_PATH)
+    } == corpus_questions
+
+
+def test_default_vnet_keeps_the_corpus_question(monkeypatch, vnet_cache):
+    evaluate_agents = vnet_cache
+    case = next(
+        case
+        for case in evaluate_agents.load_cases(_CASES_PATH)
+        if case.case_id == "route.network.depends"
+    )
+
+    body = evaluate_agents._canonical_evaluation_body(
+        case, {"subscription": ["sub-a"]}, vnet_resource_id=_DEMO_VNET_ID
+    )
+
+    assert body["question"] == case.question
+
+
+def test_non_network_case_body_has_no_selected_entities():
+    evaluate_agents = _load_evaluate_agents()
+    case = next(
+        case
+        for case in evaluate_agents.load_cases(_CASES_PATH)
+        if case.case_id not in evaluate_agents._NETWORK_VNET_CASE_IDS
+        and case.disposition == "integrated"
+    )
+
+    body = evaluate_agents._canonical_evaluation_body(
+        case, {"subscription": ["sub-a"]}, vnet_resource_id=_DEMO_VNET_ID
+    )
+
+    assert body["snapshot"]["selected_entities"] == []
 
 
 def test_diagnostic_replay_preserves_valid_inventory_page_context():
@@ -2572,6 +2801,7 @@ def test_production_dispatch_fails_when_a_later_turn_has_no_group_state(
 
 def test_production_dispatch_rejects_a_skipped_thread_revision(
     monkeypatch,
+    vnet_cache,
 ):
     evaluate_agents = _load_evaluate_agents()
     cases = [
@@ -2582,8 +2812,10 @@ def test_production_dispatch_rejects_a_skipped_thread_revision(
     thread_id = "thr-" + "c" * 32
     response_revisions = iter((1, 3))
 
-    def urlopen(_request, *, timeout):
+    def urlopen(request, *, timeout):
         assert timeout == evaluate_agents.REQUEST_TIMEOUT_SECONDS
+        if request.data is None:
+            return _vnet_inventory_response([_DEMO_VNET_ID])
         return io.BytesIO(
             json.dumps(
                 {
@@ -3601,7 +3833,7 @@ def test_dedicated_cases_use_production_contracts_and_two_principals(
     assert all(principal_headers)
 
 
-def test_full_canonical_corpus_real_planner_can_promote(monkeypatch):
+def test_full_canonical_corpus_real_planner_can_promote(monkeypatch, vnet_cache):
     from operations.maf_orchestrator import build_deterministic_fallback
     from operations.orchestration_contract import (
         EvidenceSnapshotV2,
@@ -3708,6 +3940,8 @@ def test_full_canonical_corpus_real_planner_can_promote(monkeypatch):
         assert timeout == evaluate_agents.REQUEST_TIMEOUT_SECONDS
         body = json.loads(request.data.decode()) if request.data else None
         request_path = urllib.parse.urlparse(request.full_url).path
+        if request_path.endswith("/api/v1/inventory/resources"):
+            return _vnet_inventory_response([_DEMO_VNET_ID])
         if request_path.endswith("/api/v1/copilot/investigations"):
             if body.get("thread_id"):
                 raise urllib.error.HTTPError(

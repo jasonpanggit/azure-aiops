@@ -436,9 +436,105 @@ _EVALUATION_PAGE_IDS = {
 }
 
 
+# The fail-closed network drilldown answers "What depends on <vnet>?" only for
+# exactly one selected Azure VNet, so these cases carry one resolved from the
+# caller's authorized inventory. Membership lives here, not in the corpus, so
+# the reviewed dataset and its version stay unchanged.
+_NETWORK_VNET_CASE_IDS = frozenset(
+    {"route.network.depends", "cont.net.turn1", "cont.net.turn2"}
+)
+_EVALUATION_VNET_RESOURCE_TYPE = "microsoft.network/virtualnetworks"
+_EVALUATION_VNET_NAME = "demo-vnet"
+_EVALUATION_VNET_OVERRIDE_ENV = "AIOPS_EVALUATION_VNET_RESOURCE_ID"
+_EVALUATION_VNET_PAGE_LIMIT = 500
+_RESOLVED_VNETS: dict[tuple[str, tuple[tuple[str, tuple[str, ...]], ...]], str] = {}
+
+
+def _needs_selected_vnet(case: Case | EvalCase) -> bool:
+    return (
+        case.case_id in _NETWORK_VNET_CASE_IDS
+        and getattr(case, "diagnostic_snapshot", None) is None
+    )
+
+
+def _resolve_evaluation_vnet(
+    api: str,
+    token: str,
+    requested_scope: dict[str, list[str]],
+) -> str:
+    """Return the one scoped VNet the network-dependency cases select.
+
+    Messages carry counts only: resource ids and tokens never reach run output.
+    """
+
+    key = (
+        api,
+        tuple(
+            (dimension, tuple(values))
+            for dimension, values in sorted(requested_scope.items())
+        ),
+    )
+    cached = _RESOLVED_VNETS.get(key)
+    if cached is not None:
+        return cached
+    response = _send_evaluation_request(
+        api,
+        token,
+        "/api/v1/inventory/resources",
+        None,
+        requested_scope,
+        extra_query=(
+            ("resource_type", _EVALUATION_VNET_RESOURCE_TYPE),
+            ("limit", str(_EVALUATION_VNET_PAGE_LIMIT)),
+        ),
+    )
+    rows = (response.get("data") or {}).get("resources") or []
+    total = (response.get("pagination") or {}).get("total")
+    if isinstance(total, int) and total > len(rows):
+        raise EvaluationConfigurationError(
+            f"scoped inventory has {total} virtual networks, more than the "
+            f"{len(rows)} the evaluator inspected; narrow --subscription"
+        )
+    candidates = [
+        str(row["resource_id"])
+        for row in rows
+        if isinstance(row, Mapping)
+        and isinstance(row.get("resource_id"), str)
+        and str(row.get("resource_type") or "").casefold()
+        == _EVALUATION_VNET_RESOURCE_TYPE
+    ]
+    override = os.environ.get(_EVALUATION_VNET_OVERRIDE_ENV, "").strip()
+    if override:
+        matches = [item for item in candidates if item.casefold() == override.casefold()]
+        description = (
+            f"{_EVALUATION_VNET_OVERRIDE_ENV} matched {len(matches)} of "
+            f"{len(candidates)} scoped virtual networks"
+        )
+    else:
+        matches = [
+            item
+            for item in candidates
+            if item.rstrip("/").rsplit("/", 1)[-1].casefold()
+            == _EVALUATION_VNET_NAME
+        ]
+        description = (
+            f"{len(matches)} of {len(candidates)} scoped virtual networks are "
+            f"named {_EVALUATION_VNET_NAME}"
+        )
+    if len(matches) != 1:
+        raise EvaluationConfigurationError(
+            "network evaluation cases need exactly one selected virtual "
+            f"network; {description}"
+        )
+    _RESOLVED_VNETS[key] = matches[0]
+    return matches[0]
+
+
 def _canonical_evaluation_body(
     case: Case | EvalCase,
     requested_scope: dict[str, list[str]],
+    *,
+    vnet_resource_id: str | None = None,
 ) -> dict[str, Any]:
     provider_state = getattr(case, "provider_state", "normal")
     freshness_status = (
@@ -486,6 +582,24 @@ def _canonical_evaluation_body(
         if snapshot.page_kind != case.page_kind:
             raise EvaluationConfigurationError("diagnostic snapshot page kind differs from case")
         body["snapshot"] = snapshot.model_dump(mode="json")
+    elif vnet_resource_id is not None and case.case_id in _NETWORK_VNET_CASE_IDS:
+        from operations.orchestration_contract import AzureEntityRef
+
+        entity = AzureEntityRef(type="azure", resource_id=vnet_resource_id)
+        body["snapshot"]["selected_entities"] = [entity.model_dump(mode="json")]
+        body["snapshot"]["coverage"] = {
+            "visible_count": 1,
+            "total_count": 1,
+            "complete": True,
+        }
+        # The router requires the dependency question to name the selected
+        # VNet. Only the wire body changes: the case keeps its corpus question.
+        body["question"] = re.sub(
+            re.escape(_EVALUATION_VNET_NAME),
+            lambda _match: entity.resource_id.rstrip("/").rsplit("/", 1)[-1],
+            case.question,
+            flags=re.IGNORECASE,
+        )
     return body
 
 
@@ -495,6 +609,8 @@ def _send_evaluation_request(
     endpoint: str,
     body: dict[str, Any] | None,
     requested_scope: dict[str, list[str]],
+    *,
+    extra_query: tuple[tuple[str, str], ...] = (),
 ) -> dict[str, Any]:
     payload = json.dumps(body).encode() if body is not None else None
     query = urllib.parse.urlencode(
@@ -503,6 +619,7 @@ def _send_evaluation_request(
             for dimension, values in sorted(requested_scope.items())
             for value in values
         ]
+        + list(extra_query)
     )
     request = urllib.request.Request(
         f"{api}{endpoint}?{query}",
@@ -699,7 +816,15 @@ def _investigate(
     continuity_group: str | None = None
     previous_thread: EvaluationThreadState | None = None
     if getattr(case, "disposition", "integrated") == "integrated":
-        body = _canonical_evaluation_body(case, requested_scope)
+        body = _canonical_evaluation_body(
+            case,
+            requested_scope,
+            vnet_resource_id=(
+                _resolve_evaluation_vnet(api, token, requested_scope)
+                if _needs_selected_vnet(case)
+                else None
+            ),
+        )
         continuity_group = getattr(case, "continuity_group", None)
         if continuity_group and thread_states is not None:
             continuity_turn = getattr(case, "continuity_turn", None)
