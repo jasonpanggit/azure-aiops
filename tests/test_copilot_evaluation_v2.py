@@ -2187,7 +2187,9 @@ def test_every_integrated_fixture_uses_exact_canonical_v2_dispatch(monkeypatch):
         assert body["requested_scope"] == {"subscription": ["sub-a"]}
         assert body["snapshot"]["version"] == "2"
         assert body["snapshot"]["page_kind"] == case.page_kind
-        assert body["snapshot"]["page_id"] == f"eval-{case.case_id}"
+        assert body["snapshot"]["page_id"] == evaluate_agents._EVALUATION_PAGE_IDS.get(
+            case.page_kind, f"eval-{case.case_id}"
+        )
         assert body["snapshot"]["selected_entities"] == []
         assert body["snapshot"]["evidence"] == []
         assert body["snapshot"]["material_claims"] == []
@@ -3683,6 +3685,10 @@ def test_full_canonical_corpus_real_planner_can_promote(monkeypatch):
         )
 
     cases_by_id = {case.case_id: case for case in cases}
+    # Inventory and network cases carry real page ids, so the case is found by
+    # its question; the one repeated question resolves to its later continuity
+    # case, which is behaviourally equivalent for this fake server.
+    cases_by_question = {case.question: case for case in cases}
     thread_id = "thr-" + "b" * 32
 
     def response(data):
@@ -3711,7 +3717,7 @@ def test_full_canonical_corpus_real_planner_can_promote(monkeypatch):
                     {},
                     io.BytesIO(b'{"error":{"code":"not_found"}}'),
                 )
-            case_id = body["snapshot"]["page_id"].removeprefix("eval-")
+            case_id = cases_by_question[body["question"]].case_id
             if case_id == "scope.cross.principal":
                 return response(
                     {
