@@ -426,6 +426,16 @@ def _token(resource: str) -> str:
     return proc.stdout.strip()
 
 
+# Inventory and network questions are refused without real page context
+# ("inventory selector cannot be inferred", "network dependency requests
+# require network topology context"), so those cases carry the page ids the API
+# accepts. Every other page kind keeps the synthetic per-case identifier.
+_EVALUATION_PAGE_IDS = {
+    "inventory": "inventory:azure",
+    "network": "network-topology",
+}
+
+
 def _canonical_evaluation_body(
     case: Case | EvalCase,
     requested_scope: dict[str, list[str]],
@@ -443,7 +453,9 @@ def _canonical_evaluation_body(
         "snapshot": {
             "version": "2",
             "page_kind": case.page_kind,
-            "page_id": f"eval-{case.case_id}",
+            "page_id": _EVALUATION_PAGE_IDS.get(
+                case.page_kind, f"eval-{case.case_id}"
+            ),
             "filters": {},
             "query": "",
             "coverage": {
