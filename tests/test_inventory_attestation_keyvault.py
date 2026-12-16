@@ -41,7 +41,7 @@ from intelligence.inventory.attestation_signing import (
 )
 from storage.product_reads import ProductReadError
 
-KEY_URL = "https://aiops-dev.vault.azure.net/keys/inventory-attestation"
+KEY_URL = "https://example-attest.vault.azure.net/keys/inventory-attestation"
 VERSION = "0123456789abcdef0123456789abcdef"
 KID = f"{KEY_URL}/{VERSION}"
 KEY = parse_key_id(KEY_URL)
@@ -179,11 +179,11 @@ def test_failed_fetches_are_not_cached() -> None:
 @pytest.mark.parametrize(
     "kid",
     [
-        f"https://attacker.vault.azure.net/keys/inventory-attestation/{VERSION}",
-        f"https://aiops-dev.vault.azure.net/keys/other-key/{VERSION}",
-        f"http://aiops-dev.vault.azure.net/keys/inventory-attestation/{VERSION}",
-        f"https://aiops-dev.vault.azure.net.evil.test/keys/inventory-attestation/{VERSION}",
-        f"https://u@aiops-dev.vault.azure.net/keys/inventory-attestation/{VERSION}",
+        f"https://example-attacker.vault.azure.net/keys/inventory-attestation/{VERSION}",
+        f"https://example-attest.vault.azure.net/keys/other-key/{VERSION}",
+        f"http://example-attest.vault.azure.net/keys/inventory-attestation/{VERSION}",
+        f"https://example-attest.vault.azure.net.evil.test/keys/inventory-attestation/{VERSION}",
+        f"https://u@example-attest.vault.azure.net/keys/inventory-attestation/{VERSION}",
         KEY_URL,
         f"{KID}/extra",
         "",

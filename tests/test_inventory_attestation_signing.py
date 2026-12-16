@@ -47,7 +47,7 @@ from storage.product_reads import ProductReadError
 
 product = routing.product
 
-KEY_URL = "https://aiops-dev.vault.azure.net/keys/inventory-attestation"
+KEY_URL = "https://example-attest.vault.azure.net/keys/inventory-attestation"
 KID = f"{KEY_URL}/0123456789abcdef0123456789abcdef"
 OTHER_KID = f"{KEY_URL}/fedcba9876543210fedcba9876543210"
 KEY = parse_key_id(KEY_URL)
@@ -202,10 +202,10 @@ def test_mode_off_ignores_configured_key_and_signer(product, signer, verifier, m
 @pytest.mark.parametrize(
     "key_id",
     [
-        None, "", "not a url", "http://aiops-dev.vault.azure.net/keys/k",
-        "https://evil.example.com/keys/k", "https://aiops-dev.vault.azure.net/keys/k/0123456789abcdef",
-        "https://aiops-dev.vault.azure.net/secrets/k", "https://aiops-dev.vault.azure.net/keys/",
-        "https://aiops-dev.vault.azure.net:8443/keys/k", "https://aiops-dev.vault.azure.net/keys/k?x=1",
+        None, "", "not a url", "http://example-attest.vault.azure.net/keys/k",
+        "https://evil.example.com/keys/k", "https://example-attest.vault.azure.net/keys/k/0123456789abcdef",
+        "https://example-attest.vault.azure.net/secrets/k", "https://example-attest.vault.azure.net/keys/",
+        "https://example-attest.vault.azure.net:8443/keys/k", "https://example-attest.vault.azure.net/keys/k?x=1",
     ],
 )
 def test_observe_and_required_refuse_a_missing_or_malformed_key_id(mode, key_id) -> None:
@@ -287,7 +287,7 @@ _FORGERIES = {
     "alg": lambda signed, product: _envelope(signed, alg="RS256"),
     "alg_none": lambda signed, product: _envelope(signed, alg="none"),
     "other_vault": lambda signed, product: _envelope(
-        signed, kid=KID.replace("aiops-dev", "attacker")
+        signed, kid=KID.replace("example-attest", "example-attacker")
     ),
     "other_key_name": lambda signed, product: _envelope(
         signed, kid=KID.replace("inventory-attestation", "other-key")
