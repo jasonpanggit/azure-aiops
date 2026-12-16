@@ -165,8 +165,9 @@ resource "azurerm_user_assigned_identity" "inventory_job_trigger" {
 resource "azurerm_role_definition" "inventory_job_trigger" {
   count = local.inventory_job_dispatch_enabled ? 1 : 0
 
-  name  = "${local.base}-inventory-job-trigger"
-  scope = "/subscriptions/${var.subscription_id}"
+  name        = "${local.base}-inventory-job-trigger"
+  scope       = "/subscriptions/${var.subscription_id}"
+  description = "Start and inspect the inventory publication Job."
   permissions {
     actions = [
       "Microsoft.App/jobs/read",
