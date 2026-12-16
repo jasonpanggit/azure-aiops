@@ -35,6 +35,7 @@ from fabric_pipelines.vulnerability_pipeline import (
     _current_snapshot_observations,
     _observation_fabric_row,
     _validate_temporal_rows,
+    restrict_resolutions_to_open_keys,
 )
 from intelligence.vulnerability.exposure_projection import (
     ExposureTemporalProjection,
@@ -280,6 +281,26 @@ def materialize_temporal_exposure_tables_slim(
     """
     if projection.generation_id != history.generation_id:
         raise ValueError("Slim history was built for a different generation")
+
+    def persisted_active_families(
+        keys: frozenset[str],
+    ) -> dict[str, frozenset[str]]:
+        return {
+            key: frozenset(
+                project_current(
+                    tuple(  # type: ignore[arg-type]
+                        _replay_observation(key, row) for row in history.by_key[key]
+                    ),
+                    generation_id=projection.generation_id,
+                ).active_source_families
+            )
+            for key in keys
+            if key in history.by_key
+        }
+
+    projection = restrict_resolutions_to_open_keys(
+        projection, persisted_active_families
+    )
     dedupe_plan = history.dedupe.plan(
         projection.observations,
         is_known=lambda observation_id: (

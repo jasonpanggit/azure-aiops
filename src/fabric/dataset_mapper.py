@@ -3,7 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -41,6 +41,14 @@ from ontology.relationship_builder import RelationshipBuilder
 #: a VNet in ``VNet``) appears in both, and the typed row is the richer one.
 GENERIC_ENTITY_FILE = "Resource"
 
+#: Closure records for Defender sub-assessments the source reports as healthy,
+#: not applicable or resolved. They only feed temporal Exposure inputs.
+DEFENDER_RESOLUTION_ENTITY_FILE = "DefenderVulnerabilityResolution"
+
+#: Key under which ``InventoryDatasetMapper.load`` hands resolution rows to the
+#: temporal projection when asked; it is not a table and is never published.
+DEFENDER_RESOLUTIONS_KEY = "defender_resolution_inputs"
+
 ENTITY_FILES = (
     "ManagementGroup",
     "Subscription",
@@ -62,6 +70,7 @@ ENTITY_FILES = (
     "ManagedIdentity",
     "DefenderAssessment",
     "DefenderVulnerabilityFinding",
+    DEFENDER_RESOLUTION_ENTITY_FILE,
     "ContainerImageExposure",
     "LogicalImage",
     "ImageDigest",
@@ -83,6 +92,14 @@ ENTITY_FILES = (
 _GRANULAR_CONTAINER_ENTITY_FILES = frozenset(
     {"LogicalImage", "ImageDigest", "VulnerabilityObservation"}
 )
+
+# Persisted entity files that are not inventory entities or ontology nodes.
+_NON_INVENTORY_ENTITY_FILES = _GRANULAR_CONTAINER_ENTITY_FILES | {
+    DEFENDER_RESOLUTION_ENTITY_FILE
+}
+
+# Entity files older generations legitimately lack.
+_OPTIONAL_ENTITY_FILES = frozenset({"Situation", DEFENDER_RESOLUTION_ENTITY_FILE})
 
 ONTOLOGY_ENTITY_TYPES = (
     "Tenant",
@@ -192,8 +209,16 @@ ONTOLOGY_ENTITY_TYPES = (
 
 def temporal_inputs_from_legacy(
     datasets: Mapping[str, list[dict[str, Any]]],
+    *,
+    defender_resolutions: Iterable[Mapping[str, Any]] = (),
 ) -> list[dict[str, Any]]:
-    """Translate retained patch/Defender/image rows without inventing time."""
+    """Translate retained patch/Defender/image rows without inventing time.
+
+    ``defender_resolutions`` are source-inactive sub-assessments. Each becomes a
+    ``healthy`` Defender input, which the event mapping turns into a resolved
+    observation; the stage-time open-key restriction keeps only those that close
+    a persisted open key.
+    """
 
     inputs: list[dict[str, Any]] = []
     for row in datasets.get("silver_patch_findings", ()):
@@ -246,6 +271,22 @@ def temporal_inputs_from_legacy(
                 provider_time=str(row.get("last_assessed_at") or ""),
             )
         )
+    for row in defender_resolutions:
+        weakness_id = str(row.get("cve_id") or "")
+        if not weakness_id:
+            continue
+        inputs.append(
+            _legacy_temporal_input(
+                row,
+                source_family="defender_subassessment",
+                target_id=str(row.get("target_resource_id") or ""),
+                target_kind="server",
+                weakness_id=weakness_id,
+                weakness_kind="cve",
+                status="healthy",
+                provider_time=str(row.get("last_assessed_at") or ""),
+            )
+        )
     for row in datasets.get("silver_container_image_exposure", ()):
         for weakness_id in sorted(
             {str(value).upper() for value in row.get("cve_ids") or () if value}
@@ -282,10 +323,13 @@ def temporal_products_from_legacy(
     *,
     generation_id: str,
     ingested_at: str,
+    defender_resolutions: Iterable[Mapping[str, Any]] = (),
 ) -> ExposureTemporalProjection:
     """Build additive temporal products while legacy products remain intact."""
 
-    inputs = temporal_inputs_from_legacy(datasets)
+    inputs = temporal_inputs_from_legacy(
+        datasets, defender_resolutions=defender_resolutions
+    )
     for row in inputs:
         row["source_generation"] = generation_id
     projection = build_temporal_projection(
@@ -1743,6 +1787,7 @@ class InventoryDatasetMapper:
         source_generation_id: str = "",
         source_manifest: Mapping[str, Any] | None = None,
         source_datasets: Mapping[str, list[dict[str, Any]]] | None = None,
+        include_defender_resolutions: bool = False,
     ) -> dict[str, list[dict[str, Any]]]:
         """Load one connection's mapped inventory from its dataset snapshot.
 
@@ -1762,7 +1807,11 @@ class InventoryDatasetMapper:
             manifest = dict(source_manifest)
 
             def read(name: str) -> list[dict[str, Any]]:
-                if name == "entities/Situation" and name not in source_datasets:
+                if (
+                    name.startswith("entities/")
+                    and name.split("/", 1)[1] in _OPTIONAL_ENTITY_FILES
+                    and name not in source_datasets
+                ):
                     return []
                 if name not in source_datasets:
                     raise ValueError(f"Supplied source dataset is missing: {name}")
@@ -1803,7 +1852,7 @@ class InventoryDatasetMapper:
             [
                 _entity_row(row, entity_type, ingestion_run_id)
                 for entity_type, rows in entities.items()
-                if entity_type not in _GRANULAR_CONTAINER_ENTITY_FILES
+                if entity_type not in _NON_INVENTORY_ENTITY_FILES
                 for row in rows
             ]
         )
@@ -2069,6 +2118,11 @@ class InventoryDatasetMapper:
         datasets["ontology_relationships"].extend(situation_relationships)
         datasets["ontology_rel_situation_affects_resource"] = situation_relationships
         _validate_granular_container_products(datasets)
+        if include_defender_resolutions:
+            datasets[DEFENDER_RESOLUTIONS_KEY] = [
+                _defender_resolution_row(row, ingestion_run_id)
+                for row in entities[DEFENDER_RESOLUTION_ENTITY_FILE]
+            ]
         return datasets
 
 
@@ -2658,6 +2712,11 @@ def _defender_finding_row(row: dict[str, Any], run_id: str) -> dict[str, Any]:
         }
     )
     return result
+
+
+def _defender_resolution_row(row: dict[str, Any], run_id: str) -> dict[str, Any]:
+    """Flatten a source-inactive sub-assessment like its actionable finding."""
+    return _defender_finding_row(row, run_id)
 
 
 def _defender_assessment_row(row: dict[str, Any], run_id: str) -> dict[str, Any]:

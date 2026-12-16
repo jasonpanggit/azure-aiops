@@ -20,6 +20,7 @@ from .defender_normalize import (
     normalize_secure_score,
     normalize_secure_score_control,
     normalize_security_alert,
+    normalize_vulnerability_resolutions,
     normalize_vulnerability_subassessments,
 )
 from .network_normalize import NETWORK_ENTITY_TYPES as _NETWORK_ENTITY_TYPES
@@ -60,6 +61,9 @@ ENTITY_TYPES = (
     "ManagedIdentity",
     "DefenderAssessment",
     "DefenderVulnerabilityFinding",
+    # Closure records for source-inactive sub-assessments. Not graph nodes: they
+    # only feed temporal Exposure inputs, so they never join relationships.
+    "DefenderVulnerabilityResolution",
     "ContainerImageExposure",
     "LogicalImage",
     "ImageDigest",
@@ -292,6 +296,12 @@ class Normalizer:
                         compute_confidence("arg:SecurityResources"),
                     )
 
+        for row in payload.get("defender_subassessments", []):
+            for entity in normalize_vulnerability_resolutions(row, observed):
+                # A key some row still reports unhealthy stays open.
+                if entity["id"] not in entity_index["DefenderVulnerabilityFinding"]:
+                    entity_index["DefenderVulnerabilityResolution"][entity["id"]] = entity
+
         for row in payload.get("defender_alerts", []):
             entity = normalize_security_alert(row, observed)
             if entity is None:
@@ -511,7 +521,8 @@ class Normalizer:
             graph.entities[entity_type] = sorted(entity_index[entity_type].values(), key=lambda item: item["id"])
         known_entity_ids = {
             entity["id"]
-            for entities in graph.entities.values()
+            for entity_type, entities in graph.entities.items()
+            if entity_type != "DefenderVulnerabilityResolution"
             for entity in entities
         }
         graph.relationships = sorted(

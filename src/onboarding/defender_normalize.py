@@ -476,14 +476,41 @@ def normalize_assessment(row: Mapping[str, Any], observed: str) -> dict[str, Any
     }
 
 
+_INACTIVE_SUBASSESSMENT_STATUSES = frozenset(
+    {"healthy", "notapplicable", "not applicable", "resolved"}
+)
+
+
 def normalize_vulnerability_subassessments(
     row: Mapping[str, Any], observed: str
 ) -> list[dict[str, Any]]:
     """Return one actionable vulnerability entity per CVE in a subassessment."""
+    if _status(_mapping(row.get("properties"))).casefold() in _INACTIVE_SUBASSESSMENT_STATUSES:
+        return []
+    return _subassessment_entities(row, observed, "DefenderVulnerabilityFinding")
+
+
+def normalize_vulnerability_resolutions(
+    row: Mapping[str, Any], observed: str
+) -> list[dict[str, Any]]:
+    """Return one resolution record per CVE of a source-inactive subassessment.
+
+    Shares the id, target and CVE construction of the actionable normalizer so a
+    resolution can only name the key its finding was recorded under. Healthy,
+    not applicable and resolved rows are the inverse of the actionable set; the
+    source status text is carried unchanged.
+    """
+    status = _status(_mapping(row.get("properties")))
+    if status.casefold() not in _INACTIVE_SUBASSESSMENT_STATUSES:
+        return []
+    return _subassessment_entities(row, observed, "DefenderVulnerabilityResolution")
+
+
+def _subassessment_entities(
+    row: Mapping[str, Any], observed: str, entity_type: str
+) -> list[dict[str, Any]]:
     properties = _mapping(row.get("properties"))
     status = _status(properties)
-    if status.casefold() in {"healthy", "notapplicable", "not applicable", "resolved"}:
-        return []
     target = _target_resource_id(properties)
     source_id = _text(row.get("id")).casefold()
     cve_ids = _cve_ids(properties)
@@ -507,7 +534,7 @@ def normalize_vulnerability_subassessments(
     result: list[dict[str, Any]] = []
     for cve_id in cve_ids:
         entity = {
-            **_base(row, observed, "DefenderVulnerabilityFinding"),
+            **_base(row, observed, entity_type),
             "id": f"{source_id}|{cve_id.casefold()}",
             "sourceId": _text(row.get("id")),
             "targetResourceId": target,
