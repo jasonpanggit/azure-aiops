@@ -592,6 +592,14 @@ def _canonical_evaluation_body(
             "total_count": 1,
             "complete": True,
         }
+        # The router requires the dependency question to name the selected
+        # VNet. Only the wire body changes: the case keeps its corpus question.
+        body["question"] = re.sub(
+            re.escape(_EVALUATION_VNET_NAME),
+            lambda _match: entity.resource_id.rstrip("/").rsplit("/", 1)[-1],
+            case.question,
+            flags=re.IGNORECASE,
+        )
     return body
 
 

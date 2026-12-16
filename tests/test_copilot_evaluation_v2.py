@@ -2346,6 +2346,68 @@ def test_vnet_override_must_appear_in_the_scoped_result(monkeypatch, vnet_cache)
     assert "sub-z" not in str(raised.value)
 
 
+def test_override_vnet_name_replaces_corpus_name_on_the_wire_only(
+    monkeypatch, vnet_cache
+):
+    evaluate_agents = vnet_cache
+    hub = _DEMO_VNET_ID.replace("demo-vnet", "aiops-dev-vnet")
+    _stub_inventory(monkeypatch, evaluate_agents, [hub])
+    monkeypatch.setenv("AIOPS_EVALUATION_VNET_RESOURCE_ID", hub)
+    cases = {
+        case.case_id: case for case in evaluate_agents.load_cases(_CASES_PATH)
+    }
+    corpus_questions = {case_id: case.question for case_id, case in cases.items()}
+    scope = {"subscription": ["sub-a"]}
+    vnet_id = evaluate_agents._resolve_evaluation_vnet(
+        "https://example.invalid", "token", scope
+    )
+
+    for case_id in sorted(evaluate_agents._NETWORK_VNET_CASE_IDS):
+        body = evaluate_agents._canonical_evaluation_body(
+            cases[case_id], scope, vnet_resource_id=vnet_id
+        )
+        assert body["snapshot"]["selected_entities"] == [
+            {"type": "azure", "resource_id": hub}
+        ]
+        assert "demo-vnet" not in body["question"].casefold()
+        if "demo-vnet" in corpus_questions[case_id]:
+            assert body["question"] == "What depends on aiops-dev-vnet?"
+        else:
+            assert body["question"] == corpus_questions[case_id]
+
+    other = next(
+        case
+        for case in cases.values()
+        if case.case_id not in evaluate_agents._NETWORK_VNET_CASE_IDS
+        and case.disposition == "integrated"
+    )
+    other_body = evaluate_agents._canonical_evaluation_body(
+        other, scope, vnet_resource_id=vnet_id
+    )
+    assert other_body["question"] == other.question
+    assert other_body["snapshot"]["selected_entities"] == []
+    # Cases and the corpus keep their recorded question.
+    assert {
+        case.case_id: case.question
+        for case in evaluate_agents.load_cases(_CASES_PATH)
+    } == corpus_questions
+
+
+def test_default_vnet_keeps_the_corpus_question(monkeypatch, vnet_cache):
+    evaluate_agents = vnet_cache
+    case = next(
+        case
+        for case in evaluate_agents.load_cases(_CASES_PATH)
+        if case.case_id == "route.network.depends"
+    )
+
+    body = evaluate_agents._canonical_evaluation_body(
+        case, {"subscription": ["sub-a"]}, vnet_resource_id=_DEMO_VNET_ID
+    )
+
+    assert body["question"] == case.question
+
+
 def test_non_network_case_body_has_no_selected_entities():
     evaluate_agents = _load_evaluate_agents()
     case = next(
