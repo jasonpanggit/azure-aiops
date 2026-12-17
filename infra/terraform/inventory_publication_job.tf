@@ -182,8 +182,11 @@ resource "azurerm_container_app_job" "inventory_publication" {
   replica_retry_limit          = 0
 
   identity {
-    type         = "UserAssigned"
-    identity_ids = [azurerm_user_assigned_identity.ontology_publisher.id]
+    type = "UserAssigned"
+    identity_ids = concat(
+      [azurerm_user_assigned_identity.ontology_publisher.id],
+      local.inventory_attestation_active ? [azurerm_user_assigned_identity.inventory_attestation_signer[0].id] : [],
+    )
   }
 
   dynamic "secret" {
@@ -267,6 +270,13 @@ resource "azurerm_container_app_job" "inventory_publication" {
       }
       dynamic "env" {
         for_each = local.inventory_publication_graph_refresh_env
+        content {
+          name  = env.key
+          value = env.value
+        }
+      }
+      dynamic "env" {
+        for_each = local.inventory_attestation_job_env
         content {
           name  = env.key
           value = env.value

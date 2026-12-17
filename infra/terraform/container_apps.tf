@@ -118,6 +118,8 @@ locals {
     "NVD_API_KEY",
     "ONTOLOGY_MAINTENANCE_TRUST_CONFIG_SECRET_ID",
   ]
+  # Managed only while the attestation key is enabled, like request mediation.
+  api_inventory_attestation_environment_names = keys(local.inventory_attestation_api_env)
   # Managed only while request mediation is active. Otherwise a snapshot's own
   # entries for these names stay live-only and are preserved verbatim.
   api_azure_mcp_mediation_environment_names = local.azure_mcp_request_mediation_active ? [
@@ -143,6 +145,7 @@ locals {
     if item.name == "AIOPS_SOURCE_REVISION" ? local.api_source_revision_preserved : !(
       contains(local.api_managed_environment_names, item.name) ||
       contains(local.api_azure_mcp_mediation_environment_names, item.name) ||
+      contains(local.api_inventory_attestation_environment_names, item.name) ||
       can(regex(local.api_managed_environment_pattern, item.name))
     )
   ]
@@ -843,6 +846,14 @@ resource "azurerm_container_app" "api" {
           AIOPS_INVENTORY_PUBLICATION_JOB_ID     = azurerm_container_app_job.inventory_publication[0].id
           AIOPS_INVENTORY_JOB_IDENTITY_CLIENT_ID = azurerm_user_assigned_identity.inventory_job_trigger[0].client_id
         } : {}
+        content {
+          name  = env.key
+          value = env.value
+        }
+      }
+
+      dynamic "env" {
+        for_each = local.inventory_attestation_api_env
         content {
           name  = env.key
           value = env.value

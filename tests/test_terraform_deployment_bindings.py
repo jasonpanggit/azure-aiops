@@ -34,6 +34,7 @@ DEFAULTS = {
     "fabric_ontology_name": "TestOntology",
     "deployment_source_revision": "",
     "mediation_active": False,
+    "attestation_active": False,
 }
 
 HOMES = {
@@ -150,6 +151,10 @@ locals {
   ontology_fixture_home               = {json.dumps(HOMES["AIOPS_ONTOLOGY_VALIDATION_FIXTURE_HOME"])}
   foundry_project_endpoint            = "https://foundry.example.test"
   azure_mcp_request_mediation_active  = var.mediation_active
+  inventory_attestation_api_env = var.attestation_active ? {{
+    AIOPS_INVENTORY_ATTESTATION_SIGNING_KEY_ID = "https://vault.example.test/keys/k"
+    AIOPS_INVENTORY_ATTESTATION_SIGNATURE_MODE = "off"
+  }} : {{}}
 }}
 """,
         encoding="utf-8",
@@ -235,6 +240,15 @@ def test_azure_mcp_names_are_snapshot_preserved_unless_mediation_is_active(evalu
     snapshot = [_entry(name, "from-snapshot") for name in MEDIATION_NAMES]
     assert _compact(evaluate(snapshot)["entries"]) == _compact(snapshot)
     assert evaluate(snapshot, mediation_active=True)["entries"] == []
+
+
+def test_attestation_names_are_snapshot_preserved_unless_the_key_is_enabled(evaluate):
+    snapshot = [
+        _entry("AIOPS_INVENTORY_ATTESTATION_SIGNING_KEY_ID", "from-snapshot"),
+        _entry("AIOPS_INVENTORY_ATTESTATION_SIGNATURE_MODE", "from-snapshot"),
+    ]
+    assert _compact(evaluate(snapshot)["entries"]) == _compact(snapshot)
+    assert evaluate(snapshot, attestation_active=True)["entries"] == []
 
 
 def test_source_revision_is_preserved_only_when_terraform_has_no_value(evaluate):

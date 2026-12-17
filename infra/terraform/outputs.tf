@@ -210,3 +210,18 @@ output "ontology_api_state_read_role_contract" {
     path                  = "/Files/aiops/ontology/state"
   } : null
 }
+
+output "inventory_attestation_key_id" {
+  description = "Versionless Key Vault key URL for the inventory gate attestation; null while the signing key is disabled."
+  value       = local.inventory_attestation_active ? local.inventory_attestation_key_url : null
+}
+
+output "inventory_attestation_key_resource_id" {
+  description = "Resource manager id of the attestation key; the scope at which the key-specific roles are assigned."
+  value       = local.inventory_attestation_active ? azapi_resource.inventory_attestation_key[0].id : null
+}
+
+output "inventory_attestation_sign_principal_ids" {
+  description = "Principal ids holding the sign role on the attestation key; empty until the Owner applies role assignments."
+  value       = local.inventory_attestation_roles_active ? [azurerm_role_assignment.inventory_attestation_signer[0].principal_id] : []
+}
