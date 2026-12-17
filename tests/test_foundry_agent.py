@@ -147,6 +147,65 @@ def test_operations_copilot_normalizes_zero_argument_tool_calls() -> None:
     assert plan.steps[0].tool_calls[0].tool == "network_topology"
 
 
+def _incidents_plan(arguments: dict) -> str:
+    return json.dumps({
+        "steps": [{
+            "specialist_id": "resource_health_observability",
+            "tool_calls": [{
+                "tool": "incidents",
+                "arguments": arguments,
+                "citation_ids": ["snapshot:coverage"],
+                "mutation": False,
+            }],
+            "depends_on": [],
+        }],
+        "estimated_tokens": 0,
+        "max_wall_seconds": 30,
+        "mutation_intent": False,
+    })
+
+
+def _resource_health_request(selected_entities: list[dict]) -> InvestigationRequest:
+    return InvestigationRequest(
+        question="What is the current health of this resource?",
+        requested_scope={"subscription": ["sub-a"]},
+        snapshot=EvidenceSnapshotV2(
+            page_kind="resource_health",
+            page_id="resource-health",
+            coverage=SnapshotCoverage(visible_count=0, total_count=0, complete=True),
+            selected_entities=selected_entities,
+        ),
+    )
+
+
+_SCENARIO_ARGUMENTS = {
+    "scenario": "resource_health_timeline",
+    "resource_id": "/subscriptions/sub-a/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/vm",
+    "since": "2026-12-01T00:00:00Z",
+    "until": "2026-12-02T00:00:00Z",
+}
+
+
+def test_planner_drops_unbindable_scenario_arguments_without_a_selected_entity() -> None:
+    coordinator = _Coordinator([_incidents_plan(dict(_SCENARIO_ARGUMENTS))])
+
+    plan = FoundryCoordinatorPlanner(coordinator)(_resource_health_request([]))
+
+    assert plan.steps[0].tool_calls[0].tool == "incidents"
+    assert plan.steps[0].tool_calls[0].arguments == {}
+
+
+def test_planner_keeps_scenario_arguments_when_the_snapshot_binds_a_resource() -> None:
+    coordinator = _Coordinator([_incidents_plan(dict(_SCENARIO_ARGUMENTS))])
+    request = _resource_health_request([
+        {"type": "azure", "resource_id": _SCENARIO_ARGUMENTS["resource_id"]}
+    ])
+
+    plan = FoundryCoordinatorPlanner(coordinator)(request)
+
+    assert plan.steps[0].tool_calls[0].arguments == _SCENARIO_ARGUMENTS
+
+
 def test_operations_copilot_synthesis_requires_citation_closed_json() -> None:
     coordinator = _Coordinator([
         json.dumps({
