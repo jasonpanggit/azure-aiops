@@ -427,6 +427,40 @@ def test_failed_patch_starter_does_not_join_unrelated_inventory(
     assert agent.calls == []
 
 
+def test_compatibility_tool_calls_name_the_specialist_they_ran_for(
+    client, monkeypatch
+):
+    def execute(tool, _arguments, **_kwargs):
+        return ToolResult(status="ok", data={"tool": tool})
+
+    monkeypatch.setattr("operations.investigation.call_tool", execute)
+
+    response = _investigate(client, "Ask across all pages: what are today's top risks?")
+
+    assert response.status_code == 200
+    body = response.json()["data"]
+    assert body["selected_specialists"] == ["vulnerability"]
+    assert body["tool_calls"]
+    assert [call["specialist_id"] for call in body["tool_calls"]] == [
+        "vulnerability"
+    ] * len(body["tool_calls"])
+
+
+def test_compatibility_tool_calls_stay_unattributed_without_a_specialist(
+    client, monkeypatch
+):
+    def execute(tool, _arguments, **_kwargs):
+        return ToolResult(status="ok", data={"tool": tool})
+
+    monkeypatch.setattr("operations.investigation.call_tool", execute)
+
+    response = _investigate(client, "hello", tool="inventory_resources")
+
+    body = response.json()["data"]
+    assert body["selected_specialists"] == []
+    assert all("specialist_id" not in call for call in body["tool_calls"])
+
+
 def test_investigation_reports_fact_status_ok_for_matched_service(client):
     body = _investigate(client, "Tell me about Retail Banking").json()["data"]
     matched = [
