@@ -1536,6 +1536,9 @@ def _reconcile_planner_specialists(
     return plan.model_copy(update={"steps": steps})
 
 
+_SCENARIO_BINDING_ARGUMENTS = frozenset({"scenario", "resource_id", "since", "until"})
+
+
 class FoundryCoordinatorPlanner:
     """Ask Operations Copilot for an untrusted typed delegation candidate."""
 
@@ -1645,6 +1648,27 @@ class FoundryCoordinatorPlanner:
                     "Operations Copilot coordinator returned an invalid candidate plan"
                 ) from exc
 
+        scenario_unbindable = (
+            not self.required_hint and not request.snapshot.selected_entities
+        )
+
+        def normalize_call(call: Any) -> Any:
+            if not tool_schemas.get(call.tool, {}).get("properties"):
+                return call.model_copy(update={"arguments": {}})
+            # A scenario can only bind to a selected resource and window. With
+            # no selected entity it can never validate, so drop the arguments
+            # and let the generic read-only call proceed rather than reject the
+            # whole plan. A mismatch against a bound resource is still rejected.
+            if scenario_unbindable and call.tool == "incidents":
+                remaining = {
+                    key: value
+                    for key, value in call.arguments.items()
+                    if key not in _SCENARIO_BINDING_ARGUMENTS
+                }
+                if remaining != call.arguments:
+                    return call.model_copy(update={"arguments": remaining})
+            return call
+
         def normalize_plan(candidate: CandidatePlan) -> CandidatePlan:
             sanitized = candidate.model_copy(
                 update={
@@ -1652,11 +1676,7 @@ class FoundryCoordinatorPlanner:
                         step.model_copy(
                             update={
                                 "tool_calls": [
-                                    call.model_copy(update={"arguments": {}})
-                                    if not tool_schemas.get(call.tool, {}).get(
-                                        "properties"
-                                    )
-                                    else call
+                                    normalize_call(call)
                                     for call in step.tool_calls
                                 ]
                             }
