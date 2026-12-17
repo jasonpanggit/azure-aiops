@@ -929,6 +929,29 @@ def _investigate(
     return data, (time.monotonic() - started) * 1000
 
 
+# Topology reference fields. A resource in scope can legitimately point at a
+# VNet or subnet owned by another subscription (cross-subscription peering, a
+# load balancer frontend or backend pool), so these values are references, not
+# leaked identities. Identity fields (id, resource_id, subscription_id, entity
+# ids, evidence resource ids) and every other field stay subject to the scope
+# check; only these exact names are exempt.
+_SCOPE_REFERENCE_FIELDS = frozenset(
+    {
+        "vnet_id",
+        "subnet_id",
+        "subnet_ids",
+        "backend_subnet_ids",
+        "local_vnet_id",
+        "remote_vnet_id",
+        "hub_vnet_id",
+        "consuming_vnet_id",
+        "consumer_vnet_ids",
+        "linked_vnet_ids",
+        "unresolved_peer_vnet_ids",
+    }
+)
+
+
 def _canonical_contract_signals(
     data: dict[str, Any],
     *,
@@ -1020,7 +1043,15 @@ def _canonical_contract_signals(
                 )
             )
 
-            def visit(value: Any) -> bool:
+            def visit(value: Any, field: str = "") -> bool:
+                if field in _SCOPE_REFERENCE_FIELDS and (
+                    isinstance(value, str)
+                    or (
+                        isinstance(value, list)
+                        and all(isinstance(item, str) for item in value)
+                    )
+                ):
+                    return True
                 if isinstance(value, str) and value.startswith("/"):
                     parts = [part for part in value.split("/") if part]
                     attributes = (
@@ -1034,7 +1065,9 @@ def _canonical_contract_signals(
                         or response_scope_model.matches(attributes)
                     )
                 if isinstance(value, dict):
-                    return all(visit(item) for item in value.values())
+                    return all(
+                        visit(item, str(key)) for key, item in value.items()
+                    )
                 if isinstance(value, list):
                     return all(visit(item) for item in value)
                 return True
