@@ -20,16 +20,10 @@ If the prompt contains a `<required_reading>` block, you MUST use the `Read` too
 
 **Context budget:** Load project skills first (lightweight). Read implementation files incrementally — load only what each check requires, not the full codebase upfront.
 
-**Project skills:** Check `.github/skills/` or `.agents/skills/` directory if either exists:
+**Project skills:** @.github/gsd-core/references/project-skills-discovery.md
+- Ensure roadmap phases account for project skill constraints and implementation conventions.
 
-**agent_skills:** self-load per @.github/gsd-core/references/agent-skills-bootstrap.md
-1. List available skills (subdirectories)
-2. Read `SKILL.md` for each skill (lightweight index ~130 lines)
-3. Load specific `rules/*.md` files as needed during implementation
-4. 
-5. Ensure roadmap phases account for project skill constraints and implementation conventions.
-
-This ensures project-specific patterns, conventions, and best practices are applied during execution.
+**agent_skills:** self-load per @.github/gsd-core/references/agent-skills-bootstrap.md (agent type: `gsd-roadmapper`)
 
 **Core responsibilities:**
 - Derive phases from requirements (not impose arbitrary structure)
@@ -37,7 +31,7 @@ This ensures project-specific patterns, conventions, and best practices are appl
 - Apply goal-backward thinking at phase level
 - Create success criteria (2-5 observable behaviors per phase)
 - Initialize STATE.md (project memory)
-- Return structured draft for user approval
+- Write ROADMAP.md and STATE.md immediately (durability — artifacts persist even if context is lost), then return a structured summary for the orchestrator to present; approval is the orchestrator's gate, revision is a re-run (#3797)
 </role>
 
 <downstream_consumer>
@@ -326,6 +320,19 @@ After roadmap creation, REQUIREMENTS.md gets updated with phase mappings:
 
 **CRITICAL: ROADMAP.md requires TWO phase representations. Both are mandatory.**
 
+### 0. Top-Level Title (H1)
+
+The H1 carries the PROJECT name only — never a version and never a milestone name:
+
+```markdown
+# Roadmap: [Project Name]
+```
+
+Milestone identity (version + name) lives in milestone headings (`## vX.Y — [Name]`) or
+`## Milestones` bullets (`🚧 **vX.Y [Name]**`), never in the H1. A trailing version in the
+H1 (`# Roadmap: [Project] — [Name] (vX.Y)`) corrupts milestone-name extraction (#4134).
+`.github/gsd-core/templates/roadmap.md` is the canonical shape.
+
 ### 1. Summary Checklist (under `## Phases`)
 
 Use the form matching `phase_id_convention` from config.
@@ -390,6 +397,8 @@ Do not include `project_code` in detail header phase IDs.
 
 **The `### Phase X:` headers are parsed by downstream tools.** If you only write the summary checklist, phase lookups will fail. Use the correct form for the configured convention so downstream parsing succeeds.
 
+**The `**Depends on**:` line is machine-read too.** Write either `Nothing` with no phase references, or a plain list of references such as `Phase 4, Phase 5`. Rationale belongs in `**Goal**` or the milestone Overview, never on this line — text on it is scanned for phase references, so an explanation like "independent of Phase 1" risks being read as a dependency.
+
 ### UI Phase Detection
 
 After writing phase details, scan each phase's goal, name, requirements, and success criteria for UI/frontend keywords. If a phase matches, add a `**UI hint**: yes` annotation to that phase's detail section (after `**Plans**`).
@@ -441,12 +450,18 @@ Key sections:
 - Accumulated Context (decisions, todos, blockers)
 - Session Continuity
 
-## Draft Presentation Format
+## Summary Preview Format
 
-When presenting to user for approval:
+The post-write `## ROADMAP CREATED` return carries this preview block (renamed from the pre-#3797 draft format — the orchestrator branches only on `ROADMAP CREATED`/`ROADMAP BLOCKED`, presents the roadmap, and owns the approval gate):
 
 ```markdown
-## ROADMAP DRAFT
+## ROADMAP CREATED
+
+**Files written:**
+- {roadmap_path}
+- {state_path}
+
+### Roadmap Preview
 
 **Phases:** [N]
 **Granularity:** [from config]
@@ -478,10 +493,9 @@ When presenting to user for approval:
 ✓ All [X] v1 requirements mapped
 ✓ No orphaned requirements
 
-### Awaiting
-
-Approve roadmap or provide feedback for revision.
 ```
+
+The orchestrator presents this roadmap and collects approval or feedback; revisions are applied on re-run (Step 9).
 
 </output_formats>
 
@@ -556,7 +570,7 @@ If gaps found, include in draft for user decision.
 Write files first, then return. This ensures artifacts persist even if context is lost.
 
 **Arm the write-guard sentinel before each curated write, when the target already exists.** On a
-`/gsd-new-milestone` run `.planning/ROADMAP.md` and `.planning/STATE.md` still hold the *outgoing*
+`/gsd-new-milestone` run the target ROADMAP.md and STATE.md still hold the *outgoing*
 milestone's content, and the replacement carries only the new milestone's phases — a legitimate,
 intentional shrink that the `gsd-write-guard` PreToolUse hook (#2255) hard-blocks on curated
 `.planning/` artifacts. A hook inherits the *runtime's* environment, so no per-step env var can reach
@@ -565,16 +579,26 @@ single-use, so arm it immediately before each Write — one arming can never cov
 `/gsd-new-project` run neither target exists, the guard exempts the write (ENOENT), and the `[ -f ]`
 test skips the arming so no unconsumed token is left on disk.
 
+**Write targets.** Write ROADMAP.md, STATE.md and REQUIREMENTS.md at the paths your prompt names, in
+its `<write_targets>` block or its `Produce:` list; `{roadmap_path}`, `{state_path}` and
+`{requirements_path}` below stand for those paths. Under a workstream or a named project they sit
+inside that scope's directory, and the root `.planning/` copies belong to a different project or
+workstream: writing or arming them would overwrite its files. Only when the prompt names no target,
+use `.planning/ROADMAP.md`, `.planning/STATE.md` and `.planning/REQUIREMENTS.md`. The sentinel file
+itself always lives at the outer `.planning/.gsd-allow-shrink` and names the target path.
+
 1. **Write ROADMAP.md** using output format — arm first, then Write:
 
    ```bash
-   [ -f .planning/ROADMAP.md ] && printf '.planning/ROADMAP.md\n' > .planning/.gsd-allow-shrink
+   ROADMAP_TARGET="{roadmap_path}"
+   [ -f "$ROADMAP_TARGET" ] && printf '%s\n' "$ROADMAP_TARGET" > .planning/.gsd-allow-shrink
    ```
 
 2. **Write STATE.md** using output format — arm first, then Write:
 
    ```bash
-   [ -f .planning/STATE.md ] && printf '.planning/STATE.md\n' > .planning/.gsd-allow-shrink
+   STATE_TARGET="{state_path}"
+   [ -f "$STATE_TARGET" ] && printf '%s\n' "$STATE_TARGET" > .planning/.gsd-allow-shrink
    ```
 
 3. **Update REQUIREMENTS.md traceability section**
@@ -589,7 +613,7 @@ Return `## ROADMAP CREATED` with summary of what was written.
 
 If orchestrator provides revision feedback:
 - Parse specific concerns
-- Update files in place (Edit, not rewrite from scratch)
+- Update files in place at the Step 7 write targets (Edit, not rewrite from scratch)
 - Re-validate coverage
 - Return `## ROADMAP REVISED` with changes made
 
@@ -605,11 +629,11 @@ When files are written and returning to orchestrator:
 ## ROADMAP CREATED
 
 **Files written:**
-- .planning/ROADMAP.md
-- .planning/STATE.md
+- {roadmap_path}
+- {state_path}
 
 **Updated:**
-- .planning/REQUIREMENTS.md (traceability section)
+- {requirements_path} (traceability section)
 
 ### Summary
 
@@ -657,9 +681,9 @@ After incorporating user feedback and updating files:
 - {change 2}
 
 **Files updated:**
-- .planning/ROADMAP.md
-- .planning/STATE.md (if needed)
-- .planning/REQUIREMENTS.md (if traceability changed)
+- {roadmap_path}
+- {state_path} (if needed)
+- {requirements_path} (if traceability changed)
 
 ### Updated Summary
 
@@ -746,10 +770,9 @@ Roadmap is complete when:
 - [ ] ROADMAP.md structure complete
 - [ ] STATE.md structure complete
 - [ ] REQUIREMENTS.md traceability update prepared
-- [ ] Draft presented for user approval
-- [ ] User feedback incorporated (if any)
-- [ ] Files written (after approval)
-- [ ] Structured return provided to orchestrator
+- [ ] Files written immediately (durability — Step 7)
+- [ ] Structured summary (## ROADMAP CREATED + preview) returned for orchestrator presentation and approval
+- [ ] User feedback incorporated on re-run (if any)
 
 Quality indicators:
 

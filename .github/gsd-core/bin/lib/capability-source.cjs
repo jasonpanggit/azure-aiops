@@ -32,6 +32,8 @@ const node_os_1 = __importDefault(require("node:os"));
 const node_https_1 = __importDefault(require("node:https"));
 const node_crypto_1 = __importDefault(require("node:crypto"));
 // eslint-disable-next-line @typescript-eslint/no-require-imports
+const { resolveGsdHome } = require('./runtime-homes.cjs');
+// eslint-disable-next-line @typescript-eslint/no-require-imports
 const shellSeam = require('./shell-command-projection.cjs');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const capValidator = require('./capability-validator.cjs');
@@ -88,6 +90,8 @@ const MAX_STAGED_BUNDLE_BYTES = 128 * 1024 * 1024;
  * unbounded readdir work before the byte cap trips). 100k entries is far more than any real bundle.
  */
 const MAX_STAGED_BUNDLE_ENTRIES = 100_000;
+const GIT_METADATA_RM_MAX_RETRIES = 3;
+const GIT_METADATA_RM_RETRY_DELAY_MS = 100;
 let _httpsGetImpl = node_https_1.default.get;
 /** Test seam: override the low-level https.get transport used by realHttpsGet. Pass null to restore. */
 function _setHttpsGetImpl(fn) {
@@ -96,8 +100,100 @@ function _setHttpsGetImpl(fn) {
 // ---------------------------------------------------------------------------
 // Injectable HTTP transport (test seam)
 // ---------------------------------------------------------------------------
+/**
+ * #3514 (epic #1900 F21): pre-transport fetch gate. Runs BEFORE any bytes leave and before the
+ * (possibly injected) transport is invoked:
+ *
+ *  - Non-`https` URLs are refused with a NAMED, actionable reason. parseSpec still CLASSIFIES an
+ *    `http://` tarball URL as tarball (no parse-time hard reject — internal-mirror classification
+ *    flows stay intact, the adopted split decision on the epic); the https-only transport then
+ *    fails clearly instead of with a raw ERR_INVALID_PROTOCOL.
+ *  - Loopback / link-local / metadata / unspecified hosts and `localhost`-form names are denied
+ *    unconditionally — no legitimate capability install fetches them. RFC1918 private ranges are
+ *    deliberately ALLOWED (internal mirrors are the legitimate use this leaves room for); the
+ *    denylist is not an allowlist.
+ *
+ * Known limit (disclosed): the check is on the URL's HOST LITERAL. A public hostname that
+ * RESOLVES via DNS to a denied range (rebinding) is out of scope — `https.get` resolves
+ * internally and this gate does not double-resolve.
+ */
+function assertFetchableUrl(rawUrl) {
+    let u;
+    try {
+        u = new URL(rawUrl);
+    }
+    catch {
+        throw new Error(`invalid capability source URL: "${rawUrl}"`);
+    }
+    if (u.protocol !== 'https:') {
+        throw new Error(`capability source fetch requires https — refusing "${u.protocol}" URL (host "${u.hostname}"). ` +
+            'The transport never fetches plaintext http; for an internal mirror use an https URL or a local path source.');
+    }
+    // Node's URL.hostname KEEPS the brackets on IPv6 literals ('[::1]') — strip them so the
+    // v6 checks below see the bare address. A single trailing dot is FQDN syntax ('localhost.'
+    // is the same name as 'localhost'; some resolvers synthesize loopback for it) — strip it.
+    const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+    const deniedHost = () => new Error(`refusing to fetch capability source from internal host "${host}" (loopback/link-local/metadata denylist)`);
+    if (host === 'localhost' || host.endsWith('.localhost')) {
+        throw deniedHost();
+    }
+    // IPv4 literal: 127/8 loopback, 0/8 unspecified, 169.254/16 link-local (contains the cloud
+    // metadata IPs). Malformed literals that match no range simply fall through to a failed
+    // resolution downstream — denying is not needed for safety there.
+    const v4 = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+    if (v4) {
+        const a = Number(v4[1]);
+        const b = Number(v4[2]);
+        if (a === 127 || a === 0 || (a === 169 && b === 254))
+            throw deniedHost();
+        return;
+    }
+    // IPv6-literal checks. A registered domain NEVER contains ':' after bracket-strip, while every
+    // IPv6 literal does — that colon is the guard. Without it, the fe80::/10 prefix test below
+    // would deny legitimate domains like 'feather.internal' or 'february.example.com' (isolated
+    // review finding — a domain-shaped host must never reach the v6 branch).
+    if (!host.includes(':')) {
+        return;
+    }
+    // An IPv4-mapped address re-checks as IPv4 — in EITHER spelling, because the URL parser may
+    // preserve the dotted form ('::ffff:127.0.0.1') or normalize to hex hextets ('::ffff:7f00:1').
+    // Otherwise deny ::1 (loopback), :: (unspecified), and fe80::/10 (link-local, hex prefix range
+    // fe80–febf).
+    if (host.startsWith('::ffff:')) {
+        const suffix = host.slice('::ffff:'.length);
+        let v4str = null;
+        if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(suffix)) {
+            v4str = suffix;
+        }
+        else {
+            const hextets = suffix.split(':');
+            if (hextets.length === 2 && /^[\da-f]{1,4}$/.test(hextets[0]) && /^[\da-f]{1,4}$/.test(hextets[1])) {
+                const hi = parseInt(hextets[0], 16);
+                const lo = parseInt(hextets[1], 16);
+                v4str = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+            }
+        }
+        if (v4str) {
+            assertFetchableUrl(`https://${v4str}/`);
+            return;
+        }
+    }
+    // fe80::/10 = hex prefix fe80..febf, i.e. /^fe[89ab]/ (third nibble 8-b has top two bits set).
+    if (host === '::1' || host === '::' || /^fe[89ab]/.test(host)) {
+        throw deniedHost();
+    }
+}
 function realHttpsGet(url) {
     return new Promise((resolve, reject) => {
+        // #3514: gate BEFORE the transport — scheme + host denylist refuse with named errors and
+        // never invoke the (possibly injected) transport. A throw inside the executor rejects.
+        try {
+            assertFetchableUrl(url);
+        }
+        catch (err) {
+            reject(err instanceof Error ? err : new Error(String(err)));
+            return;
+        }
         const req = _httpsGetImpl(url, { headers: { 'User-Agent': 'gsd-core-capability-source/1.0' } }, (res) => {
             // DOS-1: reject early if the server ADVERTISES a body over the cap — no bytes buffered.
             const contentLength = Number(res.headers?.['content-length']);
@@ -585,8 +681,25 @@ function stageValidated(opts) {
             throw new Error(`Hook fragment validation failed: ${fragErrs.join('; ')}`);
         }
         // Cross-capability validations (contract, consumes, cross-capability).
-        const capMap = new Map([[id, cap]]);
-        const centralKeys = new Set();
+        //
+        // #3929: seed the validation set the way the loader builds its accepted
+        // map — frozen first-party registry, then each committed overlay of the
+        // TARGET (global) install scope accepted incrementally (structural +
+        // engines + full-suite-clean), then the candidate LAST (mirroring
+        // `acceptedMap.set(id, cap)`). The singleton seed
+        // `new Map([[id, cap]])` this replaced made every non-empty `requires`
+        // unsatisfiable (membership is checked against the map) and left cycles,
+        // tier-monotone and central config-key exclusivity vacuous at install.
+        // The seed builder lives in capability-loader so the overlay semantics
+        // have one owner and are clean by construction — pre-existing junk in the
+        // install scope is skipped, never attributed to the candidate. No swallow:
+        // if the loader cannot build the seed the install fails loudly — silently
+        // degrading to the singleton map would re-hide #3929.
+        /* eslint-disable @typescript-eslint/no-require-imports */
+        const seedLoader = require('./capability-loader.cjs');
+        /* eslint-enable @typescript-eslint/no-require-imports */
+        const { capMap, centralKeys } = seedLoader.crossValidationSeed(process.cwd(), gsdHome, hostVersion, capValidator, semverMod);
+        capMap.set(id, cap);
         const crossErrs = [
             ...capValidator.validateAgainstContract(cap, id),
             ...capValidator.validateConsumesGlobal(capMap),
@@ -731,22 +844,73 @@ function resolveGit(parsed, opts, gsdHome, hostVersion) {
     if (opts.integrity) {
         throw new Error('integrity pinning is not supported for git sources; pin the commit with #sha:<commit>');
     }
-    const cloneDir = node_fs_1.default.mkdtempSync(node_path_1.default.join(node_os_1.default.tmpdir(), 'gsd-cap-git-'));
+    const ref = classifyGitRef(parsed);
+    const refError = gitRefValidationError(parsed, ref);
+    if (refError !== null)
+        throw new Error(refError);
+    const scratchDir = node_fs_1.default.mkdtempSync(node_path_1.default.join(node_os_1.default.tmpdir(), 'gsd-cap-git-'));
+    const cloneDir = node_path_1.default.join(scratchDir, 'repo');
+    const hooksDir = node_path_1.default.join(scratchDir, 'empty-hooks');
+    // The clone is thrown away: automatic maintenance (`gc --auto`, `maintenance run --auto`) would
+    // only detach a git process that keeps writing into the scratch directory after the command
+    // returns, which is what a removal races with (#6441).
+    const gitConfig = ['-c', `core.hooksPath=${hooksDir}`, '-c', 'gc.auto=0', '-c', 'maintenance.auto=false'];
+    const treeWriteTimeoutMs = 60_000;
     try {
-        // Clone (copy only — no hooks execute on clone, no npm install).
-        const cloneResult = execGit(['clone', '--depth', '1', '--', parsed.target, cloneDir], { timeout: 60_000 });
+        // Keep hooks outside the cloned tree: an inherited relative core.hooksPath
+        // could otherwise execute a tracked post-checkout hook during clone/checkout.
+        node_fs_1.default.mkdirSync(hooksDir);
+        const cloneResult = execGit([
+            ...gitConfig, 'clone', '--origin', 'origin', '--depth', '1',
+            ...(ref.kind === 'none' ? [] : ['--no-checkout']),
+            '--', parsed.target, cloneDir,
+        ], { timeout: treeWriteTimeoutMs });
         if (cloneResult.exitCode !== 0) {
             throw new Error(`git clone failed (exit ${cloneResult.exitCode}): ${cloneResult.stderr}`);
         }
-        // Optional ref checkout. The ref is a commit-ish (tag/branch/sha), NOT a path,
-        // so it goes BEFORE the `--` pathspec terminator (a leading-dash ref is rejected
-        // at parse time, so it cannot be misread as an option here).
-        if (parsed.ref) {
-            const checkoutResult = execGit(['-C', cloneDir, 'checkout', parsed.ref, '--'], { timeout: 60_000 });
+        if (ref.kind !== 'none') {
+            // The default shallow clone cannot resolve a non-tip pin. Fetch only the
+            // requested target, then checkout FETCH_HEAD rather than a local ref name.
+            // An explicit tag is qualified so a same-named branch cannot replace it.
+            const fetchRef = ref.kind === 'tag' ? `refs/tags/${ref.value}` : ref.value;
+            const fetchResult = execGit([
+                ...gitConfig, '-C', cloneDir, 'fetch', '--depth', '1', '--no-tags', '--', 'origin', fetchRef,
+            ], { timeout: 30_000 });
+            let checkoutTarget = 'FETCH_HEAD';
+            if (fetchResult.exitCode !== 0) {
+                if (ref.kind !== 'bare') {
+                    throw new Error(`git fetch "${parsed.ref}" failed (exit ${fetchResult.exitCode}): ${fetchResult.stderr}`);
+                }
+                // Preserve commit-ish spellings the former shallow-clone checkout
+                // accepted when a BARE target is already present at the cloned tip.
+                const localResult = execGit([
+                    ...gitConfig, '-C', cloneDir, 'rev-parse', '--verify', `${ref.value}^{commit}`,
+                ], { timeout: 10_000 });
+                if (localResult.exitCode !== 0) {
+                    throw new Error(`git fetch "${parsed.ref}" failed (exit ${fetchResult.exitCode}): ${fetchResult.stderr}`);
+                }
+                checkoutTarget = ref.value;
+                process.emitWarning('Git fetch failed; installing the bare ref already present in the shallow clone.', {
+                    code: 'GSD_GIT_REF_LOCAL_FALLBACK',
+                });
+            }
+            const checkoutResult = execGit([
+                ...gitConfig, '-C', cloneDir, 'checkout', '--detach', checkoutTarget, '--',
+            ], { timeout: treeWriteTimeoutMs });
             if (checkoutResult.exitCode !== 0) {
                 throw new Error(`git checkout "${parsed.ref}" failed (exit ${checkoutResult.exitCode}): ${checkoutResult.stderr}`);
             }
         }
+        // #5298: clone metadata is not bundle content. Remove it only from this
+        // scratch clone before shared staging budgets, validation, and consent hashing.
+        // This is deliberately fail-closed: staging never continues after an
+        // unverified metadata-removal result.
+        node_fs_1.default.rmSync(node_path_1.default.join(cloneDir, '.git'), {
+            recursive: true,
+            force: true,
+            maxRetries: GIT_METADATA_RM_MAX_RETRIES,
+            retryDelay: GIT_METADATA_RM_RETRY_DELAY_MS,
+        });
         // Read id from capability.json via the SHARED bounded reader (#1461 finding 2): a cloned repo's
         // oversized/non-regular capability.json is refused, never read unbounded.
         const manifestPath = node_path_1.default.join(cloneDir, 'capability.json');
@@ -757,10 +921,24 @@ function resolveGit(parsed, opts, gsdHome, hostVersion) {
         return stageValidated({ sourceDir: cloneDir, id, gsdHome, hostVersion, source: parsed.raw, integrity: null, promote: opts.promote, skipEnginesGate: opts.skipEnginesGate });
     }
     finally {
+        // #6441: retried like the `.git` removal above (which is fail-closed; this one is best-effort,
+        // because the result was already returned or thrown). A writer under the directory makes a single
+        // attempt fail with ENOTEMPTY or EBUSY. The retries cover a short hold (about 600 ms in all); a
+        // longer one, or EACCES, still leaves the clone, and that is now reported rather than swallowed.
         try {
-            node_fs_1.default.rmSync(cloneDir, { recursive: true, force: true });
+            node_fs_1.default.rmSync(scratchDir, {
+                recursive: true,
+                force: true,
+                maxRetries: GIT_METADATA_RM_MAX_RETRIES,
+                retryDelay: GIT_METADATA_RM_RETRY_DELAY_MS,
+            });
         }
-        catch { /* best-effort */ }
+        catch (err) {
+            // The error code only, never its message: an fs error message names the entry that failed, and
+            // entry names inside the clone come from the untrusted repository.
+            const errorCode = typeof err?.code === 'string' ? err.code : 'unknown';
+            process.emitWarning(`Could not remove the scratch clone ${scratchDir} (${errorCode}).`, { code: 'GSD_SCRATCH_CLONE_LEFT' });
+        }
     }
 }
 function resolveNpm(parsed, opts, gsdHome, hostVersion) {
@@ -875,7 +1053,7 @@ async function resolveTarball(parsed, opts, gsdHome, hostVersion) {
 async function resolveCapabilitySource(spec, opts = {}) {
     const parsed = parseSpec(spec);
     const hostVersion = opts.hostVersion ?? readHostVersion();
-    const gsdHome = opts.gsdHome ?? process.env['GSD_HOME'] ?? node_os_1.default.homedir();
+    const gsdHome = opts.gsdHome || resolveGsdHome();
     switch (parsed.kind) {
         case 'local':
             return resolveLocal(parsed, opts, gsdHome, hostVersion);
@@ -1051,6 +1229,30 @@ function classifyGitRef(parsed) {
         return { kind: 'tag', value: tagMatch[1].trim() };
     return { kind: 'bare', value: raw };
 }
+function gitRefValidationError(parsed, ref) {
+    const rawRef = typeof parsed.ref === 'string' ? parsed.ref.trim() : '';
+    const isEmptyTypedPin = /^(?:tag|sha):$/i.test(rawRef);
+    if (isEmptyTypedPin) {
+        return `Invalid git ref: "${parsed.ref}" — typed ref must not be empty`;
+    }
+    // Validate AFTER removing typed prefixes: tag:--foo must not bypass parseSpec's
+    // raw leading-dash check. Empty typed pins must not fall back to default HEAD.
+    if (ref.value.startsWith('+') || ref.value.includes(':')) {
+        return `Unsafe git ref (fetch refspec not allowed): "${parsed.ref}"`;
+    }
+    if (ref.value.startsWith('-')) {
+        return `Unsafe git ref (leading dash not allowed): "${parsed.ref}"`;
+    }
+    // Patterns cannot name one target. Typed tags also forbid revision operators;
+    // bare commit-ish operators retain the previously accepted tip-local fallback.
+    if (/[*?\[]/.test(ref.value) || (ref.kind !== 'bare' && /[\^~]/.test(ref.value))) {
+        return `Unsafe git ref (invalid ref-name character): "${parsed.ref}"`;
+    }
+    if (ref.kind === 'sha' && !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(ref.value)) {
+        return `Invalid git ref: "${parsed.ref}" — sha: pin must be a full 40- or 64-hex object name`;
+    }
+    return null;
+}
 /**
  * #1463 Fix 2 (R Medium): resolve a bare ambiguous git ref to its KIND at the remote with a bounded
  * `git ls-remote <url> <ref>` (the SAME safe seam as the tag peek: argv + `--`, never a shell string).
@@ -1131,6 +1333,9 @@ function peekLatestVersion(source, opts = {}) {
             // a newer remote tag is irrelevant; report 'pinned' WITHOUT any peek. A BARE `#<ref>` is ambiguous
             // (tag OR branch): we MUST classify it remotely so a MUTABLE branch is never falsely 'pinned'.
             const refKind = classifyGitRef(parsed);
+            const refError = gitRefValidationError(parsed, refKind);
+            if (refError !== null)
+                return { status: 'unknown', version: null, reason: refError };
             if (refKind.kind === 'sha' || refKind.kind === 'tag') {
                 return { status: 'pinned', version: null, reason: `git source pinned to ${refKind.kind} "${refKind.value}"; update will not move it` };
             }

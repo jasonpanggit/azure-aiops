@@ -23,10 +23,20 @@
  * third-party overlay manifests (ADR-2782 D4).
  */
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.LANE_UNAVAILABLE = void 0;
+exports.CONTEXT_WINDOW_HEADROOM = exports.LANE_UNAVAILABLE = void 0;
+exports.configString = configString;
 exports.normalizeHost = normalizeHost;
+exports.resolveLaneEffort = resolveLaneEffort;
+exports.resolveTimeoutMs = resolveTimeoutMs;
+exports.nativeTimeoutToken = nativeTimeoutToken;
 exports.isEmptyReview = isEmptyReview;
 exports.fileRefPrompt = fileRefPrompt;
+exports.applyPromptOverride = applyPromptOverride;
+exports.artifactPaths = artifactPaths;
+exports.resolveLaneCap = resolveLaneCap;
+exports.checkPromptAgainstCap = checkPromptAgainstCap;
+exports.refuseIfOverCap = refuseIfOverCap;
+exports.renderPromptRefusalStub = renderPromptRefusalStub;
 exports.resolveLanePlan = resolveLanePlan;
 const review_lane_descriptor_cjs_1 = require("./review-lane-descriptor.cjs");
 /* ------------------------------------------------------------------ *
@@ -53,8 +63,12 @@ exports.LANE_UNAVAILABLE = Object.freeze({
     PROBE_TIMEOUT: 'probe_timeout',
     HOST_UNREACHABLE: 'host_unreachable',
     EGRESS_HOST_CHANGED: 'egress_host_changed',
-    BUDGET_TOO_SMALL: 'budget_too_small',
-    BUDGET_TOOL_FAILED: 'budget_tool_failed',
+    /**
+     * #4559: the prompt a lane would receive is larger than its prompt cap (an explicit cap, or the
+     * default derived from the lane's context window). The lane is REFUSED — never trimmed, because a
+     * silently truncated plan set is a review of something other than the plans.
+     */
+    PROMPT_EXCEEDS_CONTEXT: 'prompt_exceeds_context',
 });
 /** Every handler name the runner can dispatch. Mirrors `LaneHandler` (D6's closed enum). */
 const KNOWN_HANDLERS = new Set(['antigravity', 'openai-compatible', 'opencode']);
@@ -74,6 +88,9 @@ const KNOWN_HANDLERS = new Set(['antigravity', 'openai-compatible', 'opencode'])
  *
  * A non-string (number, bool, object, array) is NOT coerced. `String(0)` would put `"0"` into argv
  * as a model name; a wrong model silently reviewed is worse than no model override.
+ *
+ * Exported and shared with the runner's model-recovery arms (#2295) — "what counts as unset" has
+ * ONE source, so the plan resolver and the runner's recovered-model normalization cannot disagree.
  */
 function configString(raw) {
     if (typeof raw !== 'string')
@@ -118,6 +135,73 @@ function normalizeHost(raw) {
     const pathPart = u.pathname.replace(/\/+$/, '');
     return `${scheme}//${host}${port ? `:${port}` : ''}${pathPart}`;
 }
+/** Levels GSD's effort axis accepts (#3533). `inherit` selects the no-argument path. */
+const EFFORT_LEVELS = new Set([
+    'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'inherit',
+]);
+/**
+ * Resolve one lane's reasoning effort from REVIEW configuration (#4255).
+ *
+ * Resolution order, highest first:
+ *   1. `lane.effortConfigKey` — the per-lane review effort the operator set
+ *   2. `lane.defaultEffort` — the lane's declared review default (`high` for prompt-fed,
+ *      source-grounded lanes)
+ *   3. nothing — no effort argument is emitted and the reviewer CLI's own configuration decides
+ *
+ * A configured `'inherit'` selects (3) explicitly. An unrecognized level is REFUSED rather than
+ * passed to the host: it falls back to the lane default, because forwarding a typo would render an
+ * argument the CLI rejects and kill the lane outright.
+ *
+ * What this function deliberately does NOT do is consult any agent's execution settings. Before
+ * #4255 the level came from `gsd-plan-checker`'s installed frontmatter through a hardcoded agent
+ * id, so every lane ran at a fast structural verifier's `low` — and, because the rendered argument
+ * is a CLI config override, it silently beat the effort the operator had configured for that CLI
+ * itself. A value inherited from an unrelated agent is worse than no value at all, which is why
+ * (3) emits nothing rather than falling back to some other agent's number.
+ *
+ * `renderArgv` is injected (the host table and the ADR-2481 surface negotiation live in
+ * `model-catalog` / `commands`, above this module's layer) so this stays a pure function of its
+ * inputs and the golden lane table can assert it without a spawn.
+ */
+function resolveLaneEffort(lane, configGet, renderArgv) {
+    const none = { argv: [], value: null, source: 'none' };
+    if (!lane || typeof lane !== 'object')
+        return none;
+    const configured = lane.effortConfigKey ? configString(configGet(lane.effortConfigKey)) : null;
+    const valid = configured !== null && EFFORT_LEVELS.has(configured) ? configured : null;
+    const level = valid ?? configString(lane.defaultEffort);
+    if (level === null || level === 'inherit')
+        return none;
+    const rendered = renderArgv(lane.slug, level);
+    const argv = (rendered.argv ?? []).filter((a) => typeof a === 'string' && a !== '');
+    if (argv.length === 0)
+        return none;
+    return {
+        argv,
+        value: configString(rendered.value) ?? level,
+        source: valid !== null ? 'config' : 'lane-default',
+    };
+}
+function resolveTimeoutMs(timeoutConfigKey, floorMs, configGet) {
+    const configuredSeconds = typeof timeoutConfigKey === 'string' ? configGet(timeoutConfigKey) : undefined;
+    return typeof configuredSeconds === 'number' && Number.isFinite(configuredSeconds) && configuredSeconds > 0
+        ? configuredSeconds * 1000
+        : floorMs;
+}
+/** Buffer (seconds) a lane's native inner timeout sits under its resolved outer wall-clock cap
+ * (#3274). Matches the shipped 600s outer / 540s native relationship exactly when unconfigured:
+ * floor(600000/1000) - 60 = 540. */
+const NATIVE_TIMEOUT_BUFFER_SECONDS = 60;
+/**
+ * Render the `{{nativeTimeout}}` argv placeholder from a lane's resolved outer timeout (#3274).
+ *
+ * Clamped to a 1-second floor so a very small configured (or, today, only-ever-default) outer
+ * timeout never produces a zero or negative duration string a CLI would reject or misinterpret.
+ */
+function nativeTimeoutToken(timeoutMs) {
+    const seconds = Math.max(1, Math.floor(timeoutMs / 1000) - NATIVE_TIMEOUT_BUFFER_SECONDS);
+    return `${seconds}s`;
+}
 /**
  * Classify a lane's output as a review or as empty.
  *
@@ -153,6 +237,46 @@ function fileRefPrompt(promptPath, repoRoot) {
         `review request against that absolute root. Output only the resulting markdown review. ` +
         `Do not edit any files.`);
 }
+/**
+ * Re-point a resolved plan at a different prompt file (`review-lane invoke --prompt-file`, #5049).
+ *
+ * The override carries a caller-substituted prompt (a section subset, say; nothing trims a prompt
+ * to fit a lane since #4559), so it has to land wherever THIS lane actually
+ * reads its prompt, and that differs by channel:
+ *   - `stdin`: the runner streams the file `plan.stdin` names.
+ *   - `argv-file-ref`: the prompt PATH is embedded in a sentence in argv (`fileRefPrompt`), already
+ *     expanded by the time an override can run. Swapping `plan.promptPath` alone changes nothing
+ *     the CLI reads, which is how the override was dropped silently for cursor, antigravity and
+ *     kimi-code.
+ *   - `argv`: the bare path is an argv element.
+ *   - `openai-http`: the runner reads `plan.promptPath`.
+ * Argv elements are matched whole (the file-ref sentence, or the bare path), never by substring,
+ * so an unrelated argument that merely contains the path is left alone. `promptPath` moves with
+ * argv: the antigravity handler re-derives the sentence it swaps from `plan.promptPath` and would
+ * otherwise stop recognising it. A plan that takes no prompt (`none`) is returned unchanged.
+ * Pure: returns a new plan and never mutates the one it is given.
+ */
+function applyPromptOverride(plan, promptPath, repoRoot) {
+    if (plan.transport !== 'spawn')
+        return { ...plan, promptPath };
+    if (plan.stdin)
+        return { ...plan, stdin: promptPath, promptPath };
+    const oldRef = fileRefPrompt(plan.promptPath, repoRoot);
+    const newRef = fileRefPrompt(promptPath, repoRoot);
+    let replaced = false;
+    const argv = plan.argv.map((a) => {
+        if (a === oldRef) {
+            replaced = true;
+            return newRef;
+        }
+        if (a === plan.promptPath) {
+            replaced = true;
+            return promptPath;
+        }
+        return a;
+    });
+    return replaced ? { ...plan, argv, promptPath } : plan;
+}
 /** Run-dir artifact paths. POSIX-joined: these are workflow-visible strings, not OS paths. */
 function artifactPaths(runDir, slug) {
     const base = String(runDir ?? '').replace(/\/+$/, '');
@@ -161,6 +285,126 @@ function artifactPaths(runDir, slug) {
         reviewPath: `${base}/gsd-review-${slug}.md`,
         errPath: `${base}/gsd-review-${slug}.err`,
     };
+}
+/**
+ * Fraction of a lane's declared context window a prompt may occupy (#4559). The remaining 35%
+ * absorbs the system prompt, the reply, and `estimateTokens` being a chars/4 estimate rather than
+ * a tokenizer (code tokenizes denser than prose).
+ */
+exports.CONTEXT_WINDOW_HEADROOM = 0.65;
+/**
+ * Per-lane prompt cap (#2797 semantics, extended by #4559).
+ *
+ * Precedence: per-lane `promptBudgetKey` → global `review.max_prompt_tokens` → the default derived
+ * from the lane's context window (`floor(window * CONTEXT_WINDOW_HEADROOM)`). `-1` is the UNSET
+ * sentinel for the per-lane key, because `0` is a legitimate value meaning "no cap for this lane".
+ * An explicit `0` at either explicit level also turns the derived default off.
+ *
+ * The window is the operator's `contextWindowConfigKey` value when that is a positive finite number
+ * (`0` disables the derived cap), else the lane's declared `contextWindowTokens`. Both are narrowed
+ * from `unknown` — overlay lanes and config values cross a trust boundary — and anything that is not
+ * a positive finite number narrows to "unset".
+ *
+ * Single source of truth: `gsd-core/bin/gsd-tools.cjs`'s `review-lane plan`/`invoke` and
+ * `src/reviewer-step-dispatch.cts`'s `dispatchReviewerLanes` both resolve a lane's cap through
+ * this function rather than each carrying their own copy (#4209 R3 — two verbatim copies drift).
+ */
+function resolveLaneCap(lane, configGet) {
+    // A spawn lane whose prompt channel is `none` (coderabbit) is fed no prompt, so there is nothing
+    // to cap: no key — explicit, global or derived — may ever refuse it (#4559, design row 18).
+    const laneRaw = lane;
+    if (laneRaw?.transport === 'spawn' && laneRaw.invoke?.promptChannel === 'none') {
+        return { cap: null, source: 'none', contextWindowTokens: null };
+    }
+    const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
+    const isPositive = (v) => isNum(v) && v > 0;
+    const raw = lane;
+    const budgetKey = typeof raw?.promptBudgetKey === 'string' && raw.promptBudgetKey ? raw.promptBudgetKey : null;
+    if (budgetKey) {
+        const per = configGet(budgetKey);
+        if (isNum(per) && per !== -1)
+            return { cap: per, source: 'lane', contextWindowTokens: null };
+        const global = configGet('review.max_prompt_tokens');
+        if (isNum(global))
+            return { cap: global, source: 'global', contextWindowTokens: null };
+    }
+    const windowKey = typeof raw?.contextWindowConfigKey === 'string' && raw.contextWindowConfigKey ? raw.contextWindowConfigKey : null;
+    const override = windowKey ? configGet(windowKey) : undefined;
+    if (override === 0)
+        return { cap: null, source: 'none', contextWindowTokens: null };
+    const windowTokens = isPositive(override)
+        ? override
+        : isPositive(raw?.contextWindowTokens)
+            ? raw.contextWindowTokens
+            : null;
+    if (windowTokens === null)
+        return { cap: null, source: 'none', contextWindowTokens: null };
+    return {
+        cap: Math.floor(windowTokens * exports.CONTEXT_WINDOW_HEADROOM),
+        source: 'context-window',
+        contextWindowTokens: windowTokens,
+    };
+}
+/**
+ * The ONE refuse-or-run decision (#4559), shared by `review-lane invoke` and `dispatchReviewerLanes`.
+ * Refuses only when a positive cap is STRICTLY exceeded: a prompt exactly at the cap runs, and a
+ * cap of `0` or `null` never refuses. `detail` names the estimate, the cap, where the cap came from
+ * and the key to change, so the refusal is actionable rather than a bare "too big".
+ */
+function checkPromptAgainstCap(estimatedTokens, capInfo, lane) {
+    const { cap, source, contextWindowTokens } = capInfo;
+    if (cap === null || !(cap > 0) || !(estimatedTokens > cap))
+        return { ok: true };
+    const raw = lane;
+    const slug = typeof raw?.slug === 'string' ? raw.slug : '';
+    const budgetKey = typeof raw?.promptBudgetKey === 'string' && raw.promptBudgetKey ? raw.promptBudgetKey : null;
+    const windowKey = typeof raw?.contextWindowConfigKey === 'string' && raw.contextWindowConfigKey ? raw.contextWindowConfigKey : null;
+    // Remedy keys are the lane's DECLARED keys (an overlay lane's differ from the slug convention).
+    const remedy = source === 'lane'
+        ? `raise ${budgetKey ?? 'the lane prompt cap'} or set it to 0 to remove the cap`
+        : source === 'global'
+            ? `raise review.max_prompt_tokens${budgetKey ? ` or set ${budgetKey}` : ''}`
+            : windowKey
+                ? `raise ${windowKey} if this lane's model has a larger window, or set it to 0 to remove the cap`
+                : budgetKey
+                    ? `this lane's context window is fixed by its declaration; set review.max_prompt_tokens or ${budgetKey} to override`
+                    : `this lane's cap comes from its declared contextWindowTokens and the lane declares no key to override it`;
+    const windowNote = contextWindowTokens !== null ? `, ${contextWindowTokens}-token context window` : '';
+    return {
+        ok: false,
+        reason: exports.LANE_UNAVAILABLE.PROMPT_EXCEEDS_CONTEXT,
+        detail: `estimated ${estimatedTokens} tokens exceeds the ${cap}-token cap for lane '${slug}' ` +
+            `(source: ${source}${windowNote}); ${remedy}`,
+    };
+}
+/**
+ * Resolve the lane's cap and decide refuse-or-run in one pure step (#4559): `null` = run, otherwise
+ * the structured refusal. `review-lane invoke` and `dispatchReviewerLanes` both call this, so the
+ * two surfaces cannot disagree about whether, or how, a lane is refused.
+ */
+function refuseIfOverCap(input) {
+    const capInfo = resolveLaneCap(input.lane, input.configGet);
+    const verdict = checkPromptAgainstCap(input.estimatedTokens, capInfo, input.lane);
+    if (verdict.ok)
+        return null;
+    return {
+        ok: false,
+        reason: verdict.reason,
+        detail: verdict.detail,
+        refusal: {
+            estimatedTokens: input.estimatedTokens,
+            cap: capInfo.cap,
+            capSource: capInfo.source,
+            contextWindowTokens: capInfo.contextWindowTokens,
+        },
+    };
+}
+/**
+ * The text written to a refused lane's review file (#4559). The marker
+ * `review did not run: prompt exceeds` is stable: `review.md`'s skip gate and coverage loop key on it.
+ */
+function renderPromptRefusalStub(slug, detail) {
+    return `${slug} review did not run: prompt exceeds this lane's context cap (${detail})\n`;
 }
 /* ------------------------------------------------------------------ *
  * Resolution
@@ -208,10 +452,15 @@ function resolveLanePlan(input) {
         return fail(exports.LANE_UNAVAILABLE.UNKNOWN_HANDLER, `lane '${slug}' names handler '${String(handler)}', which this GSD version does not provide`);
     }
     const { promptPath, reviewPath, errPath } = artifactPaths(input.runDir, slug);
-    const timeoutMs = typeof lane.timeoutFloorMs === 'number' && Number.isFinite(lane.timeoutFloorMs) && lane.timeoutFloorMs > 0
+    const floorMs = typeof lane.timeoutFloorMs === 'number' && Number.isFinite(lane.timeoutFloorMs) && lane.timeoutFloorMs > 0
         ? lane.timeoutFloorMs
         : 900_000;
+    const timeoutMs = resolveTimeoutMs(lane.timeoutConfigKey, floorMs, input.configGet);
     const emptyOutput = lane.emptyOutput === 'handler-owned' ? 'handler-owned' : 'stub-with-stderr';
+    // #3194: only an EXACT 'diff-only' declaration exempts a lane from evidence verification.
+    // Anything else — including a missing or garbage value on a third-party overlay body —
+    // resolves as 'source-grounded', so the runner verifies rather than trusts it.
+    const evidenceClass = lane.evidenceClass === 'diff-only' ? 'diff-only' : 'source-grounded';
     const requiresBinaries = Array.isArray(lane.requiresBinaries)
         ? lane.requiresBinaries.filter((b) => typeof b === 'string')
         : [];
@@ -246,6 +495,7 @@ function resolveLanePlan(input) {
                 slug,
                 host,
                 hostConfigKey,
+                hostConfigured: configured !== null,
                 url: `${host}${apiPath}`,
                 modelsUrl: discovers ? `${host}/v1/models` : null,
                 model,
@@ -255,6 +505,7 @@ function resolveLanePlan(input) {
                 errPath,
                 timeoutMs,
                 emptyOutput,
+                evidenceClass,
                 handler,
                 requiresBinaries,
                 probe: lane.probe,
@@ -310,6 +561,7 @@ function resolveLanePlan(input) {
         '{{effort}}': effortExpansion,
         '{{output}}': outputExpansion,
         '{{prompt}}': promptExpansion,
+        '{{nativeTimeout}}': [nativeTimeoutToken(timeoutMs)],
     };
     const template = Array.isArray(inv.args)
         ? inv.args.filter((a) => typeof a === 'string')
@@ -325,6 +577,23 @@ function resolveLanePlan(input) {
             argv.push(token);
         }
     }
+    // Per-invocation env pairs (#2483). Own string-valued entries only — a non-string is dropped,
+    // never coerced, and prototype members never resolve (same lookup discipline as the argv
+    // expansions above). An empty or absent declaration resolves to `null`, so the runner has one
+    // shape to test.
+    let env = null;
+    const declaredEnv = inv.env;
+    if (declaredEnv !== null && typeof declaredEnv === 'object' && !Array.isArray(declaredEnv)) {
+        const source = declaredEnv;
+        const pairs = {};
+        for (const k of Object.keys(source)) {
+            const v = source[k];
+            if (typeof v === 'string')
+                pairs[k] = v;
+        }
+        if (Object.keys(pairs).length > 0)
+            env = pairs;
+    }
     return {
         ok: true,
         warnings,
@@ -333,6 +602,8 @@ function resolveLanePlan(input) {
             slug,
             binary,
             argv,
+            model: modelExpansion.length > 0 ? model : null,
+            effort: effortExpansion.length > 0 ? (configString(input.effortValue) ?? null) : null,
             stdin,
             promptPath,
             outputTarget,
@@ -340,9 +611,11 @@ function resolveLanePlan(input) {
             errPath,
             timeoutMs,
             emptyOutput,
+            evidenceClass,
             handler,
             requiresBinaries,
             probe: lane.probe,
+            env,
         },
     };
 }

@@ -16,7 +16,7 @@ const command_aliases_cjs_1 = require("./command-aliases.cjs");
 const cjsCommandRouterAdapter = require("./cjs-command-router-adapter.cjs");
 const { routeCjsCommandFamily } = cjsCommandRouterAdapter;
 // ─── Implementation ───────────────────────────────────────────────────────────
-function routePhasesCommand({ phase, milestone, args, cwd, raw, error }) {
+function routePhasesCommand({ phase, milestone, args, cwd, raw, error, ctx }) {
     routeCjsCommandFamily({
         args,
         // #2684: `phases archive` is deliberately excluded — it is an internal
@@ -35,7 +35,7 @@ function routePhasesCommand({ phase, milestone, args, cwd, raw, error }) {
                 };
                 phase.cmdPhasesList(cwd, options, raw);
             },
-            clear: () => milestone.cmdPhasesClear(cwd, raw, args.slice(2)),
+            clear: () => milestone.cmdPhasesClear(ctx, raw, args.slice(2)),
         },
     });
 }

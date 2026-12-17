@@ -34,12 +34,13 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.LEGACY_NON_REGISTRY_RUNTIME_IDS = void 0;
+exports.GSD_LOCATION_ENV_KEYS = exports.NON_REGISTRY_CONFIG_HOME_DESCRIPTORS = exports.KIMI_CODE_HOOKS_TOML_DESCRIPTOR = exports.KIMI_HOOKS_TOML_DESCRIPTOR = exports.LEGACY_NON_REGISTRY_RUNTIME_IDS = void 0;
 exports.isRegisteredRuntimeId = isRegisteredRuntimeId;
 exports.resolveConfigHomeFromDescriptor = resolveConfigHomeFromDescriptor;
 exports.resolveAntigravityGlobalDir = resolveAntigravityGlobalDir;
 exports.detectAntigravityDirAmbiguity = detectAntigravityDirAmbiguity;
 exports.resolveKimiGlobalDir = resolveKimiGlobalDir;
+exports.resolveGsdHome = resolveGsdHome;
 exports.resolveKimiHooksTomlDir = resolveKimiHooksTomlDir;
 exports.getGlobalConfigDir = getGlobalConfigDir;
 exports.resolveSkillsBaseFromDescriptor = resolveSkillsBaseFromDescriptor;
@@ -49,6 +50,7 @@ exports.getGlobalSkillDisplayPath = getGlobalSkillDisplayPath;
 const node_os_1 = __importDefault(require("node:os"));
 const node_path_1 = __importDefault(require("node:path"));
 const node_fs_1 = __importDefault(require("node:fs"));
+const runtime_name_policy_cjs_1 = require("./runtime-name-policy.cjs");
 /**
  * Expand a leading ~ to the given home directory (defaults to os.homedir()).
  * Every call site inside resolveConfigHomeFromDescriptor threads its
@@ -117,7 +119,7 @@ function getRegistry() {
  * way `grok`'s is confirmed above. Do not "clean this up" by removing it;
  * that is exactly the regression this constant guards against.
  */
-exports.LEGACY_NON_REGISTRY_RUNTIME_IDS = new Set(['grok']);
+exports.LEGACY_NON_REGISTRY_RUNTIME_IDS = runtime_name_policy_cjs_1.LEGACY_NON_REGISTRY_RUNTIME_IDS;
 /**
  * True when `runtime` is a real runtime id with a genuine, runtime-specific
  * resolution path — either a registered id in the capability registry
@@ -145,9 +147,7 @@ function isRegisteredRuntimeId(runtime) {
     const trimmed = runtime.trim();
     if (!trimmed)
         return false;
-    if (Object.prototype.hasOwnProperty.call(getRegistry().runtimes, trimmed))
-        return true;
-    return exports.LEGACY_NON_REGISTRY_RUNTIME_IDS.has(trimmed);
+    return (0, runtime_name_policy_cjs_1.isKnownRuntimeId)(trimmed);
 }
 /**
  * Resolve a configHome descriptor to an absolute directory path.
@@ -339,6 +339,89 @@ function resolveKimiGlobalDir(opts = {}) {
     }, { env, home, existsSync: existsSyncFn });
 }
 /**
+ * Kimi CLI's own native config.toml home. Hoisted out of resolveKimiHooksTomlDir
+ * so it is ENUMERABLE, not merely resolvable.
+ *
+ * #2665 round 3: a config-location var that lives only inside a function body is
+ * invisible to every consumer that needs the SET rather than the path — the test
+ * scrub list and the hermeticity guard both derive from descriptors, and this one
+ * reached neither. `kimi` is the sharp case precisely because it owns TWO config
+ * homes: KIMI_CONFIG_DIR (registry-visible, already covered) and KIMI_SHARE_DIR
+ * (this one), so a derivation keyed only on the registry looks complete and is not.
+ */
+exports.KIMI_HOOKS_TOML_DESCRIPTOR = {
+    kind: 'dot-home',
+    name: '.kimi',
+    env: ['KIMI_SHARE_DIR'],
+};
+/**
+ * Kimi Code's native config.toml home — the `kimi-code` counterpart of the
+ * descriptor above, hoisted for exactly the same reason.
+ *
+ * #2755 landed kimi-code hooks support on `next` while this PR was open, and
+ * declared this descriptor as an inline object literal inside
+ * resolveKimiHooksTomlDir's body — the same resolvable-but-not-enumerable shape
+ * round 3 hoisted KIMI_SHARE_DIR out of. Hoisting it puts `KIMI_CODE_HOME` into
+ * the derived scrub set and the hermeticity guard's watch roots in the SAME
+ * commit, which is the property NON_REGISTRY_CONFIG_HOME_DESCRIPTORS exists to
+ * guarantee. Each product's env var stays scoped to that product (#2755).
+ */
+exports.KIMI_CODE_HOOKS_TOML_DESCRIPTOR = {
+    kind: 'dot-home',
+    name: '.kimi-code',
+    env: ['KIMI_CODE_HOME'],
+};
+/**
+ * Config-home descriptors resolved OUTSIDE the capability registry.
+ *
+ * Anything added here is picked up by every derived consumer in the same commit —
+ * which is the property that makes the derivation structurally incapable of being
+ * narrower than the surface it guards. Adding a hardcoded resolver WITHOUT adding
+ * its descriptor here is the defect this array exists to make hard.
+ */
+exports.NON_REGISTRY_CONFIG_HOME_DESCRIPTORS = [
+    exports.KIMI_HOOKS_TOML_DESCRIPTOR,
+    exports.KIMI_CODE_HOOKS_TOML_DESCRIPTOR,
+];
+/**
+ * GSD's OWN location vars — a second family, not runtime configHomes.
+ *
+ * #2665 round 3: the registry describes where each *third-party runtime* keeps its
+ * config. It says nothing about where GSD keeps its own user-owned state, and that
+ * is a separate env-first surface:
+ *
+ *   GSD_HOME       — `process.env['GSD_HOME'] || os.homedir()`, the root of
+ *                    `$GSD_HOME/.gsd/` (consent.json, defaults.json, capability
+ *                    overlays). Read env-first by capability-loader, capability-consent,
+ *                    capability-state, capability-writer, config-loader, install-profiles
+ *                    and bin/install.js. A WRITE surface.
+ *   GSD_AGENTS_DIR — `if (process.env['GSD_AGENTS_DIR']) return it`, priority 1 in
+ *                    getAgentsDir. Misdirects a READ rather than a write, hence lower
+ *                    severity — but it is env-first and unconditional, so it belongs
+ *                    to the same class.
+ *
+ * Deliberately NOT folded into the descriptor array above: these do not resolve
+ * through resolveConfigHomeFromDescriptor and have no `kind`/`name` shape.
+ */
+exports.GSD_LOCATION_ENV_KEYS = ['GSD_HOME', 'GSD_AGENTS_DIR'];
+/**
+ * #5017: the ONE rule for the root of the GSD-owned store (`$GSD_HOME/.gsd/`:
+ * defaults.json, consent.json, capability overlays) — `GSD_HOME` when set and
+ * non-blank, otherwise the home directory. The config loader, the install-time
+ * resolvers, the installer's defaults writer and capability staging all call
+ * this, so one configuration gives one answer at install time, at dispatch time
+ * and in the staged capabilities. The hooks (cold-tree, no lib import) and the
+ * settings / new-project workflows (shell) carry the same rule inline; a test
+ * pins each of them to it.
+ *
+ * `fallbackHome` lets a caller that already holds an injected home directory
+ * (the install-time resolvers' test seam) keep using it when GSD_HOME is unset.
+ * A blank `GSD_HOME` is "unset": `''` must never become a relative store path.
+ */
+function resolveGsdHome(fallbackHome = node_os_1.default.homedir()) {
+    return process.env['GSD_HOME'] || fallbackHome;
+}
+/**
  * Resolve the directory holding the Kimi product's OWN native config.toml —
  * the file that product itself reads for providers/models/hooks/etc, and the
  * one GSD writes its `[[hooks]]` block, hooks bundle and CommonJS marker into.
@@ -375,8 +458,8 @@ function resolveKimiHooksTomlDir(opts = {}) {
     // value originates from argv, and an index would resolve inherited keys
     // (`constructor`, `__proto__`) to something that is not a descriptor.
     const descriptor = opts.runtime === 'kimi-code'
-        ? { kind: 'dot-home', name: '.kimi-code', env: ['KIMI_CODE_HOME'] }
-        : { kind: 'dot-home', name: '.kimi', env: ['KIMI_SHARE_DIR'] };
+        ? exports.KIMI_CODE_HOOKS_TOML_DESCRIPTOR
+        : exports.KIMI_HOOKS_TOML_DESCRIPTOR;
     return resolveConfigHomeFromDescriptor(descriptor, { env, home });
 }
 /**
@@ -389,12 +472,19 @@ function resolveKimiHooksTomlDir(opts = {}) {
  *   the behaviour of bin/install.js getGlobalDir(runtime, explicitDir).
  */
 function getGlobalConfigDir(runtime, explicitDir) {
+    // A retired or unknown runtime id must never resolve — checked before
+    // `explicitDir` so an explicit directory cannot mask the fact that the runtime
+    // itself is gone (retired) or was never registered (#5169). An absent id
+    // (`''`) is the generic "no runtime" path and still reaches the default.
+    (0, runtime_name_policy_cjs_1.assertKnownRuntime)(runtime);
     if (explicitDir)
         return expandTilde(explicitDir);
-    // ── Grok: not in the registry — hardcoded branch ─────────────────────────
-    if (runtime === 'grok') {
+    // ── Legacy non-registry runtimes (grok): table-driven, not registry-backed ─
+    if (Object.prototype.hasOwnProperty.call(runtime_name_policy_cjs_1.LEGACY_NON_REGISTRY_RUNTIME_HOMES, runtime)) {
+        const legacy = runtime_name_policy_cjs_1.LEGACY_NON_REGISTRY_RUNTIME_HOMES[runtime];
         const env = process.env;
-        return env['GROK_AGENTS_HOME'] ? expandTilde(env['GROK_AGENTS_HOME']) : node_path_1.default.join(node_os_1.default.homedir(), '.agents');
+        const override = env[legacy.env];
+        return override ? expandTilde(override) : node_path_1.default.join(node_os_1.default.homedir(), ...legacy.dir);
     }
     // ── Descriptor-driven: look up in capability-registry ────────────────────
     const { runtimes } = getRegistry();
@@ -417,6 +507,7 @@ function resolveSkillsBaseFromDescriptor(configHome, opts = {}, skillsDestSubpat
     return node_path_1.default.join(base, skillsDestSubpath);
 }
 function getGlobalSkillsBase(runtime) {
+    (0, runtime_name_policy_cjs_1.assertKnownRuntime)(runtime);
     const runtimeEntry = getRegistry().runtimes[runtime];
     const descriptor = runtimeEntry?.runtime;
     // #2103: a runtime with `configHome.kind === 'none'` (e.g. vscode —

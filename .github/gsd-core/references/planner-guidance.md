@@ -162,24 +162,18 @@ Derive plans from actual work. Granularity determines compression tolerance, not
 Run `/clear` first for a fresh context window, then execute: `/gsd-execute-phase {phase}`
 ```
 
-## Gap Closure Plans Created Return Format
+## Gap Closure Return (artifact-based — #3440)
 
-```markdown
-## GAP CLOSURE PLANS CREATED
+Gap-closure completion has **no completion marker**: nothing consumes one. The return contract is the artifacts themselves — `verify-work.md` spawns you in `--gaps` mode, and your output is complete when the fix plans are on disk carrying `gap_closure: true` in their frontmatter; the spawning workflow detects the files (never a return string), and `/gsd-execute-phase {phase} --gaps-only` consumes them. (The former `GAP CLOSURE PLANS CREATED` completion marker was retired as vestigial — it had no dispatch branch anywhere.)
 
 **Phase:** {phase-name}
 **Closing:** {N} gaps from {VERIFICATION|UAT}.md
-
-### Plans
 
 | Plan | Gaps Addressed | Files |
 |------|----------------|-------|
 | {phase}-04 | [gap truths] | [files] |
 
-### Next Steps
-
-Execute: `/gsd-execute-phase {phase} --gaps-only`
-```
+**Next step for the orchestrator:** `/gsd-execute-phase {phase} --gaps-only`
 
 ## Checkpoint Reached / Revision Complete
 
@@ -222,6 +216,17 @@ Message list component wiring:
 
 "Where is this most likely to break?" Key links = critical connections where breakage causes cascading failures.
 
+### Key Links Field Contract
+
+| Field | Description |
+|---|---|
+| `key_links` | Critical connections between artifacts. |
+| `key_links[].from` | Source file (relative path from project root). Describe components or symbols in `via:`. |
+| `key_links[].to` | Target file (relative path from project root). Describe endpoints, APIs, or modules in `via:`. |
+| `key_links[].via` | How they connect, including any endpoint or symbol name. |
+
+> **Important:** `from:` and `to:` MUST be literal, project-relative file paths. Never place functions, symbols, HTTP endpoints, or prose descriptions in `from:` or `to:`. All symbols, methods, and endpoints belong in `via:`. See @.github/gsd-core/templates/phase-prompt.md for the complete `must_haves` schema.
+
 ### Must-Haves Output Format
 
 ```yaml
@@ -250,3 +255,18 @@ must_haves:
       via: "database query via prisma.message"
       pattern: "prisma\\.message\\.(find|create)"
 ```
+
+## What `verify.plan-structure` flags in criteria and frontmatter
+
+- **R1** — An exact count out of `grep -c` (`== 2`, `returns exactly 2`): it counts lines, not matches. Use `>= 1`, `== 0`, or `grep -n` and read the line numbers.
+- **R2** — A bulk "all N tests were observed failing" claim: unsatisfiable when any test asserts a non-change. Say "each test discriminates" (fails before, passes after) and attach a mutation record where a test cannot go red.
+- **R3** — `$VAR` unquoted in command position: zsh does not word-split it, the command exits 127 and the gate passes vacuously. Write the prefix inline or use a shell function.
+- **R4** (warning) — A fallible `git` in a non-final pipeline stage: the pipeline reports the last stage's status. Capture the status first (`git ... ; status=$?`).
+- **R5** — `wc` output compared by string equality (`grep -x 0`): BSD `wc` pads. Compare numerically (`test "$n" -eq 0`) or `tr -d ' '` first.
+- **R6** — `git diff`/`git log HEAD~N`: names whatever commit landed last; bare `git diff` (warning) is vacuously clean for committed work. Pin an explicit range (`<sha>^..<sha>`), a tag, or a message pattern.
+
+Exit: `<!-- plan-criteria-allow: R1 - <reason> -->` — the reason is required and non-empty.
+executor_runtime must be a runtime id (letters, digits, `_`, `-`, starting with a letter or digit); it cannot be set on a plan with checkpoint tasks or `autonomous: false`; `executor_runtime` and `agent_hint` cannot both be set. Corrected form: omit `executor_runtime` — the runtime is inherited from the user's runtime configuration — or drop `agent_hint`, since one names a host subagent and the other a foreign process.
+- **B1** — A baseline notation whose comparison already holds at HEAD: the gate measures nothing and passes with or without the work. Anchor it to what the task creates, tighten `EXPECT` to the delta, or name the mutation that turns it red (`GUARD MUTATION: <ref>`).
+- **B2** (warning) — The old free-form `# baseline at HEAD: N` comment: nothing can check it. Replace it with the bracketed `[HEAD=... EXPECT...]` notation.
+Baseline notation grammar and worked examples: @.github/gsd-core/references/planner-verify-command-grounding.md.

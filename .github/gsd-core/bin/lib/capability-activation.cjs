@@ -5,14 +5,12 @@
  * Shared by the Capability State Resolver and Loop Resolver so config-key
  * activation uses one precedence chain and one prototype-pollution guard.
  */
-var __importDefault = (this && this.__importDefault) || function (mod) {
-    return (mod && mod.__esModule) ? mod : { "default": mod };
-};
-const node_fs_1 = __importDefault(require("node:fs"));
-const node_path_1 = __importDefault(require("node:path"));
-// eslint-disable-next-line @typescript-eslint/no-require-imports
-const planningWorkspaceMod = require("./planning-workspace.cjs");
-const { planningDir, planningRoot } = planningWorkspaceMod;
+// eslint-disable-next-line @typescript-eslint/no-require-imports -- #6030 CJS interop import, as in the sibling config modules
+const configValueResolver = require("./config-value-resolver.cjs");
+const { resolveConfigValue } = configValueResolver;
+// eslint-disable-next-line @typescript-eslint/no-require-imports -- #6030 CJS interop import, as in the sibling config modules
+const configLoader = require("./config-loader.cjs");
+const { honorsGlobalDefaults } = configLoader;
 function _getNestedConfigValue(config, dotKey) {
     const segments = dotKey.split('.');
     let current = config;
@@ -31,30 +29,6 @@ function _getNestedConfigValue(config, dotKey) {
     }
     return { found: true, value: current };
 }
-const _warnedRawConfigPaths = new Set();
-function _readRawConfigKey(filePath, dotKey) {
-    try {
-        const raw = node_fs_1.default.readFileSync(filePath, 'utf8');
-        let parsed;
-        try {
-            parsed = JSON.parse(raw);
-        }
-        catch {
-            if (!_warnedRawConfigPaths.has(filePath)) {
-                _warnedRawConfigPaths.add(filePath);
-                try {
-                    process.stderr.write(`gsd-tools: warning: failed to parse ${filePath} as JSON — skipping for activation resolution\n`);
-                }
-                catch { /* stderr might be closed */ }
-            }
-            return { found: false, value: undefined };
-        }
-        return _getNestedConfigValue(parsed, dotKey);
-    }
-    catch {
-        return { found: false, value: undefined };
-    }
-}
 /**
  * Resolve the raw value for a dotted config key using the four-level precedence
  * walk. Returns { found, value } with the RAW value (not coerced to boolean),
@@ -67,24 +41,36 @@ function _readRawConfigKey(filePath, dotKey) {
  *   3. Root config.json at planningRoot(cwd)/config.json (only if path differs).
  *   4. registry.configSchema[dotKey].default — schema default.
  *   5. Absent → { found: false, value: undefined }.
+ *
+ * `quiet: true` (default false) suppresses the one-time stderr warning for a config.json that is
+ * not valid JSON: a gate reads its switch quietly (a malformed config is simply "key absent"), it
+ * never writes to stderr (#5139).
  */
 function resolveConfigKey(dotKey, opts) {
     const { config, cwd, registry } = opts;
+    const quiet = opts.quiet === true;
     // Level 1: loadConfig result
     const fromConfig = _getNestedConfigValue(config, dotKey);
     if (fromConfig.found)
         return { found: true, value: fromConfig.value };
-    // Level 2 + 3: raw config.json files (only when cwd is available)
+    // Level 2 + 3 (+ the global defaults layer, #4071): the Config Value Resolution Module walks the
+    // workstream, root and global-defaults files (#6030, ADR-1411 Decision 5). Only a file layer
+    // counts here: a built-in or schema default must not make an unset switch look configured, and
+    // the injected registry below stays the schema-default source.
     if (cwd) {
-        const wsConfigPath = node_path_1.default.join(planningDir(cwd), 'config.json');
-        const rootConfigPath = node_path_1.default.join(planningRoot(cwd), 'config.json');
-        const fromWs = _readRawConfigKey(wsConfigPath, dotKey);
-        if (fromWs.found)
-            return { found: true, value: fromWs.value };
-        if (wsConfigPath !== rootConfigPath) {
-            const fromRoot = _readRawConfigKey(rootConfigPath, dotKey);
-            if (fromRoot.found)
-                return { found: true, value: fromRoot.value };
+        const rawSchema = registry['configSchema'];
+        const resolved = resolveConfigValue(dotKey, {
+            cwd,
+            quiet,
+            honorGlobal: honorsGlobalDefaults,
+            // A gate key the registry does not declare still resolves over the file layers (#6032).
+            allowUndeclared: true,
+            ...(rawSchema && typeof rawSchema === 'object' && !Array.isArray(rawSchema)
+                ? { configSchema: rawSchema }
+                : {}),
+        });
+        if (resolved.found && (resolved.layer === 'workstream' || resolved.layer === 'root' || resolved.layer === 'global-defaults')) {
+            return { found: true, value: resolved.value };
         }
     }
     // Level 4: registry configSchema default
@@ -103,11 +89,49 @@ function resolveConfigKey(dotKey, opts) {
 }
 function _resolveActivationValue(dotKey, config, cwd, registry) {
     const r = resolveConfigKey(dotKey, { config, cwd, registry });
-    return r.found ? Boolean(r.value) : false;
+    return r.found ? isActivationValueOn(r.value) : false;
+}
+/**
+ * A hand-edited config can carry a boolean switch as a string. `Boolean("false")` is true, which would
+ * turn a switch ON that the file says is off, so a string is read for its meaning: empty, "false", "0",
+ * "no" and "off" (any case, surrounding whitespace ignored) are off; every other string is on. A non-string
+ * keeps plain truthiness, so numbers, booleans and objects behave as before.
+ */
+const OFF_STRINGS = new Set(['', 'false', '0', 'no', 'off']);
+function isActivationValueOn(value) {
+    if (typeof value === 'string')
+        return !OFF_STRINGS.has(value.trim().toLowerCase());
+    return Boolean(value);
+}
+/**
+ * Resolve a step's optional `pointFrom` gate (#3661): a step declaring
+ * `pointFrom: "<dotted enum key>"` is only active for ITS OWN `point` when the
+ * resolved value of that config key equals `point` exactly. This lets a
+ * capability register the same logical step at more than one loop point and
+ * have config select which registration is live — without teaching the
+ * shared `when` grammar an equality operator (`when` stays a plain boolean
+ * gate on a dotted key everywhere else).
+ *
+ * No `pointFrom` → true (unconditional; every existing step is unaffected).
+ * Present but not a non-empty string → false (malformed, mirrors `when`).
+ * Present and resolved → true only on an exact match against `point`.
+ *
+ * Single-owner precedence engine: called from both `loop-resolver.cts`
+ * (`isActive`) and `capability-state.cts` (`processHooks`) so the two
+ * consumers can never diverge on activation (see
+ * `tests/capability-precedence-parity.test.cjs`).
+ */
+function _resolvePointGate(pointFrom, point, config, cwd, registry) {
+    if (pointFrom === undefined || pointFrom === null)
+        return true;
+    if (typeof pointFrom !== 'string' || pointFrom.length === 0)
+        return false;
+    const r = resolveConfigKey(pointFrom, { config, cwd, registry });
+    return r.found && r.value === point;
 }
 module.exports = {
     _getNestedConfigValue,
-    _readRawConfigKey,
     _resolveActivationValue,
+    _resolvePointGate,
     resolveConfigKey,
 };

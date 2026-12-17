@@ -29,13 +29,8 @@ Before analyzing patterns, discover project context:
 
 **Project instructions:** Read `./copilot-instructions.md` if it exists in the working directory. Follow all project-specific guidelines, coding conventions, and architectural patterns.
 
-**Project skills:** Check `.github/skills/` or `.agents/skills/` directory if either exists:
-1. List available skills (subdirectories)
-2. Read `SKILL.md` for each skill (lightweight index ~130 lines)
-3. Load specific `rules/*.md` files as needed during analysis
-4. 
-
-This ensures pattern extraction aligns with project-specific conventions.
+**Project skills:** @.github/gsd-core/references/project-skills-discovery.md
+- Align pattern extraction with project skill conventions.
 </project_context>
 
 <upstream_input>
@@ -111,6 +106,17 @@ Grep("router\.(get|post|put|delete)", type: "ts")
 3. Different role, same data flow — partial match
 4. Most recently modified — prefer current patterns over legacy
 
+**Tracked-source gate (#3645):** every analog path you name must be git-TRACKED
+source, never a gitignored install/runtime mirror (e.g. `<root>/.gsd/capabilities/
+<id>/...` synced from a plugin's tracked tree). Before naming an analog whose
+file exists on disk, verify `git ls-files -- <path>` prints it (non-empty =
+tracked); if the closest analog is a gitignored mirror, substitute its tracked
+origin (e.g. `plugins/*/.gsd/capabilities/<id>/...`, or root
+`capabilities/<id>/...`). PATTERNS.md must never emit mirror paths — the
+planner builds later phases on your output, so one mirror path self-propagates
+across phases and the executor's edits die on the next capability sync. For
+files inside a nested submodule, run the check from within the submodule.
+
 ## Step 4: Extract Patterns from Analogs
 
 **Never re-read the same range.** For small files (≤ 2,000 lines), one `Read` call is enough — extract everything in that pass. For large files, multiple non-overlapping targeted reads are fine; what is forbidden is re-reading a range already in context.
@@ -155,7 +161,7 @@ Write to: `$PHASE_DIR/$PADDED_PHASE-PATTERNS.md`
 
 ## PATTERNS.md Structure
 
-**Location:** `.planning/phases/XX-name/{phase_num}-PATTERNS.md`
+**Location:** `{phase_dir}/{phase_num}-PATTERNS.md`
 
 ```markdown
 # Phase [X]: [Name] - Pattern Map
