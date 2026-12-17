@@ -12,6 +12,7 @@ from onboarding.defender_normalize import (
     normalize_assessment,
     normalize_container_image_exposure,
     normalize_container_image_products,
+    normalize_container_image_resolutions,
 )
 from onboarding.graph_normalize import Normalizer
 
@@ -2408,3 +2409,156 @@ def test_container_projection_preserves_unknown_coverage_without_inference(
     assert unobserved.findings[0]["deployment_state"] == "unknown"
     assert unobserved.findings[0]["unknown_reason_counts"] == {"source_unavailable": 1}
     assert unobserved.coverage["unknown_workload_count"] == 1
+
+
+def _resolution_row(
+    package: str,
+    status: str,
+    cves: list[str],
+    *,
+    digest: str = DIGEST_A,
+    target: str = IMAGE,
+) -> dict:
+    row = _granular_image_row(package, ["High"] * len(cves), cves, digest=digest)
+    row["id"] = f"{target}/providers/Microsoft.Security/assessments/{package}"
+    row["properties"]["resourceDetails"]["Id"] = target
+    row["properties"]["status"] = {"code": status}
+    return row
+
+
+def test_resolution_all_inactive_digest_yields_one_image_level_record() -> None:
+    rows = [
+        _resolution_row("openssl", "Healthy", ["CVE-2026-1001"]),
+        _resolution_row("pip", "NotApplicable", []),
+        _resolution_row("tar", "Resolved", ["CVE-2026-1002"]),
+    ]
+
+    records = normalize_container_image_resolutions(rows, OBSERVED)
+
+    assert len(records) == 1
+    record = records[0]
+    assert record["entityType"] == "ContainerImageResolution"
+    assert record["resolutionLevel"] == "image"
+    assert record["imageDigest"] == DIGEST_A
+    assert record["cveId"] == ""
+    assert record["tenantId"] == "tenant1"
+    assert record["subscriptionId"] == "sub1"
+    assert record["status"] in {"Healthy", "NotApplicable", "Resolved"}
+    assert record["lastAssessedAt"] == OBSERVED
+
+
+def test_resolution_names_only_cves_no_unhealthy_row_still_names() -> None:
+    rows = [
+        _resolution_row("openssl", "Unhealthy", ["CVE-2026-1001", "CVE-2026-1002"]),
+        _resolution_row("pip", "Healthy", ["CVE-2026-1002", "CVE-2026-1003"]),
+        _resolution_row("tar", "Resolved", ["CVE-2026-1004"]),
+    ]
+
+    records = normalize_container_image_resolutions(rows, OBSERVED)
+
+    assert {(r["resolutionLevel"], r["cveId"]) for r in records} == {
+        ("cve", "CVE-2026-1003"),
+        ("cve", "CVE-2026-1004"),
+    }
+    assert {r["imageDigest"] for r in records} == {DIGEST_A}
+
+
+def test_resolution_unhealthy_digest_without_inactive_cves_yields_nothing() -> None:
+    rows = [
+        _resolution_row("openssl", "Unhealthy", ["CVE-2026-1001"]),
+        _resolution_row("pip", "Healthy", []),
+    ]
+
+    assert normalize_container_image_resolutions(rows, OBSERVED) == []
+
+
+@pytest.mark.parametrize("same_target", [True, False])
+def test_resolution_holds_digest_with_unhealthy_row_that_parses_no_cve(
+    same_target: bool,
+) -> None:
+    other_target = IMAGE if same_target else f"{REGISTRY}/securityentitydata/other"
+    rows = [
+        _resolution_row("openssl", "Healthy", ["CVE-2026-1001"]),
+        _resolution_row("pip", "Healthy", []),
+        _resolution_row("tar", "Unhealthy", [], target=other_target),
+    ]
+
+    assert normalize_container_image_resolutions(rows, OBSERVED) == []
+
+
+def test_resolution_holds_digest_with_unhealthy_row_in_another_target_group() -> None:
+    other = f"{REGISTRY}/securityentitydata/other"
+    rows = [
+        _resolution_row("openssl", "Healthy", ["CVE-2026-1001"]),
+        _resolution_row("tar", "Unhealthy", ["CVE-2026-1009"], target=other),
+    ]
+
+    records = normalize_container_image_resolutions(rows, OBSERVED)
+
+    assert [(r["resolutionLevel"], r["cveId"]) for r in records] == [
+        ("cve", "CVE-2026-1001")
+    ]
+
+
+def test_resolution_holds_target_whose_active_row_has_no_parseable_digest() -> None:
+    broken = _resolution_row("tar", "Unhealthy", ["CVE-2026-1001"])
+    broken["properties"]["resourceAdditionalData"] = "not-json"
+    rows = [_resolution_row("openssl", "Healthy", ["CVE-2026-1001"]), broken]
+
+    assert normalize_container_image_resolutions(rows, OBSERVED) == []
+
+
+def test_resolution_ignores_rows_with_unknown_status_and_missing_digest() -> None:
+    unknown = _resolution_row("tar", "Unknown", [])
+    no_digest = _resolution_row("pip", "Healthy", [], digest="", target=f"{REGISTRY}/securityentitydata/x")
+
+    assert normalize_container_image_resolutions([unknown], OBSERVED) == []
+    assert normalize_container_image_resolutions([no_digest], OBSERVED) == []
+
+
+def test_resolution_leaves_exposure_and_products_unchanged() -> None:
+    held = [
+        _resolution_row("openssl", "Healthy", ["CVE-2026-1001"]),
+        _resolution_row("tar", "Unhealthy", [], digest=DIGEST_A),
+        _resolution_row("pip", "Unhealthy", ["CVE-2026-2001"], digest=DIGEST_B, target=f"{REGISTRY}/securityentitydata/b"),
+        _resolution_row("zlib", "Healthy", ["CVE-2026-2002"], digest=DIGEST_B, target=f"{REGISTRY}/securityentitydata/b"),
+    ]
+    before_rows = json.dumps(held, sort_keys=True)
+
+    exposure = normalize_container_image_exposure(held, OBSERVED)
+    products = normalize_container_image_products(held, OBSERVED, source_generation="g1")
+    normalize_container_image_resolutions(held, OBSERVED)
+
+    assert json.dumps(held, sort_keys=True) == before_rows
+    assert normalize_container_image_exposure(held, OBSERVED) == exposure
+    assert normalize_container_image_products(held, OBSERVED, source_generation="g1") == products
+    assert {e["imageDigest"] for e in exposure} == {DIGEST_A, DIGEST_B}
+
+
+def test_normalizer_persists_resolution_outside_graph_relationships() -> None:
+    payload = {
+        "resources": [
+            {
+                "id": REGISTRY,
+                "name": "acr1",
+                "type": "Microsoft.ContainerRegistry/registries",
+                "location": "australiaeast",
+                "subscriptionId": "sub1",
+                "resourceGroup": "rg1",
+                "tenantId": "tenant1",
+            }
+        ],
+        "defender_assessments": [_resolution_row("openssl", "Healthy", ["CVE-2026-1001"])],
+    }
+
+    graph = Normalizer().normalize(payload, datetime(2026, 9, 2, tzinfo=UTC))
+
+    resolutions = graph.entities["ContainerImageResolution"]
+    assert len(resolutions) == 1
+    assert graph.entities["ContainerImageExposure"] == []
+    resolution_id = resolutions[0]["id"]
+    assert not [
+        edge
+        for edge in graph.relationships
+        if resolution_id in (edge["subjectId"], edge["objectId"])
+    ]

@@ -3,7 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -41,6 +41,15 @@ from ontology.relationship_builder import RelationshipBuilder
 #: a VNet in ``VNet``) appears in both, and the typed row is the richer one.
 GENERIC_ENTITY_FILE = "Resource"
 
+#: Closure records for container-image findings the source reports as healthy,
+#: not applicable or resolved. Persisted at ingestion so publication, a separate
+#: process, can carry them; they are never published as a table or ontology node.
+IMAGE_RESOLUTION_ENTITY_FILE = "ContainerImageResolution"
+
+#: Key under which ``InventoryDatasetMapper.load`` hands resolution rows to the
+#: temporal projection when asked; it is not a table and is popped before publication.
+IMAGE_RESOLUTIONS_KEY = "container_image_resolution_inputs"
+
 ENTITY_FILES = (
     "ManagementGroup",
     "Subscription",
@@ -63,6 +72,7 @@ ENTITY_FILES = (
     "DefenderAssessment",
     "DefenderVulnerabilityFinding",
     "ContainerImageExposure",
+    IMAGE_RESOLUTION_ENTITY_FILE,
     "LogicalImage",
     "ImageDigest",
     "VulnerabilityObservation",
@@ -83,6 +93,14 @@ ENTITY_FILES = (
 _GRANULAR_CONTAINER_ENTITY_FILES = frozenset(
     {"LogicalImage", "ImageDigest", "VulnerabilityObservation"}
 )
+
+# Persisted entity files that are not inventory entities or ontology nodes.
+_NON_INVENTORY_ENTITY_FILES = _GRANULAR_CONTAINER_ENTITY_FILES | {
+    IMAGE_RESOLUTION_ENTITY_FILE
+}
+
+# Entity files older generations legitimately lack.
+_OPTIONAL_ENTITY_FILES = frozenset({"Situation", IMAGE_RESOLUTION_ENTITY_FILE})
 
 ONTOLOGY_ENTITY_TYPES = (
     "Tenant",
@@ -282,8 +300,13 @@ def temporal_products_from_legacy(
     *,
     generation_id: str,
     ingested_at: str,
+    image_resolutions: Iterable[Mapping[str, Any]] = (),
 ) -> ExposureTemporalProjection:
-    """Build additive temporal products while legacy products remain intact."""
+    """Build additive temporal products while legacy products remain intact.
+
+    ``image_resolutions`` are carried on the projection unchanged; no
+    observation is created from them here.
+    """
 
     inputs = temporal_inputs_from_legacy(datasets)
     for row in inputs:
@@ -305,6 +328,7 @@ def temporal_products_from_legacy(
         authoritative_aum_scopes=authoritative_scopes,
         authoritative_aum_current_keys=authoritative_current_keys,
         aum_legacy_retirement_coverage=aum_legacy_retirement_coverage(datasets),
+        image_resolutions=tuple(dict(row) for row in image_resolutions),
     )
 
 
@@ -1743,6 +1767,7 @@ class InventoryDatasetMapper:
         source_generation_id: str = "",
         source_manifest: Mapping[str, Any] | None = None,
         source_datasets: Mapping[str, list[dict[str, Any]]] | None = None,
+        include_image_resolutions: bool = False,
     ) -> dict[str, list[dict[str, Any]]]:
         """Load one connection's mapped inventory from its dataset snapshot.
 
@@ -1753,6 +1778,9 @@ class InventoryDatasetMapper:
         would silently fall back to the local filesystem and read nothing.
         Callers with a remote ``DatasetStore`` must pass its ``fs`` through;
         only bare local-path callers (e.g. CLI/tests) may omit it.
+        ``include_image_resolutions`` adds the persisted container-image
+        resolution rows under ``IMAGE_RESOLUTIONS_KEY``; that key is not a table
+        and the caller must pop it before validating or publishing datasets.
         ``source_generation_id`` binds the patch barrier to the immutable
         combined source generation consumed by a dedicated writer.
         """
@@ -1762,7 +1790,11 @@ class InventoryDatasetMapper:
             manifest = dict(source_manifest)
 
             def read(name: str) -> list[dict[str, Any]]:
-                if name == "entities/Situation" and name not in source_datasets:
+                if (
+                    name.startswith("entities/")
+                    and name.split("/", 1)[1] in _OPTIONAL_ENTITY_FILES
+                    and name not in source_datasets
+                ):
                     return []
                 if name not in source_datasets:
                     raise ValueError(f"Supplied source dataset is missing: {name}")
@@ -1803,7 +1835,7 @@ class InventoryDatasetMapper:
             [
                 _entity_row(row, entity_type, ingestion_run_id)
                 for entity_type, rows in entities.items()
-                if entity_type not in _GRANULAR_CONTAINER_ENTITY_FILES
+                if entity_type not in _NON_INVENTORY_ENTITY_FILES
                 for row in rows
             ]
         )
@@ -2069,6 +2101,11 @@ class InventoryDatasetMapper:
         datasets["ontology_relationships"].extend(situation_relationships)
         datasets["ontology_rel_situation_affects_resource"] = situation_relationships
         _validate_granular_container_products(datasets)
+        if include_image_resolutions:
+            datasets[IMAGE_RESOLUTIONS_KEY] = [
+                _image_resolution_row(row)
+                for row in entities[IMAGE_RESOLUTION_ENTITY_FILE]
+            ]
         return datasets
 
 
@@ -2740,6 +2777,21 @@ def container_exposure_ontology_rows(
             **row, "connection_id": binding[2], "registry_resource_id": binding[3],
         })
     return result
+
+
+def _image_resolution_row(row: Mapping[str, Any]) -> dict[str, Any]:
+    """Flatten a source-inactive image finding record for the temporal projection."""
+    return {
+        "resolution_id": str(row.get("id") or ""),
+        "tenant_id": str(row.get("tenantId") or ""),
+        "subscription_id": str(row.get("subscriptionId") or ""),
+        "resolution_level": str(row.get("resolutionLevel") or ""),
+        "image_digest": str(row.get("imageDigest") or ""),
+        "cve_id": str(row.get("cveId") or "").upper(),
+        "target_resource_id": str(row.get("targetResourceId") or "").casefold(),
+        "status": str(row.get("status") or ""),
+        "last_assessed_at": str(row.get("lastAssessedAt") or ""),
+    }
 
 
 def _container_image_exposure_row(row: dict[str, Any], run_id: str) -> dict[str, Any]:

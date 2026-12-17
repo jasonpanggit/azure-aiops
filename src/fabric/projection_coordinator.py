@@ -40,6 +40,7 @@ from intelligence.vulnerability.exposure_provenance import ExposureProvenanceInd
 
 from .data_quality import QualityReport
 from .dataset_mapper import (
+    IMAGE_RESOLUTIONS_KEY,
     GranularExposureOntologyMapper,
     remediation_decision_ontology_rows,
     remediation_plan_ontology_rows,
@@ -271,7 +272,9 @@ class FabricProjectionCoordinator:
             run_id,
             fs=service._source_fs,
             source_generation_id=source_run_id,
+            **({"include_image_resolutions": True} if project_exposure else {}),
         )
+        image_resolutions = datasets.pop(IMAGE_RESOLUTIONS_KEY, [])
         service._assert_entity_projection_intact(snapshot, datasets)
         _notify_stage_progress(
             stage_progress_callback,
@@ -349,6 +352,7 @@ class FabricProjectionCoordinator:
                 datasets,
                 generation_id=source_run_id,
                 ingested_at=source_projected_at,
+                image_resolutions=image_resolutions,
             )
             _notify_stage_progress(
                 stage_progress_callback,

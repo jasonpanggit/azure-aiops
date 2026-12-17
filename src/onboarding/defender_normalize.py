@@ -154,6 +154,131 @@ def normalize_container_image_exposure(
     return entities
 
 
+_INACTIVE_STATUSES = frozenset({"healthy", "notapplicable", "not applicable", "resolved"})
+
+
+@dataclass(frozen=True)
+class ContainerImageRowAnalysis:
+    """What a set of image assessment rows proves about each image digest."""
+
+    resolutions: tuple[dict[str, Any], ...]
+    #: Digest -> CVEs some not-provably-inactive row still names.
+    active_cves: Mapping[str, frozenset[str]]
+    #: Digests with an active row that parsed no CVE, or that share a target with
+    #: an active row whose digest did not parse: they may still name any CVE.
+    held_digests: frozenset[str]
+    #: Every digest any row names.
+    digests: frozenset[str]
+
+
+def analyze_container_image_rows(
+    rows: list[Mapping[str, Any]], observed: str
+) -> ContainerImageRowAnalysis:
+    """Classify image assessment rows per digest, never over-claiming closure.
+
+    Identifiers come from the same digest and CVE helpers the unhealthy path
+    uses, so a resolution only names a key that path could have opened. A digest
+    with any row that is not provably inactive (unhealthy, unknown status, or
+    unparseable digest on the same target) is held when that row parsed no CVE:
+    an unparsed row may name any CVE. Otherwise an image-level record needs
+    every row of the digest inactive, and CVE-level records are limited to CVEs
+    no active row names.
+    """
+    parsed: list[tuple[Mapping[str, Any], str, str, bool]] = []
+    for row in rows:
+        properties = _mapping(row.get("properties"))
+        target = _target_resource_id(properties)
+        if not target:
+            continue
+        inactive = _status(properties).casefold() in _INACTIVE_STATUSES
+        digest = _image_details(properties).get("digest", "")
+        parsed.append((row, target, digest, inactive))
+
+    held_targets = {
+        target for _, target, digest, inactive in parsed if not inactive and not digest
+    }
+    active_digests: set[str] = set()
+    active_cves: dict[str, set[str]] = {}
+    unparsed_digests: set[str] = set()
+    for row, _, digest, inactive in parsed:
+        if inactive or not digest:
+            continue
+        active_digests.add(digest)
+        additional = _mapping(_mapping(row.get("properties")).get("additionalData"))
+        parsed_cves = _cve_ids_from_details(additional)
+        active_cves.setdefault(digest, set()).update(parsed_cves)
+        if not parsed_cves:
+            unparsed_digests.add(digest)
+
+    held_digests = set(unparsed_digests)
+    records: dict[str, dict[str, Any]] = {}
+    for row, target, digest, inactive in sorted(parsed, key=lambda item: item[1]):
+        if not inactive or not digest:
+            continue
+        if target in held_targets:
+            held_digests.add(digest)
+            continue
+        if digest in unparsed_digests:
+            continue
+        properties = _mapping(row.get("properties"))
+        additional = _mapping(properties.get("additionalData"))
+        if digest in active_digests:
+            candidates = sorted(_cve_ids_from_details(additional) - active_cves[digest])
+            level = "cve"
+        else:
+            candidates = [""]
+            level = "image"
+        assessed = _first_text(
+            properties.get("statusChangeDate"),
+            properties.get("timeGenerated"),
+            observed,
+        )
+        subscription_id = _text(row.get("subscriptionId"))
+        for cve_id in candidates:
+            record_id = "|".join(
+                (subscription_id, digest, cve_id) if cve_id else (subscription_id, digest)
+            ).casefold()
+            existing = records.get(record_id)
+            if existing is not None:
+                existing["lastAssessedAt"] = max(existing["lastAssessedAt"], assessed)
+                continue
+            records[record_id] = {
+                **_base(row, observed, "ContainerImageResolution"),
+                "id": record_id,
+                "name": record_id,
+                "displayName": record_id,
+                "sourceId": target,
+                "resolutionLevel": level,
+                "imageDigest": digest,
+                "cveId": cve_id,
+                "targetResourceId": target.split("/securityentitydata/", 1)[0] or target,
+                "status": _status(properties),
+                "lastAssessedAt": assessed,
+            }
+    held = frozenset(held_digests)
+    return ContainerImageRowAnalysis(
+        resolutions=tuple(
+            record
+            for key in sorted(records)
+            if (record := records[key])["imageDigest"] not in held
+        ),
+        active_cves={digest: frozenset(cves) for digest, cves in active_cves.items()},
+        held_digests=held,
+        digests=frozenset(digest for _, _, digest, _ in parsed if digest),
+    )
+
+
+def normalize_container_image_resolutions(
+    rows: list[Mapping[str, Any]], observed: str
+) -> list[dict[str, Any]]:
+    """Name the image findings the source no longer reports as active.
+
+    Rows come from the same filter as :func:`normalize_container_image_exposure`.
+    See :func:`analyze_container_image_rows` for when a digest is held.
+    """
+    return list(analyze_container_image_rows(rows, observed).resolutions)
+
+
 def normalize_container_image_products(
     rows: list[Mapping[str, Any]],
     observed: str,

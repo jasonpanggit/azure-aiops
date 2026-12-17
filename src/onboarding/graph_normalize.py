@@ -17,6 +17,7 @@ from .defender_normalize import (
     normalize_attack_path,
     normalize_container_image_exposure,
     normalize_container_image_products,
+    normalize_container_image_resolutions,
     normalize_secure_score,
     normalize_secure_score_control,
     normalize_security_alert,
@@ -61,6 +62,9 @@ ENTITY_TYPES = (
     "DefenderAssessment",
     "DefenderVulnerabilityFinding",
     "ContainerImageExposure",
+    # Closure records for source-inactive image findings. Not graph nodes: they
+    # only feed temporal Exposure inputs, so they never join relationships.
+    "ContainerImageResolution",
     "LogicalImage",
     "ImageDigest",
     "VulnerabilityObservation",
@@ -249,6 +253,9 @@ class Normalizer:
                     observed,
                     compute_confidence("arg:SecurityResources"),
                 )
+
+        for entity in normalize_container_image_resolutions(image_assessments, observed):
+            entity_index["ContainerImageResolution"][entity["id"]] = entity
 
         image_products = normalize_container_image_products(
             image_assessments,
@@ -511,7 +518,8 @@ class Normalizer:
             graph.entities[entity_type] = sorted(entity_index[entity_type].values(), key=lambda item: item["id"])
         known_entity_ids = {
             entity["id"]
-            for entities in graph.entities.values()
+            for entity_type, entities in graph.entities.items()
+            if entity_type != "ContainerImageResolution"
             for entity in entities
         }
         graph.relationships = sorted(
