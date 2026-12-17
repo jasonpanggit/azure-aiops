@@ -221,6 +221,19 @@ class Investigation:
     selected_specialist: str | None = None
     deterministic_answer: bool = False
 
+    def _attributed_call(self, call: ToolCallRecord) -> dict[str, Any]:
+        """Project one call, naming the specialist the turn ran it for.
+
+        The compatibility planner runs every tool on behalf of the single
+        specialist selected for the turn, so that is the truthful per-call
+        attribution. A turn with no selected specialist stays unattributed
+        rather than inventing one, and grants are never inferred here.
+        """
+        payload = call.to_dict()
+        if self.selected_specialist:
+            payload["specialist_id"] = self.selected_specialist
+        return payload
+
     def to_dict(self) -> dict[str, Any]:
         citations = _legacy_citations(self.calls)
         freshness = _legacy_freshness(self.calls)
@@ -228,7 +241,9 @@ class Investigation:
         return {
             "contract_version": "1",
             "question": self.question,
-            "tool_calls": [call.to_dict() for call in self.calls],
+            "tool_calls": [
+                self._attributed_call(call) for call in self.calls
+            ],
             "answer": self.answer,
             "fact_status": self.fact_status,
             "warnings": uncertainty,

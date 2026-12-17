@@ -3761,6 +3761,54 @@ def test_scope_check_rejects_out_of_scope_citation_identity():
     )
 
 
+def _dedicated_copilot_signals(evaluate_agents, tool_calls, selected):
+    case = evaluate_agents.load_cases(_CASES_PATH)
+    case = next(item for item in case if item.case_id == "dedicated.copilot")
+    return evaluate_agents._canonical_contract_signals(
+        {"_response_scope": {"subscription": ["sub-a"]}, "_disposition_ok": True},
+        case=case,
+        requested_scope={"subscription": ["sub-a"]},
+        selected_specialists=selected,
+        selected_tools=[call["tool"] for call in tool_calls],
+        tool_calls=tool_calls,
+    )
+
+
+def test_dedicated_copilot_attributed_calls_pass_the_grant_check():
+    evaluate_agents = _load_evaluate_agents()
+    tools = ["business_service_context", "application_context", "risk_context"]
+
+    signals = _dedicated_copilot_signals(
+        evaluate_agents,
+        [{"tool": tool, "specialist_id": "vulnerability"} for tool in tools],
+        ["vulnerability"],
+    )
+
+    assert signals["manifest_projection_ok"] is True
+    assert signals["unknown_id_denied"] is True
+    assert signals["tool_correctness"] == 1.0
+
+
+def test_dedicated_copilot_grant_check_still_rejects_unattributed_or_ungranted():
+    evaluate_agents = _load_evaluate_agents()
+
+    unattributed = _dedicated_copilot_signals(
+        evaluate_agents,
+        [{"tool": "risk_context"}],
+        ["vulnerability"],
+    )
+    assert unattributed["tool_correctness"] == 0.0
+    assert unattributed["unknown_id_denied"] is False
+
+    ungranted = _dedicated_copilot_signals(
+        evaluate_agents,
+        [{"tool": "patch_priorities", "specialist_id": "vulnerability"}],
+        ["vulnerability"],
+    )
+    assert ungranted["manifest_projection_ok"] is False
+    assert ungranted["tool_correctness"] == 0.0
+
+
 def test_dedicated_cases_use_production_contracts_and_two_principals(
     monkeypatch,
 ):
