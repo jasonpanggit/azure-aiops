@@ -58,6 +58,10 @@ Model profiles control which the agent model each GSD agent uses. This allows ba
 3. **Profile table** — the per-agent column from the active `model_profile`
 4. **Runtime default** — when nothing else applies
 
+Steps 2–4 select the *tier*; a `model_profile_overrides.<runtime>.<tier>` entry then
+maps that tier to a concrete model (#4192 — honored on the claude runtime as well, so
+pinning composes with tiering instead of replacing it).
+
 ### Why two layers above the profile?
 
 - **Profile** is a global tier strategy (everyone runs balanced).
@@ -96,7 +100,7 @@ The three layers compose: `models` defaults a phase, `model_overrides` carves an
 - **Required when using non-Anthropic providers** (OpenRouter, local models, etc.) — otherwise GSD may call Anthropic models directly, incurring unexpected costs
 - Use when: you want GSD to follow your currently selected runtime model
 
-## Using Non-the agent Runtimes (Codex, OpenCode, Gemini CLI, Kilo)
+## Using Non-the agent Runtimes (Codex, OpenCode, Antigravity CLI, Kilo)
 
 When installed for a non-the agent runtime, the GSD installer sets `resolve_model_ids: "omit"` in `~/.gsd/defaults.json`. This returns an empty model parameter for all agents, so each agent uses the runtime's default model. No manual setup is needed.
 
@@ -125,7 +129,7 @@ If you're using Claude Code with OpenRouter, a local model, or any non-Anthropic
 /gsd-settings
 # → Select "Inherit" for model profile
 
-# Or manually in .planning/config.json
+# Or manually in the project config.json (path: gsd_run query config-path --raw)
 {
   "model_profile": "inherit"
 }
@@ -135,9 +139,18 @@ Without `inherit`, GSD's default `balanced` profile spawns specific Anthropic mo
 
 ## Advisor Tool (Claude Code)
 
-Claude Code (v2.1.98+) can pair the session's executor model with a stronger **advisor** model that it consults mid-generation for strategy and course-correction (Anthropic's [advisor tool](https://platform.claude.com/docs/en/agents-and-tools/tool-use/advisor-tool)). This is a host-runtime feature, not a GSD setting — GSD selects each agent's *executor* model through the profile/tier system above; Claude Code supplies the advisor.
+Claude Code (v2.1.117+, the first release whose changelog mentions it, as "Advisor Tool (experimental)") can pair the session's executor model with a stronger **advisor** model that it consults mid-generation for strategy and course-correction (Anthropic's [advisor tool](https://platform.claude.com/docs/en/agents-and-tools/tool-use/advisor-tool)). This is a host-runtime feature, not a GSD setting — GSD selects each agent's *executor* model through the profile/tier system above; Claude Code supplies the advisor.
 
-Set it once at the session level with `/advisor <model>` (or the `advisorModel` setting / `--advisor` flag). **Subagents inherit the session advisor automatically**, so every GSD subagent an orchestrator spawns gets the same advisor with no per-agent configuration. It composes cleanly with GSD's tiering: the profile keeps executors cheap where the work is mechanical, and the advisor adds a stronger reviewer inline on the turns that benefit.
+Set it once at the session level with `/advisor <model>` (or the `advisorModel` setting / `--advisor` flag). **Subagents inherit the configured advisor**, so every GSD subagent an orchestrator spawns gets it with no per-agent configuration, subject to the same pairing check against its own model (an advisor ranked below a subagent's model is not applied to that subagent; the default GSD tiers pair with a Fable 5 or Opus advisor). It composes with GSD's tiering: the profile keeps executors cheap where the work is mechanical, and the advisor adds a stronger reviewer inline on the turns that benefit. That inheritance is also a cost you do not set per agent — see the caveats below before turning it on for a long run.
+
+### Cost, accounting and the off switch
+
+Per Anthropic's advisor-tool docs and the Claude Code changelog:
+
+- **Every advisor call sends the calling agent's full transcript** (system prompt, tool definitions, prior turns, tool results) to the advisor model as context, so a call costs more the longer the agent has been running. Every subagent that inherits the advisor pays this on each call it makes.
+- **The advisor's own read is uncached by default.** The advisor tool's `caching` parameter (a Messages API setting for direct API use; Claude Code exposes no switch for it) defaults to off, and enabling it (`ephemeral`, 5 minute or 1 hour) pays off at roughly three or more advisor calls per conversation and loses money at fewer.
+- **Advisor tokens are billed at the advisor model's rates and reported separately.** They appear as `usage.iterations[]` entries of `type: "advisor_message"`; the top-level `usage` covers the executor's tokens only, so a cost figure read from it alone under-counts a run that used an advisor.
+- **Turning it off:** no advisor runs until one is chosen with `/advisor`, `advisorModel` or `--advisor`, but `/advisor <model>` saves the choice to your Claude Code settings, so a later session can still have one: run `/advisor off` (or remove `advisorModel`) to clear a saved advisor. `CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1` removes the tool entirely, main thread included. These switches apply to the whole session or account, not to one agent.
 
 ### Candidate pairings
 
@@ -153,12 +166,12 @@ Fable 5 is a valid advisor for Haiku 4.5, Sonnet 4.6/5, and Opus 4.8 executors, 
 
 ### When it's worth enabling
 
-- **Worth it:** long, multi-step agent loops where the plan matters but most turns are mechanical — e.g. `execute-phase` and `debug`. Anthropic's docs note advisor prompt-caching pays off at roughly three or more advisor calls, which these long loops make.
+- **Worth it:** long, multi-step agent loops where the plan matters but most turns are mechanical — e.g. `execute-phase` and `debug`. Anthropic's docs note the advisor tool's optional prompt caching (a direct-API setting) pays off at roughly three or more advisor calls, which these long loops make; in Claude Code the advisor's read is uncached, so each call re-sends the transcript (see the cost caveats above).
 - **Skip it:** short, one-shot agents (mappers, quick audits, single-file checks) — there is little to plan, and the advisor adds cost without a commensurate quality gain.
 
 ### Constraint: session-level only (today)
 
-The advisor is a single session-wide setting inherited by all subagents; there is **no per-agent advisor selection**, so GSD cannot vary the advisor by role the way it varies the executor model (e.g. "no advisor on the Haiku mapper, a Fable 5 advisor on the Sonnet executor"). Per-agent advisor control is tracked upstream at [anthropics/claude-code#73072](https://github.com/anthropics/claude-code/issues/73072); until it lands, pick one session advisor that fits the most valuable agents in your run.
+The advisor is a single session-wide setting inherited by all subagents; there is **no per-agent advisor selection**, so GSD cannot vary the advisor by role the way it varies the executor model (e.g. "no advisor on the Haiku mapper, a Fable 5 advisor on the Sonnet executor"). A per-subagent advisor field was requested upstream ([anthropics/claude-code#73072](https://github.com/anthropics/claude-code/issues/73072)), but that issue was closed as not planned on 2026-09-15, so none is planned; pick one session advisor that fits the most valuable agents in your run, or leave the advisor off for runs dominated by short agents.
 
 ## Dynamic Routing with Failure-Tier Escalation (#3024)
 
@@ -215,14 +228,25 @@ is (highest → lowest):
    (see §Dynamic Routing — escalation steps tier up per attempt counter)
 4. If no dynamic_routing match, check models[phase_type] for a phase-type tier
    (see §Per-Phase-Type Model Map for the agent → phase-type mapping)
-5. If no phase-type slot, look up agent in profile table
-6. Pass model parameter to Task call
+5. Check model_profile_overrides.<runtime>.<tier> for a per-tier model override
+   (honored on the claude runtime too — #4192; verbatim unless it maps to the
+   current tier alias)
+6. If no phase-type slot, look up agent in profile table
+7. Pass model parameter to Task call
 ```
 
-The same precedence applies to `reasoning_effort` resolution on runtimes
-that support it (Codex), so `model` and `reasoning_effort` always derive
-from the same tier source — a `models[phase_type]` or
-`dynamic_routing` override flips both.
+`model` and `effort` resolve through different mechanisms at different
+times — they do not share the ladder above. `model` resolves at runtime,
+per spawn, from `.planning/config.json`; a config change takes effect on
+the next spawn. `effort` (claude runtime) has its own cascade
+(`agent_overrides` → `routing_tier_defaults` → `default`; see
+`docs/CONFIGURATION.md` § "Where effort actually reaches") and is baked at
+install time into the `effort:` frontmatter key of
+`.github/agents/gsd-*.md` — Claude Code's Agent tool has no per-spawn
+effort parameter, so per-agent frontmatter is the only channel. An effort
+config change has no effect until `gsd_run effort sync --apply`
+re-syncs the agent files. Codex agents instead pin
+`model_reasoning_effort` in `~/.codex/agents/*.toml` at install time.
 
 ## Per-Agent Overrides
 
@@ -238,7 +262,9 @@ Override specific agents without changing the entire profile:
 }
 ```
 
-Overrides take precedence over the profile. Valid values: `opus`, `sonnet`, `haiku`, `inherit`, or any fully-qualified model ID (e.g., `"o3"`, `"openai/o3"`, `"google/gemini-2.5-pro"`).
+Overrides take precedence over the profile. Valid values: `opus`, `sonnet`, `haiku`, `fable`, `inherit`, or any fully-qualified model ID (e.g., `"o3"`, `"openai/o3"`, `"google/gemini-2.5-pro"`). `fable` is a Claude Code Agent-tool alias, not a GSD profile tier — it has no column in the profile table above.
+
+On the the agent runtime, fully-qualified the agent model IDs are honored as explicit generation pins (#4192): an ID that names the current tier default (e.g. `"claude-sonnet-5"`) resolves to its tier alias — the same model in the form the Agent tool always accepts — while any other ID (e.g. `"claude-opus-4-7"`) resolves verbatim, with a warn-once stderr note that setups accepting only tier aliases will not honor a full ID. To pin a generation for a whole tier rather than one agent, set `model_profile_overrides.claude.<tier>` (see docs/CONFIGURATION.md — Runtime-Aware Profiles).
 
 ## Switching Profiles
 

@@ -13,8 +13,8 @@
 const cjsCommandRouterAdapter = require("./cjs-command-router-adapter.cjs");
 const { routeCjsCommandFamily } = cjsCommandRouterAdapter;
 // ─── Implementation ───────────────────────────────────────────────────────────
-const VERIFICATION_SUBCOMMANDS = ['status'];
-function routeVerificationCommand({ verification, args, cwd, raw, error, }) {
+const VERIFICATION_SUBCOMMANDS = ['status', 'all-summarized', 'resolve-file', 'fingerprint', 'append-audit'];
+function routeVerificationCommand({ verification, args, ctx, raw, error, }) {
     routeCjsCommandFamily({
         args,
         subcommands: VERIFICATION_SUBCOMMANDS,
@@ -22,7 +22,11 @@ function routeVerificationCommand({ verification, args, cwd, raw, error, }) {
         error,
         unknownMessage: (_subcommand, available) => `Unknown verification subcommand. Available: ${available.join(', ')}`,
         handlers: {
-            status: () => verification.cmdVerificationStatus(cwd, args[2], raw),
+            status: () => verification.cmdVerificationStatus(ctx, args[2], raw),
+            'all-summarized': () => verification.cmdVerificationAllSummarized(ctx, args[2], args.slice(3), raw),
+            'resolve-file': () => verification.cmdVerificationResolveFile(ctx, args[2], raw),
+            fingerprint: () => verification.cmdVerificationFingerprint(ctx, args[2], args.slice(3), raw),
+            'append-audit': () => verification.cmdVerificationAppendAudit(ctx, args[2], args.slice(3), raw),
         },
     });
 }

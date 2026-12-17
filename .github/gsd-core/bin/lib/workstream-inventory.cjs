@@ -18,6 +18,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 };
 const node_fs_1 = __importDefault(require("node:fs"));
 const node_path_1 = __importDefault(require("node:path"));
+const project_context_cjs_1 = require("./project-context.cjs");
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const coreUtilsMod = require("./core-utils.cjs");
 const { readSubdirectories } = coreUtilsMod;
@@ -25,12 +26,15 @@ const { readSubdirectories } = coreUtilsMod;
 const planScan = require("./plan-scan.cjs");
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const planningWorkspace = require("./planning-workspace.cjs");
-const { planningPaths, planningRoot, getActiveWorkstream } = planningWorkspace;
+const { planningPaths, planningRoot, getActiveWorkstream, resolvePhaseIdConvention } = planningWorkspace;
 const state_document_cjs_1 = require("./state-document.cjs");
-const markdown_table_cjs_1 = require("./markdown-table.cjs");
+// eslint-disable-next-line @typescript-eslint/no-require-imports -- frontmatter.cjs is an export= CommonJS module
+const frontmatterMod = require("./frontmatter.cjs");
+const { extractFrontmatter, stripFrontmatter } = frontmatterMod;
+const roadmap_progress_cjs_1 = require("./roadmap-progress.cjs");
 // eslint-disable-next-line @typescript-eslint/no-require-imports -- verification.cjs is an export= CommonJS module
 const verificationMod = require("./verification.cjs");
-const { readVerificationStatus } = verificationMod;
+const { isPhaseComplete, isVerificationStatus, VERIFICATION_STATUS } = verificationMod;
 // eslint-disable-next-line @typescript-eslint/no-require-imports -- phase-id.cjs is an export= CommonJS module
 const phaseIdMod = require("./phase-id.cjs");
 const { phaseKeyFromDir, phaseKeyFromProse, parentPhaseKey } = phaseIdMod;
@@ -38,15 +42,47 @@ const { phaseKeyFromDir, phaseKeyFromProse, parentPhaseKey } = phaseIdMod;
 const roadmapParserMod = require("./roadmap-parser.cjs");
 const { getMilestonePhaseFilter, isMilestoneShippedInRoadmap } = roadmapParserMod;
 const workstream_inventory_builder_cjs_1 = require("./workstream-inventory-builder.cjs");
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const phaseLocatorMod = require("./phase-locator.cjs");
+const { phaseDirectoryOptions } = phaseLocatorMod;
 // ─── Implementation ───────────────────────────────────────────────────────────
 function workstreamsRoot(cwd) {
     return node_path_1.default.join(planningRoot(cwd), 'workstreams');
 }
-function countRoadmapPhases(roadmapPath, fallbackCount) {
+/**
+ * #3185 (ADR-3180 Decision 1): count the phases the CURRENT milestone
+ * declares, not every `Phase` heading in the file.
+ *
+ * This previously matched `^#{2,4}\s+Phase\s+…` across the whole ROADMAP with
+ * no milestone window and no sentinel filter, so it counted 999.* backlog and
+ * Phase 0 headings and spanned every milestone the document had ever had.
+ * `getMilestonePhaseFilter` already computes exactly this number for the
+ * scoped window (`phaseCount`, sentinel-filtered), and `inspectWorkstream` in
+ * this same file already passes a resolved `currentVersion` to it — this
+ * function was the sibling copy that never got the fix.
+ */
+function countRoadmapPhases(roadmapPath, fallbackCount, cwd, ws, versionOverride) {
     try {
-        const roadmapContent = node_fs_1.default.readFileSync(roadmapPath, 'utf-8');
-        const matches = roadmapContent.match(/^#{2,4}\s+Phase\s+[\w][\w.-]*/gm);
-        return matches ? matches.length : fallbackCount;
+        if (!node_fs_1.default.existsSync(roadmapPath))
+            return fallbackCount;
+        if (!cwd)
+            return fallbackCount;
+        // #2761 B1 (trek-e review): `undefined`, NOT `null`. The third argument
+        // discriminates "not resolved yet — resolve it from this workstream's
+        // config" (`undefined`) from "resolved, and it is not bracket" (`null`).
+        // This site meant the former and spelled the latter, so a workstream that
+        // opted into `phase_id_convention: "bracket"` had its ROADMAP scanned with
+        // the LEGACY grammar: the heading set came back empty, `phaseCount` was 0,
+        // and the count silently fell back to the on-disk directory count — the
+        // very degrade the #3185 rewrite of this function existed to remove.
+        // Measured on a bracket workstream whose milestone declares 3 phases:
+        // `null` -> 0 (fallback), `undefined` -> 3. A non-bracket workstream
+        // resolves to a value that compiles the same base grammar `null` did, so
+        // its count is unchanged (verified against a legacy control).
+        const filter = getMilestonePhaseFilter(cwd, versionOverride ?? null, undefined, ws ?? null, phaseDirectoryOptions(cwd, undefined, undefined, ws ?? null));
+        // A pass-all degrade (phaseCount 0) means the window declared no phases —
+        // fall back rather than reporting a confident zero.
+        return filter.phaseCount > 0 ? filter.phaseCount : fallbackCount;
     }
     catch {
         return fallbackCount;
@@ -66,25 +102,22 @@ function countRoadmapPhases(roadmapPath, fallbackCount) {
  * `phaseKeyFromDir` uses for directories, so a `| 01. … |` row and a `1-slug`
  * directory cannot land in different key spaces (the padding-asymmetry defect).
  */
-function parseRoadmapProgressRows(roadmapPath) {
-    let content;
-    try {
-        content = node_fs_1.default.readFileSync(roadmapPath, 'utf-8');
-    }
-    catch {
-        return []; /* no roadmap */
-    }
+function parseRoadmapProgressRows(content, directoryContext, convention) {
     // Milestone-ATTRIBUTING shape first. Both shapes carry `Plans Complete`, so
     // probing that column first would pick a flat table appearing earlier in the
     // document over a milestone-grouped one later — every row would come back
     // unattributed and be treated as current-milestone, silently over-including.
-    const table = (0, markdown_table_cjs_1.findTableWithColumns)(content, ['Phase', 'Milestone'])
-        ?? (0, markdown_table_cjs_1.findTableWithColumns)(content, ['Phase', 'Plans Complete']);
-    if (!table)
-        return [];
+    // #5761: the roadmap-progress owner picks the table (heading-scoped, so a
+    // decoy table elsewhere cannot be mistaken for it); this reader only supplies
+    // the probe order. A table outside a table-less `## Progress` section has
+    // always been read here (#5692: no behavior change), hence `sectionMiss`.
+    const { rows: tableRows } = (0, roadmap_progress_cjs_1.locateRoadmapProgress)(content, {
+        columns: [['Phase', 'Milestone'], ['Phase', 'Plans Complete']],
+        sectionMiss: 'document',
+    });
     const rows = [];
-    for (const row of table.rows) {
-        const key = phaseKeyFromProse(row['Phase']);
+    for (const row of tableRows) {
+        const key = phaseKeyFromProse(row['Phase'], directoryContext, convention);
         if (key === null)
             continue;
         const cell = (row['Milestone'] ?? '').trim();
@@ -237,7 +270,10 @@ function readVerificationLedger(wsDir) {
     }
     const out = {};
     for (const [key, value] of Object.entries(parsed)) {
-        if (typeof value === 'string')
+        // #5118: an entry outside the closed enum (a stored `unknown` from an
+        // older run) reads as absent — the phase then fails CLOSED to
+        // `unrecorded`, the same posture as a corrupt ledger.
+        if (isVerificationStatus(value))
             out[key] = value;
     }
     return { state: 'ok', entries: out };
@@ -312,13 +348,30 @@ function writeVerificationLedger(wsDir, ledger) {
 function readStateProjection(statePath) {
     try {
         const stateContent = node_fs_1.default.readFileSync(statePath, 'utf-8');
+        // #3187: route Status/Current Phase/Last Activity through the single
+        // #1760 fallback-chain owner (state-document.cjs's stateFieldValue)
+        // instead of a frontmatter-blind stateExtractField(stateContent, …) call,
+        // mirroring cmdStateValidate/cmdStateSnapshot — a STATE.md whose fields
+        // live only in frontmatter is no longer projected as absent here.
+        const fm = extractFrontmatter(stateContent, statePath);
+        const body = stripFrontmatter(stateContent);
         return {
-            status: (0, state_document_cjs_1.stateExtractField)(stateContent, 'Status') || 'unknown',
-            current_phase: (0, state_document_cjs_1.stateExtractField)(stateContent, 'Current Phase'),
-            last_activity: (0, state_document_cjs_1.stateExtractField)(stateContent, 'Last Activity'),
+            status: (0, state_document_cjs_1.stateFieldValue)(fm, body, 'status', 'Status').value || 'unknown',
+            current_phase: (0, state_document_cjs_1.stateFieldValue)(fm, body, 'current_phase', 'Current Phase').value,
+            last_activity: (0, state_document_cjs_1.stateFieldValue)(fm, body, 'last_activity', 'Last Activity').value,
         };
     }
     catch {
+        // Read/parse failure (missing file, permission fault, etc.) degrades to
+        // an all-unknown projection — unchanged. Not widened to also carry a
+        // `scope` here: doing so would ripple `StateProjection`
+        // (workstream-inventory-builder.cjs) and every consumer of this
+        // read-only rollup — the design doc's blast-radius table rates
+        // `readStateProjection` "low"/Tier-2, and this call site's migration is
+        // scoped to routing the fallback chain, not to widening the return type.
+        // The existing all-unknown degrade already distinguishes "could not
+        // read" from any real field value; only its scope-vs-absence *reason*
+        // stays uncaptured, same as before this change.
         return {
             status: 'unknown',
             current_phase: null,
@@ -376,12 +429,18 @@ function inspectWorkstream(cwd, name, options = {}) {
     const writeDiagnostic = options.writeDiagnostic ?? ((message) => process.stderr.write(message));
     const p = planningPaths(cwd, name);
     const phaseDirNames = readSubdirectories(p.phases);
+    let roadmap = '';
+    try {
+        roadmap = node_fs_1.default.readFileSync(p.roadmap, 'utf8');
+    }
+    catch { /* no roadmap */ }
+    const directoryContext = phaseDirectoryOptions(cwd, undefined, roadmap, name);
     // #2562: scope progress to the CURRENT milestone. Membership and the
     // denominator are derived in ONE key space (`phaseKeyFromDir` /
     // `phaseKeyFromProse`, both from the phase-id owner module) so the two sides
     // of the rollup cannot disagree.
     const currentVersion = readCurrentMilestoneVersion(p.state, p.roadmap);
-    const progressRows = parseRoadmapProgressRows(p.roadmap);
+    const progressRows = parseRoadmapProgressRows(roadmap, directoryContext, resolvePhaseIdConvention(cwd, name));
     // Phase keys the ROADMAP attributes to the current milestone. A row whose
     // Milestone cell is blank or malformed is INCLUDED rather than dropped: a
     // phase we cannot attribute must still be visible to the rollup. Dropping it
@@ -400,7 +459,13 @@ function inspectWorkstream(cwd, name, options = {}) {
     // filtering. Consulted only when it is genuinely scoped to a single milestone
     // (`versionScoped`); the unversioned whole-roadmap shape spans the project's
     // lifetime and would re-admit prior-milestone phases — the very defect here.
-    const headingFilter = getMilestonePhaseFilter(cwd, currentVersion, null, name);
+    //
+    // #2761 B1 (trek-e review): `undefined`, not `null` — same discriminator fix
+    // as `countRoadmapPhases` above. This site iterates workstreams by NAME, so
+    // it is exactly the caller that cannot set `GSD_WORKSTREAM`; spelling `null`
+    // pinned every workstream to the legacy grammar and made `headingScoped`
+    // unreachable (`phaseCount > 0` never held) on a bracket workstream.
+    const headingFilter = getMilestonePhaseFilter(cwd, currentVersion, undefined, name, directoryContext);
     const headingScoped = headingFilter.versionScoped && headingFilter.phaseCount > 0;
     // Phase keys the ROADMAP attributes to some OTHER milestone. A row carrying an
     // explicit version that is not the current one is a positive claim by a prior
@@ -449,7 +514,7 @@ function inspectWorkstream(cwd, name, options = {}) {
     const isDirInCurrentMilestone = (dir) => {
         if (!scoped)
             return true;
-        const key = phaseKeyFromDir(dir);
+        const key = phaseKeyFromDir(dir, undefined, directoryContext);
         if (currentMilestoneKeys.has(key))
             return true;
         const parent = parentPhaseKey(key);
@@ -483,7 +548,16 @@ function inspectWorkstream(cwd, name, options = {}) {
     const rawPhaseEntries = [...phaseDirNames].sort().map(dir => {
         const phaseDir = node_path_1.default.join(p.phases, dir);
         const counts = countPhaseFiles(phaseDir);
-        const verificationResult = readVerificationStatus(phaseDir);
+        // ADR-3180 §7.4 (#3186): routed through the single canonical owner
+        // (`isPhaseComplete`, src/verification.cts) instead of calling
+        // `readVerificationStatus` directly and re-deriving "is this phase
+        // complete" locally from its `.status`. `completionResult.value.complete`
+        // is threaded down to the builder below (as `PhaseFilesCount.complete`)
+        // so `buildWorkstreamInventory` — a pure, I/O-free projection that
+        // cannot call the owner itself — consumes the owner's verdict rather
+        // than re-deriving a second one from summary/plan counts.
+        const completionResult = isPhaseComplete(phaseDir, { ctx: (0, project_context_cjs_1.resolveProjectContext)(phaseDir) });
+        const verificationResult = completionResult.value.verification;
         // #3057 B3: routing is UNCHANGED — `liveVerificationStatus` below is still
         // `.status`, exactly as before, so the ledger/rollup logic that consumes
         // it is unaffected. This only makes an indeterminate staleness check
@@ -491,19 +565,35 @@ function inspectWorkstream(cwd, name, options = {}) {
         // unverified-fallback diagnostic (#3057 B4) — the closest existing idiom,
         // since `WorkstreamInventory`'s aggregate return shape carries no
         // per-phase verification detail for this to attach to.
-        if (verificationResult.staleCheckIndeterminate) {
+        if ('staleCheckIndeterminate' in verificationResult && verificationResult.staleCheckIndeterminate) {
             writeDiagnostic(`⚠ workstream-inventory: verification staleness check could not complete for phase directory '${dir}' in workstream '${name}' — routed as not-stale, but this was not actually verified. See #3057.\n`, { phaseDir: dir, reason: 'staleCheckIndeterminate' });
         }
         return {
             directory: dir,
-            phaseKey: phaseKeyFromDir(dir),
+            phaseKey: phaseKeyFromDir(dir, undefined, directoryContext),
             mtimeMs: phaseDirMtime(phaseDir),
             planCount: counts.planCount,
             summaryCount: counts.summaryCount,
             inMilestone: isDirInCurrentMilestone(dir),
             liveVerificationStatus: verificationResult.status,
+            // #5118: the owner's out-of-set report error, carried to the check below.
+            statusError: completionResult.value.statusError,
+            // ADR-3180 §7.4 (#3186): the owner's verdict, read live off disk — never
+            // ledger-adjusted (see the phaseFilesCounts map below; the ledger only
+            // ever substitutes a 'missing' status with a remembered one, and under
+            // disk-strict 'missing' is never complete, so there is nothing for the
+            // ledger to override here).
+            complete: completionResult.value.complete,
         };
     });
+    // #5118 (no write before the error): this inspection WRITES the ledger
+    // below, so a report whose `status` is outside the closed set fails it
+    // first — the owner's own error thrown as-is (like `init *`, `phase *` and
+    // `state *`), which the CLI entry seam projects once into its reason and
+    // message; nothing persisted.
+    const firstStatusError = rawPhaseEntries.find((entry) => entry.statusError)?.statusError;
+    if (firstStatusError)
+        throw firstStatusError;
     // #2645: only the directory Bug #2445's de-dup rollup would actually pick
     // for a phase key may read or write that key's ledger entry. Letting every
     // same-keyed directory (including a stale leftover) write would let a
@@ -534,10 +624,11 @@ function inspectWorkstream(cwd, name, options = {}) {
     const verificationLedger = ledgerRead.entries;
     let ledgerDirty = false;
     for (const winner of ledgerWinnerByKey.values()) {
-        if (winner.liveVerificationStatus === 'missing')
+        const live = winner.liveVerificationStatus;
+        if (live === null || live === VERIFICATION_STATUS.MISSING)
             continue;
-        if (verificationLedger[winner.phaseKey] !== winner.liveVerificationStatus) {
-            verificationLedger[winner.phaseKey] = winner.liveVerificationStatus;
+        if (verificationLedger[winner.phaseKey] !== live) {
+            verificationLedger[winner.phaseKey] = live;
             ledgerDirty = true;
         }
     }
@@ -550,20 +641,16 @@ function inspectWorkstream(cwd, name, options = {}) {
         writeVerificationLedger(wsDir, verificationLedger);
     const phaseFilesCounts = rawPhaseEntries.map(entry => {
         const isLedgerWinner = ledgerWinnerByKey.get(entry.phaseKey) === entry;
+        // A live `missing` on the ledger winner reads the remembered verdict when
+        // there is one. #5118: the former `unrecorded` state ("adopted, never
+        // recorded") is deleted — its only reader, phaseStatusFromFacts, treats it
+        // exactly like `missing` (only `human_needed` changes the ladder, and under
+        // disk-strict neither is ever complete), so it was a dead distinction.
         let verificationStatus = entry.liveVerificationStatus;
-        if (entry.liveVerificationStatus === 'missing' && isLedgerWinner) {
-            if (ledgerRead.state === 'absent') {
-                // State 1: pre-adoption. Exactly today's behavior — 'missing' is
-                // NOT in FAILING_VERIFICATION_STATUSES, so this does not gate.
-                verificationStatus = 'missing';
-            }
-            else {
-                // States 2/3 ('corrupt' or 'ok'): this workstream has adopted the
-                // ledger. A remembered entry wins; no entry fails CLOSED to the
-                // 'unrecorded' sentinel rather than falling open to 'missing'.
-                const remembered = verificationLedger[entry.phaseKey];
-                verificationStatus = remembered !== undefined ? remembered : 'unrecorded';
-            }
+        if (entry.liveVerificationStatus === VERIFICATION_STATUS.MISSING && isLedgerWinner) {
+            const remembered = verificationLedger[entry.phaseKey];
+            if (remembered !== undefined)
+                verificationStatus = remembered;
         }
         return {
             directory: entry.directory,
@@ -573,6 +660,7 @@ function inspectWorkstream(cwd, name, options = {}) {
             summaryCount: entry.summaryCount,
             inMilestone: entry.inMilestone,
             verificationStatus,
+            complete: entry.complete,
         };
     });
     // The denominator is the union of what the roadmap DECLARES for the current
@@ -592,7 +680,7 @@ function inspectWorkstream(cwd, name, options = {}) {
     // declares in its Progress table but never scaffolded — the heading-only
     // count drops them, even when other headings exist. Union the declared rows
     // with the phase directories so neither source can silently shrink it.
-    let fallbackPhaseCount = countRoadmapPhases(p.roadmap, phaseDirNames.length);
+    let fallbackPhaseCount = countRoadmapPhases(p.roadmap, phaseDirNames.length, cwd, name, currentVersion);
     if (!scoped && progressRows.length > 0) {
         const union = new Set(progressRows.map(row => row.key));
         for (const entry of phaseFilesCounts)
@@ -662,6 +750,7 @@ module.exports = {
     inspectWorkstream,
     isCompletedInventory: workstream_inventory_builder_cjs_1.isCompletedInventory,
     listWorkstreamInventories,
+    readCurrentMilestoneVersion,
     sortWorkstreamInventories,
     workstreamsRoot,
 };

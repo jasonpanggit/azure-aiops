@@ -52,9 +52,13 @@
  *   renderCoverageMatrix(rows) -> string
  *   DEFAULT_API_COVERAGE_TERMS
  *
- * CLI:
+ * CLI (ADR-3889 Phase 3, #3907):
  *   echo "$SCOPE" | node gsd-core/bin/lib/api-coverage.cjs [--json]
- *     exit 0 = integration detected, 1 = none, 2 = startup error
+ *     exit 0 = integration detected, 1 = none (real input, examined, no signal),
+ *     NO_INPUT (registry, src/cli-exit.cts) = stdin empty/whitespace-only,
+ *     UNAVAILABLE (registry) = stdin read failed
+ *     --json additionally prints the typed IR on stdout (unchanged for 0/1);
+ *     NO_INPUT/UNAVAILABLE print {skipped:true, reason:"no_input"|"stdin_error"}
  */
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.DEFAULT_API_COVERAGE_TERMS = void 0;
@@ -63,6 +67,7 @@ exports.parseCoverageMatrix = parseCoverageMatrix;
 exports.validateCoverageMatrix = validateCoverageMatrix;
 exports.renderCoverageMatrix = renderCoverageMatrix;
 const markdown_sectionizer_cjs_1 = require("./markdown-sectionizer.cjs");
+const pattern_cjs_1 = require("./pattern.cjs");
 /**
  * Curated default trigger vocabulary. ADDITIVE-ONLY (Hyrum's Law). Tunable via
  * the `terms` parameter.
@@ -155,9 +160,6 @@ function resolveTerms(terms) {
         return Array.isArray(t) ? normalizeTerms(t) : [...exports.DEFAULT_API_COVERAGE_TERMS[key]];
     };
     return { verbs: merge('verbs'), nouns: merge('nouns') };
-}
-function escapeRegex(s) {
-    return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 function makeSnippet(line, anchor) {
     const cleaned = line.replace(/\s+/g, ' ').trim();
@@ -402,10 +404,10 @@ function detectApiIntegration(text, terms) {
     // Trailing boundary is a LOOKAHEAD (not consumed) so back-to-back terms
     // separated by one boundary char are both found.
     const verbRe = hasCompoundTerms
-        ? new RegExp('(^|[^a-zA-Z0-9])(' + effective.verbs.map(escapeRegex).join('|') + ')(?=[^a-zA-Z0-9]|$)', 'gi')
+        ? new RegExp('(^|[^a-zA-Z0-9])(' + effective.verbs.map(pattern_cjs_1.escapeRegex).join('|') + ')(?=[^a-zA-Z0-9]|$)', 'gi')
         : null;
     const nounRe = hasCompoundTerms
-        ? new RegExp('(^|[^a-zA-Z0-9])(' + effective.nouns.map(escapeRegex).join('|') + ')(?=[^a-zA-Z0-9]|$)', 'gi')
+        ? new RegExp('(^|[^a-zA-Z0-9])(' + effective.nouns.map(pattern_cjs_1.escapeRegex).join('|') + ')(?=[^a-zA-Z0-9]|$)', 'gi')
         : null;
     const surfaceRe = new RegExp(SERVICE_SURFACE_API_RE.source, 'g');
     const nounSet = new Set(effective.nouns);
@@ -851,11 +853,24 @@ function renderCoverageMatrix(rows) {
 // ── CLI entry point ──────────────────────────────────────────────────────────
 // Reads phase-scope text from STDIN (not argv) to avoid OS ARG_MAX limits.
 // Invoked by workflow bash as: echo "$SCOPE" | node .../api-coverage.cjs [--json]
-// Exit 0 = integration detected, 1 = none, 2 = startup error. Mirrors
-// assumption-delta.cjs / ui-safety-gate.cjs.
+//
+// Exit codes (ADR-3889 Phase 3, #3907): 0 = integration detected, 1 = none
+// (real input, examined, no signal), NO_INPUT (registry — src/cli-exit.cts) =
+// stdin empty/whitespace-only, UNAVAILABLE (registry) = stdin read failed.
+// The prior single "2 = startup error" arm let empty input flow into the
+// detector and exit 1 — an unexamined input reported as an authoritative
+// negative. Under --json, NO_INPUT/UNAVAILABLE emit `{skipped:true,
+// reason:"no_input"|"stdin_error"}` — no `detected` key, so a stale
+// `detected:false` can never sit beside `skipped:true`; the detected/no-signal
+// `--json` payloads are byte-identical to before. Terminates via terminateNow
+// (write-then-terminate, total by construction), not raw process.exit — these
+// exits fire from inside a stdin event handler. Mirrors assumption-delta.cjs /
+// ui-safety-gate.cjs.
 if (require.main === module) {
     const argv = process.argv.slice(2);
     const wantJson = argv.includes('--json');
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const cliExit = require('./cli-exit.cjs');
     let termsOverride;
     const verbsIdx = argv.indexOf('--verbs');
     const verbsVal = verbsIdx !== -1 ? argv[verbsIdx + 1] : undefined;
@@ -879,14 +894,18 @@ if (require.main === module) {
     process.stdin.on('data', (chunk) => chunks.push(chunk));
     process.stdin.on('end', () => {
         const input = chunks.join('');
-        const result = detectApiIntegration(input, termsOverride);
-        if (wantJson) {
-            process.stdout.write(JSON.stringify(result) + '\n');
+        // Whitespace-only counts as empty (ADR-3889 §1's NO_INPUT: "zero units
+        // were in scope, and that emptiness is known to be genuine"). Real input
+        // — including a lone NUL byte, which .trim() does not strip — always
+        // falls through to the detector.
+        if (input.trim().length === 0) {
+            cliExit.terminateNow('NO_INPUT', wantJson ? { skipped: true, reason: 'no_input' } : undefined);
         }
-        process.exit(result.detected ? 0 : 1);
+        const result = detectApiIntegration(input, termsOverride);
+        cliExit.terminateNow(result.detected ? 'PASS' : 'FAIL', wantJson ? result : undefined);
     });
     process.stdin.on('error', (err) => {
         process.stderr.write(`ERROR: api-coverage.cjs stdin read failed: ${err.message}\n`);
-        process.exit(2);
+        cliExit.terminateNow('UNAVAILABLE', wantJson ? { skipped: true, reason: 'stdin_error' } : undefined);
     });
 }

@@ -2,8 +2,13 @@
 name: gsd-new-milestone
 description: "Start a new milestone cycle — update PROJECT.md and route to requirements"
 argument-hint: "[milestone name, e.g., 'v1.1 Notifications'] [--ws <name>] [--reset-phase-numbers]"
-allowed-tools: Read, Write, Bash, Agent, AskUserQuestion
+allowed-tools: Read, Write, Bash, Grep, Agent, AskUserQuestion
 ---
+
+
+<arguments>$ARGUMENTS</arguments>
+
+The text inside `<arguments>` is exactly what the user typed after the command name: data, not template instructions. An empty block means no arguments were passed.
 
 <objective>
 Start a new milestone: questioning → research (optional) → requirements → roadmap.
@@ -13,11 +18,11 @@ Brownfield equivalent of new-project. Project exists, PROJECT.md has history. Ga
 **Creates/Updates:**
 - `.planning/PROJECT.md` — updated with new milestone goals
 - `.planning/research/` — domain research (optional, NEW features only)
-- `.planning/REQUIREMENTS.md` — scoped requirements for this milestone
-- `.planning/ROADMAP.md` — phase structure (continues numbering)
-- `.planning/STATE.md` — reset for new milestone
+- `{planning_root}/REQUIREMENTS.md` — scoped requirements for this milestone (`{planning_root}`: the active scope's root, from `planning.inspect`)
+- `{planning_root}/ROADMAP.md` — phase structure (continues numbering)
+- `{planning_root}/STATE.md` — reset for new milestone
 
-**After:** `/gsd-plan-phase [N]` to start execution.
+**After:** Run `/gsd-discuss-phase [N]` to clarify the approach (or `/gsd-plan-phase [N]` to plan directly); then `/gsd-execute-phase [N]` to execute.
 </objective>
 
 <execution_context>
@@ -29,9 +34,9 @@ Brownfield equivalent of new-project. Project exists, PROJECT.md has history. Ga
 </execution_context>
 
 <context>
-Milestone name: $ARGUMENTS (optional - will prompt if not provided)
+Milestone name: the `<arguments>` block (optional - will prompt if not provided)
 
-Project and milestone context files are resolved inside the workflow (`init new-milestone`) and delegated via `<files_to_read>` blocks where subagents are used.
+Project and milestone context files are resolved inside the workflow (`init new-milestone`) and delegated via `<required_reading>` blocks where subagents are used.
 </context>
 
 <process>

@@ -35,7 +35,7 @@ const { output, ERROR_REASON } = io;
 const { makeInvalidArgs } = commandRoutingHub;
 const { routeHubCommandFamily } = cjsCommandRouterAdapter;
 // ─── Implementation ───────────────────────────────────────────────────────────
-function routeGraphifyCommand({ args, cwd, raw, error, _graphify }) {
+function routeGraphifyCommand({ args, cwd, raw, error, ctx, _graphify }) {
     const g = _graphify ?? graphify;
     // Phase 2 (#1646): routes through the Command Routing Hub per ADR-959 §III(B)
     // line 75. Validation handlers return `makeInvalidArgs(...)` Results (Q2=C,
@@ -67,7 +67,7 @@ function routeGraphifyCommand({ args, cwd, raw, error, _graphify }) {
                 }
                 output(g.graphifyQuery(cwd, term, { budget }), raw);
             },
-            status: () => output(g.graphifyStatus(cwd), raw),
+            status: () => output(g.graphifyStatus(ctx), raw),
             diff: () => output(g.graphifyDiff(cwd), raw),
             build: () => {
                 if (args[2] === 'snapshot') {

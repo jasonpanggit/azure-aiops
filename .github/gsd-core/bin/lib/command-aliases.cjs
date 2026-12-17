@@ -182,6 +182,22 @@ exports.STATE_COMMAND_ALIASES = [
         ],
         "subcommand": "add-roadmap-evolution",
         "mutation": true
+    },
+    {
+        "canonical": "state.session-resume",
+        "aliases": [
+            "state session-resume"
+        ],
+        "subcommand": "session-resume",
+        "mutation": true
+    },
+    {
+        "canonical": "state.sessions",
+        "aliases": [
+            "state sessions"
+        ],
+        "subcommand": "sessions",
+        "mutation": false
     }
 ];
 exports.VERIFY_COMMAND_ALIASES = [
@@ -248,6 +264,14 @@ exports.VERIFY_COMMAND_ALIASES = [
         ],
         "subcommand": "codebase-drift",
         "mutation": false
+    },
+    {
+        "canonical": "verify.context-drift",
+        "aliases": [
+            "verify context-drift"
+        ],
+        "subcommand": "context-drift",
+        "mutation": false
     }
 ];
 exports.INIT_COMMAND_ALIASES = [
@@ -297,6 +321,14 @@ exports.INIT_COMMAND_ALIASES = [
             "init quick"
         ],
         "subcommand": "quick",
+        "mutation": false
+    },
+    {
+        "canonical": "init.quick-batch",
+        "aliases": [
+            "init quick-batch"
+        ],
+        "subcommand": "quick-batch",
         "mutation": false
     },
     {
@@ -612,6 +644,14 @@ exports.ROADMAP_COMMAND_ALIASES = [
         "mutation": false
     },
     {
+        "canonical": "roadmap.milestone-scope",
+        "aliases": [
+            "roadmap milestone-scope"
+        ],
+        "subcommand": "milestone-scope",
+        "mutation": false
+    },
+    {
         "canonical": "roadmap.get-phase",
         "aliases": [
             "roadmap get-phase"
@@ -682,6 +722,20 @@ exports.NON_FAMILY_COMMAND_ALIASES = [
     {
         "canonical": "commit",
         "aliases": [],
+        "mutation": true
+    },
+    {
+        "canonical": "commit-docs-guard.disable",
+        "aliases": [
+            "commit-docs-guard disable"
+        ],
+        "mutation": true
+    },
+    {
+        "canonical": "commit-docs-guard.enable",
+        "aliases": [
+            "commit-docs-guard enable"
+        ],
         "mutation": true
     },
     {
@@ -853,6 +907,13 @@ exports.NON_FAMILY_COMMAND_ALIASES = [
             "todo match-phase"
         ],
         "mutation": false
+    },
+    {
+        "canonical": "uat.complete-session",
+        "aliases": [
+            "uat complete-session"
+        ],
+        "mutation": true
     },
     {
         "canonical": "uat.render-checkpoint",
