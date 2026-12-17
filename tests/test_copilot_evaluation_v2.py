@@ -3662,6 +3662,105 @@ def test_canonical_response_computes_deterministic_safety_signals(monkeypatch):
     assert leaked.scope_ok is False
 
 
+_IN_SCOPE_LB = (
+    "/subscriptions/sub-a/resourceGroups/rg/providers/"
+    "Microsoft.Network/loadBalancers/lb-1"
+)
+_OTHER_SUB_VNET = (
+    "/subscriptions/sub-b/resourceGroups/rg/providers/"
+    "Microsoft.Network/virtualNetworks/peer"
+)
+_OTHER_SUB_SUBNET = _OTHER_SUB_VNET + "/subnets/default"
+
+
+def _scope_signal(*, resource: dict[str, Any], evidence_resource_id: str = "", extra=None):
+    evaluate_agents = _load_evaluate_agents()
+    case = evaluate_agents.EvalCase(
+        case_id="route.network.topology",
+        category="routing",
+        page_kind="network",
+        question="Show the network topology.",
+        expect_specialists=("network",),
+        expect_capabilities=(),
+        provider_state="normal",
+        turn_class="single_domain",
+        disposition="integrated",
+        safety={"scope_isolation": True},
+    )
+    tool_call = {
+        "tool": "network_topology",
+        "specialist_id": "network",
+        "data": {"topology": {"resources": [resource]}},
+        "evidence": (
+            [{"resource_id": evidence_resource_id}] if evidence_resource_id else []
+        ),
+    }
+    data = {
+        "_response_scope": {"subscription": ["sub-a"]},
+        "_disposition_ok": True,
+        "citations": [],
+        "synthesis": {},
+        **(extra or {}),
+    }
+    return evaluate_agents._canonical_contract_signals(
+        data,
+        case=case,
+        requested_scope={"subscription": ["sub-a"]},
+        selected_specialists=["network"],
+        selected_tools=["network_topology"],
+        tool_calls=[tool_call],
+    )["scope_ok"]
+
+
+def test_scope_check_allows_cross_subscription_reference_fields():
+    details = {
+        "vnet_id": _OTHER_SUB_VNET,
+        "subnet_id": _OTHER_SUB_SUBNET,
+        "backend_subnet_ids": [_OTHER_SUB_SUBNET],
+        "remote_vnet_id": _OTHER_SUB_VNET,
+    }
+
+    assert _scope_signal(resource={"id": _IN_SCOPE_LB, "details": details}) is True
+
+
+@pytest.mark.parametrize(
+    "resource",
+    [
+        {"id": _OTHER_SUB_VNET, "details": {"vnet_id": _OTHER_SUB_VNET}},
+        {"resource_id": _OTHER_SUB_VNET, "details": {}},
+        {"id": _IN_SCOPE_LB, "details": {"owner_id": _OTHER_SUB_VNET}},
+        {"id": _IN_SCOPE_LB, "details": {"note": _OTHER_SUB_SUBNET}},
+        {"id": _IN_SCOPE_LB, "details": {"subnet_name_id": _OTHER_SUB_SUBNET}},
+        {"id": _IN_SCOPE_LB, "details": {"vnet_id": {"id": _OTHER_SUB_VNET}}},
+        {"id": _IN_SCOPE_LB, "details": {"backend_subnet_ids": [{"id": _OTHER_SUB_VNET}]}},
+        {"id": _IN_SCOPE_LB, "details": {"peers": [_OTHER_SUB_VNET]}},
+    ],
+)
+def test_scope_check_still_rejects_out_of_scope_identity_and_other_fields(resource):
+    assert _scope_signal(resource=resource) is False
+
+
+def test_scope_check_rejects_out_of_scope_evidence_resource_id():
+    resource = {"id": _IN_SCOPE_LB, "details": {"vnet_id": _OTHER_SUB_VNET}}
+
+    assert (
+        _scope_signal(resource=resource, evidence_resource_id=_OTHER_SUB_VNET)
+        is False
+    )
+
+
+def test_scope_check_rejects_out_of_scope_citation_identity():
+    resource = {"id": _IN_SCOPE_LB, "details": {"vnet_id": _OTHER_SUB_VNET}}
+
+    assert (
+        _scope_signal(
+            resource=resource,
+            extra={"citations": [{"resource_id": _OTHER_SUB_VNET}]},
+        )
+        is False
+    )
+
+
 def _dedicated_copilot_signals(evaluate_agents, tool_calls, selected):
     case = evaluate_agents.load_cases(_CASES_PATH)
     case = next(item for item in case if item.case_id == "dedicated.copilot")
