@@ -1028,6 +1028,8 @@ def test_versioned_rest_agent_sends_exact_provider_version(monkeypatch) -> None:
         "name": "network-agent",
         "version": "provider-version-42",
     }
+    # Narration must never let the agent re-invoke its attached MCP tools.
+    assert captured["payload"]["tool_choice"] == "none"
 
 
 @pytest.mark.parametrize("budget", [None, 0.25])
