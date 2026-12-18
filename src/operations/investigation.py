@@ -50,6 +50,17 @@ from operations.tools import (
 
 _LOGGER = logging.getLogger(__name__)
 
+# The API configures no application logging, so INFO from ``__name__`` never
+# reaches the container logs. Timing gets its own logger with a handler so
+# slow turns can be attributed there.
+_TIMING_LOGGER = logging.getLogger("aiops.copilot.timing")
+if not _TIMING_LOGGER.handlers:
+    _timing_handler = logging.StreamHandler()
+    _timing_handler.setFormatter(logging.Formatter("%(levelname)s %(name)s %(message)s"))
+    _TIMING_LOGGER.addHandler(_timing_handler)
+    _TIMING_LOGGER.setLevel(logging.INFO)
+    _TIMING_LOGGER.propagate = False
+
 # Tool-call budget per turn. Bounds both latency and the size of the context
 # handed to the narration model; a question needing more than this is reported
 # as partial rather than silently truncated mid-investigation.
@@ -787,7 +798,7 @@ def run_investigation(
 
     # Attribute a slow turn to tool execution or Foundry narration. Tool names
     # and durations only; never the question or tool payloads.
-    _LOGGER.info(
+    _TIMING_LOGGER.info(
         "copilot_turn_timing specialist=%s tools_ms=%s narration_ms=%s narrated=%s",
         specialist_id or "",
         ",".join(tool_timings),

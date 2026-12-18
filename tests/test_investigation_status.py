@@ -1,5 +1,6 @@
 """Compatibility investigations preserve partial governed evidence."""
 
+import logging
 from types import SimpleNamespace
 
 import pytest
@@ -68,7 +69,7 @@ def test_investigation_preserves_partial_status(monkeypatch, statuses, expected)
         assert any(citation["status"] == "partial" for citation in payload["citations"])
 
 
-def test_turn_timing_log_attributes_tool_and_narration_time(monkeypatch, caplog):
+def test_turn_timing_log_attributes_tool_and_narration_time(monkeypatch):
     class _Agent:
         def answer(self, *, question, context):
             return SimpleNamespace(to_dict=lambda: {"text": "narrated"})
@@ -80,15 +81,25 @@ def test_turn_timing_log_attributes_tool_and_narration_time(monkeypatch, caplog)
     )
     context = SimpleNamespace(foundry_agent=lambda: _Agent())
 
-    with caplog.at_level("INFO", logger=investigation.__name__):
+    records: list[str] = []
+
+    class _Capture(logging.Handler):
+        def emit(self, record):
+            records.append(record.getMessage())
+
+    capture = _Capture()
+    investigation._TIMING_LOGGER.addHandler(capture)
+    try:
         investigation.run_investigation(
             "A secret operator question.",
             context=context,
             scope=Scope.unrestricted(),
             planned_calls=[("incidents", {"incident_id": "INC-SECRET"})],
         )
+    finally:
+        investigation._TIMING_LOGGER.removeHandler(capture)
 
-    line = next(r.getMessage() for r in caplog.records if "copilot_turn_timing" in r.getMessage())
+    line = next(m for m in records if "copilot_turn_timing" in m)
     assert "tools_ms=incidents=" in line
     assert "narration_ms=" in line and "narrated=True" in line
     assert "secret" not in line.casefold()
@@ -144,3 +155,9 @@ def test_real_alert_projection_preserves_partial_evidence_through_aggregation():
     assert result["tool_calls"][0]["evidence"][1]["timestamp"] == OBSERVED
     assert result["tool_calls"][0]["evidence"][2]["timestamp"] == OBSERVED
     assert result["mutation_authorized"] is False
+
+
+def test_timing_logger_emits_without_application_logging_config():
+    logger = investigation._TIMING_LOGGER
+    assert logger.isEnabledFor(logging.INFO)
+    assert logger.handlers and logger.propagate is False
