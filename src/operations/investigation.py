@@ -28,7 +28,9 @@ Each turn:
 
 from __future__ import annotations
 
+import inspect
 import logging
+import os
 import threading
 import time
 from collections import Counter, OrderedDict
@@ -49,6 +51,34 @@ from operations.tools import (
 )
 
 _LOGGER = logging.getLogger(__name__)
+
+ENV_NARRATION_BUDGET_SECONDS = "AIOPS_COPILOT_NARRATION_BUDGET_SECONDS"
+DEFAULT_NARRATION_BUDGET_SECONDS = 12.0
+
+
+def _narration_budget_seconds() -> float:
+    """Bound one narration call; a slower Foundry answer degrades to tool results.
+
+    Live, a Foundry tool-list failure cost ~27 s per turn before degrading
+    anyway, so waiting longer buys nothing.
+    """
+
+    try:
+        value = float(os.environ.get(ENV_NARRATION_BUDGET_SECONDS, ""))
+    except ValueError:
+        return DEFAULT_NARRATION_BUDGET_SECONDS
+    return value if value > 0 else DEFAULT_NARRATION_BUDGET_SECONDS
+
+
+def _narrate(agent: Any, *, question: str, context: Any) -> Any:
+    kwargs: dict[str, Any] = {"question": question, "context": context}
+    try:
+        accepts_budget = "timeout_seconds" in inspect.signature(agent.answer).parameters
+    except (TypeError, ValueError):
+        accepts_budget = False
+    if accepts_budget:
+        kwargs["timeout_seconds"] = _narration_budget_seconds()
+    return agent.answer(**kwargs)
 
 # The API configures no application logging, so INFO from ``__name__`` never
 # reaches the container logs. Timing gets its own logger with a handler so
@@ -788,7 +818,7 @@ def run_investigation(
             narration_started = time.monotonic()
             try:
                 narration_context = _narration_context(calls)
-                agent_answer = agent.answer(question=question, context=narration_context)
+                agent_answer = _narrate(agent, question=question, context=narration_context)
                 answer = agent_answer.to_dict()
             except FoundryAgentError as exc:
                 _LOGGER.warning("copilot_narration_failed specialist=%s error=%s", specialist_id, exc)

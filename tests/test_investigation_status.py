@@ -161,3 +161,57 @@ def test_timing_logger_emits_without_application_logging_config():
     logger = investigation._TIMING_LOGGER
     assert logger.isEnabledFor(logging.INFO)
     assert logger.handlers and logger.propagate is False
+
+
+def _run_with_agent(agent):
+    return investigation.run_investigation(
+        "Review authorized evidence.",
+        context=SimpleNamespace(foundry_agent=lambda: agent),
+        scope=Scope.unrestricted(),
+        planned_calls=[("incidents", {})],
+    )
+
+
+def test_narration_receives_a_time_budget_and_degrades_on_timeout(monkeypatch):
+    from operations.foundry_agent import FoundryAgentError
+
+    monkeypatch.setattr(
+        investigation, "call_tool", lambda *a, **k: ToolResult(status="ok")
+    )
+    seen = {}
+
+    class _Slow:
+        def answer(self, *, question, context, timeout_seconds=None):
+            seen["budget"] = timeout_seconds
+            raise FoundryAgentError("Foundry agent request exceeded its time budget")
+
+    monkeypatch.delenv(investigation.ENV_NARRATION_BUDGET_SECONDS, raising=False)
+    result = _run_with_agent(_Slow())
+    assert seen["budget"] == investigation.DEFAULT_NARRATION_BUDGET_SECONDS
+    assert result.answer is None
+    assert any("showing tool results only" in w for w in result.warnings)
+
+    monkeypatch.setenv(investigation.ENV_NARRATION_BUDGET_SECONDS, "5")
+    _run_with_agent(_Slow())
+    assert seen["budget"] == 5.0
+
+
+@pytest.mark.parametrize("raw", ["", "abc", "0", "-3"])
+def test_invalid_narration_budget_uses_the_default(monkeypatch, raw):
+    monkeypatch.setenv(investigation.ENV_NARRATION_BUDGET_SECONDS, raw)
+    assert (
+        investigation._narration_budget_seconds()
+        == investigation.DEFAULT_NARRATION_BUDGET_SECONDS
+    )
+
+
+def test_agents_without_a_budget_parameter_are_still_narrated(monkeypatch):
+    monkeypatch.setattr(
+        investigation, "call_tool", lambda *a, **k: ToolResult(status="ok")
+    )
+
+    class _Legacy:
+        def answer(self, *, question, context):
+            return SimpleNamespace(to_dict=lambda: {"text": "narrated"})
+
+    assert _run_with_agent(_Legacy()).answer == {"text": "narrated"}
