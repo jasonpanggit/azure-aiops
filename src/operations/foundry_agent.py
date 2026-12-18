@@ -962,6 +962,11 @@ class FoundryPromptAgent:
         payload = {
             "agent_reference": {"type": "agent_reference", "name": self.agent_name},
             "input": [{"role": "user", "content": prompt}],
+            # The API has already executed every governed tool and passes the
+            # evidence in the prompt. The published agents also carry the MCP
+            # tools, so without this the model re-invokes them mid-narration:
+            # slower (5-11 s vs 2-3 s live) and outside the API's policy.
+            "tool_choice": "none",
         }
         if self.agent_version:
             payload["agent_reference"]["version"] = self.agent_version
