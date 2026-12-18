@@ -701,7 +701,9 @@ def run_investigation(
         else _plan(question)
     )
     calls: list[ToolCallRecord] = []
+    tool_timings: list[str] = []
     for name, args in plan:
+        tool_started = time.monotonic()
         result = call_tool(
             name,
             args,
@@ -709,6 +711,7 @@ def run_investigation(
             scope=scope,
             principal=principal,
         )
+        tool_timings.append(f"{name}={(time.monotonic() - tool_started) * 1000:.0f}")
         calls.append(ToolCallRecord(tool=name, arguments=dict(args), result=result))
 
     fact_status = _overall_status(calls)
@@ -764,12 +767,14 @@ def run_investigation(
     else:
         agent = None
 
+    narration_started: float | None = None
     if answer is None and (fact_status in (STATUS_OK, "partial") or calls):
         if agent is None:
             warnings.append(
                 "No Foundry prompt agent is configured; returning tool results without narration."
             )
         else:
+            narration_started = time.monotonic()
             try:
                 narration_context = _narration_context(calls)
                 agent_answer = agent.answer(question=question, context=narration_context)
@@ -780,6 +785,17 @@ def run_investigation(
                     context.provider_runtime.record_failure("copilot", exc)
                 warnings.append("The Foundry prompt agent could not be reached; showing tool results only.")
 
+    # Attribute a slow turn to tool execution or Foundry narration. Tool names
+    # and durations only; never the question or tool payloads.
+    _LOGGER.info(
+        "copilot_turn_timing specialist=%s tools_ms=%s narration_ms=%s narrated=%s",
+        specialist_id or "",
+        ",".join(tool_timings),
+        f"{(time.monotonic() - narration_started) * 1000:.0f}"
+        if narration_started is not None
+        else "0",
+        answer is not None and not deterministic_answer,
+    )
     return Investigation(
         question=question,
         calls=tuple(calls),

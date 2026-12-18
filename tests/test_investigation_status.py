@@ -68,6 +68,32 @@ def test_investigation_preserves_partial_status(monkeypatch, statuses, expected)
         assert any(citation["status"] == "partial" for citation in payload["citations"])
 
 
+def test_turn_timing_log_attributes_tool_and_narration_time(monkeypatch, caplog):
+    class _Agent:
+        def answer(self, *, question, context):
+            return SimpleNamespace(to_dict=lambda: {"text": "narrated"})
+
+    monkeypatch.setattr(
+        investigation,
+        "call_tool",
+        lambda *args, **kwargs: ToolResult(status="ok"),
+    )
+    context = SimpleNamespace(foundry_agent=lambda: _Agent())
+
+    with caplog.at_level("INFO", logger=investigation.__name__):
+        investigation.run_investigation(
+            "A secret operator question.",
+            context=context,
+            scope=Scope.unrestricted(),
+            planned_calls=[("incidents", {"incident_id": "INC-SECRET"})],
+        )
+
+    line = next(r.getMessage() for r in caplog.records if "copilot_turn_timing" in r.getMessage())
+    assert "tools_ms=incidents=" in line
+    assert "narration_ms=" in line and "narrated=True" in line
+    assert "secret" not in line.casefold()
+
+
 def test_compatibility_wire_preserves_partial_tool_and_citation_status(
     tmp_path, monkeypatch
 ):
