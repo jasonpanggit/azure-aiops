@@ -388,6 +388,18 @@ to make parity pass. Metadata comparison alone is not runtime qualification.
 Each promotion is an additive revision deploy. The previous revision is retained
 so a rollback is a revision/mode switch, never a rebuild.
 
+**Keep the retained-revision chain short.** In multiple-revision mode every
+active revision keeps a running replica, and the API's dedicated workload
+profile has a fixed maximum node count. With about nine retained revisions a new
+revision stays `Activating`, then `Unhealthy` with `NotTriggerScaleUp` ("workload
+profile has reached its maximum node count") and `Deployment Progress Deadline
+Exceeded. 0/1 replicas ready`; traffic is unaffected, but the candidate never
+becomes ready. Before creating a candidate, keep only the serving revision and
+the last few rollback targets active and deactivate the rest
+(`az containerapp revision deactivate`; `revision activate` restores one). After
+freeing capacity, `az containerapp revision restart` the stuck candidate rather
+than redeploying it.
+
 ### Stage 0 — Preconditions
 
 1. Offline parity must pass: `.venv/bin/python scripts/validate_specialist_parity.py --offline`.
