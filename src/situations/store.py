@@ -53,6 +53,11 @@ class SituationStore:
         return SituationReadProvider(self.datasets)
 
 
+# The reader's kinds match the published dataset names except audit events,
+# which the publisher writes as ``situations/audit_events``.
+_PUBLISHED_DATASET_NAMES = {"audits": "audit_events"}
+
+
 class SituationReadProvider:
     def __init__(
         self,
@@ -75,8 +80,9 @@ class SituationReadProvider:
         override = getattr(self, f"_{kind}")
         if override is not None:
             return override
+        dataset = _PUBLISHED_DATASET_NAMES.get(kind, kind)
         return (
-            self.datasets.read_dataset(f"situations/{kind}")
+            self.datasets.read_dataset(f"situations/{dataset}")
             if self.datasets is not None
             else []
         )
