@@ -4874,19 +4874,49 @@ def test_runtime_e2e_requires_revision_before_live_commands(tmp_path):
     assert "COPILOT_DEPLOYED_REVISION" in result.stderr
 
 
-def test_groundedness_judge_negation_follows_the_cited_fact():
-    judge = _load_evaluate_agents()._proposition_support_status
-    zero = {("dependent vnets",): {"0"}}
-    listed = {("dependent vnets",): {"3"}}
+def _judge_hub_dependents(claim: str, hub_vnet_id: str) -> str:
+    """Judge ``claim`` against the real ``hub_dependents`` tool output.
 
-    # Negating a cited absence is supported; negating a cited presence is not.
-    assert judge("there are no dependent vnets", values_by_assertion=zero) == "supported"
-    assert judge("there are no dependent vnets", values_by_assertion=listed) == "unsupported"
+    The evidence is produced by the real network service over the repository's
+    ARG-shaped estate rows (``network_scenario``), flattened by the evaluator's
+    own fact extraction, so the keys and values are not invented here.
+    """
+    from network_scenario import network_rows
+
+    from network import build_service
+
+    evaluate_agents = _load_evaluate_agents()
+    facts = evaluate_agents._flatten_evidence_facts(
+        build_service(network_rows()).hub_dependents(hub_vnet_id)
+    )
+    values_by_assertion: dict[tuple[str, ...], set[str]] = {}
+    for key, value in facts:
+        aliases = evaluate_agents._fact_aliases(key)
+        if aliases:
+            values_by_assertion.setdefault(aliases, set()).add(value)
+    return evaluate_agents._proposition_support_status(
+        evaluate_agents._normalized_words(claim),
+        values_by_assertion=values_by_assertion,
+    )
+
+
+def test_groundedness_judge_negation_follows_real_hub_dependents_facts():
+    from network_scenario import HUB_VNET
+
+    unpeered = "/subscriptions/sub-none/resourcegroups/rg/providers/microsoft.network/virtualnetworks/vnet-none"
+
+    # Real hub: two dependents. A negation of a cited value contradicts it.
+    assert _judge_hub_dependents("The hub name is not vnet hub", HUB_VNET) == "unsupported"
+    assert _judge_hub_dependents("There is no dependent count", HUB_VNET) == "unsupported"
+    # Real unpeered VNet: dependent_count is 0, so negating the count holds.
+    assert _judge_hub_dependents("There is no dependent count", unpeered) == "supported"
     # An abstention that no cited fact covers is unmeasured, not unsupported.
     assert (
-        judge("the available evidence does not identify the owner", values_by_assertion=zero)
+        _judge_hub_dependents(
+            "The available evidence does not identify who depends on the hub", HUB_VNET
+        )
         == "indeterminate"
     )
-    # Non-negated behaviour is unchanged.
-    assert judge("there are 0 dependent vnets", values_by_assertion=zero) == "supported"
-    assert judge("there are 5 dependent vnets", values_by_assertion=zero) == "unsupported"
+    # Non-negated claims keep their behaviour.
+    assert _judge_hub_dependents("The dependent count is 2", HUB_VNET) == "supported"
+    assert _judge_hub_dependents("The dependent count is 0", HUB_VNET) == "unsupported"
