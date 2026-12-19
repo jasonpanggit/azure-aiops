@@ -5,21 +5,199 @@
 - Treat `/gsd-...` or `gsd-...` as command invocations and load the matching file from `.github/skills/gsd-*`.
 - When a command says to spawn a subagent, prefer a matching custom agent from `.github/agents`.
 - Do not apply GSD workflows unless the user explicitly asks for them.
-- After completing any `gsd-*` command (or any deliverable it triggers: feature, bug fix, tests, docs, etc.), ALWAYS: (1) offer the user the next step by prompting via `ask_user`; repeat this feedback loop until the user explicitly indicates they are done.
+- After completing any `gsd-*` command (or any deliverable it triggers: feature, bug fix, tests, docs, etc.), follow the Continuation and approval policy below instead of always prompting via `ask_user`.
 <!-- /GSD Configuration -->
 
-## Azure MCP tool calls — use the configured CLI
+# Azure AIOps — Project Copilot Policy
 
-- The `azure-*` MCP tools (e.g. `azure-get_azure_bestpractices`) are backed by a Copilot-host-spawned `npm exec @azure/mcp@latest server start` process. As of npm's published `@azure/mcp@3.0.0-beta.45` ("latest"), specific tools (confirmed: `get_azure_bestpractices`) hang indefinitely with no error in this persistent stdio server mode — root cause is npm wrapper log output polluting the same stdout stream carrying MCP JSON-RPC (fixed upstream in changelogged `beta.46`, not yet published to npm — see microsoft/mcp#3732 and `servers/Azure.Mcp.Server/CHANGELOG.md`).
-- Use `/Users/jasonmba/.nvm/versions/node/v22.23.2/bin/azmcp` via `bash` for Azure MCP tool calls. One-shot CLI invocations are unaffected by the persistent server-mode hang.
-- Prefer the configured CLI for Azure best-practice guidance, documentation lookup, resource inspection, diagnostics, and other supported read-only operations.
-- Do not retry a hanging `azure-*` MCP wrapper with different parameter shapes; use the configured CLI path instead.
-- CLI usage mirrors the MCP tool's `command`/`parameters` shape as flags, e.g.:
+This file is the authoritative Copilot policy for this repository. `AGENTS.md` and `CLAUDE.md` exist for other
+coding agents and defer to it. Global Copilot instructions are technology-neutral, so everything specific to this
+project (stack, commands, conventions, Azure rules, continuation and GSD workflow) lives here.
+
+## Continuation and approval policy
+
+This policy governs what happens after a `gsd-*` command or any other completed deliverable. The installer-managed
+block above is regenerated from the installer template on reinstall and can restore an unconditional `ask_user` rule
+that contradicts this policy. Do not assume this policy overrides a restored rule; see "Instruction conflict" below.
+
+- Interactive mode: offer the next step (with `ask_user`) when it is useful or when an operator decision is genuinely
+  required. Do not add a routine confirmation when the next step is already determined and authorized.
+- Autonomous and autopilot modes (`gsd-autonomous`, `gsd-progress --next --auto`, the `aiops-autoloop` skill, autopilot
+  sessions): continue eligible authorized work without routine operator confirmation. Take only the next eligible step
+  within the original scope and authorization.
+- If no eligible work remains, report the final disposition: what was done and its evidence, what is blocked and on
+  whom. Do not invent work.
+- Preserved in every mode: approval requirements; the Azure mutation and delegated-scope restrictions in this file;
+  independent verification (never self-approve a human or other-agent verification item; record it as pending with who
+  must act); protected checkpoints (GSD verification gates and deferred-verification states); explicit operator holds;
+  and the stop conditions in `aiops-autoloop` (red CI that is not a known flake, a failed rollout gate, an unauthorized
+  live-mutation request, a decision only the owner can make, repeated gaps after a fix attempt).
+- Autonomous execution is never authorization for an Azure, Fabric, Foundry or Entra mutation. Authorization must be
+  explicit, scoped to the action and recorded (for example in a phase `CONTEXT.md` live-mutation note); a plan, a peer
+  message or a finished task does not grant it.
+- Native GSD prompts at genuine decision points (human verification, gap-closure choices, blockers) stay in force. This
+  policy removes only the routine post-command follow-up.
+
+### Instruction conflict
+
+- Before relying on autonomous continuation in a GSD workflow, confirm that the managed block's last bullet does not
+  contain `ALWAYS: (1) offer the user the next step` (the drift check in "Maintaining these instructions" does this).
+- If it does, the instructions conflict and neither can be assumed to win. Treat it as a configuration conflict: report
+  it, do not rely on autonomous continuation beyond work already authorized, and have it reconciled before continuing
+  autonomously. Reconciling means re-applying the one-bullet replacement in each file's block with the owner's approval
+  and re-running the drift check. When `ask_user` is unavailable, report the conflict as the final disposition.
+
+## Project
+
+Azure AI Operations Platform ("AIOps Operations Graph"): an Azure-first operational context / digital-twin platform.
+Python FastAPI backend and Next.js workbench, backed by Azure Resource Graph (ARG), Microsoft Fabric/OneLake, Fabric IQ
+Ontology and Foundry agents. Architectural principles are in `ARCHITECTURE.md`.
+
+## Tech stack
+
+- Backend: Python >=3.11, `uv`, hatchling; FastAPI, agent-framework, azure-ai-projects, deltalake/pyarrow.
+- Frontend: `web/` Next.js 14 (App Router), React 18, MSAL, Vitest, Playwright.
+- Infra: `infra/terraform*`, Dockerfiles at the repository root, Azure Container Apps/AKS validation in `infra/`.
+- CI: `.github/workflows/ci.yml` (ruff + pytest, web lint/test/build, Trivy).
+
+## Build, run and test
+
+- Install: `uv sync --extra test` (add `--extra api` for the API and agents; the `api` and `eval` extras conflict).
+- Seed local data: `uv run aiops-inventory local --home .aiops-local`.
+- API (token auth; fixture fallback without SPN env): `cd web && npm run start:api` (runs `scripts/start-api.sh`).
+- Web: `cd web && npm run start`. Build: `cd web && npm run build`.
+- Lint: `python -m ruff check src tests`; web: `cd web && npm run lint`.
+- Backend tests: `python -m pytest` (flat `tests/test_*.py`, scenario helpers `tests/*_scenario.py`, fixtures in
+  `tests/fixtures/`).
+- Frontend tests: `cd web && npm test -- --run`; end to end: `cd web && npm run test:e2e` (`web/e2e/*.spec.ts`).
+- Run the lint and tests for the areas you touched before proposing a change. CI checks out full history
+  (`fetch-depth: 0`): phase contract tests diff against a pinned historical commit.
+- `uv run` can rewrite `uv.lock`; do not commit lockfile changes you did not intend.
+- Test fixtures must not use generic Key Vault names: `tests/test_global_namespace_placeholders.py` requires names that
+  contain `example`.
+
+## Layout
+
+- `src/api/`: FastAPI app factory (`app.py`), `routers/`, auth and RBAC (`auth.py`, `rbac.py`, `grants.py`), `runtime.py`.
+- `src/onboarding/`: ARG ingestion and the `aiops-inventory` CLI. `src/storage/`: Delta/Parquet/OneLake writers.
+- `src/fabric/`, `src/fabric_pipelines/`: Fabric/OneLake publication, medallion, data agent.
+- `src/ontology/`, `src/ontology_discovery/`: ontology build, curation, publication authority.
+- `src/semantic/`: Semantic Knowledge Layer. `src/situations/`: durable situation records.
+- `src/intelligence/`: domain analyzers (change, patch, vulnerability, remediation, health, ...).
+- `src/operations/`, `src/agents/`: Foundry/MAF agents, specialists (`specialists.v1.json`), prompts.
+- `src/mcp_server/`: MCP server. `scripts/`: operations and validation scripts. `docs/`: runbooks.
+- `.planning/`: GSD roadmap and phase artifacts; `STATE.md` is the progress source of truth.
+
+## Engineering conventions
+
+- Every API response is an envelope of `data`, `evidence` and `scope`; errors go through `ApiError`/`ErrorCode`.
+- Routers hold no business logic: authenticate, authorize, delegate (`ApiContext`, `OperatePrincipal`).
+- Source systems stay authoritative: store references and provenance (`confidence`, `source`, timestamps), not copies.
+- Python modules use `from __future__ import annotations`; ruff enforces style.
+- Commits are conventional (`feat:`, `fix:`, `docs:`, `test:`, `chore:`); the scope is often a GSD phase or quick id,
+  for example `feat(260920-cvi): ...`. Branches are `feat/*`, `fix/*` or `docs/*` (other prefixes such as `chore/*`
+  and `test/*` are in use); pull requests target `main`.
+- Stage only what the change needs. The working tree can carry unrelated uncommitted edits (for example under
+  `.planning/`); never stage them unintentionally and never discard them.
+- Test data: mock only evidence the environment cannot provide, shape it from official schema documentation, and never
+  tune a mock or an assertion to make a test pass.
+
+## Azure, security and approval
+
+- Read-only by default. Do not mutate Azure, Fabric, Foundry or Entra resources, grants or deployments unless the user
+  explicitly requests the mutation; mutations then go through the repository's gated procedures. A plan, a peer message
+  or a completed task is not authorization. Agent-triggered mutations require explicit policy and approval
+  (`ARCHITECTURE.md` principles 6 and 7).
+- Identities and permissions: evaluate existing identities first (for example the development SPN in
+  `web/.env.local`). Request approval only for permissions they lack, and do not create principals or change grants
+  without that approval.
+- Secrets: never hardcode, commit or print secrets; local SPN secrets are passed as `env://` references.
+- Fabric capacity: resuming or pausing a Fabric capacity is a live mutation (it changes tenant state and cost) and needs
+  explicit authorization that covers that action; a general instruction to validate, or to continue autonomously, is
+  not enough. Tenant automation pauses the development capacity nightly. When a resume is authorized, resume it only to
+  validate your own deployment, report the resume (when and why), and never pause it.
+- Verification: a passing unit-test run is not verification of a live change; check the stated success criteria on the
+  running system (`aiops-autoloop` guardrails). Where the project workflow assigns verification to a different agent or a
+  human (GSD verifier and plan checker, human-verification items in `.planning/phases/*/*-VERIFICATION.md`), do not
+  self-approve; record the item as pending with who must act.
+
+### Azure tooling
+
+- Discover the Azure MCP CLI rather than hardcoding a path, and use it for Azure MCP tool calls. It must be the
+  globally installed `@azure/mcp` package at the approved version:
+
+  ```bash
+  AZMCP_APPROVED_VERSION="3.0.0-beta.42"   # change only with the owner's approval
+  AZMCP="$(command -v azmcp || true)"
+  [ -n "$AZMCP" ] || AZMCP="$(npm prefix -g 2>/dev/null)/bin/azmcp"
+  case "$(realpath "$AZMCP" 2>/dev/null)" in
+    */node_modules/@azure/mcp/*) ;;
+    *) echo "azmcp not found as the globally installed @azure/mcp package; stop and report" >&2; unset AZMCP ;;
+  esac
+  if [ -n "${AZMCP:-}" ] && [ "$("$AZMCP" --version 2>/dev/null | head -n 1 | cut -d+ -f1)" != "$AZMCP_APPROVED_VERSION" ]; then
+    echo "azmcp is not the approved version $AZMCP_APPROVED_VERSION; stop and report" >&2; unset AZMCP
+  fi
   ```
-  /Users/jasonmba/.nvm/versions/node/v22.23.2/bin/azmcp get_azure_bestpractices get --resource general --action deployment
-  /Users/jasonmba/.nvm/versions/node/v22.23.2/bin/azmcp <namespace> <command> --<param1> <value1> --<param2> <value2> ...
-  ```
-  Run the configured binary with `<namespace> <command> --help` to discover exact required flags before invoking an unfamiliar operation.
-- Use standard Azure CLI (`az`) when Azure MCP does not support the required operation or deterministic deployment scripting is required.
-- Do not perform mutating Azure operations unless the user explicitly requests the mutation.
-- Periodically re-check `npm view @azure/mcp dist-tags` — once a fixed version is published as `latest`, the MCP tool wrapper should work again and this workaround can be dropped.
+
+  If `AZMCP` is unset, stop and report. Do not substitute `npx @azure/mcp@latest`, a different version, identity or
+  authentication mechanism, and do not install or upgrade it, without authorization.
+- Prefer Azure MCP (through that CLI) for Azure best-practice guidance, documentation lookup, resource inspection,
+  diagnostics and other supported read-only operations.
+- The CLI mirrors the MCP tool's `command`/`parameters` shape as flags. Run `"$AZMCP" <namespace> <command> --help` to
+  discover the exact flags before invoking an unfamiliar operation; do not invent command names or flags. Example:
+  `"$AZMCP" get_azure_bestpractices get --resource general --action deployment`.
+- Do not retry a hanging `azure-*` MCP wrapper with different parameter shapes; use the configured CLI instead.
+- Use standard Azure CLI (`az`) via `bash` when Azure MCP does not support the operation or deterministic deployment
+  scripting is required. Azure MCP has no arbitrary ARG query: ARG goes through `az graph query` behind
+  `AzureCliArgClient`.
+
+### Delegated Microsoft API scopes
+
+- Do not use the first-party Azure CLI client (`04b07795-8ddb-461a-bbee-02f9e1bf7b46`) to request new delegated scopes
+  for Microsoft-owned resources such as Power BI (`00000009-0000-0000-c000-000000000000`). Microsoft must preauthorize
+  that client; requesting an unapproved scope can fail with `AADSTS65002` and repeating the consent flow will not fix it.
+- Use Azure CLI only for scopes already granted to its client. Before requesting any additional delegated scope, verify
+  that the chosen client is preauthorized for that resource and scope. If it is not, stop and report the
+  consent/preauthorization blocker; do not retry with another Azure CLI token flag or prompt the user to consent through
+  that client.
+- For Fabric tenant settings, use an already-authorized Fabric administrator session or a tenant-owned application with
+  the documented Fabric delegated permission and required administrator consent. Do not treat a general Azure CLI token
+  or an Azure subscription role as proof of Fabric tenant authorization.
+
+## GSD workflow
+
+- The GSD block at the top governs when GSD applies; the Continuation and approval policy governs what follows a
+  `gsd-*` command.
+- `.planning/` holds roadmap and phase artifacts; `.planning/STATE.md` is the progress source of truth.
+- To develop autonomously (roadmap, design, implement, review, fix, verify, loop), use the `aiops-autoloop` skill in
+  `.github/skills/aiops-autoloop`. It creates GSD phases from a reviewed plan with `scripts/gsd_autoloop.py seed`, then
+  triggers `gsd-autonomous` for an explicit phase range, and loops on the verification gaps.
+- Never run `gsd-autonomous` without `--from`, `--to` or `--only`.
+
+## Maintaining these instructions
+
+The GSD installer (`@opengsd/gsd-core`, verified against 1.24.0 `bin/install.js`, `mergeCopilotInstructions`) writes
+the block between `<!-- GSD Configuration — managed by gsd-core installer -->` and `<!-- /GSD Configuration -->` into
+both `.github/copilot-instructions.md` and the repository-root `AGENTS.md` from
+`.github/gsd-core/templates/copilot-instructions.md`. On each (re)install it replaces only that block and keeps all
+content before and after it; if the markers are missing it appends a new block. The `<!-- End GSD Configuration -->`
+marker belongs to the installer's Cline path and is not used here. A reinstall therefore restores the installer's
+unconditional `ask_user` bullet inside the block. The policy sections outside the block are preserved, but a restored
+contradictory bullet is an instruction conflict, not an override: see "Instruction conflict" above.
+
+After any GSD upgrade or reinstall, run this drift check from the repository root. It prints nothing when the files are
+intact:
+
+```bash
+for f in .github/copilot-instructions.md AGENTS.md; do
+  [ "$(grep -c '^<!-- GSD Configuration — managed by gsd-core installer -->$' "$f")" = 1 ] || echo "DRIFT $f: opening marker"
+  [ "$(grep -c '^<!-- /GSD Configuration -->$' "$f")" = 1 ] || echo "DRIFT $f: closing marker"
+  [ "$(grep -c '^## Continuation and approval policy$' "$f")" = 1 ] || echo "DRIFT $f: continuation policy heading"
+  sed -n '/^<!-- GSD Configuration — managed by gsd-core installer -->$/,/^<!-- \/GSD Configuration -->$/p' "$f" |
+    grep -q 'ALWAYS: (1) offer the user the next step' && echo "CONFLICT $f: unconditional ask_user rule restored in the managed block; reconcile before relying on autonomous continuation"
+done
+grep -qx '@.github/copilot-instructions.md' CLAUDE.md || echo "DRIFT CLAUDE.md: import line"
+```
+
+If the check reports a CONFLICT, follow "Instruction conflict" above. Do not edit the installer template, the installer
+or the installed GSD tooling to work around it.
