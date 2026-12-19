@@ -346,3 +346,54 @@ def test_shadow_rejects_invalid_hint_before_primary_or_preview_io(
     assert response.json()["error"]["details"]["reason"] == "page_not_granted"
     assert compatibility_calls == []
     assert canonical_calls == []
+
+
+def test_second_authenticated_principal_cannot_continue_a_drawer_thread(
+    tmp_path,
+    monkeypatch,
+):
+    """Wire-level counterpart of the evaluator's ``scope.cross.principal`` case.
+
+    A second principal that authenticates and holds a valid grant must still
+    get a 404 for another principal's thread, so a thread id leaks nothing.
+    """
+    from test_api_copilot_investigation import TOKEN
+
+    from api.rbac import Grant, Principal
+
+    monkeypatch.setenv("AIOPS_COPILOT_ROLLOUT_MODE", "default")
+    monkeypatch.setenv("AIOPS_AGENT_ORCHESTRATION_MODE", "maf")
+    second_token = "second-token-0123456789abcdef01"
+    principals = {
+        TOKEN: Principal(subject="admin@example.com", grants=(Grant("admin"),)),
+        second_token: Principal(
+            subject="second@example.com", grants=(Grant("admin"),)
+        ),
+    }
+    client = TestClient(
+        create_app(_context(tmp_path, None, principals=principals)),
+        raise_server_exceptions=False,
+    )
+    url = "/api/v1/copilot/investigations?subscription=sub-a"
+    body = _canonical_body()
+    body.pop("hint")
+
+    first = client.post(url, headers=HEADERS, json=body)
+    assert first.status_code == 200, first.text
+    data = first.json()["data"]
+    assert data["rollout"]["canonical_enabled"] is True
+    continued = {
+        **body,
+        "thread_id": data["thread_id"],
+        "expected_thread_revision": data["thread_revision"],
+    }
+
+    foreign = client.post(
+        url,
+        headers={"Authorization": f"Bearer {second_token}"},
+        json=continued,
+    )
+    owner = client.post(url, headers=HEADERS, json=continued)
+
+    assert foreign.status_code == 404, foreign.text
+    assert owner.status_code == 200, owner.text
