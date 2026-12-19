@@ -193,3 +193,42 @@ def test_normalizer_production_graph_contains_all_six_signal_families() -> None:
         "defender_secure_score_controls",
     }
     assert all(row["run_id"] == "six-family-run" for row in graph.evidence)
+
+
+def test_published_audit_events_are_readable_through_the_provider(tmp_path) -> None:
+    """The publisher writes ``situations/audit_events``; the reader must use it.
+
+    Reading a different dataset name made every authenticated audit request
+    return an empty list even though audit events were durably published.
+    """
+    from situations.store import SituationStore
+
+    observed = datetime(2026, 8, 25, tzinfo=UTC)
+    graph = Normalizer().normalize(
+        {
+            "resource_changes": [
+                {
+                    "id": "change-1",
+                    "properties": {
+                        "targetResourceId": "/subscriptions/sub-a/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/vm1",
+                        "changeType": "Microsoft.Compute/virtualMachines/write",
+                        "changeAttributes": {"timestamp": observed.isoformat()},
+                    },
+                }
+            ],
+        },
+        observed,
+    )
+    source = SituationStore(tmp_path)
+    source.publish(graph, {}, {"runId": "audit-run", "startedAt": observed.isoformat()})
+    published = list(graph.audit_events)
+    assert published, "fixture must publish at least one audit event"
+
+    events = source.provider().audit(
+        graph.situations[0]["situation_id"], Scope.unrestricted()
+    )
+
+    assert events is not None
+    assert {event["event_id"] for event in events} == {
+        event["event_id"] for event in published
+    }
