@@ -4872,3 +4872,21 @@ def test_runtime_e2e_requires_revision_before_live_commands(tmp_path):
 
     assert result.returncode != 0
     assert "COPILOT_DEPLOYED_REVISION" in result.stderr
+
+
+def test_groundedness_judge_negation_follows_the_cited_fact():
+    judge = _load_evaluate_agents()._proposition_support_status
+    zero = {("dependent vnets",): {"0"}}
+    listed = {("dependent vnets",): {"3"}}
+
+    # Negating a cited absence is supported; negating a cited presence is not.
+    assert judge("there are no dependent vnets", values_by_assertion=zero) == "supported"
+    assert judge("there are no dependent vnets", values_by_assertion=listed) == "unsupported"
+    # An abstention that no cited fact covers is unmeasured, not unsupported.
+    assert (
+        judge("the available evidence does not identify the owner", values_by_assertion=zero)
+        == "indeterminate"
+    )
+    # Non-negated behaviour is unchanged.
+    assert judge("there are 0 dependent vnets", values_by_assertion=zero) == "supported"
+    assert judge("there are 5 dependent vnets", values_by_assertion=zero) == "unsupported"
