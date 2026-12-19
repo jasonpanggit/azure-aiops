@@ -32,10 +32,25 @@ function linkedEntities(situation: DurableSituation) {
   return situation.links ?? [];
 }
 
+/**
+ * Next.js App Router leaves dynamic route params percent-encoded, and the API
+ * client encodes the ID again, so an encoded ID reached the API double-encoded
+ * and detail and audit returned 404. Decode once; an ID that is not valid
+ * percent-encoding (a literal "%") is already decoded and is kept as is.
+ */
+function routeSituationId(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
 /** Evidence-backed situation brief with read-only source and audit inspection. */
 export default function SituationDetailPage({ params }: { params: { id: string } }) {
   const { scope } = useScope();
-  return <SituationDetailContent key={`${JSON.stringify(scope)}:${params.id}`} situationId={params.id} />;
+  const situationId = routeSituationId(params.id);
+  return <SituationDetailContent key={`${JSON.stringify(scope)}:${situationId}`} situationId={situationId} />;
 }
 
 function SituationDetailContent({ situationId }: { situationId: string }) {

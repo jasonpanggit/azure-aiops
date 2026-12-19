@@ -169,6 +169,12 @@ describe("durable Situation detail", () => {
     expect(document.querySelectorAll(".copilot-insights")).toHaveLength(1);
   });
 
+  it("decodes a percent-encoded route ID once before the API client encodes it", async () => {
+    render(<ScopeProvider><SituationDetailPage params={{ id: encodeURIComponent("situation://one") }} /></ScopeProvider>);
+    await waitFor(() => expect(get).toHaveBeenCalledWith("situation://one", {}));
+    await waitFor(() => expect(audit).toHaveBeenCalledWith("situation://one", {}));
+  });
+
   it("preserves literal percent characters in already-decoded route IDs", async () => {
     render(<ScopeProvider><SituationDetailPage params={{ id: "situation://50% rollout" }} /></ScopeProvider>);
     await waitFor(() => expect(get).toHaveBeenCalledWith("situation://50% rollout", {}));
