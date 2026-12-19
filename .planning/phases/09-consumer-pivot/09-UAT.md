@@ -9,7 +9,7 @@ source:
   - 09-05-SUMMARY.md
   - 09-06-SUMMARY.md
 started: 2026-08-28T16:30:00+08:00
-updated: 2026-08-28T16:45:00+08:00
+updated: 2026-12-20
 ---
 
 ## Current Test
@@ -59,3 +59,7 @@ blocked: 0
 
 - **Test 2 initial attempt:** The contextual endpoint returns `synthesis.narration` as a string, while the drawer treated the entire synthesis object as a `CopilotAnswer`, causing `MarkdownLite` to call `.replace` on `undefined`. Fixed in `web/src/components/ui/CopilotDrawer.tsx` by normalizing contextual narration before rendering.
 - **Deployment required:** The live UAT URL will not include the local fix until the web image is built and deployed to the Azure Container App.
+
+## 2026-12-20 fixture follow-up
+
+The results above refer to the earlier deployed run; overall live UAT remains blocked. The [local browser receipt](09-VERIFICATION.md#2026-12-20-fixture-re-verification) records successful drawer submission to the fixture API and retained thread metadata, not exact visible-snapshot replay. Network topology was unavailable, and the home Priority and compliance Local finding domain selections were absent from their requests. The local test verified deterministic partial and unavailable states, explicit Retry after an aborted request, and a separate `/agents` page. Mouse and keyboard opened the dialog; Escape closed it but did not restore launcher focus. Screen-reader testing, target-tenant specialist/Fabric IQ enable and deny checks, populated browser-to-ledger replay, and inventory-owner classification remain open.

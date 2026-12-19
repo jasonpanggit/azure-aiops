@@ -1,7 +1,7 @@
 ---
 phase: 09-consumer-pivot
 verified: 2026-08-28T08:02:42Z
-status: human_needed
+status: gaps_found
 score: 8/10 must-haves verified
 behavior_unverified: 1
 overrides_applied: 0
@@ -16,7 +16,28 @@ re_verification:
   gaps_remaining:
     - "Exact visible page-state replay and tenant-dependent provider behavior require human verification."
     - "Repository-wide classification of raw inventory/identity reads versus authorized acquisition seams remains a human/owner decision."
-  regressions: []
+  regressions:
+    - "The home Priority and compliance Local finding domain filters were not present in the corresponding submitted snapshot filters."
+    - "Closing the shared contextual drawer with Escape did not restore focus to the launcher."
+gaps:
+  - truth: "The current visible filters and bounded evidence are reflected in the contextual request and retained replay."
+    status: failed
+    reason: "Home P3 and compliance NS were selected in the browser but absent from their snapshot filters. Full hash-to-row replay was not established."
+    artifacts:
+      - path: "web/src/app/page.tsx"
+        issue: "The visible home Priority filter selection did not appear in the snapshot request."
+      - path: "web/src/app/compliance/page.tsx"
+        issue: "The visible Local finding domain filter selection did not appear in the snapshot request."
+    missing:
+      - "A documented bounded filter contract and exact request-to-retained-evidence replay for each populated surface."
+  - truth: "Keyboard users can return to their prior place after dismissing the contextual drawer."
+    status: failed
+    reason: "Escape closed the drawer but did not return focus to the launcher on any of the six tested pages."
+    artifacts:
+      - path: "web/src/components/ui/CopilotDrawer.tsx"
+        issue: "Opening focuses the dialog, but dismissal did not restore the previous focus in Chromium."
+    missing:
+      - "Browser keyboard retest with focus restoration and human screen-reader verification."
 behavior_unverified_items:
   - truth: "Supported pages submit exactly the bounded visible page state to the shared contextual API."
     test: "On each supported page, change filters and selected resources, open Copilot, and submit a question."
@@ -42,7 +63,7 @@ human_verification:
 **Phase Goal:** As a platform operator, I want the API and UI powered by unified inventory, so that every surface reflects one source of truth about what resources exist.
 
 **Verified:** 2026-08-28T08:02:42Z
-**Status:** human_needed
+**Status:** gaps_found (2026-12-20 fixture re-verification)
 **Re-verification:** Yes — after gap closure plans 09-04, 09-05, and 09-06
 
 ## Goal Achievement
@@ -163,7 +184,30 @@ No `TBD`, `FIXME`, or `XXX` markers were found in Phase 9 implementation files.
 
 Plans 09-04 and 09-05 close the prior implementation blockers: canonical selected/evidence scope validation, stale/partial downgrade semantics, actual governed delegation/evidence/reassessment, and configurable optional Fabric IQ are present, wired, and focused-tested. Plan 09-06's three full-suite failures were independently reproduced and are explicitly pre-Phase-9 governance, situation/ontology, and storage baseline failures; they remain visible and are not hidden by skips or weakened assertions.
 
-The remaining gate is human verification, not an observed Phase 9 implementation blocker: exact browser snapshot replay, accessible/responsive/assistive UX, target-tenant provider behavior, and owner classification of raw acquisition seams.
+The dated fixture follow-up below adds browser findings. Target-tenant and inventory-owner gates remain open.
+
+## 2026-12-20 fixture re-verification
+
+Reviewed `main` at `37c02a6140849be67aa8b863b816f56fe7896993` using GPT-6.2 Sol. Drove real headless Chromium against the loopback Next.js and fixture API without Azure credentials or fabricated provider results. Default compatibility mode yielded fallback; a second local run used `AIOPS_COPILOT_ROLLOUT_MODE=default` and `AIOPS_AGENT_ORCHESTRATION_MODE=canonical`. In that run, the drawer's `POST /api/v1/copilot/investigations` returned 200 on each surface, with `mutation_authorized=false`. Local thread documents retained the reported revision and evidence selection/generation IDs. These IDs identify the server projection; none of the inspected turns exposed a full input `snapshot_hash`.
+
+| Surface | Observed request / response | Sent evidence rows → retained rows | Browser snapshot digest prefix |
+| --- | --- | --- | --- |
+| Home | Overview request; partial, deterministic cited evidence. Follow-up with visible `P3` left request filters at `sort` and `view`. | 6 → 4 (baseline) | `bd94f6c69ccb` |
+| Network | Topology tab was selected and sent; topology provider returned 503; investigation unavailable. | 2 → 0 | `3cc0aa538c64` |
+| Exposure | Exposure overview submitted; facets HTTP 503; investigation unavailable. | 1 → 0 | `7546b472b761` |
+| CVE detail | `weakness_id=CVE-2026-0001` was sent; scoped findings unavailable in the fixture. | 3 → 0 | `8d40184b36bf` |
+| Compliance | Selected domain `NS` was not sent; request had policy/sort, and live-data providers returned 503. | 2 → 0 | `f3df409b5493` |
+| Situations | Sent `query=Update` and its visible fixture row; semantic resolution was unavailable and the API explicitly excluded unresolved domain evidence. | 3 → 1 | `a802db732724` |
+| Remediation | Sent the remediation workspace snapshot; the fixture did not load a plan to select or filter. | 1 → 0 | `9b46cfa260ca` |
+
+Digests above are SHA-256 of the captured `JSON.stringify(request.snapshot)`, not ledger hashes. A difference between sent and retained counts alone is not a defect: the server may bound, normalize or exclude evidence. Blank or unavailable fixture results are not proof that realistic populated evidence replays correctly.
+
+1. **Exact replay failed acceptance.** Verified live browser requests, local HTTP responses and retained thread metadata; did not establish exact input and ledger hash/evidence equivalence. Network, Situations and CVE sent the exercised tab/query/ID; home and compliance omitted the exercised filters. Confirm the intended filter boundary and retest against populated representative datasets on each surface.
+2. **Accessibility failed in part; screen-reader use pending human.** Mouse and keyboard opened the dialog, focus entered it, the underlying page remained rendered, and Escape closed it at 1440 and 390 px. The launcher did not regain focus on any of the six primary surfaces. Aborting a single home investigation exposed Retry; after restoring transport, Retry submitted successfully (200, partial). `/agents` rendered separately (HTTP 200). An accessibility tester still needs to verify screen-reader announcements and operability after the focus issue is addressed.
+3. **Tenant specialists/Fabric IQ pending human.** The local health route reported Fabric IQ disabled; deterministic fallback was observable on home. Five focused Fabric IQ tests passed, covering scope, provenance and non-authoritative identity, but no configured tenant, named specialist response or tenant disable/deny flow was observed. A tenant owner must provide the authorized target context and verify those paths without granting this session new rights.
+4. **Inventory boundary pending owner.** The 15 inventory consumer guard tests passed, but inventory/ingestion owners must classify the remaining raw reads in acquisition, activation and normalization and confirm whether any actual consumer sits outside `InventoryReadPort`.
+
+Local evidence: `phase-verification-evidence/09-browser.json`, `09-*-request-response.json`, `09-*-drawer.png`, `09-home-retry.png`, and `09-supplemental.json`. Eight API snapshot tests also passed; they are not a substitute for exact browser-to-ledger replay.
 
 ---
 

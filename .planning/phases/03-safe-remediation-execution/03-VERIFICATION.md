@@ -147,6 +147,12 @@ No Phase 3 requirement is orphaned.
 
 Use a real least-privileged Azure operator identity to select a subscription-scoped controlled-patch-recovery plan, preview and approve it, execute once, observe running state, and confirm only ARM polling supplies terminal outcome and complete audit history.
 
+### 2026-12-20 fixture re-verification
+
+Reviewed `main` at `37c02a6140849be67aa8b863b816f56fe7896993` using GPT-6.2 Sol. The standalone loopback fixture returned HTTP 400 (`No active connection matches the requested subscription scope`) for the scoped plan list. Using the checked-in `tests/test_api_remediation_execution.py` fixture with a recording adapter and no Azure credentials, the `sub-1` controlled-patch-recovery record listed (HTTP 200) and previewed (HTTP 200). Preview SHA-256: `f6e0d43a657df7cc0dd6728368310b81ef7161f246e4b3d9ed5b473412192b3f`. Separate fixture principals recorded Change Manager and Change Advisory Board decisions against that exact hash (HTTP 201 each, neither an admin override); the approval read (HTTP 200) showed both roles satisfied, with the other required roles still unsatisfied. No execute endpoint was called in this walkthrough.
+
+**Pending human:** The supplied dev service principal is described as `reader` / `ontology_maintainer`, not an independent operator or approver. No live credential or role grant was used or changed. The release owner must identify an approved disposable target with an active connection, arrange authorized approvers and a real subscription-scoped least-privileged operator, and separately authorize live execution. The operator must observe the running state, provider-only terminal transition and complete audit trail. This fixture result is not live Azure, ARM, or authorization evidence; status remains `human_needed`.
+
 ### Gaps Summary
 
 The previous scoped execution-provider lifetime blocker is closed. `runtime.py` now populates the fresh scope-selected planner repository before constructing `RemediationExecutionService`, and the focused runtime-like regression proves a subscription-scoped operator can list, preview, approve, and execute without `plan_not_found`. Automated must-haves are verified; final status remains `human_needed` for live Azure/RBAC/provider-polling UAT.
