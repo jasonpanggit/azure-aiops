@@ -5,12 +5,39 @@
 - Treat `/gsd-...` or `gsd-...` as command invocations and load the matching file from `.github/skills/gsd-*`.
 - When a command says to spawn a subagent, prefer a matching custom agent from `.github/agents`.
 - Do not apply GSD workflows unless the user explicitly asks for them.
-- After completing any `gsd-*` command (or any deliverable it triggers: feature, bug fix, tests, docs, etc.), ALWAYS: (1) offer the user the next step by prompting via `ask_user`; repeat this feedback loop until the user explicitly indicates they are done.
+- After completing any `gsd-*` command (or any deliverable it triggers: feature, bug fix, tests, docs, etc.), follow the Continuation and approval policy below instead of always prompting via `ask_user`.
 <!-- /GSD Configuration -->
 
-## Autonomous development loop
+# Project instructions
 
-To develop autonomously (roadmap -> design -> implement -> review -> fix -> verify -> loop), use the
-`aiops-autoloop` skill in `.github/skills/aiops-autoloop`. It creates GSD phases from a reviewed plan with
-`scripts/gsd_autoloop.py seed`, then triggers `gsd-autonomous` for an explicit phase range, and loops on the
-verification gaps. Never run `gsd-autonomous` without `--from/--to/--only`.
+The authoritative project policy (stack, build and test commands, conventions, Azure and security rules, continuation
+and GSD workflow) is [`.github/copilot-instructions.md`](.github/copilot-instructions.md). Read it before non-trivial
+work. It is the single source; this file does not repeat it beyond the summaries below.
+
+## Continuation and approval policy
+
+Summary of the policy in `.github/copilot-instructions.md`, which governs if they differ:
+
+- Interactive mode: offer the next step when it is useful or when an operator decision is genuinely required.
+- Autonomous and autopilot modes: continue eligible authorized work without routine operator confirmation, within the
+  original scope and authorization. If no eligible work remains, report the final disposition.
+- In every mode keep approval requirements, the Azure mutation and delegated-scope restrictions, independent
+  verification (never self-approve), protected checkpoints and explicit operator holds.
+- Autonomous execution is never authorization for an Azure, Fabric, Foundry or Entra mutation.
+- If the GSD block above still contains the unconditional rule `ALWAYS: (1) offer the user the next step`, the
+  instructions conflict and neither can be assumed to win. Report it and do not rely on autonomous continuation until
+  it is reconciled with the owner's approval.
+
+## Rules to apply even if you cannot follow the reference
+
+These five rules are also in `.github/copilot-instructions.md`:
+
+- Read-only by default. Do not mutate Azure, Fabric, Foundry or Entra resources, grants or deployments unless the user
+  explicitly requests the mutation. Resuming or pausing a Fabric capacity is a live mutation that needs explicit
+  authorization covering that action; when authorized, report a resume and never pause the capacity. Evaluate existing
+  identities first and ask before creating principals or changing grants.
+- Never hardcode, commit or print secrets.
+- Do not use the first-party Azure CLI client (`04b07795-8ddb-461a-bbee-02f9e1bf7b46`) to request new delegated scopes
+  for Microsoft-owned resources such as Power BI (`AADSTS65002`).
+- Never run `gsd-autonomous` without `--from`, `--to` or `--only`.
+- Do not stage unrelated or uncommitted changes, and do not discard them.
