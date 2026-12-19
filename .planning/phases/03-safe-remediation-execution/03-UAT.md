@@ -3,7 +3,7 @@ status: partial
 phase: 03-safe-remediation-execution
 source: 03-01-SUMMARY.md, 03-02-SUMMARY.md, 03-03-SUMMARY.md, 03-04-SUMMARY.md, 03-05-SUMMARY.md, 03-06-SUMMARY.md
 started: 2026-09-01T16:02:55Z
-updated: 2026-10-25T15:48:00+08:00
+updated: 2026-12-20
 ---
 
 ## Current Test
@@ -42,6 +42,10 @@ issues: 0
 pending: 0
 skipped: 0
 blocked: 1
+
+## 2026-12-20 fixture follow-up
+
+Test 4 remains blocked for the live target. The standalone fixture has no active scoped connection (plan list HTTP 400). A separate checked-in TestClient fixture listed and previewed a `sub-1` controlled-patch-recovery plan (HTTP 200 each) and recorded two role-separated approvals bound to the exact preview (HTTP 201 each). These decisions satisfy only their two fixture role rows, not the complete policy; no execute call or cloud change occurred. See [the verification receipt](03-VERIFICATION.md#2026-12-20-fixture-re-verification). A release owner and a least-privileged operator still need to complete the separately authorized live workflow and capture ARM polling and audit evidence.
 
 ## Gaps
 

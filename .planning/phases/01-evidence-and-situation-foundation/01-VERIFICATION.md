@@ -1,7 +1,7 @@
 ---
 phase: 01-evidence-and-situation-foundation
 verified: 2026-08-25T14:40:58Z
-status: human_needed
+status: gaps_found
 score: 11/12 must-haves verified
 behavior_unverified: 1
 overrides_applied: 0
@@ -15,8 +15,27 @@ re_verification:
     - "Queue regression coverage now covers loading, search, P1/P2/P3, pagination, both empty states, errors, scope reload, and keyboard-reachable actions."
     - "The Phase 1 goal is a valid MVP user story."
   gaps_remaining:
-    - "Authenticated fixture-backed API detail/audit smoke and desktop/tablet/mobile browser walkthrough remain unobserved in this terminal-only verification."
-  regressions: []
+    - "The December fixture walkthrough found two integration gaps; see the dated results below."
+  regressions:
+    - "The browser double-encodes durable Situation IDs when requesting detail and audit."
+    - "The durable audit reader does not read the collection written by publication."
+gaps:
+  - truth: "A result from the Situation queue opens the authorized durable detail and audit."
+    status: failed
+    reason: "The Next.js queue link used a singly encoded ID, but both API requests used the doubly encoded ID and returned HTTP 404."
+    artifacts:
+      - path: "web/src/app/situations/[id]/page.tsx"
+        issue: "The route parameter is passed through to the services, which encode it again."
+    missing:
+      - "Unmodified browser replay with the durable ID opening detail and audit successfully."
+  - truth: "Published source audit events are returned, scoped and newest-first."
+    status: failed
+    reason: "The scoped API returned HTTP 200 with no events for a Situation with four durably published events."
+    artifacts:
+      - path: "src/situations/store.py"
+        issue: "Publication writes situations/audit_events; the durable read path looks up situations/audits."
+    missing:
+      - "Integrated publish-to-audit replay proving non-empty, scope-bounded, newest-first results."
 behavior_unverified_items:
   - truth: "The approved UI contract is complete across responsive presentation and keyboard focus-return behavior."
     test: "Run the durable queue/detail walkthrough at desktop, tablet, and mobile widths; open and close an evidence drawer with Escape and inspect focus return."
@@ -35,7 +54,7 @@ human_verification:
 
 **Phase Goal:** As a platform operator, I want to open a durable authorized situation and inspect its qualified evidence and audit history, so that I can trust the operational picture before investigation or action.
 **Verified:** 2026-08-25T14:40:58Z
-**Status:** human_needed
+**Status:** gaps_found (2026-12-20 fixture re-verification)
 **Re-verification:** Yes — after gap-closure plan 01-03
 
 ## Goal Achievement
@@ -146,6 +165,8 @@ No unreferenced `TBD`, `FIXME`, or `XXX` markers, empty rendered implementations
 
 ## Human Verification Required
 
+The following are the original acceptance checks. The dated follow-up below supersedes their earlier environment limitations.
+
 ### 1. Authenticated fixture-backed local API walkthrough
 
 **Test:** With the documented local fixture API and an authorized local token, load the collection, choose an encoded durable situation ID, then load its detail and audit endpoints. Exercise a successful empty audit and an audit service failure if available.
@@ -166,7 +187,19 @@ No unreferenced `TBD`, `FIXME`, or `XXX` markers, empty rendered implementations
 
 Plan 01-03 closed all previously observed product blockers: nested audit `scope_snapshot` filtering, freshness derivation, durable source-status trust rendering, audit failure versus empty-history handling, queue regression coverage, and the valid MVP goal. Current code and targeted tests support 11 of 12 verification truths.
 
-The remaining issue is not an observed product failure. It is an Escalation Gate for two unobserved runtime checks: authenticated fixture-backed detail/audit API smoke and the desktop/tablet/mobile browser walkthrough. The current environment only established an unauthenticated API 401 and a web route 200, so those checks remain `human_needed` rather than being claimed as passed.
+The December follow-up found two integration failures. The passing provider-level tests do not close either gap.
+
+## 2026-12-20 fixture re-verification
+
+Reviewed `main` at `37c02a6140849be67aa8b863b816f56fe7896993` using GPT-6.2 Sol. Started `scripts/start-api.sh` with `AIOPS_LOCAL_SEED=1` and `npm run dev` on loopback with a disposable test token, not Azure credentials. The default seed returned an empty queue. Published the existing `tests/fixtures/mock_arg_responses.json` signal fixture into the same local home through `Normalizer` and `SituationStore.publish`, without substituting API responses.
+
+| Check | Result | Observed evidence |
+| --- | --- | --- |
+| Authenticated collection and direct encoded detail | Verified on fixture | No token: 401. `GET /api/v1/situations?subscription=sub-1`: 200, one row and the exact scope. One encoding of the durable `situation://…` ID: detail 200, one evidence row, 12 source-status rows, two links. `sub-2`: empty collection and detail/audit 404. |
+| Durable audit content and ordering | Failed | `/audit?subscription=sub-1`: 200 with `data: []`; the same generation had four `situations/audit_events` rows and zero `situations/audits` rows. This is missing audit history, not evidence that history was legitimately empty. Newest-first and audit-row scoping were not demonstrated end-to-end. |
+| Responsive, keyboard, and audit copy | Failed end-to-end; downstream interactions verified in isolation | At 1440×900, 768×1024, and 390×844, the queue rendered and filtering out/reinstating the fixture row worked. Opening its link sent `%253A%252F%252F` for the ID (instead of `%3A%2F%2F`), causing 404 on detail and audit. With only that URL encoding layer corrected by the browser probe, the real detail rendered without document-level horizontal overflow; Enter opened and focused the evidence drawer, Escape closed it and restored focus, and both read-only handoff labels were present. A returned HTTP 200 `[]` showed `No audit events are visible in this scope.`; aborting only the local audit request showed `Audit history unavailable from the service` instead. |
+
+Local evidence: `phase-verification-evidence/01-browser.json`, `01-queue-{1440,768,390}.png`, `01-unmodified-detail-404.png`, `01-evidence-{1440,768,390}.png`, and `01-audit-unavailable-390.png`. The seven focused Situation API, authorization, and tracer tests passed; their coverage did not exercise both failing integration paths. Fix both gaps, then run the unmodified three-width flow, including scope switching and audit ordering, before acceptance.
 
 ---
 
