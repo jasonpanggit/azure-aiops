@@ -4,6 +4,7 @@ import json
 from collections.abc import Iterator, Mapping
 from pathlib import Path
 from time import sleep
+from types import SimpleNamespace
 from typing import Any
 
 import pyarrow as pa
@@ -21,6 +22,7 @@ from storage.delta_writer import (
     DeltaWriteResult,
     _is_transient,
 )
+from storage.locking import LeaseLostError
 from storage.partitioning import PartitioningPolicy
 
 REQUIRED = {
@@ -31,6 +33,91 @@ REQUIRED = {
     "change_version": "v1",
     "ingestion_run_id": "run-1",
 }
+
+
+@pytest.mark.parametrize("mode", list(DeltaWriteMode))
+def test_delta_writer_checks_guard_after_slow_preflight_before_commit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: DeltaWriteMode,
+) -> None:
+    table = tmp_path / "table"
+    writer = DeltaWriter()
+    if mode is not DeltaWriteMode.CREATE_IF_ABSENT:
+        writer.write(table, [{**REQUIRED, "name": "first"}], mode=DeltaWriteMode.OVERWRITE)
+    original_exists = writer.exists
+    expired = False
+
+    def prepare_table(*args, **kwargs):
+        nonlocal expired
+        result = pa.Table.from_pylist(*args, **kwargs)
+        expired = True
+        return result
+
+    def prepare_reader(*args, **kwargs):
+        nonlocal expired
+        result = pa.RecordBatchReader.from_batches(*args, **kwargs)
+        expired = True
+        return result
+
+    class ArrowProxy:
+        Table = pa.Table
+        RecordBatchReader = pa.RecordBatchReader
+
+        def __getattr__(self, name):
+            return getattr(pa, name)
+
+    arrow = ArrowProxy()
+    if mode is DeltaWriteMode.APPEND:
+        arrow.RecordBatchReader = SimpleNamespace(from_batches=prepare_reader)
+    else:
+        arrow.Table = SimpleNamespace(from_pylist=prepare_table)
+
+    def assert_held():
+        if expired:
+            raise LeaseLostError("test lease expired")
+
+    monkeypatch.setattr(delta_writer_module, "pa", arrow)
+    incoming = {
+        **REQUIRED,
+        "resource_id": "r2" if mode is DeltaWriteMode.APPEND else REQUIRED["resource_id"],
+        "change_version": "v2",
+        "name": "second",
+    }
+
+    with pytest.raises(LeaseLostError, match="test lease expired"):
+        writer.write(table, [incoming], mode=mode, before_commit=assert_held)
+
+    if mode is DeltaWriteMode.CREATE_IF_ABSENT:
+        assert not original_exists(table)
+    else:
+        assert DeltaTable(str(table)).version() == 0
+        assert _rows(table)[0]["name"] == "first"
+
+
+def test_delta_writer_does_not_retry_commit_after_lease_loss(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    table = tmp_path / "table"
+    writer = DeltaWriter(sleep=lambda _delay: None)
+    attempts: list[str] = []
+
+    def fail_write(*_args, **_kwargs):
+        attempts.append("write")
+        raise OSError("temporarily unavailable")
+
+    def assert_held():
+        if attempts:
+            raise LeaseLostError("test lease expired")
+
+    monkeypatch.setattr(delta_writer_module, "write_deltalake", fail_write)
+    with pytest.raises(LeaseLostError, match="test lease expired"):
+        writer.write(
+            table,
+            [{**REQUIRED, "name": "first"}],
+            mode=DeltaWriteMode.OVERWRITE,
+            before_commit=assert_held,
+        )
+
+    assert attempts == ["write"]
 
 
 def test_delta_writer_defaults_bound_append_materialization_for_aca() -> None:
