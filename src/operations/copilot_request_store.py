@@ -18,7 +18,7 @@ from typing import Any, Literal, Protocol
 from pydantic import BaseModel, ConfigDict, Field
 
 from api.scope import Scope
-from storage.onelake_documents import DocumentConflictError
+from storage.onelake_documents import DocumentConflictError, DocumentSnapshot
 
 _LOGGER = logging.getLogger(__name__)
 REQUEST_KEY_PATTERN = r"req-[0-9]{13}-[a-f0-9]{32}"
@@ -45,11 +45,13 @@ class RequestReceiptNotFound(LookupError):
 class ReceiptDocuments(Protocol):
     """Fail-closed read and cross-process CAS primitives for admission."""
 
-    def read_or_raise(self, name: str) -> dict[str, Any]: ...
+    def read_snapshot(self, name: str) -> DocumentSnapshot: ...
 
     def create_only(self, name: str, payload: dict[str, Any]) -> object: ...
 
-    def write(self, name: str, payload: dict[str, Any], *, expected_revision: int) -> None: ...
+    def replace_if_match(
+        self, name: str, payload: dict[str, Any], *, expected_etag: str | None,
+    ) -> DocumentSnapshot: ...
 
 
 class _Receipt(BaseModel):
@@ -79,20 +81,25 @@ class CopilotRequestStore:
         self.documents = documents
         self._clock = clock
 
-    def _read(self, principal_subject: str, request_key: str) -> _Receipt | None:
+    def _read(self, principal_subject: str, request_key: str) -> tuple[_Receipt, str] | None:
         if self.documents is None:
             raise RequestReceiptUnavailable("Durable request admission is not configured")
         try:
-            raw = self.documents.read_or_raise(receipt_document_name(principal_subject, request_key))
-            if not raw:
+            snapshot = self.documents.read_snapshot(receipt_document_name(principal_subject, request_key))
+            if not snapshot.exists:
                 return None
-            record = _Receipt.model_validate(raw)
+            if not snapshot.etag:
+                raise ValueError("Receipt has no concurrency token")
+            record = _Receipt.model_validate(snapshot.payload)
             if record.principal_subject != principal_subject or record.request_key != request_key:
                 raise ValueError("Receipt document identity mismatch")
             Scope.from_mapping(record.scope)
-            if record.status == "completed" and (not record.thread_id or record.thread_revision < 1):
-                raise ValueError("Completed receipt lacks exact continuity")
-            return record
+            if record.status == "completed":
+                if record.revision != 2 or not record.thread_id or record.thread_revision < 1:
+                    raise ValueError("Completed receipt lacks exact continuity")
+            elif record.revision != 1 or record.thread_id or record.thread_revision:
+                raise ValueError("Accepted receipt contains an invalid outcome")
+            return record, snapshot.etag
         except Exception as exc:
             _LOGGER.warning("copilot request receipt read unavailable", exc_info=True)
             raise RequestReceiptUnavailable("Request receipt storage is unavailable") from exc
@@ -123,8 +130,11 @@ class CopilotRequestStore:
 
     def complete(self, principal_subject: str, request_key: str, scope: Scope, *, thread_id: str, thread_revision: int) -> None:
         """Commit an exact historical result reference, never a provider answer."""
-        record = self._read(principal_subject, request_key)
-        if record is None or record.scope != scope.to_dict() or record.revision != 1:
+        observed = self._read(principal_subject, request_key)
+        if observed is None:
+            raise RequestReceiptUnavailable("Accepted request marker cannot be confirmed")
+        record, etag = observed
+        if record.scope != scope.to_dict() or record.revision != 1:
             raise RequestReceiptUnavailable("Accepted request marker cannot be confirmed")
         assert self.documents is not None
         try:
@@ -134,7 +144,11 @@ class CopilotRequestStore:
             })
             if not completed.thread_id or completed.thread_revision < 1:
                 raise ValueError("No exact completed continuity")
-            self.documents.write(receipt_document_name(principal_subject, request_key), completed.model_dump(), expected_revision=1)
+            self.documents.replace_if_match(
+                receipt_document_name(principal_subject, request_key),
+                completed.model_dump(),
+                expected_etag=etag,
+            )
         except Exception as exc:
             _LOGGER.warning("copilot request completion write unavailable", exc_info=True)
             raise RequestReceiptUnavailable("Result receipt could not be committed; inspect retained history, never redispatch this key") from exc
@@ -143,8 +157,11 @@ class CopilotRequestStore:
         """Read exact caller/scope outcome metadata without renewal or dispatch."""
         if not re.fullmatch(REQUEST_KEY_PATTERN, request_key):
             raise RequestReceiptNotFound()
-        record = self._read(principal_subject, request_key)
-        if record is None or record.scope != scope.to_dict() or self._clock() - record.accepted_at > RECEIPT_TTL_SECONDS:
+        observed = self._read(principal_subject, request_key)
+        if observed is None:
+            raise RequestReceiptNotFound()
+        record, _ = observed
+        if record.scope != scope.to_dict() or self._clock() - record.accepted_at > RECEIPT_TTL_SECONDS:
             raise RequestReceiptNotFound()
         return {
             "request_key": request_key, "status": record.status,
