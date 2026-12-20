@@ -131,9 +131,7 @@ class _Server:
         raise AssertionError(f"Unexpected method {method}")
 
 
-def _install_transport(
-    monkeypatch: pytest.MonkeyPatch, handler: Callable[..., Any]
-) -> list[httpx.AsyncClient]:
+def _install_transport(monkeypatch: pytest.MonkeyPatch, handler: Callable[..., Any]) -> list[httpx.AsyncClient]:
     original = httpx.AsyncClient
     clients: list[httpx.AsyncClient] = []
 
@@ -169,10 +167,6 @@ def _arguments(delegation: object | None = None, **overrides: object) -> dict[st
 
 def _methods(server: _Server) -> list[str]:
     return [call["method"] for call in server.calls]
-
-
-
-
 
 
 @pytest.mark.parametrize("expire_at", ["initialize", "tools/call"])
@@ -222,16 +216,10 @@ def test_deadline_transport_rechecks_immediately_before_send():
     assert not calls
 
 
-
-
 def _extension_server() -> _Server:
     server = _Server()
-    server.discover_result = {
-        "capabilities": {"extensions": {"io.modelcontextprotocol/tasks": {}}}
-    }
-    server.overrides["tasks/cancel"] = lambda _request, payload: _response(
-        payload["id"], {"resultType": "complete"}
-    )
+    server.discover_result = {"capabilities": {"extensions": {"io.modelcontextprotocol/tasks": {}}}}
+    server.overrides["tasks/cancel"] = lambda _request, payload: _response(payload["id"], {"resultType": "complete"})
     return server
 
 
@@ -248,9 +236,7 @@ def _task(state: str, *, initial: bool = False, **changes: object) -> dict[str, 
     }
 
 
-@pytest.mark.parametrize(
-    "stalled_method", ["initialize", "tools/list", "server/discover", "tools/call", "tasks/get"]
-)
+@pytest.mark.parametrize("stalled_method", ["initialize", "tools/list", "server/discover", "tools/call", "tasks/get"])
 def test_deadline_cancels_stalled_work_without_remote_cleanup(monkeypatch, stalled_method):
     server = _extension_server()
     server.call_result = _task("working", initial=True, pollIntervalMs=0)
@@ -263,115 +249,12 @@ def test_deadline_cancels_stalled_work_without_remote_cleanup(monkeypatch, stall
 
     async def run():
         loop = asyncio.get_running_loop()
+        # Allow the mocked setup and polling to reach the stalled handler before the test cancels it.
         cutoff = loop.time() + 0.5
         with pytest.raises(TimeoutError):
             async with asyncio.timeout_at(cutoff):
-                await query_data_agent(
-                    **_arguments(before_network=lambda: loop.time() < cutoff)
-                )
+                await query_data_agent(**_arguments(before_network=lambda: loop.time() < cutoff))
 
     asyncio.run(run())
     assert _methods(server)[-1] == stalled_method
     assert not {"notifications/cancelled", "tasks/cancel", "DELETE"} & set(_methods(server))
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-

@@ -64,9 +64,7 @@ def _authenticator(signing_key, *, audience, tenant=TENANT, scope="access_as_use
         grants_resolver=lambda _subject, _roles: (Grant("reader"),),
     )
     direct.jwks = SimpleNamespace(
-        get_signing_key_from_jwt=lambda _token: SimpleNamespace(
-            key=signing_key.public_key()
-        )
+        get_signing_key_from_jwt=lambda _token: SimpleNamespace(key=signing_key.public_key())
     )
     return direct
 
@@ -98,9 +96,7 @@ def authenticators(signing_key):
 
 def _request(signing_key, authenticators, *, primary_claims=None, dedicated_claims=None):
     direct, dedicated = authenticators
-    primary = _token(
-        signing_key, audience=API, scope="access_as_user", **(primary_claims or {})
-    )
+    primary = _token(signing_key, audience=API, scope="access_as_user", **(primary_claims or {}))
     secondary = _token(
         signing_key,
         audience=DEDICATED_API,
@@ -150,13 +146,9 @@ def test_configured_dedicated_audience_uses_validated_primary_policy(
     direct.claims_policy = policy
     direct.grants_resolver = resolve
     primary = _token(signing_key, audience=API, scope="access_as_user", **primary_override)
-    dedicated = _token(
-        signing_key, audience=DEDICATED_API, scope=DEDICATED_SCOPE, **dedicated_override
-    )
+    dedicated = _token(signing_key, audience=DEDICATED_API, scope=DEDICATED_SCOPE, **dedicated_override)
     headers = {"authorization": f"Bearer {primary}"}
-    monkeypatch.setattr(
-        "api.fabric_iq_auth.ManagedIdentityCredential", lambda **kwargs: dispatch.append(kwargs)
-    )
+    monkeypatch.setattr("api.fabric_iq_auth.ManagedIdentityCredential", lambda **kwargs: dispatch.append(kwargs))
     if primary_override:
         with pytest.raises(ApiError):
             direct.authenticate(headers)
@@ -353,13 +345,9 @@ def test_pilot_obo_disables_http_retries(monkeypatch, signing_key, authenticator
     monkeypatch.setattr("api.fabric_iq_auth.ManagedIdentityCredential", Identity)
     monkeypatch.setattr(
         "api.fabric_iq_auth.OnBehalfOfCredential",
-        lambda **kwargs: _RedactedOnBehalfOfCredential(
-            **kwargs, transport=Transport(), retry_backoff_factor=0
-        ),
+        lambda **kwargs: _RedactedOnBehalfOfCredential(**kwargs, transport=Transport(), retry_backoff_factor=0),
     )
-    delegation = create_dedicated_fabric_user_delegation(
-        **_request(signing_key, authenticators), single_attempt=True
-    )
+    delegation = create_dedicated_fabric_user_delegation(**_request(signing_key, authenticators), single_attempt=True)
     with pytest.raises(FabricDelegationUnavailable):
         asyncio.run(delegation.get_fabric_token())
     assert identity_options == [{"client_id": IDENTITY, "retry_total": 0}]
@@ -368,9 +356,7 @@ def test_pilot_obo_disables_http_retries(monkeypatch, signing_key, authenticator
 
 @pytest.mark.parametrize("stage", ["identity", "obo"])
 @pytest.mark.parametrize("expire_at", ["policy", "transport"])
-def test_pilot_credential_pipeline_stops_at_deadline(
-    monkeypatch, signing_key, authenticators, stage, expire_at
-):
+def test_pilot_credential_pipeline_stops_at_deadline(monkeypatch, signing_key, authenticators, stage, expire_at):
     from api.fabric_iq_auth import _RedactedOnBehalfOfCredential
 
     requests = []
@@ -441,33 +427,3 @@ def test_unreviewed_obo_sdk_version_fails_closed(monkeypatch):
     monkeypatch.setattr("api.fabric_iq_auth.version", lambda _: "0.0.0")
     with pytest.raises(FabricDelegationUnavailable):
         _RedactedOnBehalfOfCredential()
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
