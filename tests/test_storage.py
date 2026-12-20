@@ -17,6 +17,46 @@ from storage.datasets import DatasetStore as NeutralDatasetStore
 FIXTURE = Path(__file__).parent / "fixtures" / "mock_arg_responses.json"
 
 
+def test_partial_publish_rejects_corrupted_active_manifest(tmp_path: Path) -> None:
+    store = NeutralDatasetStore(tmp_path)
+    store.publish({"first/rows": [{"id": "first"}]}, {}, {"runId": "first"})
+    manifest_path = Path(store.current_generation()) / "manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    manifest["datasets"]["first/rows"]["contentHash"] = "0" * 64
+    manifest_path.write_text(json.dumps(manifest))
+
+    with pytest.raises(ValueError, match="invalid content hash"):
+        store.publish({"second/rows": [{"id": "second"}]}, {}, {"runId": "second"})
+    assert store.read_dataset("first/rows") == [{"id": "first"}]
+
+
+def test_partial_publish_recovers_after_pointer_switch_before_hash_update(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = NeutralDatasetStore(tmp_path)
+    store.publish({"first/rows": [{"id": "first"}]}, {}, {"runId": "first"})
+    original_write = datasets_module._atomic_text
+
+    def fail_hash_update(path, content):
+        if Path(path) == store.hash_path:
+            raise OSError("hash update interrupted")
+        original_write(path, content)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(datasets_module, "_atomic_text", fail_hash_update)
+        with pytest.raises(OSError, match="hash update interrupted"):
+            store.publish({"second/rows": [{"id": "second"}]}, {}, {"runId": "second"})
+
+    recovered = store.publish(
+        {"third/rows": [{"id": "third"}]}, {}, {"runId": "third"}
+    )
+
+    assert store.read_dataset("first/rows") == [{"id": "first"}]
+    assert store.read_dataset("second/rows") == [{"id": "second"}]
+    assert store.read_dataset("third/rows") == [{"id": "third"}]
+    assert "second/rows" not in recovered["changedDatasets"]
+
+
 def test_store_writes_jsonl_parquet_and_ontology_metadata(tmp_path: Path) -> None:
     payload = json.loads(FIXTURE.read_text())
     graph = Normalizer().normalize(payload, datetime(2026, 8, 17, tzinfo=UTC))
