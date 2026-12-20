@@ -245,7 +245,7 @@ conversation endpoints, Act operations or definition credentials are introduced.
 Native UI/MCP query success is not unattended authoring acceptance.
 
 The executable path is recorded in
-`.planning/phases/14-agent-led-ontology-maintenance/`: source corroboration and
+`.planning/phases/13.1-agent-led-ontology-maintenance/` (formerly Phase 14): source corroboration and
 incremental baselines, separate schema/format review, prerequisite-bound
 admission, candidate-bound materialization/recovery, and governed rollout.
 Legacy JSON publication must not be retargeted at the TMDL copy without the

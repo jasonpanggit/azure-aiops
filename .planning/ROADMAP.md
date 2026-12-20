@@ -71,6 +71,8 @@ historical checkboxes are not a reconciled completion percentage.
 - [ ] **Phase 7: Unified Resource Inventory** - Establish Fabric/OneLake-backed inventory as the unified data platform for every resource family including PaaS, consumed by the semantic graph and other subsystems rather than owned by them.
 - [x] **Phase 8: Resource Identity Plane** - Extend inventory to own complete resource identity — all types, containment hierarchy, raw properties, and watermarks — so semantic consumers stop querying ARG for resource identity and consume inventory for graph construction, relationship modelling, and semantic traversal.
 - [x] **Phase 9: Consumer Pivot** - Repoint API providers, agent queries, and affected web pages at the inventory read port so the UI is powered by unified inventory.
+- [ ] **Phase 03.8: Native Fabric IQ Adoption (INSERTED)** - Convert the Fabric IQ-ready ontology, Data Agent items and governed specialist tools into measured native Fabric IQ consumption, preserving inventory authority and deterministic fallback; planning imported, no plan executed.
+- [ ] **Phase 13.1: Agent-led Ontology Maintenance (INSERTED; formerly numbered Phase 14)** - Agent-led, evidence-grounded ontology maintenance with measured admission and a fenced publisher; 5 of 6 plans executed offline, live acceptance blocked.
 - [ ] **Phase 14: Fabric-Native Read Model** - Compute silver/gold and inventory aggregates with Fabric materialized lake views and serve them only through SQL analytics endpoint views.
 - [ ] **Phase 15: Transactional State on Fabric SQL Database** - Move web-driven mutable state from OneLake JSON documents to a Fabric SQL database with real transactions, starting with inventory operator state.
 - [ ] **Phase 16: Legacy Inventory Retirement and Fabric Access Guard** - Remove the in-memory legacy inventory and compatibility code and guarantee the API reads Fabric only through the SQL endpoint.
@@ -907,6 +909,29 @@ Targeted review artifact (not a numbered executable plan):
 5. API, coordinator, and publisher match one exact connection/command/state/dispatch/publication root-capability matrix; the coordinator has no publication authority, `PublisherDispatchStore` uses only the dispatch root, and the separate least-privilege publisher validates, fences, promotes, checks all five consumers, and rolls back under its own identity. A default-off publisher-only validation drill may deterministically pause pre-CAS or fail one allowlisted post-check only in the isolated non-production validation workspace, with drill ID, expiry, audit, one-shot use, and cleanup.
 6. Pending relationships, proposal decisions, run checkpoints, leases, publication attempts, failures, metrics, and versioned EvaluationSnapshot records are durable across restarts; stale or timed-out runs cannot continue writing over a newer successful generation, and stale evaluation evidence cannot authorize release.
 7. Offline and live evaluations demonstrate no-click refresh, exact batch/token/deadline bounds, idempotent reruns, tenant/subscription isolation, prompt-injection resistance, publisher separation, explicit dispatch deployment-address coverage, three isolated least-privilege live service-principal contexts with no credential bleed, exact production alerts, relationship precision/recall thresholds, safe degradation, guarded stale-writer/rollback drills, consumer cutover, and complete sanitized operator-visible audit history.
+
+### Phase 03.8: Native Fabric IQ Adoption (INSERTED)
+
+**Goal:** Convert the existing Fabric IQ-ready ontology, Data Agent items, and governed specialist tools into measured native Fabric IQ consumption for topology/blast-radius and policy context, while preserving inventory authority and deterministic fallback.
+**Requirements:** FIQ-01, FIQ-02, FIQ-03, FIQ-04
+**Depends on:** Phase 03.7, Phase 11, Phase 13
+**Plans:** 39 plans, none executed (no summary files exist)
+
+Status: the planning history was recovered from an earlier working branch (recovery batch R-01) and is imported unchanged under `.planning/phases/03.8-native-fabric-iq-adoption/`. This entry asserts no execution and no acceptance. The prerequisite verifier hashes the summary and verification files of this phase and, for live evidence, the plan file of each summarized plan, so these files must not be edited casually.
+
+**Execution hold:** this phase is not eligible for autonomous or unattended execution. Some of its plans contain cloud-changing steps (for example Terraform apply of saved plans) that are gated by the cloud-change gate and need a signed owner approval and saved plan files; none of those approvals or artifacts are part of this recovery. Do not start these plans until 03.7 is reconciled and the owner explicitly schedules the phase.: Agent-led Ontology Maintenance (INSERTED)
+
+### Phase 13.1: Agent-led Ontology Maintenance (INSERTED)
+
+**Identity note:** this phase was numbered Phase 14 in the earlier planning history and still appears as "Phase 14" in shipped docs and module docstrings. It was renumbered to 13.1 on 2026-12-20 because `Phase 14: Fabric-Native Read Model` already uses that number. The mapping, original and new file hashes, and the independent review are in `.planning/phases/13.1-agent-led-ontology-maintenance/13.1-IDENTITY.md`. Phases 14 to 16 are unchanged.
+
+**Goal:** Use an agent to lead evidence-grounded ontology maintenance through durable relationship and separately typed schema proposals, with deterministic measured admission, a fenced least-privilege publisher, and reversible release controls; native is the desired capability-gated provider, while unsupported native operation remains explicit and the executable Foundry branch retains truthful provenance.
+**Requirements**: AMNT-01, AMNT-02, AMNT-03, AMNT-04, AMNT-05, AMNT-06
+**Depends on:** Phase 13, Phase 03.7, Phase 11, Phase 03.8
+**External release hold:** Unified Deployment's accepted corrected-target prerequisite release is required for live integration and promotion. Independent offline preparation in Plans 13.1-01/02/03/04/06 and 13.1-05 Task 1 is permitted before the phase dependencies pass; it waives neither them nor this release hold.
+**Plans:** 5/6 plans executed offline (01/02/03/04/06); Plan 05 live Tasks 2 and 3 remain blocked; no deployed or remote-sink acceptance
+
+Status: offline implementation only. Live acceptance is **not** established. `13.1-05-SUMMARY.md` records `live_status: blocked` and carries `status: halted` so native GSD lists Plan 05 as a halted plan; its original status is preserved as `original_status: blocked`. That marker does not waive Plan 05's live approvals or human verification.
 
 ### Phase 14: Fabric-Native Read Model (PLANNED ENHANCEMENT)
 

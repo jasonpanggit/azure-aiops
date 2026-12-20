@@ -1,5 +1,12 @@
 # Agent-led ontology maintenance: offline verifier and closed owner handoff
 
+> **Phase identity.** "Phase 14" in this runbook means **Phase 13.1** in the planning
+> history. It was renumbered on 2026-12-20 because the roadmap's Phase 14 is the
+> Fabric-Native Read Model. The mapping is in
+> `.planning/phases/13.1-agent-led-ontology-maintenance/13.1-IDENTITY.md`. The
+> unsubmitted release request and the local live-gate output named below are local
+> evidence files and are **not** committed to the repository.
+
 ## Current decision and authority
 
 **Offline qualification only. Production admission and live acceptance are BLOCKED.**
@@ -220,8 +227,8 @@ PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 PYTHONDONTWRITEBYTECODE=1 \
 PYTHONDONTWRITEBYTECODE=1 .venv/bin/python \
   scripts/validate_ontology_agent_maintenance.py \
   --mode live-release \
-  --input .planning/phases/14-agent-led-ontology-maintenance/14-RELEASE-REQUEST.json \
-  --output .planning/phases/14-agent-led-ontology-maintenance/14-LIVE-GATE.json
+  --input .planning/phases/13.1-agent-led-ontology-maintenance/13.1-RELEASE-REQUEST.json \
+  --output .planning/phases/13.1-agent-led-ontology-maintenance/13.1-LIVE-GATE.json
 ```
 
 The second command is an intentional **nonzero blocked precondition check** with
@@ -456,7 +463,7 @@ observer/materializer bindings; this verifier does not wire or enable them.
 | OQ-5 / G14-06/09 | Target-specific preservation/concurrency PENDING | Publisher maintainer; Unified Deployment; Fabric governance steward | Full real legacy/TMDL captures, unknown-part/ID preservation, rules/history/bindings disposition, exclusive writer, normalized readback, predecessor physical restore in both failure windows across restart, consumer reconnection/old-new-old |
 
 Current research:
-`.planning/phases/14-agent-led-ontology-maintenance/14-RESEARCH.md`
+`.planning/phases/13.1-agent-led-ontology-maintenance/13.1-RESEARCH.md`
 (2026-10-19, recheck by 2026-10-26 or before a native decision).
 First-party references include:
 * https://learn.microsoft.com/en-us/fabric/iq/ontology/how-to-use-ontology-agent
@@ -473,7 +480,8 @@ suggestions may be imported with imported provenance, never scheduled native suc
 
 ## Closed bounded owner request and later acceptance
 
-`14-RELEASE-REQUEST.json` records known local paths/digests, known corrected
+`13.1-RELEASE-REQUEST.json` (formerly `14-RELEASE-REQUEST.json`; a local evidence
+file kept out of the repository) records known local paths/digests, known corrected
 tenant/subscription, proposed Foundry branch, migration=none and missing fields
 as null. It is **not submitted/endorsed/executed**, not a MaintenanceRelease,
 and contains no signatures or fake owner acceptance. Local artifact hashes
@@ -499,6 +507,6 @@ keeps migration closed. This relationship-only verifier cannot approve it.
 Only after Unified Deployment and the existing collectors deliver accepted
 authenticated receipts should the owner import them into the pinned local
 artifact root and rerun the command above. Do not repeat cloud collection here.
-Record receipt paths and exact hashes in `14-ACCEPTANCE.md`, together with
+Record receipt paths and exact hashes in `13.1-ACCEPTANCE.md`, together with
 PASS/PENDING/BLOCKED per independent gate and owner disagreement review.
 Until then Task 3's precondition is unmet and the phase is not live-complete.
