@@ -20,10 +20,10 @@ from ontology.subscription_connection import (
     SubscriptionConnection,
     SyncState,
 )
-from storage.fs import join_root
 
 from .config import ConnectorConfig
 from .ingestion_service import IngestionService
+from .paths import connection_dataset_root
 
 DEFAULT_LOCAL_CONNECTION_ID = "local-demo"
 DEFAULT_LOCAL_TENANT_ID = "00000000-0000-0000-0000-000000000001"
@@ -116,7 +116,7 @@ def seed_local_environment(
     base_config = config or ConnectorConfig(output_dir=root_path)
     scoped = dataclasses.replace(
         base_config,
-        output_dir=join_root(str(root_path), "connections", _slug(connection_id)),
+        output_dir=connection_dataset_root(root_path, connection_id),
         subscriptions=(DEFAULT_LOCAL_SUBSCRIPTION_ID,),
         management_groups=(),
         tenant_id=DEFAULT_LOCAL_TENANT_ID,
@@ -223,7 +223,7 @@ def inject_local_spn_connection(
     )
     registry = ConnectionRegistry(str(root_path), store=FileRegistryStore(str(root_path)))
     if registry.exists(connection_id):
-        existing = registry.get(connection_id)
+        existing, revision, snapshot = registry.get_with_snapshot(connection_id)
         connection = dataclasses.replace(
             connection,
             sync_state=existing.sync_state or connection.sync_state,
@@ -235,7 +235,7 @@ def inject_local_spn_connection(
                 "local_spn": True,
             },
         )
-        registry.save(connection)
+        registry.save(connection, expected_revision=revision, expected_snapshot=snapshot)
         status = "updated"
     else:
         registry.add(connection)
@@ -254,10 +254,6 @@ def inject_local_spn_connection(
         "connection": registry.get(connection_id).to_dict(),
         "sync": sync_result,
     }
-
-
-def _slug(value: str) -> str:
-    return "".join(char if char.isalnum() or char in "-_" else "-" for char in str(value)).strip("-")
 
 
 def _usable_env_value(value: str | None) -> bool:
