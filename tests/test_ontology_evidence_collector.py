@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 from azure.core import MatchConditions
+from azure.storage.filedatalake import FileProperties
 
 from scripts.collect_ontology_evidence import (
     EvidenceCollectionError,
@@ -20,14 +21,24 @@ from scripts.collect_ontology_evidence import (
 
 
 class _DocumentFile:
-    def __init__(self, body: bytes, *, size: int | None = None, etag: str | None = '"v1"'):
+    def __init__(
+        self,
+        body: bytes,
+        *,
+        size: int | None = None,
+        etag: str | None = '"v1"',
+        encoding: str | None = None,
+    ):
         self.body = body
         self.size = len(body) if size is None else size
         self.etag = etag
+        self.encoding = encoding
         self.downloads: list[dict[str, object]] = []
 
-    def get_file_properties(self) -> SimpleNamespace:
-        return SimpleNamespace(size=self.size, etag=self.etag)
+    def get_file_properties(self) -> FileProperties:
+        return FileProperties(
+            **{"Content-Length": self.size, "ETag": self.etag, "Content-Encoding": self.encoding}
+        )
 
     def download_file(self, **kwargs: object) -> SimpleNamespace:
         self.downloads.append(kwargs)
@@ -46,6 +57,7 @@ def test_document_read_is_bounded_and_etag_pinned() -> None:
         "length": 2_000_001,
         "etag": '"v1"',
         "match_condition": MatchConditions.IfNotModified,
+        "decompress": False,
     }]
 
 
@@ -80,12 +92,30 @@ def test_document_rejects_invalid_size() -> None:
 
 def test_missing_document_remains_an_empty_observation() -> None:
     class MissingFile(_DocumentFile):
-        def get_file_properties(self) -> SimpleNamespace:
+        def get_file_properties(self) -> FileProperties:
             error = RuntimeError("missing")
             error.status_code = 404
             raise error
 
     assert _read_json_document(_document_client(MissingFile(b"")), "fixed.json") == {}
+
+
+def test_encoded_document_is_rejected_without_download() -> None:
+    file = _DocumentFile(b"compressed", encoding="gzip")
+    with pytest.raises(EvidenceCollectionError, match="content encoding"):
+        _read_json_document(_document_client(file), "fixed.json")
+    assert not file.downloads
+
+
+def test_document_disappearing_after_metadata_fails_closed() -> None:
+    class DisappearingFile(_DocumentFile):
+        def download_file(self, **kwargs: object) -> SimpleNamespace:
+            error = RuntimeError("gone")
+            error.status_code = 404
+            raise error
+
+    with pytest.raises(EvidenceCollectionError, match="document read failed"):
+        _read_json_document(_document_client(DisappearingFile(b"{}")), "fixed.json")
 
 
 def test_changed_document_fails_closed() -> None:

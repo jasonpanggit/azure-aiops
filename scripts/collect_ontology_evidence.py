@@ -931,26 +931,34 @@ def _read_json_document(
     try:
         file = client.get_file_client(path)
         properties = file.get_file_properties()
-        size = properties.size
-        if type(size) is not int or size < 0:
-            raise EvidenceCollectionError("fixed OneLake document size unavailable")
-        if size > max_bytes:
-            raise EvidenceCollectionError("fixed OneLake document exceeds evidence bound")
-        etag = properties.etag
-        if not isinstance(etag, str) or not etag.strip() or etag.strip() == "*":
-            raise EvidenceCollectionError("fixed OneLake document etag unavailable")
+    except Exception as exc:
+        status_code = getattr(exc, "status_code", None)
+        if status_code == 404:
+            return {}
+        raise EvidenceCollectionError("fixed OneLake document read failed") from exc
+
+    size = properties.size
+    if type(size) is not int or size < 0:
+        raise EvidenceCollectionError("fixed OneLake document size unavailable")
+    if size > max_bytes:
+        raise EvidenceCollectionError("fixed OneLake document exceeds evidence bound")
+    etag = properties.etag
+    if not isinstance(etag, str) or not etag.strip() or etag.strip() == "*":
+        raise EvidenceCollectionError("fixed OneLake document etag unavailable")
+    encoding = properties.content_settings.content_encoding
+    if encoding is not None and (
+        not isinstance(encoding, str) or encoding.strip().lower() not in {"", "identity"}
+    ):
+        raise EvidenceCollectionError("fixed OneLake document content encoding unsupported")
+    try:
         body = file.download_file(
             offset=0,
             length=max_bytes + 1,
             etag=etag,
             match_condition=MatchConditions.IfNotModified,
+            decompress=False,
         ).readall()
-    except EvidenceCollectionError:
-        raise
     except Exception as exc:
-        status_code = getattr(exc, "status_code", None)
-        if status_code == 404:
-            return {}
         raise EvidenceCollectionError("fixed OneLake document read failed") from exc
     if len(body) > max_bytes:
         raise EvidenceCollectionError("fixed OneLake document exceeds evidence bound")
