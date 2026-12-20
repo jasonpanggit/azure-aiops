@@ -14,6 +14,10 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
+from intelligence.inventory.query_adapter import (
+    InventoryFallbackIncompleteError,
+    InventoryQueryUnavailableError,
+)
 from onboarding.credentials import (
     SecretNotFoundError,
     SecretStorageError,
@@ -150,6 +154,8 @@ def translate(exc: Exception) -> ApiError:
     """Normalize any domain exception into the API error contract."""
     if isinstance(exc, ApiError):
         return exc
+    if isinstance(exc, (InventoryFallbackIncompleteError, InventoryQueryUnavailableError)):
+        return ApiError(ErrorCode.PROVIDER_UNAVAILABLE, "Inventory reader is unavailable")
     if isinstance(exc, ConnectionNotFoundError):
         return ApiError(ErrorCode.NOT_FOUND, str(exc))
     if isinstance(exc, DuplicateConnectionError):
