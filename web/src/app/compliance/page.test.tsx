@@ -291,6 +291,108 @@ describe("Architecture Compliance and Security Posture Intelligence", () => {
     ));
   });
 
+  it("uses the successful policy save after a failed reload, but not after a later failed reload", async () => {
+    const adapter = await vi.importActual<typeof import("@/lib/copilot/page-adapters")>("@/lib/copilot/page-adapters");
+    const reloadError = new Error("Policy reload unavailable");
+    renderPage();
+    await waitFor(() => expect(screen.getByLabelText("Policy pack name")).toBeEnabled());
+    designPolicy.mockRejectedValueOnce(reloadError);
+    fireEvent.click(screen.getByRole("button", { name: "Reload saved policy" }));
+    await screen.findByText(/Policy reload unavailable/);
+    fireEvent.change(screen.getByLabelText("Policy pack name"), { target: { value: "Recovered policy" } });
+    fireEvent.change(screen.getByLabelText("Policy change reason"), { target: { value: "Review" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save policy revision" }));
+    await screen.findByText(/Policy saved/);
+    await waitFor(() => expect(buildComplianceCopilotContext).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        policyName: "Recovered policy",
+        sourceEnvelopes: expect.objectContaining({
+          design_policy: expect.objectContaining({
+            data: expect.objectContaining({ revision: 1, policy: expect.objectContaining({ name: "Recovered policy" }) }),
+          }),
+        }),
+      }),
+    ));
+    const savedContext = adapter.buildComplianceCopilotContext(buildComplianceCopilotContext.mock.lastCall![0]);
+    expect(savedContext.coverage.violations.complete).toBe(true);
+    expect(savedContext.snapshot.freshness).toContainEqual(
+      expect.objectContaining({ source: "design_policy", status: "fresh" }),
+    );
+    expect(screen.queryByText(/Policy reload unavailable/)).not.toBeInTheDocument();
+
+    designPolicy.mockRejectedValueOnce(reloadError);
+    fireEvent.click(screen.getByRole("button", { name: "Reload saved policy" }));
+    await screen.findByText(/Policy reload unavailable/);
+    await waitFor(() => expect(buildComplianceCopilotContext).toHaveBeenLastCalledWith(
+      expect.objectContaining({ sourceEnvelopes: expect.objectContaining({ design_policy: null }) }),
+    ));
+    const unavailableContext = adapter.buildComplianceCopilotContext(buildComplianceCopilotContext.mock.lastCall![0]);
+    expect(unavailableContext.coverage.violations.complete).toBe(false);
+  });
+
+  it("keeps the policy snapshot incomplete when a save after a failed reload also fails", async () => {
+    const adapter = await vi.importActual<typeof import("@/lib/copilot/page-adapters")>("@/lib/copilot/page-adapters");
+    renderPage();
+    await waitFor(() => expect(screen.getByLabelText("Policy pack name")).toBeEnabled());
+    designPolicy.mockRejectedValueOnce(new Error("Policy reload unavailable"));
+    fireEvent.click(screen.getByRole("button", { name: "Reload saved policy" }));
+    await screen.findByText(/Policy reload unavailable/);
+    saveDesignPolicy.mockRejectedValueOnce(new Error("Policy save unavailable"));
+    fireEvent.change(screen.getByLabelText("Policy pack name"), { target: { value: "Uncommitted policy" } });
+    fireEvent.change(screen.getByLabelText("Policy change reason"), { target: { value: "Review" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save policy revision" }));
+    await screen.findByText(/Policy save unavailable/);
+    expect(buildComplianceCopilotContext).toHaveBeenLastCalledWith(
+      expect.objectContaining({ sourceEnvelopes: expect.objectContaining({ design_policy: null }) }),
+    );
+    const context = adapter.buildComplianceCopilotContext(buildComplianceCopilotContext.mock.lastCall![0]);
+    expect(context.coverage.violations.complete).toBe(false);
+    expect(context.snapshot.freshness).toContainEqual(
+      expect.objectContaining({ source: "design_policy", status: "unavailable" }),
+    );
+  });
+
+  it("does not suppress a reload failure that occurs after a successful save", async () => {
+    let rejectReload: (error: Error) => void = () => { throw new Error("Reload has not started"); };
+    const reloadError = new Error("Policy reload unavailable");
+    renderPage();
+    await waitFor(() => expect(screen.getByLabelText("Policy pack name")).toBeEnabled());
+    designPolicy.mockRejectedValueOnce(reloadError);
+    fireEvent.click(screen.getByRole("button", { name: "Reload saved policy" }));
+    await screen.findByText(/Policy reload unavailable/);
+    designPolicy.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectReload = reject; }));
+    fireEvent.click(screen.getByRole("button", { name: "Reload saved policy" }));
+    await waitFor(() => expect(designPolicy).toHaveBeenCalledTimes(3));
+    fireEvent.change(screen.getByLabelText("Policy pack name"), { target: { value: "Concurrent save" } });
+    fireEvent.change(screen.getByLabelText("Policy change reason"), { target: { value: "Review" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save policy revision" }));
+    await screen.findByText(/Policy saved/);
+    await act(async () => { rejectReload(reloadError); });
+    await screen.findByText(/Policy reload unavailable/);
+    expect(buildComplianceCopilotContext).toHaveBeenLastCalledWith(
+      expect.objectContaining({ sourceEnvelopes: expect.objectContaining({ design_policy: null }) }),
+    );
+  });
+
+  it("uses a successful server exception decision after a failed policy reload", async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Accept selected risk" })).toBeEnabled());
+    designPolicy.mockRejectedValueOnce(new Error("Policy reload unavailable"));
+    fireEvent.click(screen.getByRole("button", { name: "Reload saved policy" }));
+    await screen.findByText(/Policy reload unavailable/);
+    fireEvent.change(screen.getByLabelText("Exception owner"), { target: { value: "Network CAB" } });
+    fireEvent.change(screen.getByLabelText("Risk acceptance reason"), { target: { value: "Review" } });
+    fireEvent.change(screen.getByLabelText("Expires at (00:00 UTC)"), { target: { value: "2099-12-31" } });
+    fireEvent.click(screen.getByRole("button", { name: "Accept selected risk" }));
+    await screen.findByText(/Risk acceptance recorded/);
+    expect(buildComplianceCopilotContext).toHaveBeenLastCalledWith(expect.objectContaining({
+      sourceEnvelopes: expect.objectContaining({
+        design_policy: expect.objectContaining({ data: expect.objectContaining({ revision: 2 }) }),
+      }),
+    }));
+    expect(screen.queryByText(/Policy reload unavailable/)).not.toBeInTheDocument();
+  });
+
   it("hands a canonical network finding to remediation as bounded review context", async () => {
     gaps.mockResolvedValue(envelope({
       gaps: [{

@@ -368,7 +368,15 @@ export default function CompliancePage() {
 
 function ComplianceWorkspace() {
   const { scope } = useScope();
-  const policyRead = useApi(() => complianceApi.designPolicy(scope), [scope]);
+  const policyReadAttempt = useRef(0);
+  const policyRead = useApi(() => {
+    policyReadAttempt.current += 1;
+    return complianceApi.designPolicy(scope);
+  }, [scope]);
+  const [supersededReadFailure, setSupersededReadFailure] = useState<{
+    attempt: number;
+    error: Error;
+  } | null>(null);
   const [policyState, setPolicyState] = useState<CompliancePolicyState | null>(null);
   const [policyEnvelope, setPolicyEnvelope] = useState<typeof policyRead.data>(null);
   const [policyDraft, setPolicyDraft] = useState<DesignPolicy>(DEFAULT_POLICY);
@@ -456,7 +464,11 @@ function ComplianceWorkspace() {
   }, [activeViolations]);
   const loading = topology.loading || gaps.loading || findings.loading || exposures.loading;
   const error = topology.error ?? gaps.error ?? findings.error ?? exposures.error;
-  const assessmentReady = Boolean(policyState) && !policyRead.loading && !policyRead.error && !loading && !error;
+  const policyReadFailure = policyRead.error
+    && !(supersededReadFailure?.attempt === policyReadAttempt.current
+      && supersededReadFailure.error === policyRead.error)
+    ? policyRead.error : null;
+  const assessmentReady = Boolean(policyState) && !policyRead.loading && !policyReadFailure && !loading && !error;
   const evidence = [
     ...(topology.data?.evidence ?? []),
     ...(gaps.data?.evidence ?? []),
@@ -499,7 +511,7 @@ function ComplianceWorkspace() {
     governedTotalCount: openGovernedDeviations.length,
     evidence,
     sourceEnvelopes: {
-      design_policy: policyState && !policyRead.loading && !policyRead.error ? policyEnvelope : null,
+      design_policy: policyState && !policyRead.loading && !policyReadFailure ? policyEnvelope : null,
       topology: topology.data,
       network_gaps: gaps.data,
       network_rule_findings: findings.data,
@@ -518,6 +530,9 @@ function ComplianceWorkspace() {
 
   async function persistPolicy() {
     if (!policyState || policyBusy) return;
+    const readFailure = policyRead.error
+      ? { attempt: policyReadAttempt.current, error: policyRead.error }
+      : null;
     setPolicyBusy(true);
     setPolicyError("");
     setPolicyNotice("");
@@ -530,6 +545,7 @@ function ComplianceWorkspace() {
       latestPolicyRevision.current = result.data.revision;
       setPolicyState(result.data);
       setPolicyEnvelope(result);
+      setSupersededReadFailure(readFailure);
       setPolicyDraft(result.data.policy);
       setPolicyReason("");
       setPolicyNotice("Policy saved. Previous exceptions require review against this policy revision.");
@@ -545,6 +561,9 @@ function ComplianceWorkspace() {
       setPolicyError("Provide an owner, reason, and future expiry for acceptance.");
       return;
     }
+    const readFailure = policyRead.error
+      ? { attempt: policyReadAttempt.current, error: policyRead.error }
+      : null;
     setPolicyBusy(true);
     setPolicyError("");
     setPolicyNotice("");
@@ -561,6 +580,7 @@ function ComplianceWorkspace() {
       latestPolicyRevision.current = result.data.revision;
       setPolicyState(result.data);
       setPolicyEnvelope(result);
+      setSupersededReadFailure(readFailure);
       setExceptionDraft({ owner: "", reason: "", expiresAt: "" });
       setPolicyNotice(action === "accept" ? "Risk acceptance recorded by the authenticated approver." : "Risk acceptance revoked.");
     } catch (error) {
@@ -589,7 +609,7 @@ function ComplianceWorkspace() {
       <EvidenceBar evidence={evidence} knowledgeVersion={topology.data?.knowledge_version} warnings={[...(topology.data?.warnings ?? []), ...(gaps.data?.warnings ?? []), ...(findings.data?.warnings ?? []), ...(exposures.data?.warnings ?? []), ...(policyDeviations.data?.warnings ?? []), ...(securityDeviations.data?.warnings ?? [])]} />
       <p className="muted">Architecture assessment policy is stored for this exact scope. Browser-local policies and exceptions are not imported as approvals. These decisions never authorize remediation or change Azure policy.</p>
       {policyRead.loading ? <StatePanel title="Loading governed assessment policy" message="Reading durable policy and exception decisions." tone="loading" /> : null}
-      {policyRead.error ? <StatePanel title="Governed assessment policy unavailable" message={`${policyRead.error.message}. No saved exceptions or healthy posture score are asserted.`} tone="error" /> : null}
+      {policyReadFailure ? <StatePanel title="Governed assessment policy unavailable" message={`${policyReadFailure.message}. No saved exceptions or healthy posture score are asserted.`} tone="error" /> : null}
       {policyError ? <StatePanel title="Policy decision was not saved" message={policyError} tone="error" /> : null}
       {policyNotice ? <p role="status">{policyNotice}</p> : null}
 
