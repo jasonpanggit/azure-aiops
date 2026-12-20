@@ -20,6 +20,10 @@ from intelligence.inventory.eol_review import (
     UnavailableLifecycleSearchProvider,
 )
 from intelligence.inventory.mapping_repository import SoftwareMappingRepository
+from intelligence.inventory.query_adapter import (
+    InventoryFallbackIncompleteError,
+    InventoryQueryUnavailableError,
+)
 from intelligence.inventory.software_normalization import normalize_configuration_data
 from onboarding.service import SubscriptionOnboardingService
 
@@ -92,6 +96,18 @@ def client(tmp_path: Path) -> TestClient:
 
 def _auth() -> dict[str, str]:
     return {"Authorization": "Bearer " + TOKEN}
+
+
+@pytest.mark.parametrize("error_type", [InventoryFallbackIncompleteError, InventoryQueryUnavailableError])
+def test_inventory_unavailable_is_handled_as_safe_503(client: TestClient, error_type) -> None:
+    def fail():
+        raise error_type("sensitive source detail")
+
+    client.app.add_api_route("/api/v1/test-inventory-failure", fail, methods=["GET"])
+    response = TestClient(client.app).get("/api/v1/test-inventory-failure", headers=_auth())
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "provider_unavailable"
+    assert "sensitive source detail" not in response.text
 
 
 def test_os_collection_is_scoped_before_grouping(client: TestClient) -> None:

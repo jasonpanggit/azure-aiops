@@ -20,6 +20,10 @@ from api.evidence import (
 )
 from api.rbac import Authorizer, Grant, Principal
 from api.scope import Scope, scope_attributes
+from intelligence.inventory.query_adapter import (
+    InventoryFallbackIncompleteError,
+    InventoryQueryUnavailableError,
+)
 from onboarding.registry import (
     ConnectionNotFoundError,
     DuplicateConnectionError,
@@ -43,12 +47,16 @@ class TestErrorTranslation:
             (NotImplementedError("later"), 501, ErrorCode.NOT_IMPLEMENTED),
             (ValueError("bad input"), 400, ErrorCode.INVALID_REQUEST),
             (TypeError("bad type"), 400, ErrorCode.INVALID_REQUEST),
+            (InventoryFallbackIncompleteError("sensitive source detail"), 503, ErrorCode.PROVIDER_UNAVAILABLE),
+            (InventoryQueryUnavailableError("sensitive source detail"), 503, ErrorCode.PROVIDER_UNAVAILABLE),
         ],
     )
     def test_maps_domain_errors_to_http(self, exc, status, code):
         error = translate(exc)
         assert error.status_code == status
         assert error.code == code
+        if status == 503:
+            assert "sensitive source detail" not in str(error.to_dict())
 
     def test_ambiguous_subject_is_a_conflict(self):
         error = translate(ValueError("Subject 'prod' is ambiguous across 2 entities"))

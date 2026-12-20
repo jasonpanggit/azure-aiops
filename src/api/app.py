@@ -20,6 +20,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.openapi.utils import get_openapi
 from fastapi.responses import JSONResponse
 
+from intelligence.inventory.query_adapter import (
+    InventoryFallbackIncompleteError,
+    InventoryQueryUnavailableError,
+)
 from onboarding.credentials import SecretNotFoundError, SecretStorageError
 from onboarding.service import OnboardingError
 from operations.copilot_canary_authorization import canary_authorization_health
@@ -542,6 +546,8 @@ def create_app(context: ApiContext | None = None, **kwargs: Any) -> FastAPI:
         OnboardingError,
         SecretNotFoundError,
         SecretStorageError,
+        InventoryFallbackIncompleteError,
+        InventoryQueryUnavailableError,
     ):
         app.add_exception_handler(_domain_exc, _domain_error)
 
