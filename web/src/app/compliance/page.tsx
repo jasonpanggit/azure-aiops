@@ -370,6 +370,7 @@ function ComplianceWorkspace() {
   const { scope } = useScope();
   const policyRead = useApi(() => complianceApi.designPolicy(scope), [scope]);
   const [policyState, setPolicyState] = useState<CompliancePolicyState | null>(null);
+  const [policyEnvelope, setPolicyEnvelope] = useState<typeof policyRead.data>(null);
   const [policyDraft, setPolicyDraft] = useState<DesignPolicy>(DEFAULT_POLICY);
   const [policyReason, setPolicyReason] = useState("");
   const [policyBusy, setPolicyBusy] = useState(false);
@@ -392,6 +393,7 @@ function ComplianceWorkspace() {
       if (policyRead.data.data.revision < latestPolicyRevision.current) return;
       latestPolicyRevision.current = policyRead.data.data.revision;
       setPolicyState(policyRead.data.data);
+      setPolicyEnvelope(policyRead.data);
       setPolicyDraft(policyRead.data.data.policy);
     }
   }, [policyRead.data]);
@@ -488,14 +490,16 @@ function ComplianceWorkspace() {
   const changeSummary = summary.data?.data.summary;
   const complianceCopilot = buildComplianceCopilotContext({
     scope,
-    policyName: policy.name,
+    policyName: policyState ? policy.name : "unavailable",
     domainFilter,
     selectedId: selected?.id ?? null,
     violations: violationPage.pageRows,
     totalCount: visibleViolations.length,
-    governedDeviations: openGovernedDeviations,
+    governedDeviations: deviationPage.pageRows,
+    governedTotalCount: openGovernedDeviations.length,
     evidence,
     sourceEnvelopes: {
+      design_policy: policyState && !policyRead.loading && !policyRead.error ? policyEnvelope : null,
       topology: topology.data,
       network_gaps: gaps.data,
       network_rule_findings: findings.data,
@@ -525,6 +529,7 @@ function ComplianceWorkspace() {
       }
       latestPolicyRevision.current = result.data.revision;
       setPolicyState(result.data);
+      setPolicyEnvelope(result);
       setPolicyDraft(result.data.policy);
       setPolicyReason("");
       setPolicyNotice("Policy saved. Previous exceptions require review against this policy revision.");
@@ -555,6 +560,7 @@ function ComplianceWorkspace() {
       }
       latestPolicyRevision.current = result.data.revision;
       setPolicyState(result.data);
+      setPolicyEnvelope(result);
       setExceptionDraft({ owner: "", reason: "", expiresAt: "" });
       setPolicyNotice(action === "accept" ? "Risk acceptance recorded by the authenticated approver." : "Risk acceptance revoked.");
     } catch (error) {

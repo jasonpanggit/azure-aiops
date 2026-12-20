@@ -251,6 +251,46 @@ describe("Architecture Compliance and Security Posture Intelligence", () => {
     expect(screen.queryByRole("button", { name: /Route finding 0/ })).not.toBeInTheDocument();
   });
 
+  it("sends only the currently displayed governed deviation page and its loaded total", async () => {
+    const deviations = Array.from({ length: 24 }, (_, index) => ({
+      deviation_id: `deviation-${index}`, kind: "policy", observed_at: "2026-01-01T00:00:00Z",
+      severity: "high", control: `Control ${index}`, status: "open", resource: "",
+      application: "", business_service: "", environment: "", business_criticality: "", subscription: "",
+    }));
+    policyDeviations.mockResolvedValue(envelope(deviations));
+    renderPage();
+
+    const range = await screen.findByText("Showing 1–20 of 24 governed deviations");
+    await waitFor(() => expect(buildComplianceCopilotContext).toHaveBeenLastCalledWith(
+      expect.objectContaining({ governedDeviations: deviations.slice(0, 20), governedTotalCount: 24 }),
+    ));
+    fireEvent.click(within(range.closest(".table-footer") as HTMLElement).getByRole("button", { name: "Next page" }));
+    await screen.findByText("Showing 21–24 of 24 governed deviations");
+    await waitFor(() => expect(buildComplianceCopilotContext).toHaveBeenLastCalledWith(
+      expect.objectContaining({ governedDeviations: deviations.slice(20), governedTotalCount: 24 }),
+    ));
+    expect(screen.queryByText("Policy - Control 0")).not.toBeInTheDocument();
+  });
+
+  it("reports policy as unavailable while loading and after a failed reload", async () => {
+    let rejectReload: (error: Error) => void = () => { throw new Error("Reload has not started"); };
+    renderPage();
+    await waitFor(() => expect(buildComplianceCopilotContext).toHaveBeenLastCalledWith(
+      expect.objectContaining({ sourceEnvelopes: expect.objectContaining({ design_policy: expect.objectContaining({ data: savedPolicy }) }) }),
+    ));
+    designPolicy.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectReload = reject; }));
+    fireEvent.click(screen.getByRole("button", { name: "Reload saved policy" }));
+    await waitFor(() => expect(designPolicy).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(buildComplianceCopilotContext).toHaveBeenLastCalledWith(
+      expect.objectContaining({ sourceEnvelopes: expect.objectContaining({ design_policy: null }) }),
+    ));
+    await act(async () => { rejectReload(new Error("Policy reload unavailable")); });
+    await screen.findByText(/Policy reload unavailable/);
+    await waitFor(() => expect(buildComplianceCopilotContext).toHaveBeenLastCalledWith(
+      expect.objectContaining({ sourceEnvelopes: expect.objectContaining({ design_policy: null }) }),
+    ));
+  });
+
   it("hands a canonical network finding to remediation as bounded review context", async () => {
     gaps.mockResolvedValue(envelope({
       gaps: [{
@@ -365,6 +405,10 @@ describe("Architecture Compliance and Security Posture Intelligence", () => {
     designPolicy.mockRejectedValueOnce(new Error("Durable policy unavailable"));
     renderPage();
     expect(await screen.findByText(/Durable policy unavailable/)).toBeInTheDocument();
+    expect(buildComplianceCopilotContext).toHaveBeenLastCalledWith(expect.objectContaining({
+      policyName: "unavailable",
+      sourceEnvelopes: expect.objectContaining({ design_policy: null }),
+    }));
     expect(screen.queryByText("No policy violations")).not.toBeInTheDocument();
     expect(screen.queryByText("Accepted risk")).not.toBeInTheDocument();
     expect(screen.queryByText("Accepted risk")).not.toBeInTheDocument();
@@ -471,6 +515,15 @@ describe("Architecture Compliance and Security Posture Intelligence", () => {
     await screen.findByText(/Policy saved/);
     await act(async () => { complete(envelope(savedPolicy)); });
     expect(screen.getByLabelText("Policy pack name")).toHaveValue("New saved policy");
+    await waitFor(() => expect(buildComplianceCopilotContext).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        sourceEnvelopes: expect.objectContaining({
+          design_policy: expect.objectContaining({
+            data: expect.objectContaining({ policy: expect.objectContaining({ name: "New saved policy" }) }),
+          }),
+        }),
+      }),
+    ));
   });
 
   it("deduplicates repeated topology resources before rendering violations", async () => {

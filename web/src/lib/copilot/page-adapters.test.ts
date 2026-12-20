@@ -1101,6 +1101,68 @@ describe("inventory Copilot page adapter", () => {
         .not.toBe(firstSnapshot.generation_id);
     });
 
+    it("marks the governed collection incomplete when only one page is visible", () => {
+      const context = buildComplianceCopilotContext({
+        scope: {},
+        policyName: "Approved landing zone",
+        selectedId: null,
+        violations: [],
+        governedDeviations: [{
+          deviation_id: "visible", kind: "policy", observed_at: "2026-01-01T00:00:00Z",
+          severity: "high", control: "NS-1", status: "open", resource: "",
+          application: "", business_service: "", environment: "", business_criticality: "", subscription: "",
+        }],
+        governedTotalCount: 24,
+        evidence: [],
+      });
+      expect(context.coverage.governed_deviations).toEqual({
+        visible_count: 1, total_count: 24, complete: false, truncated: true,
+      });
+      expect(normalizeCopilotSnapshotV2(context.snapshot).evidence.filter((row) => row.source === "compliance/deviations"))
+        .toHaveLength(1);
+    });
+
+    it("marks zero violations incomplete and policy freshness unavailable without the policy", () => {
+      const source = { data: [], evidence: [], scope: {} };
+      const context = buildComplianceCopilotContext({
+        scope: {}, policyName: "Default", selectedId: null, violations: [],
+        governedDeviations: [], evidence: [],
+        sourceEnvelopes: {
+          design_policy: null, topology: source, network_gaps: source,
+          network_rule_findings: source, vulnerability_exposure: source,
+          policy_deviations: source, security_deviations: source,
+        },
+      });
+      expect(context.coverage.violations.complete).toBe(false);
+      expect(normalizeCopilotSnapshotV2(context.snapshot).coverage.complete).toBe(false);
+      expect(context.snapshot.freshness).toContainEqual(
+        expect.objectContaining({ source: "design_policy", status: "unavailable" }),
+      );
+    });
+
+    it("reports available policy provenance without inventing freshness", () => {
+      const source = { data: [], evidence: [], scope: {} };
+      const context = buildComplianceCopilotContext({
+        scope: {}, policyName: "Approved", selectedId: null, violations: [],
+        governedDeviations: [], evidence: [],
+        sourceEnvelopes: {
+          design_policy: { ...source, evidence: [{
+            source_engine: "policy", source_table: "policy", timestamp: "2026-01-01T00:00:00Z",
+            confidence: "high", freshness: "fresh",
+          }] },
+          topology: source, network_gaps: source, network_rule_findings: source,
+          vulnerability_exposure: source, policy_deviations: source, security_deviations: source,
+        },
+      });
+      expect(context.coverage.violations.complete).toBe(true);
+      expect(context.snapshot.freshness).toContainEqual(expect.objectContaining({
+        source: "design_policy", status: "fresh", observed_at: "2026-01-01T00:00:00Z",
+      }));
+      expect(context.snapshot.evidence.every((row) =>
+        row.data.actionable === false && row.data.mutation_authorized === false,
+      )).toBe(true);
+    });
+
     it("keeps filtered loaded counts honest when relevant source pages are partial", () => {
       const sourceEnvelope = (data: unknown, pagination?: {
         offset: number;

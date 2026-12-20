@@ -1739,6 +1739,7 @@ export interface ComplianceCopilotPageInput {
   violations: ComplianceCopilotViolation[];
   totalCount?: number;
   governedDeviations: ComplianceDeviation[];
+  governedTotalCount?: number;
   evidence: EvidenceItem[];
   sourceEnvelopes?: Record<string, Envelope<unknown> | null | undefined>;
 }
@@ -4238,6 +4239,7 @@ function complianceCoreInput(
   input: ComplianceCopilotPageInput,
 ): CoreCopilotAdapterInput {
   const violationSources = [
+    "design_policy",
     "topology",
     "network_gaps",
     "network_rule_findings",
@@ -4327,12 +4329,14 @@ function complianceCoreInput(
       {
         key: "governed_deviations",
         visibleCount: input.governedDeviations.length,
-        totalCount: input.governedDeviations.length,
+        totalCount: input.governedTotalCount ?? input.governedDeviations.length,
         available: sourcesAvailable(deviationSources),
         ...(deviationsPartiallyLoaded ? { truncated: true } : {}),
       },
     ],
-    sourceStatuses: Object.entries(input.sourceEnvelopes ?? {})
+    sourceStatuses: Object.entries(input.sourceEnvelopes
+      ? { ...input.sourceEnvelopes, design_policy: input.sourceEnvelopes.design_policy }
+      : {})
       .map(([source, envelope]) => envelopeSourceStatus(source, envelope)),
   };
 }
