@@ -179,8 +179,6 @@ def test_metrics_record_query_uses_only_low_cardinality_attributes() -> None:
         citation_count=3,
         duration_ms=12.5,
     )
-    expected_reason = "this-reason-string-is-deliberately-longer-than-forty-characters"[:40]
-
     assert meter.created_counters["gold_grounding.queries"].calls == [
         (1, {"degraded": "True"})
     ]
@@ -191,5 +189,24 @@ def test_metrics_record_query_uses_only_low_cardinality_attributes() -> None:
         (3, None)
     ]
     assert meter.created_counters["gold_grounding.degraded"].calls == [
-        (1, {"reason": expected_reason})
+        (1, {"reason": "other"})
+    ]
+
+    metrics.record_query(
+        degraded=True,
+        degraded_reason="gold grounding not configured",
+        citation_count=0,
+        duration_ms=0,
+    )
+    metrics.record_query(degraded=True, degraded_reason="", citation_count=0, duration_ms=0)
+    metrics.record_query(
+        degraded=True,
+        degraded_reason="Gold-grounding Data Agent unreachable after synthetic detail",
+        citation_count=0,
+        duration_ms=0,
+    )
+    assert meter.created_counters["gold_grounding.degraded"].calls[1:] == [
+        (1, {"reason": "gold grounding not configured"}),
+        (1, {"reason": "unspecified"}),
+        (1, {"reason": "Gold-grounding Data Agent unreachable"}),
     ]
