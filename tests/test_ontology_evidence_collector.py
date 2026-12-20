@@ -1,19 +1,102 @@
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 
 import pytest
+from azure.core import MatchConditions
 
 from scripts.collect_ontology_evidence import (
     EvidenceCollectionError,
     _list_fixed_paths,
     _probe_maintenance_denial,
+    _read_json_document,
     build_closed_record,
     decode_identity_claims,
     sanitize_closed_record,
     summarize_arg_observation,
     summarize_lifecycle_documents,
 )
+
+
+class _DocumentFile:
+    def __init__(self, body: bytes, *, size: int | None = None, etag: str | None = '"v1"'):
+        self.body = body
+        self.size = len(body) if size is None else size
+        self.etag = etag
+        self.downloads: list[dict[str, object]] = []
+
+    def get_file_properties(self) -> SimpleNamespace:
+        return SimpleNamespace(size=self.size, etag=self.etag)
+
+    def download_file(self, **kwargs: object) -> SimpleNamespace:
+        self.downloads.append(kwargs)
+        return SimpleNamespace(readall=lambda: self.body)
+
+
+def _document_client(file: _DocumentFile) -> SimpleNamespace:
+    return SimpleNamespace(get_file_client=lambda _path: file)
+
+
+def test_document_read_is_bounded_and_etag_pinned() -> None:
+    file = _DocumentFile(b'{"a":1}')
+    assert _read_json_document(_document_client(file), "fixed.json") == {"a": 1}
+    assert file.downloads == [{
+        "offset": 0,
+        "length": 2_000_001,
+        "etag": '"v1"',
+        "match_condition": MatchConditions.IfNotModified,
+    }]
+
+
+def test_oversized_document_rejected_before_download() -> None:
+    file = _DocumentFile(b"{}", size=2_000_001)
+    with pytest.raises(EvidenceCollectionError, match="exceeds evidence bound"):
+        _read_json_document(_document_client(file), "fixed.json")
+    assert not file.downloads
+
+
+def test_document_download_rejects_understated_size() -> None:
+    file = _DocumentFile(b" " * 2_000_001, size=1)
+    with pytest.raises(EvidenceCollectionError, match="exceeds evidence bound"):
+        _read_json_document(_document_client(file), "fixed.json")
+
+
+@pytest.mark.parametrize("etag", [None, "", " ", "*"])
+def test_document_download_rejects_missing_or_wildcard_etag(etag: str | None) -> None:
+    unpinned = _DocumentFile(b"{}", etag=etag)
+    with pytest.raises(EvidenceCollectionError, match="etag unavailable"):
+        _read_json_document(_document_client(unpinned), "fixed.json")
+    assert not unpinned.downloads
+
+
+def test_document_rejects_invalid_size() -> None:
+    file = _DocumentFile(b"{}")
+    file.size = -1
+    with pytest.raises(EvidenceCollectionError, match="size unavailable"):
+        _read_json_document(_document_client(file), "fixed.json")
+    assert not file.downloads
+
+
+def test_missing_document_remains_an_empty_observation() -> None:
+    class MissingFile(_DocumentFile):
+        def get_file_properties(self) -> SimpleNamespace:
+            error = RuntimeError("missing")
+            error.status_code = 404
+            raise error
+
+    assert _read_json_document(_document_client(MissingFile(b"")), "fixed.json") == {}
+
+
+def test_changed_document_fails_closed() -> None:
+    class ChangedFile(_DocumentFile):
+        def download_file(self, **kwargs: object) -> SimpleNamespace:
+            error = RuntimeError("changed")
+            error.status_code = 412
+            raise error
+
+    with pytest.raises(EvidenceCollectionError, match="document read failed"):
+        _read_json_document(_document_client(ChangedFile(b"{}")), "fixed.json")
 
 
 def _jwt(payload: dict[str, object]) -> str:
