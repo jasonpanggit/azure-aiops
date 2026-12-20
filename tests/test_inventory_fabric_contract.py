@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 from deltalake import DeltaTable
@@ -14,6 +15,40 @@ EXPECTED_CONTRACTS = {
     "inventory/software_observations": "inventory_software_observations",
     "inventory/software_source_status": "inventory_software_source_status",
 }
+
+
+def test_inventory_publisher_validates_every_dataset_before_writing(
+    tmp_path: Path,
+) -> None:
+    from intelligence.inventory.fabric_publication import InventoryFabricPublisher
+    from intelligence.inventory.onelake_publication import InventoryOneLakePublisher
+    from storage.datasets import DatasetStore
+
+    onelake = Mock(spec=InventoryOneLakePublisher)
+    publisher = InventoryFabricPublisher(DatasetStore(tmp_path), onelake=onelake)
+    valid_status = {
+        "source_type": "azure_vm",
+        "state": "ready",
+        "observed_at": "2026-08-25T12:00:00+00:00",
+        "query_version": "inventory-native-vm-os-v1",
+        "row_count": 1,
+        "error": "",
+        "run_id": "run-1",
+        "requested_scope": {"subscription": ["sub-a"]},
+    }
+
+    with pytest.raises(ValueError, match="quality validation failed"):
+        publisher.publish(
+            {
+                "inventory/source_status": [valid_status],
+                "inventory/software_source_status": [{**valid_status, "state": "invented"}],
+            },
+            persist_compatibility=False,
+        )
+
+    onelake.publish_table.assert_not_called()
+    assert publisher.fabric_tables == {}
+
 
 MACHINE_KEYS = {
     "computer_name",

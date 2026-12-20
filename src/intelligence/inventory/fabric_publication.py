@@ -66,11 +66,13 @@ class InventoryFabricPublisher:
         if assert_lock_held is not None:
             assert_lock_held()
         logical_datasets = {name: list(rows) for name, rows in datasets.items()}
-        published_datasets: dict[str, list[dict[str, Any]]] = {}
         for logical_name, rows in logical_datasets.items():
             report = validate_inventory_dataset(logical_name, rows)
             if not report.passed:
                 raise ValueError(f"Inventory quality validation failed: {report.to_dict()}")
+
+        published_datasets: dict[str, list[dict[str, Any]]] = {}
+        for logical_name, rows in logical_datasets.items():
             contract = INVENTORY_FABRIC_CONTRACTS[logical_name]
             self.fabric_tables[contract.table_name] = list(rows)
             if self.onelake is not None:
