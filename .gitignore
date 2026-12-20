@@ -21,6 +21,18 @@ infra/terraform/*.tfstate*
 infra/terraform/*.tfvars
 infra/terraform/*.tfvars.json
 
+# Terraform plan files are zips that embed prior state. Write plans to a
+# temporary directory, never the tree.
+tfplan
+*.tfplan
+
+# Local evidence and generated run output. Keep deployment evidence in a local
+# secure archive, not in git.
+.azure/deployments/
+.test-product-run/
+other-home/
+registry-home/
+
 # aiops
 .aiops/
 .aiops-local/
