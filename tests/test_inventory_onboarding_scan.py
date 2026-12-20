@@ -228,10 +228,16 @@ class _ScriptedPort:
             "continued after completion",
         ),
         ([InventoryScanBatch([_row(1)], "", 1, True)], "generation is invalid"),
+        ([InventoryScanBatch([_row(1)], "g1", True, True)], "total is invalid"),
+        ([InventoryScanBatch([{"resource_id": ""}], "g1", 1, True)], "identity is invalid"),
+        (
+            [InventoryScanBatch([_row(i) for i in range(501)], "g1", 501, True)],
+            "did not progress",
+        ),
     ],
     ids=[
         "generation-drift", "total-drift", "incomplete", "non-progress", "duplicate", "omission",
-        "continuation", "missing-generation",
+        "continuation", "missing-generation", "boolean-total", "empty-identity", "oversized-batch",
     ],
 )
 def test_inventory_scan_aborts_before_normalization_on_integrity_failure(
