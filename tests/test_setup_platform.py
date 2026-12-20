@@ -69,6 +69,14 @@ def invocation(tmp_path, monkeypatch):
 
     def run(self, command, label, *, capture=False):
         events.append((command, label, self.environment.copy()))
+        if label == "verify Azure CLI identity":
+            return json.dumps(
+                {
+                    "id": ENVIRONMENT["AZURE_SUBSCRIPTION_ID"],
+                    "tenantId": TENANT,
+                    "user": {"type": "servicePrincipal", "name": CLIENT},
+                }
+            )
         if command[:3] == ["terraform", "-chdir=infra/terraform", "show"]:
             return json.dumps(PLAN)
         if command[:1] == ["terraform"]:
@@ -198,6 +206,68 @@ def test_fabric_rerun_preserves_custom_settings(invocation):
         "keep": True
     }
     assert not any("deploy.sh" in " ".join(cmd) for cmd, _, _ in events)
+
+
+def test_cli_identity_is_verified_before_provisioning(invocation):
+    args, events, _ = invocation
+    assert setup.main(args + ["--stage", "infrastructure"]) == 0
+    labels = [label for _, label, _ in events]
+    assert labels.index("select platform subscription") < labels.index("verify Azure CLI identity")
+    assert labels.index("verify Azure CLI identity") < labels.index("initialize Terraform")
+
+
+@pytest.mark.parametrize(
+    "account",
+    [
+        "invalid JSON",
+        "{}",
+        json.dumps(
+            {
+                "id": ENVIRONMENT["AZURE_SUBSCRIPTION_ID"],
+                "tenantId": TENANT,
+                "user": {"type": "user", "name": CLIENT},
+            }
+        ),
+        json.dumps(
+            {
+                "id": ENVIRONMENT["AZURE_SUBSCRIPTION_ID"],
+                "tenantId": "99999999-9999-9999-9999-999999999999",
+                "user": {"type": "servicePrincipal", "name": CLIENT},
+            }
+        ),
+        json.dumps(
+            {
+                "id": "99999999-9999-9999-9999-999999999999",
+                "tenantId": TENANT,
+                "user": {"type": "servicePrincipal", "name": CLIENT},
+            }
+        ),
+        json.dumps(
+            {
+                "id": ENVIRONMENT["AZURE_SUBSCRIPTION_ID"],
+                "tenantId": TENANT,
+                "user": {
+                    "type": "servicePrincipal",
+                    "name": "99999999-9999-9999-9999-999999999999",
+                },
+            }
+        ),
+    ],
+)
+def test_unverified_cli_identity_stops_before_provisioning(invocation, monkeypatch, account):
+    args, events, _ = invocation
+    original = setup.Setup.run
+
+    def run(self, command, label, *, capture=False):
+        if label == "verify Azure CLI identity":
+            events.append((command, label, self.environment.copy()))
+            return account
+        return original(self, command, label, capture=capture)
+
+    monkeypatch.setattr(setup.Setup, "run", run)
+    with pytest.raises(setup.SetupError):
+        setup.main(args + ["--stage", "infrastructure"])
+    assert not any(label == "initialize Terraform" for _, label, _ in events)
 
 
 def test_release_rejects_another_deployments_config_before_build(invocation):

@@ -424,7 +424,8 @@ The automated sequence is:
 
 1. Read literal credentials without sourcing/executing the environment file.
    Log in with the supplied SPN using a temporary mode-0700 `AZURE_CONFIG_DIR`;
-   select the platform subscription. Your ambient `az login` is not changed.
+   select the platform subscription and verify the CLI's SPN, tenant and
+   subscription match the setup file before provisioning. Your ambient `az login` is not changed.
    The temporary token cache is deleted on normal exit or failure.
 2. Run Terraform init, validate, plan and infrastructure apply. Inspect the
    saved plan to block accidental creation/replacement of the pilot-bound

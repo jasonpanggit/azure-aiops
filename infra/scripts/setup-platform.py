@@ -88,6 +88,28 @@ def identifier(value: object, label: str) -> str:
     return str(parsed)
 
 
+def verify_azure_cli_account(account: object, settings: dict[str, str]) -> None:
+    """Require the setup-selected service principal, tenant and subscription."""
+    if not isinstance(account, dict) or not isinstance(account.get("user"), dict):
+        raise SetupError("Azure CLI account information is incomplete")
+    user = account["user"]
+    if str(user.get("type", "")).casefold() != "serviceprincipal":
+        raise SetupError("Azure CLI must use the setup-selected service principal")
+    try:
+        matches = (
+            identifier(account.get("id"), "Azure CLI subscription")
+            == identifier(settings["AZURE_SUBSCRIPTION_ID"], "AZURE_SUBSCRIPTION_ID")
+            and identifier(account.get("tenantId"), "Azure CLI tenant")
+            == identifier(settings["AZURE_TENANT_ID"], "AZURE_TENANT_ID")
+            and identifier(user.get("name"), "Azure CLI service principal")
+            == identifier(settings["AZURE_CLIENT_ID"], "AZURE_CLIENT_ID")
+        )
+    except SetupError:
+        matches = False
+    if not matches:
+        raise SetupError("Azure CLI identity or target does not match the setup file")
+
+
 def configure_fabric(
     path: Path,
     outputs: dict,
@@ -582,6 +604,16 @@ def main(argv: list[str] | None = None) -> int:
             ],
             "select platform subscription",
         )
+        account_json = runner.run(
+            ["az", "account", "show", "--output", "json"],
+            "verify Azure CLI identity",
+            capture=True,
+        )
+        try:
+            account = json.loads(account_json)
+        except json.JSONDecodeError as exc:
+            raise SetupError("Azure CLI account information is not valid JSON") from exc
+        verify_azure_cli_account(account, settings)
         deploy = ["bash", str(ROOT / "infra/scripts/deploy.sh")]
         # An API that Terraform does not yet manage has no live environment to
         # preserve; an existing one must plan from an imported snapshot.
