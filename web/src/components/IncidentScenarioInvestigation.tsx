@@ -39,6 +39,8 @@ export function IncidentScenarioInvestigation({
       return;
     }
     setError("");
+    const submitter = (event.nativeEvent as SubmitEvent).submitter;
+    if (submitter instanceof HTMLElement) submitter.focus({ preventScroll: true });
     setOpen(true);
   }
   const argumentsFor = (scenario: string) => ({ scenario, resource_id: resource, since, until });

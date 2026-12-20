@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   COPILOT_THREAD_STORAGE_KEY,
@@ -151,6 +151,161 @@ function SessionEndControl({ children }: { children: ReactNode }) {
 }
 
 describe("CopilotDrawer", () => {
+  it.each(["escape", "close", "backdrop"] as const)(
+    "returns focus to the invoking control after %s closes the drawer",
+    async (method) => {
+      function Harness() {
+        const [open, setOpen] = useState(false);
+        return (
+          <main>
+            <button type="button" onClick={() => setOpen(true)}>Open copilot</button>
+            <CopilotDrawer open={open} onClose={() => setOpen(false)} starterQuestions={[]} />
+          </main>
+        );
+      }
+      render(<TestProviders><Harness /></TestProviders>);
+      const invoker = screen.getByRole("button", { name: "Open copilot" });
+      invoker.focus();
+      fireEvent.click(invoker);
+      expect(screen.getByRole("dialog")).toHaveFocus();
+      if (method === "escape") fireEvent.keyDown(document, { key: "Escape" });
+      if (method === "close") fireEvent.click(screen.getByRole("button", { name: /^Close$/ }));
+      if (method === "backdrop") fireEvent.click(screen.getByRole("button", { name: "Close Operations Copilot" }));
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      await waitFor(() => expect(invoker).toHaveFocus());
+    },
+  );
+
+  it.each(["disable", "remove"] as const)(
+    "uses a same-page launcher when the original invoker is %sd",
+    async (change) => {
+      function Harness() {
+        const [open, setOpen] = useState(false);
+        const [changed, setChanged] = useState(false);
+        return (
+          <main>
+            {!(changed && change === "remove") && (
+              <button type="button" disabled={changed} onClick={() => setOpen(true)}>
+                Open copilot
+              </button>
+            )}
+            <button type="button" className="copilot-drawer-trigger" aria-label="Alternative copilot">
+              Alternative copilot
+            </button>
+            <button type="button" onClick={() => setChanged(true)}>Change invoker</button>
+            {open && <CopilotDrawer open onClose={() => setOpen(false)} starterQuestions={[]} />}
+          </main>
+        );
+      }
+      render(<TestProviders><Harness /></TestProviders>);
+      const invoker = screen.getByRole("button", { name: "Open copilot" });
+      invoker.focus();
+      fireEvent.click(invoker);
+      fireEvent.click(screen.getByRole("button", { name: "Change invoker" }));
+      fireEvent.click(screen.getByRole("button", { name: /^Close$/ }));
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      await waitFor(() => expect(screen.getByRole("button", { name: "Alternative copilot" })).toHaveFocus());
+    },
+  );
+
+  it("does not redirect focus when the originating page is removed", async () => {
+    function Page() {
+      const [open, setOpen] = useState(false);
+      return (
+        <main>
+          <button type="button" onClick={() => setOpen(true)}>Open copilot</button>
+          {open && <CopilotDrawer open onClose={() => setOpen(false)} starterQuestions={[]} />}
+        </main>
+      );
+    }
+    const view = render(<TestProviders><Page /></TestProviders>);
+    const invoker = screen.getByRole("button", { name: "Open copilot" });
+    invoker.focus();
+    fireEvent.click(invoker);
+    const bodyFocus = vi.spyOn(document.body, "focus");
+    view.rerender(<TestProviders><main><button type="button">New page</button></main></TestProviders>);
+    const newPageControl = screen.getByRole("button", { name: "New page" });
+    newPageControl.focus();
+    await act(async () => { await Promise.resolve(); });
+    expect(newPageControl).toHaveFocus();
+    expect(bodyFocus).not.toHaveBeenCalled();
+    bodyFocus.mockRestore();
+  });
+
+  it("does not focus a fallback inside an aria-disabled container", async () => {
+    function Harness() {
+      const [open, setOpen] = useState(false);
+      const [removed, setRemoved] = useState(false);
+      return (
+        <main>
+          {!removed && <button type="button" onClick={() => setOpen(true)}>Open copilot</button>}
+          <div aria-disabled="true">
+            <button type="button" className="copilot-drawer-trigger" aria-label="Unavailable copilot">Unavailable</button>
+          </div>
+          <button type="button" onClick={() => setRemoved(true)}>Remove invoker</button>
+          {open && <CopilotDrawer open onClose={() => setOpen(false)} starterQuestions={[]} />}
+        </main>
+      );
+    }
+    render(<TestProviders><Harness /></TestProviders>);
+    const invoker = screen.getByRole("button", { name: "Open copilot" });
+    invoker.focus();
+    fireEvent.click(invoker);
+    fireEvent.click(screen.getByRole("button", { name: "Remove invoker" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Close$/ }));
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.getByRole("button", { name: "Unavailable copilot" })).not.toHaveFocus();
+  });
+
+  it("does not restore stale focus after another drawer opens", async () => {
+    function Harness() {
+      const [first, setFirst] = useState(false);
+      const [second, setSecond] = useState(false);
+      return (
+        <main>
+          <button type="button" onClick={() => setFirst(true)}>Open first</button>
+          <button type="button" onClick={() => setSecond(true)}>Open second</button>
+          <CopilotDrawer open={first} onClose={() => setFirst(false)} starterQuestions={[]} />
+          <CopilotDrawer open={second} onClose={() => setSecond(false)} starterQuestions={[]} />
+        </main>
+      );
+    }
+    render(<TestProviders><Harness /></TestProviders>);
+    const first = screen.getByRole("button", { name: "Open first" });
+    first.focus();
+    fireEvent.click(first);
+    fireEvent.click(screen.getByRole("button", { name: /^Close$/ }));
+    const second = screen.getByRole("button", { name: "Open second" });
+    second.focus();
+    fireEvent.click(second);
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.getByRole("dialog")).toHaveFocus();
+  });
+
+  it("does not reuse an earlier invoker when reopened without a focused origin", async () => {
+    function Harness() {
+      const [open, setOpen] = useState(false);
+      return (
+        <main>
+          <button type="button" onClick={() => setOpen(true)}>Open copilot</button>
+          <CopilotDrawer open={open} onClose={() => setOpen(false)} starterQuestions={[]} />
+          <button type="button" onClick={() => setOpen(true)}>Programmatic open</button>
+        </main>
+      );
+    }
+    render(<TestProviders><Harness /></TestProviders>);
+    const invoker = screen.getByRole("button", { name: "Open copilot" });
+    invoker.focus();
+    fireEvent.click(invoker);
+    fireEvent.click(screen.getByRole("button", { name: /^Close$/ }));
+    await waitFor(() => expect(invoker).toHaveFocus());
+    invoker.blur();
+    fireEvent.click(screen.getByRole("button", { name: "Programmatic open" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Close$/ }));
+    await act(async () => { await Promise.resolve(); });
+    expect(invoker).not.toHaveFocus();
+  });
+
   function openIncidentScenario() {
     fireEvent.change(screen.getByLabelText("Investigation resource ARM id"), { target: { value: "/subscriptions/sub-a/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/app" } });
     fireEvent.change(screen.getByLabelText("Investigation from"), { target: { value: "2026-10-25T10:00:00Z" } });

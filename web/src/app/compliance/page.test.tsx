@@ -179,7 +179,9 @@ describe("Architecture Compliance and Security Posture Intelligence", () => {
       expect.objectContaining({
         scope: {},
         policyName: "Approved hub-spoke landing-zone baseline",
-        selectedId: null,
+        domainFilter: "all",
+        selectedId: expect.any(String),
+        totalCount: expect.any(Number),
         violations: expect.arrayContaining([
           expect.objectContaining({ id: "gap-1" }),
           expect.objectContaining({ id: "rule-1" }),
@@ -187,6 +189,66 @@ describe("Architecture Compliance and Security Posture Intelligence", () => {
         governedDeviations: [],
       }),
     ));
+  });
+
+  it("sends only the current compliance page and its expanded fallback selection", async () => {
+    const gapsOnPage = Array.from({ length: 24 }, (_, index) => ({
+      gap_id: `paged-gap-${index}`,
+      category: "route",
+      severity: "high",
+      title: `Route finding ${index}`,
+      detail: `Loaded route observation ${index}`,
+      resource_id: `route-resource-${index}`,
+      resource_name: `route-${index}`,
+      resource_type: "routeTable",
+      evidence: { index },
+      recommendation: "Restore the approved hub route",
+      basis: "Observed route",
+      connection_id: "prod",
+      subscription_id: "sub-1",
+      environment: "prod",
+    }));
+    topology.mockResolvedValue(envelope({
+      topology: {
+        hubs: [], spokes: [], isolated: [], links: [], shared_services: [],
+        unresolved_peer_vnet_ids: [], connection_ids: [], counts: {}, resources: [], relationships: [],
+      },
+      summary: {},
+    }));
+    ruleFindings.mockResolvedValue(envelope({ findings: [], summary: {} }));
+    exposures.mockResolvedValue(envelope([]));
+    gaps.mockResolvedValue(envelope({
+      gaps: gapsOnPage,
+      intended_design_declared: true,
+      summary: {},
+    }));
+
+    renderPage();
+
+    await waitFor(() => expect(buildComplianceCopilotContext).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        domainFilter: "all",
+        selectedId: "paged-gap-0",
+        totalCount: 24,
+        violations: expect.arrayContaining([expect.objectContaining({ id: "paged-gap-0" })]),
+      }),
+    ));
+    const firstPageRange = await screen.findByText("Showing 1–20 of 24 violations");
+    const pagination = firstPageRange.closest(".table-footer");
+    expect(pagination).not.toBeNull();
+    fireEvent.click(within(pagination as HTMLElement).getByRole("button", { name: "Next page" }));
+    await screen.findByText("Showing 21–24 of 24 violations");
+
+    await waitFor(() => expect(buildComplianceCopilotContext).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        domainFilter: "all",
+        selectedId: "paged-gap-20",
+        totalCount: 24,
+        violations: gapsOnPage.slice(20).map((gap) => expect.objectContaining({ id: gap.gap_id })),
+      }),
+    ));
+    expect(screen.getByRole("button", { name: /Route finding 20/ })).toHaveAttribute("aria-expanded", "true");
+    expect(screen.queryByRole("button", { name: /Route finding 0/ })).not.toBeInTheDocument();
   });
 
   it("hands a canonical network finding to remediation as bounded review context", async () => {

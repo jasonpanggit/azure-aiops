@@ -1734,8 +1734,10 @@ export interface ComplianceCopilotViolation {
 export interface ComplianceCopilotPageInput {
   scope: ScopeSelection;
   policyName: string;
+  domainFilter?: string;
   selectedId: string | null;
   violations: ComplianceCopilotViolation[];
+  totalCount?: number;
   governedDeviations: ComplianceDeviation[];
   evidence: EvidenceItem[];
   sourceEnvelopes?: Record<string, Envelope<unknown> | null | undefined>;
@@ -3413,7 +3415,9 @@ function normalizeCoverage(
         return [key, {
           visible_count: item.visibleCount,
           total_count: item.totalCount,
-          complete: item.available !== false && item.visibleCount === item.totalCount,
+          complete: item.available !== false
+            && item.visibleCount === item.totalCount
+            && !item.truncated,
           truncated: item.truncated ?? item.visibleCount < item.totalCount,
         }] as const;
       })
@@ -3782,6 +3786,8 @@ function overviewCoreInput(input: OverviewCopilotPageInput): CoreCopilotAdapterI
     })
     : loadedSituations;
   const connections = input.connections?.data ?? [];
+  const visibleSituationCount = Math.min(situations.length, 50);
+  const totalSituationCount = envelopeTotal(input.situations);
   const records: CoreCopilotRecord[] = [
     ...situations.slice(0, 50).map((situation, index) => ({
       identity: situation.situation_id,
@@ -3858,9 +3864,9 @@ function overviewCoreInput(input: OverviewCopilotPageInput): CoreCopilotAdapterI
     coverage: [
       {
         key: "situations",
-        visibleCount: Math.min(situations.length, 50),
-        totalCount: envelopeTotal(input.situations),
-        truncated: situations.length > 50 || envelopeTotal(input.situations) > 50,
+        visibleCount: visibleSituationCount,
+        totalCount: totalSituationCount,
+        truncated: situations.length > 50 || visibleSituationCount < totalSituationCount,
         available: Boolean(input.situations),
       },
       {
@@ -3878,6 +3884,74 @@ function overviewCoreInput(input: OverviewCopilotPageInput): CoreCopilotAdapterI
       envelopeSourceStatus("vulnerabilities", input.vulnerabilities),
     ],
   };
+}
+
+function coverageRecord(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : undefined;
+}
+
+function collectionCoverageIsPartial(value: unknown): boolean {
+  const coverage = coverageRecord(value);
+  if (!coverage) return false;
+
+  const total = coverage.total;
+  const returned = coverage.returned;
+  if (
+    coverage.truncated === true
+    || (typeof total === "number" && typeof returned === "number" && returned < total)
+  ) {
+    return true;
+  }
+
+  for (const key of ["nodes", "groups", "relationships"]) {
+    if (collectionCoverageIsPartial(coverage[key])) return true;
+  }
+
+  const collections = coverageRecord(coverage.collections);
+  return Boolean(
+    collections
+    && Object.values(collections).some(collectionCoverageIsPartial),
+  );
+}
+
+function returnedCollectionCount(value: unknown): number | undefined {
+  if (Array.isArray(value)) return value.length;
+  const data = coverageRecord(value);
+  if (!data) return undefined;
+  for (const key of ["rows", "items", "gaps", "findings", "resources", "deviations", "exposures"]) {
+    if (Array.isArray(data[key])) return (data[key] as unknown[]).length;
+  }
+  return undefined;
+}
+
+function envelopeCollectionIsPartial(value: unknown): boolean {
+  const envelope = coverageRecord(value);
+  if (!envelope) return false;
+
+  const pagination = coverageRecord(envelope.pagination);
+  if (pagination) {
+    const offset = typeof pagination.offset === "number" ? pagination.offset : 0;
+    const total = pagination.total;
+    const limit = pagination.limit;
+    const nextOffset = pagination.next_offset;
+    const returned = returnedCollectionCount(envelope.data);
+    if (
+      (nextOffset !== null && nextOffset !== undefined)
+      || (
+        typeof total === "number"
+        && offset + (returned ?? (typeof limit === "number" ? limit : 0)) < total
+      )
+    ) {
+      return true;
+    }
+  }
+
+  const data = coverageRecord(envelope.data);
+  const topology = coverageRecord(data?.topology);
+  return collectionCoverageIsPartial(data?.coverage)
+    || collectionCoverageIsPartial(topology?.coverage);
 }
 
 function collectionCoverage(
@@ -4173,6 +4247,13 @@ function complianceCoreInput(
   const sourcesAvailable = (sources: string[]) =>
     !input.sourceEnvelopes
     || sources.every((source) => Boolean(input.sourceEnvelopes?.[source]));
+  const sourcesPartiallyLoaded = (sources: string[]) =>
+    Boolean(input.sourceEnvelopes)
+    && sources.some((source) =>
+      envelopeCollectionIsPartial(input.sourceEnvelopes?.[source]),
+    );
+  const violationsPartiallyLoaded = sourcesPartiallyLoaded(violationSources);
+  const deviationsPartiallyLoaded = sourcesPartiallyLoaded(deviationSources);
   const records: CoreCopilotRecord[] = [
     ...input.violations.map((violation) => ({
       identity: violation.id,
@@ -4226,6 +4307,7 @@ function complianceCoreInput(
   return {
     scope: input.scope,
     filters: {
+      domain: [input.domainFilter?.trim() || "all"],
       policy: [input.policyName],
       ...(input.selectedId
         ? { selected: [boundedCoreSourceKey(input.selectedId)] }
@@ -4238,14 +4320,16 @@ function complianceCoreInput(
       {
         key: "violations",
         visibleCount: input.violations.length,
-        totalCount: input.violations.length,
+        totalCount: input.totalCount ?? input.violations.length,
         available: sourcesAvailable(violationSources),
+        ...(violationsPartiallyLoaded ? { truncated: true } : {}),
       },
       {
         key: "governed_deviations",
         visibleCount: input.governedDeviations.length,
         totalCount: input.governedDeviations.length,
         available: sourcesAvailable(deviationSources),
+        ...(deviationsPartiallyLoaded ? { truncated: true } : {}),
       },
     ],
     sourceStatuses: Object.entries(input.sourceEnvelopes ?? {})

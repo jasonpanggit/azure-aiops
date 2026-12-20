@@ -12,4 +12,12 @@ describe("CopilotDrawerButton", () => {
     fireEvent.click(button);
     expect(onClick).toHaveBeenCalledOnce();
   });
+
+  it("focuses the activated launcher before opening the drawer", () => {
+    const onClick = vi.fn(() => expect(screen.getByRole("button", { name: "Ask about this page" })).toHaveFocus());
+    render(<><button type="button">Other control</button><CopilotDrawerButton onClick={onClick} label="Ask about this page" /></>);
+    screen.getByRole("button", { name: "Other control" }).focus();
+    fireEvent.click(screen.getByRole("button", { name: "Ask about this page" }));
+    expect(onClick).toHaveBeenCalledOnce();
+  });
 });

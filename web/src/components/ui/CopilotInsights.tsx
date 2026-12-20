@@ -293,7 +293,10 @@ export function CopilotInsights({
           <button
             type="button"
             className="button button-ai"
-            onClick={onOpenCopilot}
+            onClick={(event) => {
+              event.currentTarget.focus({ preventScroll: true });
+              onOpenCopilot();
+            }}
           >
             Ask a follow-up
           </button>

@@ -489,8 +489,10 @@ function ComplianceWorkspace() {
   const complianceCopilot = buildComplianceCopilotContext({
     scope,
     policyName: policy.name,
-    selectedId: selectedId || null,
-    violations,
+    domainFilter,
+    selectedId: selected?.id ?? null,
+    violations: violationPage.pageRows,
+    totalCount: visibleViolations.length,
     governedDeviations: openGovernedDeviations,
     evidence,
     sourceEnvelopes: {

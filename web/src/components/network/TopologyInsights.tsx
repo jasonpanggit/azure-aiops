@@ -122,7 +122,10 @@ export function TopologyInsights({
           <button type="button" className="button button-secondary" onClick={() => setRefreshGeneration((value) => value + 1)}>
             Refresh insights
           </button>
-          <button type="button" className="button button-ai" onClick={onAskFollowUp}>
+          <button type="button" className="button button-ai" onClick={(event) => {
+            event.currentTarget.focus({ preventScroll: true });
+            onAskFollowUp();
+          }}>
             Ask a follow-up
           </button>
         </div>

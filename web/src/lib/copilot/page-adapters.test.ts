@@ -953,6 +953,306 @@ describe("inventory Copilot page adapter", () => {
       );
     });
 
+    it("uses the filtered page and selected expanded violation for Compliance coverage", () => {
+      const input = {
+        scope: {},
+        policyName: "Approved landing zone",
+        domainFilter: "NS",
+        selectedId: "visible-2",
+        totalCount: 37,
+        violations: [
+          {
+            id: "visible-1",
+            type: "missing_udr",
+            severity: "high",
+            title: "Current route finding",
+            detail: "The current-page route observation needs review.",
+            resource: "route-current-1",
+            application: "",
+            businessService: "Payments",
+            owner: "Network",
+            affectedTraffic: "Spoke to spoke",
+            vulnerabilityExposure: "Unknown",
+            remediation: "Restore hub routing.",
+          },
+          {
+            id: "visible-2",
+            type: "missing_udr",
+            severity: "critical",
+            title: "Expanded route finding",
+            detail: "This row is the currently expanded finding.",
+            resource: "route-current-2",
+            application: "",
+            businessService: "Payments",
+            owner: "Network",
+            affectedTraffic: "Spoke to spoke",
+            vulnerabilityExposure: "Unknown",
+            remediation: "Restore hub routing.",
+          },
+        ],
+        governedDeviations: [{
+          deviation_id: "governed-1",
+          kind: "policy",
+          observed_at: "2026-09-07T09:00:00Z",
+          severity: "high",
+          control: "NS-1",
+          status: "open",
+          resource: "route-governed",
+          application: "Payments",
+          business_service: "Payments",
+          environment: "prod",
+          business_criticality: "high",
+          subscription: "sub-1",
+        }],
+        evidence: [],
+        sourceEnvelopes: {
+          topology: { data: {}, evidence: [], scope: {} },
+        },
+      };
+
+      const context = buildComplianceCopilotContext(input);
+      const snapshot = normalizeCopilotSnapshotV2(context.snapshot);
+      const violationEvidence = snapshot.evidence.filter(
+        (row) => row.source === "compliance/violations",
+      );
+
+      expect(snapshot.filters).toMatchObject({
+        domain: ["NS"],
+        policy: ["Approved landing zone"],
+        selected: ["visible-2"],
+      });
+      expect(context.selectedEntities).toEqual([
+        {
+          type: "domain",
+          namespace: "compliance",
+          kind: "policy_violation",
+          source_key: "visible-2",
+        },
+      ]);
+      expect(violationEvidence.map((row) => row.source_key).sort()).toEqual([
+        "visible-1",
+        "visible-2",
+      ]);
+      expect(violationEvidence.find((row) => row.source_key === "visible-2")?.data.selected).toBe(true);
+      expect(context.coverage.violations).toEqual({
+        visible_count: 2,
+        total_count: 37,
+        complete: false,
+        truncated: true,
+      });
+      expect(context.coverage.governed_deviations).toEqual({
+        visible_count: 1,
+        total_count: 1,
+        complete: false,
+        truncated: false,
+      });
+      expect(snapshot.evidence).toEqual(expect.arrayContaining([
+        expect.objectContaining({
+          source: "compliance/deviations",
+          source_key: "governed-1",
+        }),
+      ]));
+      expect(snapshot.evidence.every((row) =>
+        row.data.actionable === false && row.data.mutation_authorized === false,
+      )).toBe(true);
+    });
+
+    it("keeps the all-domain empty selection replayable and generations evidence-sensitive", () => {
+      const emptyInput = {
+        scope: {},
+        policyName: "Approved landing zone",
+        domainFilter: "all",
+        selectedId: null,
+        totalCount: 0,
+        violations: [],
+        governedDeviations: [],
+        evidence: [],
+        sourceEnvelopes: {},
+      };
+      const first = buildComplianceCopilotContext(emptyInput);
+      const repeated = buildComplianceCopilotContext(emptyInput);
+      const firstSnapshot = normalizeCopilotSnapshotV2(first.snapshot);
+      const repeatedSnapshot = normalizeCopilotSnapshotV2(repeated.snapshot);
+      const serialized = serializeCopilotSnapshot(firstSnapshot);
+      const replayed = normalizeCopilotSnapshotV2(JSON.parse(serialized));
+
+      expect(firstSnapshot.filters).toMatchObject({
+        domain: ["all"],
+        policy: ["Approved landing zone"],
+      });
+      expect(firstSnapshot.filters?.selected).toBeUndefined();
+      expect(firstSnapshot.coverage.visible_count).toBe(0);
+      expect(firstSnapshot.coverage.total_count).toBe(0);
+      expect(firstSnapshot.coverage.complete).toBe(false);
+      expect(firstSnapshot.generation_id).toBe(repeatedSnapshot.generation_id);
+      expect(replayed).toEqual(firstSnapshot);
+
+      const evidenceChanged = buildComplianceCopilotContext({
+        ...emptyInput,
+        evidence: [{
+          source_engine: "ARG",
+          source_table: "resources",
+          timestamp: "2026-10-17T10:00:00Z",
+          confidence: "high",
+          freshness: "fresh",
+        }],
+      });
+      expect(normalizeCopilotSnapshotV2(evidenceChanged.snapshot).generation_id)
+        .not.toBe(firstSnapshot.generation_id);
+    });
+
+    it("keeps filtered loaded counts honest when relevant source pages are partial", () => {
+      const sourceEnvelope = (data: unknown, pagination?: {
+        offset: number;
+        limit: number;
+        total: number;
+        next_offset: number | null;
+      }) => ({
+        data,
+        evidence: [],
+        scope: {},
+        ...(pagination ? { pagination } : {}),
+      });
+      const context = buildComplianceCopilotContext({
+        scope: {},
+        policyName: "Approved landing zone",
+        domainFilter: "LT",
+        selectedId: null,
+        violations: [],
+        totalCount: 0,
+        governedDeviations: [],
+        evidence: [],
+        sourceEnvelopes: {
+          topology: sourceEnvelope({
+            topology: {
+              coverage: {
+                total: 8,
+                returned: 4,
+                truncated: true,
+                nodes: { total: 8, returned: 4, truncated: true },
+              },
+            },
+          }),
+          network_gaps: sourceEnvelope({
+            gaps: [],
+            coverage: { total: 20, returned: 5, truncated: true },
+          }, { offset: 0, limit: 5, total: 20, next_offset: 5 }),
+          network_rule_findings: sourceEnvelope({
+            findings: [],
+            coverage: { total: 0, returned: 0, truncated: false },
+          }, { offset: 0, limit: 100, total: 0, next_offset: null }),
+          vulnerability_exposure: sourceEnvelope([], {
+            offset: 0, limit: 100, total: 0, next_offset: null,
+          }),
+          policy_deviations: sourceEnvelope([], {
+            offset: 0, limit: 10, total: 12, next_offset: 10,
+          }),
+          security_deviations: sourceEnvelope([], {
+            offset: 0, limit: 10, total: 0, next_offset: null,
+          }),
+        },
+      });
+
+      expect(context.coverage.violations).toEqual({
+        visible_count: 0,
+        total_count: 0,
+        complete: false,
+        truncated: true,
+      });
+      expect(context.coverage.governed_deviations).toEqual({
+        visible_count: 0,
+        total_count: 0,
+        complete: false,
+        truncated: true,
+      });
+    });
+
+    it("preserves complete loaded-count behavior when source envelopes are omitted", () => {
+      const context = buildComplianceCopilotContext({
+        scope: {},
+        policyName: "Approved landing zone",
+        domainFilter: "all",
+        selectedId: null,
+        violations: [{
+          id: "loaded-only",
+          type: "missing_udr",
+          severity: "high",
+          title: "Loaded route finding",
+          detail: "The available loaded observation.",
+          resource: "route-1",
+          application: "",
+          businessService: "Payments",
+          owner: "Network",
+          affectedTraffic: "Spoke to spoke",
+          vulnerabilityExposure: "Unknown",
+          remediation: "Restore hub routing.",
+        }],
+        governedDeviations: [],
+        evidence: [],
+      });
+
+      expect(context.coverage.violations).toEqual({
+        visible_count: 1,
+        total_count: 1,
+        complete: true,
+        truncated: false,
+      });
+    });
+
+    it("marks Overview situations truncated when submitted rows are below the source total", () => {
+      const situations = Array.from({ length: 8 }, (_, index) => {
+        const observedAt = `2026-10-${String(index + 1).padStart(2, "0")}T00:00:00Z`;
+        return {
+          situation_id: `situation-${index}`,
+          resource_id: "",
+          title: `Situation ${index}`,
+          situation_type: "availability",
+          lifecycle_state: "open",
+          severity: "medium",
+          priority: "P3",
+          scope: {},
+          owner: "",
+          support_team: "",
+          affected_resource_ids: [],
+          linked_evidence_ids: [],
+          started_at: observedAt,
+          last_observed_at: observedAt,
+          evidence_state: "partial",
+          warnings: [],
+          contradiction_ids: [],
+          unknowns: [],
+          run_id: `run-${index}`,
+        };
+      });
+      const context = buildOverviewCopilotContext({
+        scope: {},
+        situations: {
+          data: situations,
+          evidence: [],
+          scope: {},
+          pagination: { offset: 0, limit: 8, total: 8, next_offset: null },
+        },
+        visibleSituationIds: situations.slice(0, 6).map((situation) => situation.situation_id),
+      });
+      const snapshot = normalizeCopilotSnapshotV2(context.snapshot);
+      const coverage = snapshot.evidence.find((row) =>
+        row.claim_type === "coverage" && row.source_key === "situations",
+      );
+
+      expect(context.coverage.situations).toMatchObject({
+        visible_count: 6,
+        total_count: 8,
+        complete: false,
+        truncated: true,
+      });
+      expect(coverage?.data.coverage).toMatchObject({
+        visible_count: 6,
+        total_count: 8,
+        complete: false,
+        truncated: true,
+      });
+    });
+
     it("retains the latest evidence timestamp when live observation metadata is absent", () => {
       const context = buildOverviewCopilotContext({
         scope: {},

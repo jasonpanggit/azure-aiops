@@ -1,5 +1,44 @@
 import { expect, test } from "@playwright/test";
 
+for (const width of [390, 1440]) {
+  for (const close of ["escape", "close", "backdrop"] as const) {
+    test(`restores the invoker after ${close}${close === "backdrop" && width === 390 ? " keyboard activation" : ""} at ${width}px`, async ({ page }) => {
+      await page.route("**/api/v1/**", route => route.fulfill({
+        status: 503,
+        json: { detail: "Unavailable local fixture source" },
+      }));
+      await page.setViewportSize({ width, height: 900 });
+      await page.goto("/changes");
+      const card = page.getByRole("region", { name: "Incident and change investigation" });
+      await card.getByLabel("Investigation resource ARM id").fill(
+        "/subscriptions/fixture-sub/resourceGroups/fixture-rg/providers/Microsoft.Compute/virtualMachines/fixture-vm",
+      );
+      await card.getByLabel("Investigation from", { exact: true }).fill("2026-10-26T00:00:00Z");
+      await card.getByLabel("Investigation through", { exact: true }).fill("2026-10-26T01:00:00Z");
+      const invoker = card.getByRole("button", { name: "Open bounded investigation" });
+      const original = await invoker.elementHandle();
+      expect(original).not.toBeNull();
+      await invoker.click();
+      const drawer = page.getByRole("dialog", { name: "Operations Copilot" });
+      await expect(drawer).toBeFocused();
+      const bounds = await drawer.boundingBox();
+      expect(bounds).not.toBeNull();
+      expect(bounds!.width).toBeCloseTo(width === 390 ? width : 420, 1);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+      if (close === "escape") await page.keyboard.press("Escape");
+      if (close === "close") await drawer.getByRole("button", { name: "Close", exact: true }).click();
+      if (close === "backdrop" && width === 390) {
+        await page.getByRole("button", { name: "Close Operations Copilot" }).focus();
+        await page.keyboard.press("Enter");
+      } else if (close === "backdrop") {
+        await page.getByRole("button", { name: "Close Operations Copilot" }).click({ position: { x: 5, y: 5 } });
+      }
+      await expect(drawer).toHaveCount(0);
+      await expect.poll(() => page.evaluate(node => document.activeElement === node, original)).toBe(true);
+    });
+  }
+}
+
 for (const width of [375, 1912]) {
   test(`bounded investigation escapes hovered cards and uses shared controls at ${width}px`, async ({ page }, info) => {
     let investigationRequests = 0;
