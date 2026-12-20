@@ -17,6 +17,13 @@ Pivot resource-identity consumers to the unified inventory read port while exten
 - Each supported page sends a bounded snapshot envelope representing the state the user actually saw: selected resource or resources, page/view context, active filters, source freshness, scope authorization, and explicitly named evidence rows.
 - The envelope is versioned and typed, with a small shared core plus named evidence sections; it is not arbitrary page JSON.
 - The backend analyzes the supplied snapshot directly for reproducible citations and replay. Identifiers may be included for explicit recheck/freshness operations, but routine analysis must not silently rehydrate a different view.
+- A PageSnapshot is created from the rendered, authorized response when the
+  user invokes Copilot or another replay-sensitive interaction. It is not a
+  Fabric table, publication generation, or requirement for the domain
+  publisher to precompute the page.
+- Pages obtain their normal data through scope-enforced domain read ports over
+  canonical Fabric products. The snapshot envelope captures selected visible
+  context only after that query; it does not define the storage model.
 
 ### Orchestration and Foundry boundary
 - Use hybrid governed orchestration. The local service remains responsible for authorization and scope, context validation, specialist selection, bounded concurrency, timeouts, retries, ledger/audit state, human actions, and Foundry-unavailable fallback.
