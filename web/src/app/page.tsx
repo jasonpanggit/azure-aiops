@@ -81,6 +81,7 @@ function OverviewWorkspace() {
     () => rankDurableSituations(state.situations?.data ?? []),
     [state.situations]
   );
+  const displayedSituations = situations.slice(0, 6);
   const criticalSituations = situations.filter((situation) => situation.priority === "P1").length;
   const connectionReviews = (state.connections?.data ?? []).map(connection => ({ connection, reasons: connectionReviewReasons(connection) }))
     .sort((a, b) => Number(b.reasons.length > 0) - Number(a.reasons.length > 0) || a.connection.name.localeCompare(b.connection.name));
@@ -112,7 +113,7 @@ function OverviewWorkspace() {
     network: state.network,
     vulnerabilities: state.vulnerabilities,
     connections: state.connections,
-    visibleSituationIds: situations.map((situation) => situation.id),
+    visibleSituationIds: displayedSituations.map((situation) => situation.id),
   });
 
   return (
@@ -195,7 +196,7 @@ function OverviewWorkspace() {
             </div>
             <div className="card">
               {situations.length > 0 ? (
-                <SituationTable situations={situations.slice(0, 6)} compact />
+                <SituationTable situations={displayedSituations} compact />
               ) : (
                 <StatePanel
                   title={state.situations ? "No active situations in this scope" : "Situation evidence unavailable"}

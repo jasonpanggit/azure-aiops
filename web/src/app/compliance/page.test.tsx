@@ -179,7 +179,9 @@ describe("Architecture Compliance and Security Posture Intelligence", () => {
       expect.objectContaining({
         scope: {},
         policyName: "Approved hub-spoke landing-zone baseline",
-        selectedId: null,
+        domainFilter: "all",
+        selectedId: expect.any(String),
+        totalCount: expect.any(Number),
         violations: expect.arrayContaining([
           expect.objectContaining({ id: "gap-1" }),
           expect.objectContaining({ id: "rule-1" }),
@@ -187,6 +189,234 @@ describe("Architecture Compliance and Security Posture Intelligence", () => {
         governedDeviations: [],
       }),
     ));
+  });
+
+  it("sends only the current compliance page and its expanded fallback selection", async () => {
+    const gapsOnPage = Array.from({ length: 24 }, (_, index) => ({
+      gap_id: `paged-gap-${index}`,
+      category: "route",
+      severity: "high",
+      title: `Route finding ${index}`,
+      detail: `Loaded route observation ${index}`,
+      resource_id: `route-resource-${index}`,
+      resource_name: `route-${index}`,
+      resource_type: "routeTable",
+      evidence: { index },
+      recommendation: "Restore the approved hub route",
+      basis: "Observed route",
+      connection_id: "prod",
+      subscription_id: "sub-1",
+      environment: "prod",
+    }));
+    topology.mockResolvedValue(envelope({
+      topology: {
+        hubs: [], spokes: [], isolated: [], links: [], shared_services: [],
+        unresolved_peer_vnet_ids: [], connection_ids: [], counts: {}, resources: [], relationships: [],
+      },
+      summary: {},
+    }));
+    ruleFindings.mockResolvedValue(envelope({ findings: [], summary: {} }));
+    exposures.mockResolvedValue(envelope([]));
+    gaps.mockResolvedValue(envelope({
+      gaps: gapsOnPage,
+      intended_design_declared: true,
+      summary: {},
+    }));
+
+    renderPage();
+
+    await waitFor(() => expect(buildComplianceCopilotContext).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        domainFilter: "all",
+        selectedId: "paged-gap-0",
+        totalCount: 24,
+        violations: expect.arrayContaining([expect.objectContaining({ id: "paged-gap-0" })]),
+      }),
+    ));
+    const firstPageRange = await screen.findByText("Showing 1–20 of 24 violations");
+    const pagination = firstPageRange.closest(".table-footer");
+    expect(pagination).not.toBeNull();
+    fireEvent.click(within(pagination as HTMLElement).getByRole("button", { name: "Next page" }));
+    await screen.findByText("Showing 21–24 of 24 violations");
+
+    await waitFor(() => expect(buildComplianceCopilotContext).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        domainFilter: "all",
+        selectedId: "paged-gap-20",
+        totalCount: 24,
+        violations: gapsOnPage.slice(20).map((gap) => expect.objectContaining({ id: gap.gap_id })),
+      }),
+    ));
+    expect(screen.getByRole("button", { name: /Route finding 20/ })).toHaveAttribute("aria-expanded", "true");
+    expect(screen.queryByRole("button", { name: /Route finding 0/ })).not.toBeInTheDocument();
+  });
+
+  it("sends only the currently displayed governed deviation page and its loaded total", async () => {
+    const deviations = Array.from({ length: 24 }, (_, index) => ({
+      deviation_id: `deviation-${index}`, kind: "policy", observed_at: "2026-01-01T00:00:00Z",
+      severity: "high", control: `Control ${index}`, status: "open", resource: "",
+      application: "", business_service: "", environment: "", business_criticality: "", subscription: "",
+    }));
+    policyDeviations.mockResolvedValue(envelope(deviations));
+    renderPage();
+
+    const range = await screen.findByText("Showing 1–20 of 24 governed deviations");
+    await waitFor(() => expect(buildComplianceCopilotContext).toHaveBeenLastCalledWith(
+      expect.objectContaining({ governedDeviations: deviations.slice(0, 20), governedTotalCount: 24 }),
+    ));
+    fireEvent.click(within(range.closest(".table-footer") as HTMLElement).getByRole("button", { name: "Next page" }));
+    await screen.findByText("Showing 21–24 of 24 governed deviations");
+    await waitFor(() => expect(buildComplianceCopilotContext).toHaveBeenLastCalledWith(
+      expect.objectContaining({ governedDeviations: deviations.slice(20), governedTotalCount: 24 }),
+    ));
+    expect(screen.queryByText("Policy - Control 0")).not.toBeInTheDocument();
+  });
+
+  it("reports policy as unavailable while loading and after a failed reload", async () => {
+    let rejectReload: (error: Error) => void = () => { throw new Error("Reload has not started"); };
+    renderPage();
+    await waitFor(() => expect(buildComplianceCopilotContext).toHaveBeenLastCalledWith(
+      expect.objectContaining({ sourceEnvelopes: expect.objectContaining({ design_policy: expect.objectContaining({ data: savedPolicy }) }) }),
+    ));
+    designPolicy.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectReload = reject; }));
+    fireEvent.click(screen.getByRole("button", { name: "Reload saved policy" }));
+    await waitFor(() => expect(designPolicy).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(buildComplianceCopilotContext).toHaveBeenLastCalledWith(
+      expect.objectContaining({ sourceEnvelopes: expect.objectContaining({ design_policy: null }) }),
+    ));
+    await act(async () => { rejectReload(new Error("Policy reload unavailable")); });
+    await screen.findByText(/Policy reload unavailable/);
+    await waitFor(() => expect(buildComplianceCopilotContext).toHaveBeenLastCalledWith(
+      expect.objectContaining({ sourceEnvelopes: expect.objectContaining({ design_policy: null }) }),
+    ));
+  });
+
+  it("uses the successful policy save after a failed reload, but not after a later failed reload", async () => {
+    const adapter = await vi.importActual<typeof import("@/lib/copilot/page-adapters")>("@/lib/copilot/page-adapters");
+    const reloadError = new Error("Policy reload unavailable");
+    renderPage();
+    await waitFor(() => expect(screen.getByLabelText("Policy pack name")).toBeEnabled());
+    designPolicy.mockRejectedValueOnce(reloadError);
+    fireEvent.click(screen.getByRole("button", { name: "Reload saved policy" }));
+    await screen.findByText(/Policy reload unavailable/);
+    fireEvent.change(screen.getByLabelText("Policy pack name"), { target: { value: "Recovered policy" } });
+    fireEvent.change(screen.getByLabelText("Policy change reason"), { target: { value: "Review" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save policy revision" }));
+    await screen.findByText(/Policy saved/);
+    await waitFor(() => expect(buildComplianceCopilotContext).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        policyName: "Recovered policy",
+        sourceEnvelopes: expect.objectContaining({
+          design_policy: expect.objectContaining({
+            data: expect.objectContaining({ revision: 1, policy: expect.objectContaining({ name: "Recovered policy" }) }),
+          }),
+        }),
+      }),
+    ));
+    const savedContext = adapter.buildComplianceCopilotContext(buildComplianceCopilotContext.mock.lastCall![0]);
+    expect(savedContext.coverage.violations.complete).toBe(true);
+    expect(savedContext.snapshot.freshness).toContainEqual(
+      expect.objectContaining({ source: "design_policy", status: "fresh" }),
+    );
+    expect(screen.queryByText(/Policy reload unavailable/)).not.toBeInTheDocument();
+
+    designPolicy.mockRejectedValueOnce(reloadError);
+    fireEvent.click(screen.getByRole("button", { name: "Reload saved policy" }));
+    await screen.findByText(/Policy reload unavailable/);
+    await waitFor(() => expect(buildComplianceCopilotContext).toHaveBeenLastCalledWith(
+      expect.objectContaining({ sourceEnvelopes: expect.objectContaining({ design_policy: null }) }),
+    ));
+    const unavailableContext = adapter.buildComplianceCopilotContext(buildComplianceCopilotContext.mock.lastCall![0]);
+    expect(unavailableContext.coverage.violations.complete).toBe(false);
+  });
+
+  it("keeps the policy snapshot incomplete when a save after a failed reload also fails", async () => {
+    const adapter = await vi.importActual<typeof import("@/lib/copilot/page-adapters")>("@/lib/copilot/page-adapters");
+    renderPage();
+    await waitFor(() => expect(screen.getByLabelText("Policy pack name")).toBeEnabled());
+    designPolicy.mockRejectedValueOnce(new Error("Policy reload unavailable"));
+    fireEvent.click(screen.getByRole("button", { name: "Reload saved policy" }));
+    await screen.findByText(/Policy reload unavailable/);
+    saveDesignPolicy.mockRejectedValueOnce(new Error("Policy save unavailable"));
+    fireEvent.change(screen.getByLabelText("Policy pack name"), { target: { value: "Uncommitted policy" } });
+    fireEvent.change(screen.getByLabelText("Policy change reason"), { target: { value: "Review" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save policy revision" }));
+    await screen.findByText(/Policy save unavailable/);
+    expect(buildComplianceCopilotContext).toHaveBeenLastCalledWith(
+      expect.objectContaining({ sourceEnvelopes: expect.objectContaining({ design_policy: null }) }),
+    );
+    const context = adapter.buildComplianceCopilotContext(buildComplianceCopilotContext.mock.lastCall![0]);
+    expect(context.coverage.violations.complete).toBe(false);
+    expect(context.snapshot.freshness).toContainEqual(
+      expect.objectContaining({ source: "design_policy", status: "unavailable" }),
+    );
+  });
+
+  it("does not suppress a reload failure that occurs after a successful save", async () => {
+    let rejectReload: (error: Error) => void = () => { throw new Error("Reload has not started"); };
+    const reloadError = new Error("Policy reload unavailable");
+    renderPage();
+    await waitFor(() => expect(screen.getByLabelText("Policy pack name")).toBeEnabled());
+    designPolicy.mockRejectedValueOnce(reloadError);
+    fireEvent.click(screen.getByRole("button", { name: "Reload saved policy" }));
+    await screen.findByText(/Policy reload unavailable/);
+    designPolicy.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectReload = reject; }));
+    fireEvent.click(screen.getByRole("button", { name: "Reload saved policy" }));
+    await waitFor(() => expect(designPolicy).toHaveBeenCalledTimes(3));
+    fireEvent.change(screen.getByLabelText("Policy pack name"), { target: { value: "Concurrent save" } });
+    fireEvent.change(screen.getByLabelText("Policy change reason"), { target: { value: "Review" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save policy revision" }));
+    await screen.findByText(/Policy saved/);
+    await act(async () => { rejectReload(reloadError); });
+    await screen.findByText(/Policy reload unavailable/);
+    expect(buildComplianceCopilotContext).toHaveBeenLastCalledWith(
+      expect.objectContaining({ sourceEnvelopes: expect.objectContaining({ design_policy: null }) }),
+    );
+  });
+
+  it("uses a successful save when a concurrent reload fails before the save completes", async () => {
+    let rejectReload: (error: Error) => void = () => { throw new Error("Reload has not started"); };
+    let resolveSave: (value: ReturnType<typeof envelope>) => void = () => { throw new Error("Save has not started"); };
+    renderPage();
+    await waitFor(() => expect(screen.getByLabelText("Policy pack name")).toBeEnabled());
+    designPolicy.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectReload = reject; }));
+    saveDesignPolicy.mockImplementationOnce(() => new Promise((resolve) => { resolveSave = resolve; }));
+    fireEvent.click(screen.getByRole("button", { name: "Reload saved policy" }));
+    await waitFor(() => expect(designPolicy).toHaveBeenCalledTimes(2));
+    fireEvent.change(screen.getByLabelText("Policy pack name"), { target: { value: "Concurrent save" } });
+    fireEvent.change(screen.getByLabelText("Policy change reason"), { target: { value: "Review" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save policy revision" }));
+    await act(async () => { rejectReload(new Error("Policy reload unavailable")); });
+    await screen.findByText(/Policy reload unavailable/);
+    await act(async () => {
+      resolveSave(envelope({ ...savedPolicy, revision: 1, policy_revision: 1, policy: { ...savedPolicy.policy, name: "Concurrent save" } }));
+    });
+    await screen.findByText(/Policy saved/);
+    expect(screen.queryByText(/Policy reload unavailable/)).not.toBeInTheDocument();
+    expect(buildComplianceCopilotContext).toHaveBeenLastCalledWith(expect.objectContaining({
+      sourceEnvelopes: expect.objectContaining({
+        design_policy: expect.objectContaining({ data: expect.objectContaining({ revision: 1 }) }),
+      }),
+    }));
+  });
+
+  it("uses a successful server exception decision after a failed policy reload", async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Accept selected risk" })).toBeEnabled());
+    designPolicy.mockRejectedValueOnce(new Error("Policy reload unavailable"));
+    fireEvent.click(screen.getByRole("button", { name: "Reload saved policy" }));
+    await screen.findByText(/Policy reload unavailable/);
+    fireEvent.change(screen.getByLabelText("Exception owner"), { target: { value: "Network CAB" } });
+    fireEvent.change(screen.getByLabelText("Risk acceptance reason"), { target: { value: "Review" } });
+    fireEvent.change(screen.getByLabelText("Expires at (00:00 UTC)"), { target: { value: "2099-12-31" } });
+    fireEvent.click(screen.getByRole("button", { name: "Accept selected risk" }));
+    await screen.findByText(/Risk acceptance recorded/);
+    expect(buildComplianceCopilotContext).toHaveBeenLastCalledWith(expect.objectContaining({
+      sourceEnvelopes: expect.objectContaining({
+        design_policy: expect.objectContaining({ data: expect.objectContaining({ revision: 2 }) }),
+      }),
+    }));
+    expect(screen.queryByText(/Policy reload unavailable/)).not.toBeInTheDocument();
   });
 
   it("hands a canonical network finding to remediation as bounded review context", async () => {
@@ -303,6 +533,10 @@ describe("Architecture Compliance and Security Posture Intelligence", () => {
     designPolicy.mockRejectedValueOnce(new Error("Durable policy unavailable"));
     renderPage();
     expect(await screen.findByText(/Durable policy unavailable/)).toBeInTheDocument();
+    expect(buildComplianceCopilotContext).toHaveBeenLastCalledWith(expect.objectContaining({
+      policyName: "unavailable",
+      sourceEnvelopes: expect.objectContaining({ design_policy: null }),
+    }));
     expect(screen.queryByText("No policy violations")).not.toBeInTheDocument();
     expect(screen.queryByText("Accepted risk")).not.toBeInTheDocument();
     expect(screen.queryByText("Accepted risk")).not.toBeInTheDocument();
@@ -409,6 +643,15 @@ describe("Architecture Compliance and Security Posture Intelligence", () => {
     await screen.findByText(/Policy saved/);
     await act(async () => { complete(envelope(savedPolicy)); });
     expect(screen.getByLabelText("Policy pack name")).toHaveValue("New saved policy");
+    await waitFor(() => expect(buildComplianceCopilotContext).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        sourceEnvelopes: expect.objectContaining({
+          design_policy: expect.objectContaining({
+            data: expect.objectContaining({ policy: expect.objectContaining({ name: "New saved policy" }) }),
+          }),
+        }),
+      }),
+    ));
   });
 
   it("deduplicates repeated topology resources before rendering violations", async () => {

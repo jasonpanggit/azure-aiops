@@ -97,6 +97,7 @@ const MAX_WIDTH = 1100;
 const WIDE_WIDTH = 760;
 const THREAD_RESET_MESSAGE = "This investigation is no longer available. Start a new investigation to continue.";
 const THREAD_CONFLICT_MESSAGE = "This investigation changed in another request. Start a new investigation to continue.";
+const focusTickets = new WeakMap<Document, object>();
 const INERT_THREAD_CONTINUITY: ThreadContinuityContextValue = {
   thread: null,
   requiresServerRevalidation: false,
@@ -126,6 +127,17 @@ function stableJson(value: unknown): string {
       .join(",")}}`;
   }
   return JSON.stringify(value);
+}
+
+function canRestoreFocus(element: HTMLElement): boolean {
+  if (!element.isConnected || element.matches(":disabled, [aria-disabled='true']")) return false;
+  for (let ancestor: HTMLElement | null = element; ancestor; ancestor = ancestor.parentElement) {
+    if (ancestor.hidden || ancestor.inert || ancestor.getAttribute("aria-hidden") === "true"
+      || ancestor.getAttribute("aria-disabled") === "true") return false;
+    const style = window.getComputedStyle(ancestor);
+    if (style.display === "none" || style.visibility === "hidden") return false;
+  }
+  return true;
 }
 
 export function CopilotDrawer({
@@ -164,6 +176,12 @@ export function CopilotDrawer({
   const liveContinuityGeneration = useRef(threadContinuity.generation);
   const appliedContinuityGeneration = useRef(threadContinuity.generation);
   const panelRef = useRef<HTMLDivElement>(null);
+  const focusOrigin = useRef<{
+    element: HTMLElement;
+    root: HTMLElement;
+    x: number;
+    y: number;
+  } | null>(null);
   const resizing = useRef(false);
   if (liveContinuityGeneration.current !== threadContinuity.generation) {
     liveContinuityGeneration.current = threadContinuity.generation;
@@ -179,10 +197,61 @@ export function CopilotDrawer({
     }
     if (open) {
       document.addEventListener("keydown", onKeyDown);
-      panelRef.current?.focus();
     }
     return () => document.removeEventListener("keydown", onKeyDown);
-  }, [open, onClose, mounted]);
+  }, [open, onClose]);
+
+  useEffect(() => {
+    const panel = panelRef.current;
+    if (!open || !mounted || !panel) return;
+    const active = document.activeElement;
+    if (!(active instanceof HTMLElement) || !panel.contains(active)) {
+      const root = active instanceof HTMLElement && active !== document.body
+        ? active.closest<HTMLElement>(".operational-page, .page-container, .page-shell, main")
+        : null;
+      if (root && active instanceof HTMLElement) {
+        const bounds = active.getBoundingClientRect();
+        focusOrigin.current = {
+          element: active,
+          root,
+          x: bounds.left + bounds.width / 2,
+          y: bounds.top + bounds.height / 2,
+        };
+      } else {
+        focusOrigin.current = null;
+      }
+    }
+    const origin = focusOrigin.current;
+    const owner = panel.ownerDocument;
+    const ticket = {};
+    focusTickets.set(owner, ticket);
+    panel.focus();
+    return () => {
+      queueMicrotask(() => {
+        if (focusTickets.get(owner) !== ticket || panel.isConnected) return;
+        focusTickets.delete(owner);
+        if (!origin?.root.isConnected) return;
+        if (origin.root.contains(origin.element) && canRestoreFocus(origin.element)) {
+          origin.element.focus({ preventScroll: true });
+          return;
+        }
+        const launchers = Array.from(
+          origin.root.querySelectorAll<HTMLElement>(".copilot-drawer-trigger[aria-label]"),
+        ).filter(canRestoreFocus);
+        launchers.sort((left, right) => {
+          const distance = (element: HTMLElement) => {
+            const rect = element.getBoundingClientRect();
+            return Math.hypot(rect.left + rect.width / 2 - origin.x, rect.top + rect.height / 2 - origin.y);
+          };
+          return distance(left) - distance(right);
+        });
+        const fallback = launchers[0] ?? Array.from(
+          origin.root.querySelectorAll<HTMLElement>("h1[tabindex], [role='heading'][tabindex]"),
+        ).find(canRestoreFocus);
+        fallback?.focus({ preventScroll: true });
+      });
+    };
+  }, [open, mounted]);
 
   useEffect(() => () => {
     requestGeneration.current += 1;

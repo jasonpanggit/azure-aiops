@@ -368,8 +368,24 @@ export default function CompliancePage() {
 
 function ComplianceWorkspace() {
   const { scope } = useScope();
-  const policyRead = useApi(() => complianceApi.designPolicy(scope), [scope]);
+  const policyReadAttempt = useRef(0);
+  const lastReadFailure = useRef<{ attempt: number; error: Error } | null>(null);
+  const policyRead = useApi((signal) => {
+    const attempt = ++policyReadAttempt.current;
+    return complianceApi.designPolicy(scope).catch((cause: unknown) => {
+      const error = cause instanceof Error ? cause : new Error(String(cause));
+      if (!signal?.aborted && attempt === policyReadAttempt.current) {
+        lastReadFailure.current = { attempt, error };
+      }
+      throw error;
+    });
+  }, [scope]);
+  const [supersededReadFailure, setSupersededReadFailure] = useState<{
+    attempt: number;
+    error: Error;
+  } | null>(null);
   const [policyState, setPolicyState] = useState<CompliancePolicyState | null>(null);
+  const [policyEnvelope, setPolicyEnvelope] = useState<typeof policyRead.data>(null);
   const [policyDraft, setPolicyDraft] = useState<DesignPolicy>(DEFAULT_POLICY);
   const [policyReason, setPolicyReason] = useState("");
   const [policyBusy, setPolicyBusy] = useState(false);
@@ -392,6 +408,7 @@ function ComplianceWorkspace() {
       if (policyRead.data.data.revision < latestPolicyRevision.current) return;
       latestPolicyRevision.current = policyRead.data.data.revision;
       setPolicyState(policyRead.data.data);
+      setPolicyEnvelope(policyRead.data);
       setPolicyDraft(policyRead.data.data.policy);
     }
   }, [policyRead.data]);
@@ -454,7 +471,11 @@ function ComplianceWorkspace() {
   }, [activeViolations]);
   const loading = topology.loading || gaps.loading || findings.loading || exposures.loading;
   const error = topology.error ?? gaps.error ?? findings.error ?? exposures.error;
-  const assessmentReady = Boolean(policyState) && !policyRead.loading && !policyRead.error && !loading && !error;
+  const policyReadFailure = policyRead.error
+    && !(supersededReadFailure?.attempt === policyReadAttempt.current
+      && supersededReadFailure.error === policyRead.error)
+    ? policyRead.error : null;
+  const assessmentReady = Boolean(policyState) && !policyRead.loading && !policyReadFailure && !loading && !error;
   const evidence = [
     ...(topology.data?.evidence ?? []),
     ...(gaps.data?.evidence ?? []),
@@ -488,12 +509,16 @@ function ComplianceWorkspace() {
   const changeSummary = summary.data?.data.summary;
   const complianceCopilot = buildComplianceCopilotContext({
     scope,
-    policyName: policy.name,
-    selectedId: selectedId || null,
-    violations,
-    governedDeviations: openGovernedDeviations,
+    policyName: policyState ? policy.name : "unavailable",
+    domainFilter,
+    selectedId: selected?.id ?? null,
+    violations: violationPage.pageRows,
+    totalCount: visibleViolations.length,
+    governedDeviations: deviationPage.pageRows,
+    governedTotalCount: openGovernedDeviations.length,
     evidence,
     sourceEnvelopes: {
+      design_policy: policyState && !policyRead.loading && !policyReadFailure ? policyEnvelope : null,
       topology: topology.data,
       network_gaps: gaps.data,
       network_rule_findings: findings.data,
@@ -523,6 +548,8 @@ function ComplianceWorkspace() {
       }
       latestPolicyRevision.current = result.data.revision;
       setPolicyState(result.data);
+      setPolicyEnvelope(result);
+      setSupersededReadFailure(lastReadFailure.current);
       setPolicyDraft(result.data.policy);
       setPolicyReason("");
       setPolicyNotice("Policy saved. Previous exceptions require review against this policy revision.");
@@ -553,6 +580,8 @@ function ComplianceWorkspace() {
       }
       latestPolicyRevision.current = result.data.revision;
       setPolicyState(result.data);
+      setPolicyEnvelope(result);
+      setSupersededReadFailure(lastReadFailure.current);
       setExceptionDraft({ owner: "", reason: "", expiresAt: "" });
       setPolicyNotice(action === "accept" ? "Risk acceptance recorded by the authenticated approver." : "Risk acceptance revoked.");
     } catch (error) {
@@ -581,7 +610,7 @@ function ComplianceWorkspace() {
       <EvidenceBar evidence={evidence} knowledgeVersion={topology.data?.knowledge_version} warnings={[...(topology.data?.warnings ?? []), ...(gaps.data?.warnings ?? []), ...(findings.data?.warnings ?? []), ...(exposures.data?.warnings ?? []), ...(policyDeviations.data?.warnings ?? []), ...(securityDeviations.data?.warnings ?? [])]} />
       <p className="muted">Architecture assessment policy is stored for this exact scope. Browser-local policies and exceptions are not imported as approvals. These decisions never authorize remediation or change Azure policy.</p>
       {policyRead.loading ? <StatePanel title="Loading governed assessment policy" message="Reading durable policy and exception decisions." tone="loading" /> : null}
-      {policyRead.error ? <StatePanel title="Governed assessment policy unavailable" message={`${policyRead.error.message}. No saved exceptions or healthy posture score are asserted.`} tone="error" /> : null}
+      {policyReadFailure ? <StatePanel title="Governed assessment policy unavailable" message={`${policyReadFailure.message}. No saved exceptions or healthy posture score are asserted.`} tone="error" /> : null}
       {policyError ? <StatePanel title="Policy decision was not saved" message={policyError} tone="error" /> : null}
       {policyNotice ? <p role="status">{policyNotice}</p> : null}
 

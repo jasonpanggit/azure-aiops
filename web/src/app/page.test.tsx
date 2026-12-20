@@ -143,6 +143,38 @@ describe("Overview Copilot adapter integration", () => {
     );
   });
 
+  it("bounds the overview context to the six displayed ranked situations", async () => {
+    const records = [
+      situation("p3-old", "P3", "2026-01-01T00:00:00Z"),
+      situation("p1-old", "P1", "2026-01-01T00:00:00Z"),
+      situation("p3-mid", "P3", "2026-01-06T00:00:00Z"),
+      situation("p1-new", "P1", "2026-01-03T00:00:00Z"),
+      situation("p3-new", "P3", "2026-01-07T00:00:00Z"),
+      situation("p3-latest", "P3", "2026-01-08T00:00:00Z"),
+      situation("p1-mid", "P1", "2026-01-02T00:00:00Z"),
+      situation("p3-older", "P3", "2026-01-05T00:00:00Z"),
+    ];
+    const displayedIds = [
+      "p1-new",
+      "p1-mid",
+      "p1-old",
+      "p3-latest",
+      "p3-new",
+      "p3-mid",
+    ];
+    mocks.situations.mockResolvedValue(envelope(records));
+
+    render(<ScopeProvider><Home /></ScopeProvider>);
+
+    for (const id of displayedIds) {
+      expect(await screen.findByRole("link", { name: id })).toBeInTheDocument();
+    }
+    expect(screen.queryByRole("link", { name: "p3-older" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "p3-old" })).not.toBeInTheDocument();
+    await waitFor(() => expect(mocks.buildOverviewCopilotContext).toHaveBeenCalled());
+    expect(mocks.buildOverviewCopilotContext.mock.lastCall?.[0].visibleSituationIds).toEqual(displayedIds);
+  });
+
   it("does not assert healthy posture or a clean queue when a source fails", async () => {
     mocks.situations.mockRejectedValueOnce(new Error("provider unavailable"));
     mocks.connections.mockRejectedValueOnce(new Error("registry unavailable"));
