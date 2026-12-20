@@ -7,6 +7,7 @@ import sys
 import urllib.error
 import urllib.request
 from email.message import Message
+from http.client import BadStatusLine, IncompleteRead
 from pathlib import Path
 from types import ModuleType
 
@@ -323,3 +324,34 @@ def test_bearer_requests_target_only_onelake_and_never_follow_redirects(monkeypa
     assert [request.get_method() for request in requests] == ["GET", "GET"]
     assert all(request.host == "onelake.dfs.fabric.microsoft.com" for request in requests)
     assert all(request.get_header("Authorization") == f"Bearer {token}" for request in requests)
+
+
+@pytest.mark.parametrize("error", [BadStatusLine("SYNTHETIC_PRIVATE_ROW"), IncompleteRead(b"SYNTHETIC_PRIVATE_ROW")])
+@pytest.mark.parametrize("at_checkpoint", [False, True])
+def test_protocol_errors_do_not_echo_service_content(monkeypatch, capsys, error, at_checkpoint) -> None:
+    from azure import identity
+    from azure.core.credentials import AccessToken
+
+    class Credential:
+        def get_token(self, scope):
+            return AccessToken("synthetic-offline-bearer", 0)
+
+    class Opener:
+        def open(self, request, *, timeout):
+            if at_checkpoint and not request.full_url.endswith("/_last_checkpoint"):
+                body = json.dumps(
+                    {"paths": [_commit(0), {"name": f"lake/Tables/t/_delta_log/{0:020d}.checkpoint.parquet"}]}
+                ).encode()
+                return urllib.response.addinfourl(io.BytesIO(body), Message(), request.full_url, 200)
+            raise error
+
+    monkeypatch.setattr(identity, "DefaultAzureCredential", Credential)
+    monkeypatch.setattr(urllib.request, "build_opener", lambda *handlers: Opener())
+
+    assert audit_log.main(["ws", "lake", "t"]) == (0 if at_checkpoint else 3)
+    out, err = capsys.readouterr()
+    assert "SYNTHETIC_PRIVATE_ROW" not in out + err
+    if at_checkpoint:
+        assert "_last_checkpoint: unreadable" in out
+    else:
+        assert "reading OneLake failed" in err

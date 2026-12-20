@@ -29,6 +29,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
+from http.client import HTTPException
 from typing import Any
 
 ONELAKE_ENDPOINT = "https://onelake.dfs.fabric.microsoft.com"
@@ -208,8 +209,11 @@ def _token_fetch() -> Fetch:
         request = urllib.request.Request(
             url, method="GET", headers={"Authorization": f"Bearer {token}", "x-ms-version": "2021-06-08"}
         )
-        with opener.open(request, timeout=60) as response:
-            return response.read(), dict(response.headers)
+        try:
+            with opener.open(request, timeout=60) as response:
+                return response.read(), dict(response.headers)
+        except HTTPException:
+            raise urllib.error.URLError("invalid OneLake HTTP response") from None
 
     return fetch
 
