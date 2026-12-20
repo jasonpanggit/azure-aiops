@@ -1,23 +1,19 @@
----
-phase: 09-consumer-pivot
-plan: 13
-type: execute
-wave: 1
-depends_on: []
-files_modified:
-  - web/src/components/ui/CopilotDrawer.tsx
-  - web/src/components/ui/CopilotDrawer.test.tsx
-  - web/e2e/incident-scenario-drawer.spec.ts
-  - .planning/phases/09-consumer-pivot/09-13-SUMMARY.md
-autonomous: true
-requirements:
-  - INV-10
-gap_closure: true
-estimate:
-  tokens: 14000
-  raw_tokens: 14000
-  tasks: 3
-  confidence: low
+# Drawer focus proposal — unapproved draft
+
+> **Not an executable plan or approval.** Before any later execution is considered, reconcile
+> this draft against the separately proposed, unmerged Copilot snapshot/drawer recovery at
+> `864a3aff69892a5fbcb3eb2fa3bb41677a4c23ce`, its eventual disposition, and the then-current
+> target code and evidence. Reassess overlap, gaps, tests, and dependencies; do not assume that
+> recovery has landed or that this draft remains necessary. Any new execution requires its own
+> authorization, independent review, human accessibility verification, and the original gates.
+> Task wording and success criteria below describe possible future work, not completed work.
+>
+> **Traceability only, not completion metadata:** INV-10 is historical context; this draft
+> does not complete, modify, or assert completion of that requirement or Phase 09.
+
+## Historical proposed outcomes (non-executable)
+
+```text
 must_haves:
   truths:
     - Closing the shared non-modal Copilot drawer with Escape, its Close control, or backdrop returns keyboard focus to the exact original connected invoker.
@@ -35,15 +31,13 @@ must_haves:
     - from: web/src/components/ui/CopilotDrawer.test.tsx
       to: web/src/components/ui/CopilotDrawer.tsx
       via: Component lifecycle stores the actual invoker and restores it only if still connected.
----
+```
 
 > **Preserved proposal — not approved or executed.** The active `STATE.md` is outside Phase 09;
-> this document does not schedule or authorize work. Repository context references have been
-> localized to this worktree and must be revalidated before any future execution; the original
-> `~/.copilot/gsd-core` execution-context references are environment-specific and unvalidated.
-> Independence from
-> 09-12's retention decision does not waive other approvals or gates. Independent code review
-> and human screen-reader/assistive-technology verification remain pending, as does UI-SPEC
+> this document does not schedule or authorize work. Repository context references must be
+> revalidated before any future execution. Independence from 09-12's retention decision does
+> not waive reconciliation with the separate recovery or any other approvals or gates.
+> Independent code review and human screen-reader/assistive-technology verification remain pending, as does UI-SPEC
 > checker approval.
 
 <objective>
@@ -53,24 +47,20 @@ Purpose: The existing drawer focuses its panel when opened, but the verified Esc
 Output: RED/GREEN component and real-browser coverage for all close paths, exact and fallback invokers, after-removal/unmount behavior, and the UI-SPEC's 390px/1440px viewport requirements, followed by independent code review and verification.
 </objective>
 
-<execution_context>
-@~/.copilot/gsd-core/workflows/execute-plan.md
-@~/.copilot/gsd-core/templates/summary.md
-</execution_context>
 
 <context>
-@.planning/STATE.md
-@.planning/ROADMAP.md
-@.planning/REQUIREMENTS.md
-@.planning/phases/09-consumer-pivot/09-CONTEXT.md
-@.planning/phases/09-consumer-pivot/09-VERIFICATION.md
-@.planning/phases/09-consumer-pivot/09-UAT.md
-@.planning/phases/09-consumer-pivot/09-UI-SPEC.md
-@.planning/phases/09-consumer-pivot/09-PATTERNS.md
-@web/src/components/ui/CopilotDrawer.tsx
-@web/src/components/ui/CopilotDrawerButton.tsx
-@web/src/components/ui/CopilotDrawer.test.tsx
-@web/e2e/incident-scenario-drawer.spec.ts
+- `.planning/STATE.md`
+- `.planning/ROADMAP.md`
+- `.planning/REQUIREMENTS.md`
+- `.planning/phases/09-consumer-pivot/09-CONTEXT.md`
+- `.planning/phases/09-consumer-pivot/09-VERIFICATION.md`
+- `.planning/phases/09-consumer-pivot/09-UAT.md`
+- `docs/recovery-proposals/phase-09/ui-contract-draft.md`
+- `docs/recovery-proposals/phase-09/pattern-map-draft.md`
+- `web/src/components/ui/CopilotDrawer.tsx`
+- `web/src/components/ui/CopilotDrawerButton.tsx`
+- `web/src/components/ui/CopilotDrawer.test.tsx`
+- `web/e2e/incident-scenario-drawer.spec.ts`
 
 ## Scope and multi-source coverage audit
 
@@ -79,7 +69,7 @@ Output: RED/GREEN component and real-browser coverage for all close paths, exact
 - **RESEARCH:** Keep the existing shared drawer, current launcher and portal architecture; do not add dependencies or a focus trap.
 - **CONTEXT:** Preserve the non-modal accessible Copilot drawer and existing `/agents` behavior. This task changes only focus restoration and tests.
 - **UI-SPEC / VERIFICATION:** Preserve exact connected invoker restoration after Escape, Close, and backdrop; disabled/disconnected fallback rules; focus after removal; one-time Escape handling; no focus trap; and 390px/1440px browser coverage. The UI-SPEC's approval state, unresolved considerations, human screen-reader review, and separate live/tenant verification are not altered or represented as completed by this plan.
-- Plan 09-13 has no dependency on 09-12 and may execute independently while the snapshot-retention decision is pending.
+- The drawer proposal has no dependency on the snapshot-retention decision itself; it may not be executed without first reconciling the separately proposed Copilot recovery and obtaining all applicable approvals.
 - Native spec-less edge probes remain unresolved unless an explicit relevant behavior is asserted here. No tenant, cloud, human sign-off, or unrelated historical Phase 09 work is included.
 </context>
 
@@ -93,7 +83,7 @@ Output: RED/GREEN component and real-browser coverage for all close paths, exact
     web/src/components/ui/CopilotDrawer.test.tsx
     web/e2e/incident-scenario-drawer.spec.ts
     web/src/components/ui/CopilotDrawerButton.tsx
-    .planning/phases/09-consumer-pivot/09-UI-SPEC.md
+    docs/recovery-proposals/phase-09/ui-contract-draft.md
   </read_first>
   <behavior>
     - Test 1: At both 390px and 1440px, open the real `/changes` drawer and independently exercise Escape, visible Close, and backdrop. After `waitFor` confirms the dialog is absent, `document.activeElement` is the exact same connected, enabled originating element for each path.
@@ -139,7 +129,7 @@ Output: RED/GREEN component and real-browser coverage for all close paths, exact
 <task type="auto">
   <name>Task 3: Independent code review, findings closure, and final verification records</name>
   <files>web/src/components/ui/CopilotDrawer.tsx, web/src/components/ui/CopilotDrawer.test.tsx, web/e2e/incident-scenario-drawer.spec.ts, .planning/phases/09-consumer-pivot/09-13-SUMMARY.md</files>
-  <action>Request an independent code review from a reviewer who did not implement Task 2. Give the reviewer the focused diff, the Focus Entry/Focus Restoration/Keyboard Close sections and automated criteria in `09-UI-SPEC.md`, and require findings on exact target identity, same-page fallback selection, unmount timing, stale restoration cancellation, Escape propagation, non-modal semantics, and viewport coverage. Address accepted findings in the scoped files and rerun both automated commands. In the new `09-13-SUMMARY.md`, include validate-only records V-13-01 (component target/fallback/unmount cases with test output), V-13-02 (all six browser viewport/close combinations with dialog-removed and activeElement evidence), and V-13-03 (independent reviewer identity/result and addressed findings). Explicitly leave screen-reader/assistive-technology verification pending: a browser automation result cannot establish human AT usability. If independent review is unavailable, state that accurately and do not claim the review complete.</action>
+  <action>Request an independent code review from a reviewer who did not implement Task 2. Give the reviewer the focused diff, the Focus Entry/Focus Restoration/Keyboard Close sections and automated criteria in `docs/recovery-proposals/phase-09/ui-contract-draft.md`, and require findings on exact target identity, same-page fallback selection, unmount timing, stale restoration cancellation, Escape propagation, non-modal semantics, and viewport coverage. Address accepted findings in the scoped files and rerun both automated commands. In the new `09-13-SUMMARY.md`, include validate-only records V-13-01 (component target/fallback/unmount cases with test output), V-13-02 (all six browser viewport/close combinations with dialog-removed and activeElement evidence), and V-13-03 (independent reviewer identity/result and addressed findings). Explicitly leave screen-reader/assistive-technology verification pending: a browser automation result cannot establish human AT usability. If independent review is unavailable, state that accurately and do not claim the review complete.</action>
   <verify>
     <automated>npm --prefix web run test -- --run src/components/ui/CopilotDrawer.test.tsx</automated>
     [UNVALIDATABLE: Final tests and independent review are future Task 3 work; neither was run during the plan-only revision.]

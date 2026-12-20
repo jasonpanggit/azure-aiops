@@ -1,20 +1,15 @@
----
-phase: "09"
-slug: "consumer-pivot"
-status: draft
-shadcn_initialized: false
-preset: none
-created: "2026-12-20"
----
-
-> **Preserved draft proposal — not approved or executed.** Observations and absolute paths below
+> **Preserved unapproved draft — not executed.** Historical observations below
 > describe the original NEW worktree and require revalidation against the current base. The
 > active `STATE.md` is outside Phase 09; preservation does not authorize implementation.
 > Checker sign-off and human accessibility verification remain pending.
+> Before later use, reconcile this draft with the separately proposed, unmerged Copilot
+> snapshot/drawer recovery at `864a3aff69892a5fbcb3eb2fa3bb41677a4c23ce`, its eventual
+> disposition, and then-current target code and evidence. Reassess overlap, gaps, tests, and
+> dependencies; no requirement or phase completion follows from this draft.
 
 # Phase 09 — UI Design Contract
 
-> Visual and interaction contract for the authorized shared contextual Copilot drawer accessibility gap closure.
+> Proposed visual and interaction contract for a shared contextual Copilot drawer accessibility gap.
 > Scope is focus entry/restoration, Escape and close control behavior, narrow/wide responsive operation,
 > and screen-reader status. No visual redesign is authorized.
 
@@ -30,7 +25,7 @@ created: "2026-12-20"
 | Icon library | `@fluentui/react-icons@2.0.335` |
 | Font | `"Segoe UI Variable"`, `"Segoe UI"`, Arial, sans-serif |
 
-Observed in `/Users/jasonmba/workspace/azure-aiops-phase-09-1/web/src/app/globals.css`.
+Observed in `web/src/app/globals.css`.
 There is no `components.json`; shadcn was not initialized or modified.
 
 ---

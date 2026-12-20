@@ -1,5 +1,11 @@
 # Phase 9: Consumer Pivot - Pattern Map
 
+> **Unapproved draft; not execution authority.** Before later use, reconcile these historical
+> observations against the separately proposed, unmerged Copilot snapshot/drawer recovery at
+> `864a3aff69892a5fbcb3eb2fa3bb41677a4c23ce`, its eventual disposition, and current target
+> code and evidence. Reassess overlaps, gaps, tests, and dependencies; no requirement or phase
+> completion follows from this map. All human, security, and accessibility gates remain.
+
 > **Preserved proposal evidence — not approval or current verification.** This map reflects
 > observations in the original NEW worktree, not a fresh audit of this base. In particular,
 > `web/e2e/snapshot-correction.spec.ts` is absent from this base, despite the historical
@@ -13,7 +19,7 @@
 
 ## Scope and Evidence Boundary
 
-This map is for the remaining authorized Phase 9 gap: exact browser request-to-ledger snapshot replay and accessible `CopilotDrawer` focus restoration. It intentionally excludes broad implementation, tenant cloud operations, deployment, seeding, and changes to prior plans.
+This historical map concerns proposed Phase 9 gaps: exact browser request-to-ledger snapshot replay and accessible `CopilotDrawer` focus restoration. It intentionally excludes broad implementation, tenant cloud operations, deployment, seeding, and changes to prior plans.
 
 All paths below are tracked source files (`git ls-files` verified in the authorized worktree).
 
@@ -315,7 +321,7 @@ Use only local/offline evidence:
 - Browser: `web/e2e/snapshot-correction.spec.ts`, `web/e2e/incident-scenario-drawer.spec.ts`
 - Existing verification receipt: `.planning/phases/09-consumer-pivot/09-VERIFICATION.md`
 - Existing UAT: `.planning/phases/09-consumer-pivot/09-UAT.md`
-- UI contract: `.planning/phases/09-consumer-pivot/09-UI-SPEC.md`
+- UI contract: `docs/recovery-proposals/phase-09/ui-contract-draft.md`
 
 Browser/API/ledger replay requires a populated representative fixture and a strict comparison of request snapshot, canonical retained evidence, and ledger IDs/hashes. Screen-reader confirmation remains human-only.
 

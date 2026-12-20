@@ -1,29 +1,19 @@
----
-phase: 09-consumer-pivot
-plan: 12
-type: execute
-wave: 1
-depends_on: []
-files_modified:
-  - tests/fixtures/copilot_ledger_api.py
-  - web/playwright.copilot-ledger.config.ts
-  - web/e2e/copilot-ledger-replay.spec.ts
-  - src/operations/orchestration_contract.py
-  - src/operations/orchestration_service.py
-  - src/operations/investigation_thread_store.py
-  - src/api/routers/copilot.py
-  - tests/test_api_copilot_investigation.py
-  - .planning/phases/09-consumer-pivot/09-12-SUMMARY.md
-autonomous: false
-requirements:
-  - INV-09
-  - INV-10
-gap_closure: true
-estimate:
-  tokens: 24000
-  raw_tokens: 24000
-  tasks: 3
-  confidence: low
+# Snapshot replay proposal — unapproved draft
+
+> **Not an executable plan or approval.** Before any later execution is considered, reconcile
+> this draft against the separately proposed, unmerged Copilot snapshot/drawer recovery at
+> `864a3aff69892a5fbcb3eb2fa3bb41677a4c23ce`, its eventual disposition, and the then-current
+> target code and evidence. Reassess overlap, gaps, tests, and dependencies; do not assume that
+> recovery has landed or that this draft remains necessary. Any new execution requires its own
+> authorization and all original gates, including the blocking human retention decision.
+> Task wording and success criteria below describe possible future work, not completed work.
+>
+> **Traceability only, not completion metadata:** INV-09 and INV-10 are historical context;
+> this draft does not complete, modify, or assert completion of either requirement or Phase 09.
+
+## Historical proposed outcomes (non-executable)
+
+```text
 must_haves:
   truths:
     - A supported browser snapshot can be structurally compared with the authorized, normalized snapshot returned by that same principal's retained local API history.
@@ -44,7 +34,7 @@ must_haves:
     - from: src/operations/orchestration_service.py
       to: src/operations/investigation_thread_store.py
       via: Authorized retained-turn history returns versioned snapshot data without reconstructing it from digests or identities.
----
+```
 
 > **Preserved proposal — not approved or executed.** The active `STATE.md` is outside Phase 09;
 > this document does not schedule work or grant authority. Its context references have been
@@ -62,33 +52,29 @@ Purpose: The current retained turn records bounded evidence and canonical identi
 Output: An offline real-browser-to-local-API replay regression using a durable file-backed store, a concrete source-policy/validate-only record, and—if allowed—a bounded versioned retained-snapshot contract with existing principal, scope, expiry, and cleanup behavior.
 </objective>
 
-<execution_context>
-@.github/gsd-core/workflows/execute-plan.md
-@.github/gsd-core/templates/summary.md
-</execution_context>
 
 <context>
-@.planning/STATE.md
-@.planning/ROADMAP.md
-@.planning/REQUIREMENTS.md
-@.planning/phases/09-consumer-pivot/09-CONTEXT.md
-@.planning/phases/09-consumer-pivot/09-RESEARCH.md
-@.planning/phases/09-consumer-pivot/09-VERIFICATION.md
-@.planning/phases/09-consumer-pivot/09-UAT.md
-@src/operations/orchestration_contract.py
-@src/operations/orchestration_service.py
-@src/operations/investigation_thread_store.py
-@src/api/routers/copilot.py
-@web/src/lib/copilot/page-adapters.ts
-@web/e2e/snapshot-correction.spec.ts
-@tests/test_api_copilot_investigation.py
+- `.planning/STATE.md`
+- `.planning/ROADMAP.md`
+- `.planning/REQUIREMENTS.md`
+- `.planning/phases/09-consumer-pivot/09-CONTEXT.md`
+- `.planning/phases/09-consumer-pivot/09-RESEARCH.md`
+- `.planning/phases/09-consumer-pivot/09-VERIFICATION.md`
+- `.planning/phases/09-consumer-pivot/09-UAT.md`
+- `src/operations/orchestration_contract.py`
+- `src/operations/orchestration_service.py`
+- `src/operations/investigation_thread_store.py`
+- `src/api/routers/copilot.py`
+- `web/src/lib/copilot/page-adapters.ts`
+- `web/e2e/snapshot-correction.spec.ts`
+- `tests/test_api_copilot_investigation.py`
 
 ## Scope and multi-source coverage audit
 
 - **GOAL:** Phase 09's broader consumer-pivot outcome remains the responsibility of the existing Phase 09 plans and gates. This plan closes only the verified request-to-retained-history replay gap; it does not claim the whole phase goal is newly satisfied.
 - **REQ:** `INV-09` and `INV-10` are included as phase traceability anchors only. Passing these local replay checks does not claim completion of their broader acceptance criteria or any other historical Phase 09 gap.
 - **RESEARCH:** Preserve the typed and bounded snapshot contract, canonical selection/generation identity distinctions, principal/scope authorization, history retention limits, and fail-closed behavior. Do not treat a digest, evidence count, synthetic response, or identity label as the retained request.
-- **CONTEXT:** Preserve the typed/versioned bounded snapshot, analyze-the-supplied-snapshot/no-silent-rehydration, and no-change-to-`/agents` decisions. Do not change any request bound or TTL. Task 1 performs offline diagnosis without adding retention. Task 2 is the explicit native decision checkpoint after that diagnosis; it offers no-new-copy/leave-gap-open alternatives and authorizes a durable copy only within stated bounds.
+- **CONTEXT:** Preserve the typed/versioned bounded snapshot, analyze-the-supplied-snapshot/no-silent-rehydration, and no-change-to-`/agents` decisions. Do not change any request bound or TTL. Task 1 performs offline diagnosis without adding retention. Task 2 is the explicit human decision checkpoint after that diagnosis; it offers no-new-copy/leave-gap-open alternatives, and only the human can authorize a durable copy within stated bounds.
 - **Existing contract to measure, not guess:** `src/operations/orchestration_contract.py` sets `MAX_SNAPSHOT_BYTES = 128 * 1024` (131,072 bytes), `MAX_SNAPSHOT_EVIDENCE = 200`, and `MAX_EVIDENCE_ROW_BYTES = 8 * 1024`; `src/operations/investigation_thread_store.py` sets `MAX_TURNS = 12`, `IDLE_TTL_SECONDS = 3600`, and `ABSOLUTE_TTL_SECONDS = 86400`. The worst-case additional snapshot payload under those current per-request/per-thread bounds is 12 × 131,072 = 1,572,864 bytes per thread before JSON envelope overhead; at `MAX_THREADS = 2,000`, the arithmetic upper bound is 3,145,728,000 bytes before envelope/other turn data and is not an occupancy forecast.
 - **Current persistence/auth/scope behavior:** `OneLakeDocumentStore(local_path)` is file-backed; `configure_ledger_store(documents)` wires the canonical ledger and thread store, whereas local runtime configuration may otherwise leave `documents=None` and report `memory_only`. Use the explicit local file-backed store in tests. Canonical history checks `CurrentPrincipal` and `ReadScope`; `read_snapshot` does not renew the TTL and restricts rows when historical scope is narrower. Existing cleanup physically deletes expired thread documents when the document-store delete succeeds. No user-facing canonical thread-delete route is established by this scope; do not claim or test one as available.
 - **VERIFICATION/UAT boundaries:** This plan does not close pending tenant/provider checks, screen-reader review, repository-wide identity classification, or other historical gaps. Native spec-less edge probes and the unresolved UI-SPEC considerations remain uncertainty unless this plan's exact assertions resolve a named local case.
@@ -129,7 +115,7 @@ Output: An offline real-browser-to-local-API replay regression using a durable f
 <task type="checkpoint:decision" gate="blocking-human">
   <name>Task 2: Decide on any additional durable snapshot copy after offline diagnosis</name>
   <decision>Given Task 1's real browser/API/history/restart evidence and source-policy record, choose whether exact replay needs a new retained snapshot copy, whether that copy is authorized under the current bounds and lifecycle, or whether the gap remains open.</decision>
-  <context>Task 1 must finish before this checkpoint and must not add snapshot fields or otherwise expand durable retention. Do not assume a new copy is necessary: inspect whether the exact complete normalized browser snapshot is already recoverable from the existing authorized history. If Task 1 proves it is already recoverable, select the no-new-copy path. If it is absent, compare the exact incremental fields/bytes and sensitivity against the existing turn and policy before approving any new durable copy. Existing bounds are 128 KiB (131,072 bytes) per snapshot, at most 200 evidence rows and 8 KiB per row; the thread holds at most 12 turns with a 60-minute idle TTL and 24-hour absolute TTL. Twelve maximum-size snapshots add at most 1,572,864 bytes per thread before JSON envelope overhead; at 2,000 threads the arithmetic upper bound is 3,145,728,000 bytes, not an occupancy forecast. A permitted local test store must be `OneLakeDocumentStore` on a local path, not memory-only; production history remains principal-bound and scope-narrowed, reads do not renew TTL, and physical removal is asserted only through existing expiry cleanup when document deletion succeeds. No user-facing delete operation has been found in the canonical router. Task 13 remains independent and may proceed regardless of this decision.</context>
+  <context>Task 1 must finish before this checkpoint and must not add snapshot fields or otherwise expand durable retention. Do not assume a new copy is necessary: inspect whether the exact complete normalized browser snapshot is already recoverable from the existing authorized history. If Task 1 proves it is already recoverable, select the no-new-copy path. If it is absent, compare the exact incremental fields/bytes and sensitivity against the existing turn and policy before approving any new durable copy. Existing bounds are 128 KiB (131,072 bytes) per snapshot, at most 200 evidence rows and 8 KiB per row; the thread holds at most 12 turns with a 60-minute idle TTL and 24-hour absolute TTL. Twelve maximum-size snapshots add at most 1,572,864 bytes per thread before JSON envelope overhead; at 2,000 threads the arithmetic upper bound is 3,145,728,000 bytes, not an occupancy forecast. A permitted local test store must be `OneLakeDocumentStore` on a local path, not memory-only; production history remains principal-bound and scope-narrowed, reads do not renew TTL, and physical removal is asserted only through existing expiry cleanup when document deletion succeeds. No user-facing delete operation has been found in the canonical router. The drawer proposal does not depend on this retention decision; before any execution it still requires reconciliation with the separately proposed Copilot recovery and all applicable approvals.</context>
   <options>
     <option id="no-new-copy">No new snapshot retention. If Task 1 proves the complete snapshot already survives in the existing authorized history, proceed only with a read/projection correction using that existing durable record. If it does not, make no sensitive storage change and leave exact replay open.</option>
     <option id="approve-bounded-snapshot-copy">Approve a new durable copy only if Task 1 proves it is absent and the evidence demonstrates the exact incremental fields, serialized-size effects, and source authority. Approval is limited to the current 128 KiB/200-row/8 KiB-row bounds, existing 12-turn/60-minute-idle/24-hour-absolute lifecycle, same local durable thread document, existing principal authorization and scope narrowing, and physical removal only via existing expiry cleanup. Any changed limit, TTL, auth, scope, or cleanup policy is not covered.</option>
