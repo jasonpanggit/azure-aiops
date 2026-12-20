@@ -1,5 +1,15 @@
 # Ontology discovery shadow operations
 
+## Finite coordinator diagnostics
+
+For an already authorized coordinator execution, use
+`python -m ontology_discovery.cli run-once --diagnostics`. It emits start and
+complete/interrupted timing events for runtime initialization, the bounded
+pass and cleanup to stderr. These events contain no owner, run identifiers,
+counts or exception details. Diagnostics are off by default and do not enable
+other application or SDK logging. They do not suppress pre-existing logs or
+authorize a run, and do not time the individual internal processing stages.
+
 ## Deterministic inventory publication
 
 Connection **Sync** saves connection-scoped discovery, not published Fabric
