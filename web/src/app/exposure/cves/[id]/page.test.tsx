@@ -427,12 +427,12 @@ describe("CVE detail", () => {
     renderPage();
 
     const attack = await screen.findByRole("region", { name: "Attack path section" });
+    expect(await within(attack).findByText("Attack path is unavailable")).toBeInTheDocument();
     expect(
       within(attack).queryByText(
         "No supported paths reported by Attack path",
       ),
     ).not.toBeInTheDocument();
-    expect(within(attack).getByText("Attack path is unavailable")).toBeInTheDocument();
   });
 
   it("keeps genuine attack-path provider failures unavailable", async () => {
@@ -441,7 +441,7 @@ describe("CVE detail", () => {
     renderPage();
 
     const attack = await screen.findByRole("region", { name: "Attack path section" });
-    expect(within(attack).getByText("Attack path is unavailable")).toBeInTheDocument();
+    expect(await within(attack).findByText("Attack path is unavailable")).toBeInTheDocument();
     expect(
       within(attack).queryByText("No supported paths reported by Attack path"),
     ).not.toBeInTheDocument();
