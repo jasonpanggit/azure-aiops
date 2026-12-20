@@ -4,7 +4,7 @@ from dataclasses import replace
 
 import pytest
 
-from ontology.ontology_validator import OntologyValidator
+from ontology.ontology_validator import OntologyValidator, is_model_derived_relationship
 from ontology_discovery.publisher import (
     APPROVED_PUBLICATION_CHECKPOINTS,
     OntologyGenerationCandidate,
@@ -181,6 +181,28 @@ def test_shadow_model_edge_is_rejected_before_pointer_visibility(tmp_path):
 
     assert adapter.read_pointer().pointer is None
     assert adapter.generation_exists("generation-1") is False
+
+
+@pytest.mark.parametrize("source", [" model ", "\tAI  ", " LlM\n"])
+def test_shadow_noncanonical_model_sources_are_rejected(tmp_path, source):
+    assert is_model_derived_relationship({"source": source})
+    _store, adapter, publisher = _publisher(tmp_path)
+    candidate = replace(
+        _candidate(),
+        relationships=(_relationship(source=source),),
+    )
+
+    with pytest.raises(PublicationSafetyError, match="model-derived"):
+        _publish(publisher, candidate)
+
+    assert adapter.read_pointer().pointer is None
+    assert not adapter.generation_exists(candidate.generation_id)
+
+
+def test_model_classification_keeps_boolean_marker_semantics():
+    assert is_model_derived_relationship({"source": "inventory", "model_derived": True})
+    assert not is_model_derived_relationship({"source": "inventory", "model_derived": 1})
+    assert not is_model_derived_relationship({"source": "inventory"})
 
 
 @pytest.mark.parametrize(
