@@ -11,6 +11,7 @@ from api.auth import StaticTokenAuthenticator
 from api.rbac import Grant, Principal
 from api.routers import copilot
 from operations import orchestration_service
+from operations.copilot_request_store import receipt_document_name
 from operations.investigation_thread_store import InvestigationThreadStore
 from storage.onelake_documents import OneLakeDocumentStore
 
@@ -60,7 +61,7 @@ def test_admission_unavailable_never_dispatches(tmp_path, monkeypatch, unavailab
 
 def test_completion_write_failure_retains_unknown_outcome_without_reexecution(tmp_path, monkeypatch):
     client, documents, execute, key, payload = _fixture(tmp_path, monkeypatch)
-    monkeypatch.setattr(documents, "write", Mock(side_effect=OSError("completion failed")))
+    monkeypatch.setattr(documents, "replace_if_match", Mock(side_effect=OSError("completion failed")))
     first = client.post("/api/v1/copilot/investigate", params=PARAMS, headers=_auth(), json=payload)
     assert first.status_code == 503
     assert client.post("/api/v1/copilot/investigate", params=PARAMS, headers=_auth(), json=payload).status_code == 409
@@ -81,9 +82,19 @@ def test_receipt_authorization_not_found_and_unavailable_are_not_success(tmp_pat
     client.app.state.context.authenticator = StaticTokenAuthenticator({TOKEN: Principal(subject="operator@example.com", grants=(Grant("reader", copilot.Scope({"subscription": ["elsewhere"]})),))})
     assert client.get(path, params=PARAMS, headers=_auth()).status_code == 403
     client.app.state.context.authenticator = StaticTokenAuthenticator({TOKEN: Principal(subject="operator@example.com", grants=(Grant("admin"),))})
-    monkeypatch.setattr(documents, "read_or_raise", Mock(side_effect=OSError("unavailable")))
+    monkeypatch.setattr(documents, "read_snapshot", Mock(side_effect=OSError("unavailable")))
     assert client.get(path, params=PARAMS, headers=_auth()).status_code == 503
     execute.assert_called_once()
+
+
+def test_empty_receipt_is_unavailable_without_dispatch(tmp_path, monkeypatch):
+    client, documents, execute, key, payload = _fixture(tmp_path, monkeypatch)
+    path = f"/api/v1/copilot/requests/{key}"
+    assert client.get(path, params=PARAMS, headers=_auth()).status_code == 404
+    documents.create_only(receipt_document_name("operator@example.com", key), {})
+    assert client.get(path, params=PARAMS, headers=_auth()).status_code == 503
+    assert client.post("/api/v1/copilot/investigate", params=PARAMS, headers=_auth(), json=payload).status_code == 503
+    execute.assert_not_called()
 
 
 def test_keyless_consumers_keep_existing_execution_contract(tmp_path, monkeypatch):
