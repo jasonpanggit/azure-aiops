@@ -4,6 +4,13 @@ from __future__ import annotations
 
 from opentelemetry import metrics
 
+_DEGRADED_REASONS = frozenset({
+    "gold grounding not configured",
+    "unparseable Gold evidence",
+    "unknown MCP error",
+    "unreachable",
+})
+
 
 class GoldGroundingMetrics:
     def __init__(self, meter=None) -> None:
@@ -37,4 +44,10 @@ class GoldGroundingMetrics:
         self.latency.record(duration_ms, attributes)
         self.citation_count.record(citation_count)
         if degraded:
-            self.degraded.add(1, {"reason": (degraded_reason or "unspecified")[:40]})
+            if degraded_reason.startswith("Gold-grounding Data Agent unreachable after "):
+                reason = "Gold-grounding Data Agent unreachable"
+            elif degraded_reason in _DEGRADED_REASONS:
+                reason = degraded_reason
+            else:
+                reason = "other" if degraded_reason else "unspecified"
+            self.degraded.add(1, {"reason": reason})
