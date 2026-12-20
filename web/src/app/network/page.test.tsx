@@ -386,7 +386,7 @@ describe("Network path endpoint selectors", () => {
       name: "Source endpoint",
     });
     expect(
-      within(source).getByRole("option", {
+      await within(source).findByRole("option", {
         name: "apps — Subnet · sub-a / rg-network / vnet-a",
       }),
     ).toHaveValue(subnetA);
@@ -417,12 +417,20 @@ describe("Network path endpoint selectors", () => {
     const user = userEvent.setup();
     renderPage();
 
+    const source = await screen.findByRole("combobox", { name: "Source endpoint" });
+    const destination = screen.getByRole("combobox", { name: "Destination endpoint" });
+    expect(await within(source).findByRole("option", {
+      name: "apps — Subnet · sub-a / rg-network / vnet-a",
+    })).toHaveValue(subnetA);
+    expect(await within(destination).findByRole("option", {
+      name: "apps — Subnet · sub-b / rg-b / vnet-b",
+    })).toHaveValue(subnetB);
     await user.selectOptions(
-      await screen.findByRole("combobox", { name: "Source endpoint" }),
+      source,
       subnetA,
     );
     await user.selectOptions(
-      screen.getByRole("combobox", { name: "Destination endpoint" }),
+      destination,
       subnetB,
     );
     await user.click(screen.getByRole("button", { name: "Analyze path" }));
