@@ -12,6 +12,7 @@ from datetime import datetime
 from pathlib import Path
 
 from .coordinator import OntologyDiscoveryCoordinator
+from .diagnostics import Stage, timed_stage
 from .runtime import build_production_runtime
 
 
@@ -44,6 +45,11 @@ def _parser() -> argparse.ArgumentParser:
         help="Production safety bound; exactly one connection per pass",
     )
     parser.add_argument("--owner")
+    parser.add_argument(
+        "--diagnostics",
+        action="store_true",
+        help="Emit content-free CLI stage timing to stderr for run-once",
+    )
     schema = parser.add_argument_group("schema proposals (advisory, local only)")
     schema.add_argument("--store-root", help="Local schema proposal store directory")
     schema.add_argument("--envelope", help="Schema proposal envelope JSON file")
@@ -142,11 +148,14 @@ def main(argv: list[str] | None = None) -> int:
     owner = args.owner if args.owner is not None else _process_owner()
 
     async def execute() -> dict[str, int | bool]:
-        runtime = build_production_runtime(owner=owner)
+        with timed_stage(args.diagnostics, Stage.INITIALIZE):
+            runtime = build_production_runtime(owner=owner)
         try:
-            return await runtime.run_once(limit=args.limit)
+            with timed_stage(args.diagnostics, Stage.RUN):
+                return await runtime.run_once(limit=args.limit)
         finally:
-            await runtime.aclose()
+            with timed_stage(args.diagnostics, Stage.CLOSE):
+                await runtime.aclose()
 
     result = asyncio.run(execute())
     print(json.dumps(result, sort_keys=True))
