@@ -37,7 +37,7 @@ REQUIRED_WORKFLOW_FLAGS = {
     "verifier": True,
     "nyquist_validation": True,
     "code_review": True,
-    "auto_advance": True,
+    "auto_advance": False,
     "security_enforcement": True,
 }
 
@@ -558,6 +558,21 @@ def check_phase(root: Path, plan_path: Path, source: str, number: str) -> dict[s
     roadmap = (root / ".planning" / "ROADMAP.md").read_text(encoding="utf-8")
     if _find_phase(root, roadmap, name, marker) != recorded:
         raise LoopError(f"phase {number} no longer matches its recorded identity")
+    try:
+        expected_roadmap = replace_goal(
+            roadmap, int(recorded["phase"]), name, phase["goal"].strip(), phase.get("requirements") or []
+        )
+    except LoopError as error:
+        raise LoopError(f"seed incomplete or changed for phase {number}: {error}") from error
+    if expected_roadmap != roadmap:
+        raise LoopError(f"seed incomplete or changed for phase {number}: roadmap does not match the plan")
+    gathered = journal.get("gathered")
+    if not isinstance(gathered, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", gathered):
+        raise LoopError(f"seed incomplete or changed for phase {number}: invalid journal date")
+    context = root / recorded["directory"] / f"{recorded['phase']}-CONTEXT.md"
+    expected_context = context_markdown(recorded["phase"], phase, source, gathered)
+    if not context.is_file() or context.read_text(encoding="utf-8") != expected_context:
+        raise LoopError(f"seed incomplete or changed for phase {number}: context is missing or differs")
     if (root / ".github" / "gsd-core" / "VERSION").read_text(encoding="utf-8").strip() != SUPPORTED_GSD_VERSION:
         raise LoopError(f"OpenGSD {SUPPORTED_GSD_VERSION} is required")
     config_problems, _, _ = _configuration_checks(root)
@@ -572,6 +587,10 @@ def check_phase(root: Path, plan_path: Path, source: str, number: str) -> dict[s
         raise LoopError(f"OpenGSD does not confirm phase {number}'s identity")
     state = (root / ".planning" / "STATE.md").read_text(encoding="utf-8")
     problems = _assess_phase(manager, wanted, _documented_holds(state))
+    problems.extend([
+        "OpenGSD autonomous mode can auto-approve human checkpoints; dispatch is blocked.",
+        "OpenGSD autonomous mode can advance without independent code review; dispatch is blocked.",
+    ])
     return {
         "phase": recorded["phase"], "machine_ready": not problems, "problems": problems,
         "manual_checks_required": [

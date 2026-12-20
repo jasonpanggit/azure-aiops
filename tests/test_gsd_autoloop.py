@@ -121,14 +121,14 @@ def test_replace_goal_preserves_other_phases_and_rejects_conflicts():
         autoloop.replace_goal(roadmap, 4, "Missing", "x", [])
 
 
-def test_preflight_requires_auto_advance_and_rejects_dirty(tmp_path, monkeypatch):
+def test_preflight_rejects_auto_advance_and_dirty_checkout(tmp_path, monkeypatch):
     _setup(tmp_path)
     _clean_git(monkeypatch, tmp_path)
     report = autoloop.preflight(tmp_path)
     assert report["ok"], report
     config = tmp_path / ".planning" / "config.json"
-    config.write_text(json.dumps({"workflow": {**autoloop.REQUIRED_WORKFLOW_FLAGS, "auto_advance": False}}))
-    assert any("workflow.auto_advance must be true" in problem for problem in autoloop.preflight(tmp_path)["problems"])
+    config.write_text(json.dumps({"workflow": {**autoloop.REQUIRED_WORKFLOW_FLAGS, "auto_advance": True}}))
+    assert any("workflow.auto_advance must be false" in problem for problem in autoloop.preflight(tmp_path)["problems"])
     _clean_git(monkeypatch, tmp_path, dirty=True)
     report = autoloop.preflight(tmp_path)
     assert not report["ok"] and report["dirty"] is True
@@ -255,7 +255,7 @@ def test_direct_seed_rejects_failed_preflight_before_writing(tmp_path, monkeypat
 def test_real_git_checkout_dirty_detection(tmp_path):
     checkout = tmp_path / "checkout"
     subprocess.run(
-        ["git", "-c", "core.hooksPath=/dev/null", "clone", "--quiet", "--shared", str(ROOT), str(checkout)],
+        ["git", "clone", "--quiet", "--shared", str(ROOT), str(checkout)],
         check=True,
     )
     assert autoloop.preflight(checkout)["dirty"] is False
@@ -364,7 +364,8 @@ def test_check_phase_rereads_real_gsd_dependencies_and_holds(tmp_path, monkeypat
     assert separator and "**Depends on:** Phase 2" in after
     roadmap.write_text(before + separator + after.replace("**Depends on:** Phase 2", "**Depends on:** Nothing", 1))
     independent = autoloop.check_phase(tmp_path, plan, "unit test", "03")
-    assert independent["machine_ready"] and independent["manual_checks_required"]
+    assert not independent["machine_ready"] and independent["manual_checks_required"]
+    assert not any("recorded hold" in item for item in independent["problems"])
     config_path = tmp_path / ".planning" / "config.json"
     config = json.loads(config_path.read_text())
     config["workflow"]["verifier"] = False
@@ -440,3 +441,86 @@ def test_recorded_phase_identity_cannot_silently_change(tmp_path, monkeypatch):
     with pytest.raises(autoloop.LoopError, match="identity.*changed or disappeared"):
         autoloop.seed(tmp_path, plan, "unit test")
     assert list((tmp_path / ".planning" / "phases").glob("*autoloop*")) == []
+
+
+def test_preflight_refuses_auto_advance_that_auto_approves_human_checkpoints(tmp_path, monkeypatch):
+    _setup(tmp_path)
+    _clean_git(monkeypatch, tmp_path)
+    config = tmp_path / ".planning" / "config.json"
+    config.write_text(json.dumps({"workflow": {**autoloop.REQUIRED_WORKFLOW_FLAGS, "auto_advance": True}}))
+    report = autoloop.preflight(tmp_path)
+    assert not report["ok"]
+    assert any("auto_advance must be false" in problem for problem in report["problems"])
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is required for gsd-tools")
+def test_check_phase_refuses_unsafe_upstream_autonomous_dispatch(tmp_path, monkeypatch, capsys):
+    plan = _setup(tmp_path)
+    subprocess.run(["git", "init", "--quiet", str(tmp_path)], check=True)
+    _clean_git(monkeypatch, tmp_path)
+    result = autoloop.seed(tmp_path, plan, "unit test")
+    config = tmp_path / ".planning" / "config.json"
+    config.write_text(json.dumps({"workflow": {**autoloop.REQUIRED_WORKFLOW_FLAGS, "auto_advance": False}}))
+    entry = result["phases"][0]
+    row = _manager_phase(entry["phase"], "Nothing", [])
+    row["name"] = entry["name"]
+    monkeypatch.setattr(autoloop, "run_tools", lambda *args: json.dumps({"phases": [row]}))
+    report = autoloop.check_phase(tmp_path, plan, "unit test", entry["phase"])
+    assert not report["machine_ready"]
+    assert any("human checkpoints" in problem for problem in report["problems"])
+    assert any("independent code review" in problem for problem in report["problems"])
+    monkeypatch.setattr(autoloop, "repo_root", lambda: tmp_path)
+    assert autoloop.main(["check-phase", str(plan), "--source", "unit test", "--phase", entry["phase"]]) == 1
+    assert json.loads(capsys.readouterr().out)["machine_ready"] is False
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is required for gsd-tools")
+@pytest.mark.parametrize("interrupted_at", ["roadmap", "context"])
+def test_check_phase_rejects_interrupted_seed_after_journaling(tmp_path, monkeypatch, interrupted_at):
+    plan = _setup(tmp_path)
+    subprocess.run(["git", "init", "--quiet", str(tmp_path)], check=True)
+    _clean_git(monkeypatch, tmp_path)
+    original_write = autoloop._atomic_write
+
+    def interrupted_write(path, text, **kwargs):
+        if (interrupted_at == "roadmap" and path.name == "ROADMAP.md") or (
+            interrupted_at == "context" and path.name.endswith("-CONTEXT.md")
+        ):
+            raise autoloop.LoopError("simulated interrupted seed")
+        return original_write(path, text, **kwargs)
+
+    monkeypatch.setattr(autoloop, "_atomic_write", interrupted_write)
+    with pytest.raises(autoloop.LoopError, match="simulated interrupted seed"):
+        autoloop.seed(tmp_path, plan, "unit test")
+    journal_path = next((tmp_path / ".planning" / "autoloop" / "seeds").glob("*.json"))
+    journal = json.loads(journal_path.read_text())
+    entry = next(iter(journal["entries"].values()))
+    phase = entry["phase"]
+    row = _manager_phase(phase, "Nothing", [])
+    row["name"] = entry["name"]
+    monkeypatch.setattr(autoloop, "run_tools", lambda *args: json.dumps({"phases": [row]}))
+    with pytest.raises(autoloop.LoopError, match="seed incomplete"):
+        autoloop.check_phase(tmp_path, plan, "unit test", phase)
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is required for gsd-tools")
+@pytest.mark.parametrize("changed", ["goal", "requirements", "context"])
+def test_check_phase_rejects_changes_to_seeded_plan_artifacts(tmp_path, monkeypatch, changed):
+    plan = _setup(tmp_path)
+    data = json.loads(plan.read_text())
+    data["phases"][0]["requirements"] = ["REQ-1"]
+    plan.write_text(json.dumps(data))
+    subprocess.run(["git", "init", "--quiet", str(tmp_path)], check=True)
+    _clean_git(monkeypatch, tmp_path)
+    entry = autoloop.seed(tmp_path, plan, "unit test")["phases"][0]
+    if changed == "context":
+        context = tmp_path / entry["directory"] / f"{entry['phase']}-CONTEXT.md"
+        context.write_text(context.read_text() + "changed\n")
+    else:
+        roadmap = tmp_path / ".planning" / "ROADMAP.md"
+        content = roadmap.read_text()
+        original = "Deliver alpha end to end." if changed == "goal" else "REQ-1"
+        assert original in content
+        roadmap.write_text(content.replace(original, "changed", 1))
+    with pytest.raises(autoloop.LoopError, match="seed incomplete or changed"):
+        autoloop.check_phase(tmp_path, plan, "unit test", entry["phase"])

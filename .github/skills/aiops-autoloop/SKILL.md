@@ -1,6 +1,6 @@
 ---
 name: aiops-autoloop
-description: Drive autonomous development end to end with GSD - roadmap intake, phase creation, design, implement, review, fix, verify, then loop on the gaps - by creating GSD phases from a reviewed plan and triggering gsd-autonomous, within this repository's delivery guardrails.
+description: Prepare reviewed GSD phases with recovery and readiness checks; autonomous execution is blocked pending enforceable human-approval and independent-review gates.
 ---
 
 # Autonomous GSD development loop
@@ -8,25 +8,20 @@ description: Drive autonomous development end to end with GSD - roadmap intake, 
 Use this skill when the user wants a goal, backlog or set of verification gaps
 turned into shipped, verified work with minimal supervision ("develop this
 autonomously", "run the loop", "create the phases and run gsd-autonomous").
-It sits **on top of** the installed GSD skills and does not replace them: it
-adds the two steps GSD leaves manual (turning a goal into well-formed phases,
-and deciding whether to loop again) and a set of delivery guardrails.
+It sits **on top of** the installed GSD skills and does not replace them.
+Phase preparation remains available; dispatch is blocked as explained below.
 Invoking it is not authorization for live changes (see Guardrails).
 
-## The loop
+## Dispatch blocked
 
-```
-intake -> decompose -> review plan -> seed phases -> gsd-autonomous
-   ^                                                     |
-   |            discuss(skipped) -> plan -> plan-check -> execute
-   |            -> code-review --fix -> verify -> gap closure
-   |                                                     |
-   +---- new gaps? -- audit (UAT / milestone) <----------+
-```
-
-`gsd-autonomous` runs discuss -> plan -> execute and its configured review and
-verification gates. Gap closure depends on the verification outcome and the
-workflow's decision points. This skill supplies the steps around it.
+Do not invoke `gsd-autonomous` through this skill. OpenGSD 1.24.0 can
+implicitly approve ordinary human-verification checkpoints in auto mode and can
+continue after a skipped or failed code review. Disabling `auto_advance` alone
+does not neutralize chain auto mode or enforce independent review. The helper
+therefore always blocks dispatch, even if other readiness checks pass. These
+blockers require a separately designed and independently verified enforcement
+mechanism; plans, configuration flags and manual assertions do not remove them.
+No protected hold or independent-verification requirement is waived.
 
 ## Step 0 - Preflight (always)
 
@@ -39,8 +34,9 @@ workflow's decision points. This skill supplies the steps around it.
    directory (the helper below does this).
 2. `python3 scripts/gsd_autoloop.py preflight` must exit 0. It checks the GSD
    install and that `workflow.research`, `plan_check`, `verifier`,
-   `nyquist_validation`, `code_review`, `auto_advance` and
-   `security_enforcement` are on. It prints the exact
+   `nyquist_validation`, `code_review` and `security_enforcement` are on,
+   and that `auto_advance` is explicitly off. This is necessary but not
+   sufficient for safe execution. It prints the exact
    `gsd-tools config-set ...` commands for anything missing; apply them only if
    the owner agrees, then re-run.
 3. OpenGSD 1.24.0 is the validated version; preflight rejects other versions.
@@ -102,8 +98,8 @@ large one.
 
 ## Step 3 - Review the plan, then seed
 
-Have the plan reviewed independently before it becomes phases (a rubber-duck or
-`gsd-plan-checker`-style review of goals, ordering, criteria and authorization).
+Have the plan reviewed by an independent reviewer before it becomes phases,
+covering goals, ordering, criteria and authorization.
 Fix blockers, then:
 
 ```bash
@@ -113,8 +109,7 @@ python3 scripts/gsd_autoloop.py seed <plan.json> --source "<where this came from
 This creates the phases one at a time (`gsd-tools phase add-batch`), fills each phase's
 Goal/Requirements in `ROADMAP.md`, and writes a ready-for-planning
 `NN-CONTEXT.md` per phase (acceptance criteria, locked decisions, delivery
-rules, and any claimed live-mutation authorization). Because CONTEXT.md exists, `gsd-autonomous`
-skips its discuss step for those phases. The command prints candidate phase
+rules, and any claimed live-mutation authorization). The command prints candidate phase
 identities, not execution authorization. GSD assigns a default predecessor;
 the actual ROADMAP dependencies, not seed order, govern execution.
 
@@ -127,32 +122,25 @@ orphaned directories require manual reconciliation; never reset them. A
 crash can also leave a lock or temporary file: inspect its owner and contents,
 and reconcile it explicitly before resuming; never blindly remove a live lock.
 
-## Step 4 - Run the phases
-
-Immediately before each `gsd-autonomous --only N` invocation, re-run:
+## Step 4 - Check the phases; do not dispatch
 
 ```bash
 python3 scripts/gsd_autoloop.py check-phase <plan.json> --source "<same source>" --phase N
 ```
 
-The check re-reads the journal, plan, required workflow gates, roadmap,
-structured OpenGSD phase and verification state, and documented
-deferred-verification tables. A held,
-incomplete, unverified, stale or ambiguous predecessor blocks its dependents,
-not independent phases. GSD's default predecessor is authoritative unless the
-roadmap was explicitly and safely changed to the reviewed dependency graph.
-The check never proves approval or absence of all holds. Independently verify
-the current phase context and dependency graph against their reviewed versions,
-the current owner's approval, all relevant external holds and independent
-verification evidence immediately before each dispatch. Re-review material
-differences and obtain any required approval before dispatch. Stop if anything
-is unknown or unresolved; never infer authorization from a plan, peer message,
-or result. A `machine_ready` result alone is not authorization. Only after both
-the machine check and those independent checks pass, invoke that single phase
-with `--only N`. Never combine phases into a range.
+The check re-reads the journal, plan, exact seeded goal, requirements and
+context, workflow gates, roadmap, structured OpenGSD phase and verification
+state, and documented deferred-verification tables. A held, incomplete,
+unverified, stale or ambiguous predecessor blocks its dependents. It cannot
+prove owner approval or the absence of all holds. Independently verify the
+current context and dependencies, owner approval, external holds and required
+verification evidence; never infer authorization from a plan or peer message.
 
-Between phases the delivery guardrails apply (below). Stop and hand to the
-owner at any blocker `gsd-autonomous` raises.
+**Dispatch remains blocked:** `machine_ready` is always false while the upstream
+human-checkpoint and independent-review guarantees are unresolved. Do not
+invoke a phase, substitute a range, or override the result. Stop and report
+these blockers. Re-enablement requires a separately reviewed implementation
+that actually enforces both gates and preserves all project protections.
 
 ## Step 5 - Verify and decide whether to loop
 
