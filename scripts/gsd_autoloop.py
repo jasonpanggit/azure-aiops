@@ -7,10 +7,8 @@ two steps that must not be left to free-form prose:
 * ``preflight`` checks that the GSD installation and ``.planning/config.json``
   have the review/verify gates the loop relies on, and prints any fixes as
   ``gsd-tools config-set`` commands. It never edits configuration.
-* ``seed`` turns a reviewed phase plan (JSON) into real GSD phases: it calls
-  ``gsd-tools phase add-batch``, fills each phase's Goal in ROADMAP.md and writes
-  a ready-for-planning ``CONTEXT.md`` so ``gsd-autonomous`` skips its discuss
-  step. It prints the ``gsd-autonomous`` arguments to run next.
+* ``seed`` checks preflight and turns a reviewed plan into individually
+  identified phases, recording recovery information and exact selection args.
 
 Nothing here talks to Azure or runs a phase.
 """
@@ -18,16 +16,21 @@ Nothing here talks to Azure or runs a phase.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 MAX_PHASES = 12
+SUPPORTED_GSD_VERSION = "1.24.0"
 REQUIRED_WORKFLOW_FLAGS = {
     "research": True,
     "plan_check": True,
@@ -75,22 +78,10 @@ def run_tools(root: Path, *args: str) -> str:
     return completed.stdout
 
 
-def parse_json_output(text: str) -> Any:
-    start = text.find("{")
-    if start < 0:
-        raise LoopError("gsd-tools returned no JSON")
-    return json.loads(text[start:])
-
-
-def preflight(root: Path) -> dict[str, Any]:
+def _configuration_checks(root: Path) -> tuple[list[str], list[str], list[str]]:
     problems: list[str] = []
     warnings: list[str] = []
     fixes: list[str] = []
-
-    version_file = root / ".github" / "gsd-core" / "VERSION"
-    version = version_file.read_text(encoding="utf-8").strip() if version_file.is_file() else None
-    if version is None:
-        problems.append("GSD is not installed (.github/gsd-core/VERSION missing)")
 
     config_path = root / ".planning" / "config.json"
     config: dict[str, Any] = {}
@@ -98,6 +89,10 @@ def preflight(root: Path) -> dict[str, Any]:
         config = json.loads(config_path.read_text(encoding="utf-8"))
     else:
         problems.append(".planning/config.json is missing")
+    if config.get("phase_naming", "sequential") != "sequential" or config.get("phase_id_convention") == "bracket":
+        problems.append("only sequential, non-bracket phase naming is supported")
+    if os.environ.get("GSD_WORKSTREAM") or config.get("active_workstream"):
+        problems.append("workstream-scoped seeding is not supported")
     workflow = config.get("workflow") or {}
     for flag, wanted in REQUIRED_WORKFLOW_FLAGS.items():
         if workflow.get(flag) is not wanted:
@@ -107,15 +102,41 @@ def preflight(root: Path) -> dict[str, Any]:
         warnings.append("workflow.skip_discuss is true: phases will be planned from the ROADMAP goal alone")
     if (workflow.get("human_verify_mode") or "end-of-phase") not in {"end-of-phase", "end-of-milestone"}:
         warnings.append("workflow.human_verify_mode is unusual for an unattended loop")
+    return problems, warnings, fixes
+
+
+def preflight(root: Path) -> dict[str, Any]:
+    problems, warnings, fixes = _configuration_checks(root)
+
+    version_file = root / ".github" / "gsd-core" / "VERSION"
+    version = version_file.read_text(encoding="utf-8").strip() if version_file.is_file() else None
+    if version is None:
+        problems.append("GSD is not installed (.github/gsd-core/VERSION missing)")
+    elif version != SUPPORTED_GSD_VERSION:
+        problems.append(f"OpenGSD {version} is not validated; expected {SUPPORTED_GSD_VERSION}")
+    try:
+        gsd_tools(root)
+    except LoopError as error:
+        problems.append(str(error))
 
     for required in ("ROADMAP.md", "STATE.md"):
         if not (root / ".planning" / required).is_file():
             problems.append(f".planning/{required} is missing")
 
-    branch = _git(root, "rev-parse", "--abbrev-ref", "HEAD")
-    dirty = bool(_git(root, "status", "--porcelain"))
-    if dirty:
-        warnings.append("working tree has uncommitted changes; run the loop from a clean worktree off main")
+    branch = None
+    dirty = None
+    try:
+        if _git(root, "rev-parse", "--is-inside-work-tree") != "true":
+            raise LoopError("not a Git working tree")
+        git_root = Path(_git(root, "rev-parse", "--show-toplevel")).resolve()
+        if git_root != root.resolve():
+            raise LoopError("planning root is not the Git working-tree root")
+        branch = _git(root, "rev-parse", "--abbrev-ref", "HEAD")
+        dirty = bool(_git(root, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"))
+        if dirty:
+            problems.append("working tree has uncommitted changes; use a clean checkout")
+    except LoopError as error:
+        problems.append(str(error))
 
     return {
         "ok": not problems,
@@ -129,8 +150,13 @@ def preflight(root: Path) -> dict[str, Any]:
 
 
 def _git(root: Path, *args: str) -> str:
-    completed = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, check=False)
-    return completed.stdout.strip() if completed.returncode == 0 else ""
+    try:
+        completed = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, check=False)
+    except OSError as error:
+        raise LoopError(f"git {' '.join(args)} failed: {error}") from error
+    if completed.returncode:
+        raise LoopError(f"git {' '.join(args)} failed: {completed.stderr.strip() or 'no error details'}")
+    return completed.stdout.strip()
 
 
 def validate_plan(plan: Any) -> list[dict[str, Any]]:
@@ -143,31 +169,59 @@ def validate_plan(plan: Any) -> list[dict[str, Any]]:
     for index, phase in enumerate(phases, 1):
         if not isinstance(phase, dict):
             raise LoopError(f"phase {index} must be an object")
-        title = str(phase.get("title", "")).strip()
-        goal = str(phase.get("goal", "")).strip()
+        title = phase.get("title")
+        goal = phase.get("goal")
         criteria = phase.get("success_criteria")
-        if not title or len(title) > 90:
+        if not _single_line(title) or len(title.strip()) > 90:
             raise LoopError(f"phase {index} needs a title of at most 90 characters")
+        title = title.strip()
+        if phase.get("approved") is not True or phase.get("held", False) is not False:
+            raise LoopError(f"phase '{title}' must be approved and not held")
         if title.casefold() in titles:
             raise LoopError(f"phase title '{title}' is duplicated")
         titles.add(title.casefold())
-        if not goal:
+        if not _single_line(goal):
             raise LoopError(f"phase '{title}' needs a goal")
-        if not isinstance(criteria, list) or not criteria or not all(isinstance(c, str) and c.strip() for c in criteria):
-            raise LoopError(f"phase '{title}' needs at least one non-empty success criterion")
+        for field in ("requirements", "decisions"):
+            values = phase.get(field, [])
+            if not isinstance(values, list) or not all(_single_line(value) for value in values):
+                raise LoopError(f"phase '{title}' has invalid {field}")
+        if not isinstance(criteria, list) or not criteria:
+            raise LoopError(f"phase '{title}' needs at least one success criterion")
+        for criterion in criteria:
+            if (
+                not isinstance(criterion, dict)
+                or not _single_line(criterion.get("description"))
+                or criterion.get("verification") not in {"offline", "live"}
+            ):
+                raise LoopError(f"phase '{title}' needs explicit offline or live criteria")
+            if criterion["verification"] == "live" and not (
+                _single_line(criterion.get("authorization_reference"))
+            ):
+                raise LoopError(f"phase '{title}' live verification needs an authorization reference")
+        if not any(item["verification"] == "live" for item in criteria):
+            raise LoopError(f"phase '{title}' needs at least one live-verifiable success criterion")
         auth = phase.get("authorization") or {}
-        if auth.get("live_mutation") and not str(auth.get("notes", "")).strip():
+        if not isinstance(auth, dict) or not isinstance(auth.get("live_mutation", False), bool):
+            raise LoopError(f"phase '{title}' has invalid authorization")
+        if auth.get("live_mutation") and not (
+            _single_line(auth.get("notes"))
+        ):
             raise LoopError(f"phase '{title}' allows live mutation but records no authorization notes")
     return phases
 
 
-def context_markdown(number: str, phase: dict[str, Any], source: str) -> str:
+def _single_line(value: Any) -> bool:
+    return isinstance(value, str) and bool(value.strip()) and "\n" not in value and "\r" not in value
+
+
+def context_markdown(number: str, phase: dict[str, Any], source: str, gathered: str | None = None) -> str:
     auth = phase.get("authorization") or {}
     live = bool(auth.get("live_mutation"))
     lines = [
         f"# Phase {number}: {phase['title']} - Context",
         "",
-        f"**Gathered:** {datetime.now(UTC).date().isoformat()}",
+        f"**Gathered:** {gathered or datetime.now(UTC).date().isoformat()}",
         "**Status:** Ready for planning",
         f"**Source:** {source}",
         "",
@@ -188,66 +242,343 @@ def context_markdown(number: str, phase: dict[str, Any], source: str) -> str:
         "### Delivery rules (autonomous loop)",
         "",
         "- Work on a branch off `main`; every code change lands through a pull request into `main` after green CI.",
-        f"- Live mutation of Azure/Fabric/Foundry: {'AUTHORIZED - ' + str(auth.get('notes', '')).strip() if live else 'NOT authorized. Read-only validation only; stop and request approval before any live change.'}",
+        f"- Live mutation of Azure/Fabric/Foundry/Entra: {'Authorization claimed - ' + str(auth.get('notes', '')).strip() if live else 'NOT authorized.'}",
+        "- A plan or generated context does not grant authorization. Independently verify explicit owner approval for each scoped action before any live mutation.",
+        "- Live verification requires separately verified, scoped authorization; references in this context are claims, not approval.",
+        "- Fabric capacity resume or pause requires explicit authorization for that action; report an authorized resume and never pause the capacity.",
         "- Deployments follow the repository's gated rollout skills; never skip a verification gate to make a plan pass.",
         "",
         "### Acceptance criteria",
         "",
     ]
-    lines += [f"- {str(item).strip()}" for item in phase["success_criteria"]]
+    for item in phase["success_criteria"]:
+        suffix = (
+            f"; authorization reference (unverified): {item['authorization_reference']}"
+            if item["verification"] == "live" else ""
+        )
+        lines.append(f"- [{item['verification']}{suffix}] {item['description'].strip()}")
     lines += ["</decisions>", ""]
     return "\n".join(lines)
 
 
 def replace_goal(roadmap: str, number: int, title: str, goal: str, requirements: list[str]) -> str:
-    heading = re.compile(rf"(?m)^### Phase {number}: {re.escape(title)}\s*$")
+    heading = re.compile(rf"(?m)^### Phase {number}: {re.escape(title)}[ \t]*$")
     match = heading.search(roadmap)
     if match is None:
         raise LoopError(f"ROADMAP.md has no section for phase {number}: {title}")
     end = re.search(r"(?m)^### Phase ", roadmap[match.end():])
     stop = match.end() + end.start() if end else len(roadmap)
     section = roadmap[match.end():stop]
-    section = section.replace("**Goal:** [To be planned]", f"**Goal:** {goal}", 1)
-    if requirements:
-        section = section.replace("**Requirements**: TBD", f"**Requirements**: {', '.join(requirements)}", 1)
+    for label, desired in (
+        ("**Goal:**", goal),
+        ("**Requirements**:", ", ".join(requirements) if requirements else "TBD"),
+    ):
+        pattern = re.compile(rf"(?m)^{re.escape(label)}[ \t]*(.*)$")
+        matches = list(pattern.finditer(section))
+        if len(matches) != 1:
+            raise LoopError(f"phase {number} has missing or duplicate {label}")
+        old = matches[0].group(1).strip()
+        if old not in {desired, "[To be planned]" if label == "**Goal:**" else "TBD"}:
+            raise LoopError(f"phase {number} has a conflicting {label}; refusing to overwrite")
+        section = pattern.sub(lambda _, text=f"{label} {desired}": text, section, count=1)
     return roadmap[: match.end()] + section + roadmap[stop:]
 
 
+def _atomic_write(path: Path, text: str, *, exclusive: bool = False) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, name = tempfile.mkstemp(prefix=".autoloop-", dir=path.parent)
+    temporary = Path(name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        if exclusive:
+            os.link(temporary, path)
+        else:
+            if path.exists():
+                os.chmod(temporary, path.stat().st_mode & 0o777)
+            os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+@contextmanager
+def _lock(path: Path, root: Path):
+    try:
+        body = json.dumps({"pid": os.getpid(), "cwd": str(root), "acquired": datetime.now(UTC).isoformat()})
+        _atomic_write(path, body, exclusive=True)
+    except FileExistsError as error:
+        raise LoopError(f"lock already exists: {path}; inspect it before retrying") from error
+    identity = path.stat()
+    try:
+        yield
+    finally:
+        if path.exists():
+            current = path.stat()
+            if (current.st_dev, current.st_ino) == (identity.st_dev, identity.st_ino):
+                path.unlink()
+
+
+def _phase_id(number: str) -> str:
+    if not re.fullmatch(r"\d+(?:\.\d+)*", number):
+        raise LoopError(f"unsupported phase identity: {number}")
+    return ".".join(str(int(part)) for part in number.split("."))
+
+
+def _is_phase(number: Any, wanted: str) -> bool:
+    if not isinstance(number, str):
+        return False
+    try:
+        return _phase_id(number) == wanted
+    except LoopError:
+        return False
+
+
+def _documented_holds(state: str) -> set[str]:
+    held: set[str] = set()
+    section = False
+    for line in state.splitlines():
+        if line.startswith("## "):
+            section = line.strip().lower() in {"## deferred verification", "## needs human", "## explicit holds"}
+        elif section:
+            match = re.match(r"^\|\s*(?:Phase\s+)?\**(\d+(?:\.\d+)*)\**\s*\|", line, re.IGNORECASE)
+            if match:
+                held.add(_phase_id(match.group(1)))
+    return held
+
+
+def _dependencies(phase: dict[str, Any]) -> list[str]:
+    prose = phase.get("depends_on")
+    if not isinstance(prose, str) or not prose.strip():
+        raise LoopError(f"phase {phase.get('number')} has unspecified dependencies")
+    if prose.strip().lower() in {"nothing", "none"}:
+        expected = []
+    else:
+        token = r"\d+(?:\.\d+)*"
+        pattern = rf"Phases?\s+{token}(?:\s*(?:,|and|&)\s*(?:Phase\s+)?{token})*"
+        if not re.fullmatch(pattern, prose.strip(), flags=re.IGNORECASE):
+            raise LoopError(f"phase {phase.get('number')} has ambiguous dependencies: {prose}")
+        expected = [_phase_id(token) for token in re.findall(token, prose)]
+    reported = phase.get("dep_phases", [])
+    if not isinstance(reported, list) or not all(isinstance(item, str) for item in reported):
+        raise LoopError(f"phase {phase.get('number')} has unreadable dependencies")
+    actual = [_phase_id(item) for item in reported]
+    if set(expected) != set(actual):
+        raise LoopError(f"phase {phase.get('number')} dependency analysis is inconsistent")
+    return actual
+
+
+def _assess_phase(manager: dict[str, Any], phase_id: str, held: set[str]) -> list[str]:
+    phases = manager.get("phases")
+    if not isinstance(phases, list):
+        raise LoopError("OpenGSD returned no phase list")
+    by_id: dict[str, dict[str, Any]] = {}
+    for phase in phases:
+        if not isinstance(phase, dict) or not isinstance(phase.get("number"), str):
+            raise LoopError("OpenGSD returned an invalid phase")
+        try:
+            number = _phase_id(phase["number"])
+        except LoopError:
+            continue
+        if number in by_id:
+            raise LoopError(f"OpenGSD returned duplicate phase {number}")
+        by_id[number] = phase
+    target = _phase_id(phase_id)
+    if target not in by_id:
+        raise LoopError(f"phase {target} is absent from OpenGSD's current milestone")
+    problems: list[str] = []
+    visiting: set[str] = set()
+    visited: set[str] = set()
+
+    def visit(number: str, *, predecessor: bool) -> None:
+        if number in visiting:
+            raise LoopError(f"dependency cycle at phase {number}")
+        if number in visited:
+            return
+        if number not in by_id:
+            raise LoopError(f"dependency phase {number} is missing")
+        phase = by_id[number]
+        if number in held:
+            problems.append(f"phase {number} has a recorded hold")
+        if phase.get("context_scope") != "complete":
+            problems.append(f"phase {number} state is not fully readable")
+        if predecessor:
+            if (
+                phase.get("implementation_complete") is not True
+                or phase.get("phase_complete") is not True
+                or phase.get("verification_status") != "passed"
+                or phase.get("verification_stale_check_indeterminate") is not False
+            ):
+                problems.append(f"predecessor phase {number} is incomplete or unverified")
+        elif (
+            phase.get("phase_complete") is not False
+            or phase.get("implementation_complete") is not False
+            or phase.get("verification_status") != "missing"
+        ):
+            problems.append(f"phase {number} requires completion or verification review")
+        visiting.add(number)
+        for dependency in _dependencies(phase):
+            visit(dependency, predecessor=True)
+        visiting.remove(number)
+        visited.add(number)
+
+    visit(target, predecessor=False)
+    return problems
+
+
+def _find_phase(root: Path, roadmap: str, name: str, marker: str) -> dict[str, Any] | None:
+    matches = re.findall(rf"(?m)^### Phase ([0-9]+): {re.escape(name)}[ \t]*$", roadmap)
+    directories = [
+        path for path in (root / ".planning" / "phases").glob(f"*-{marker}*")
+        if path.is_dir()
+    ]
+    if not matches:
+        if directories:
+            raise LoopError(f"orphaned phase directory for {marker}; reconcile it before retrying")
+        return None
+    if len(matches) != 1:
+        raise LoopError(f"duplicate roadmap entries for {marker}")
+    number = int(matches[0])
+    matching = [path for path in directories if re.match(rf"^0*{number}-", path.name)]
+    if len(matching) != 1 or len(directories) != 1:
+        raise LoopError(f"ambiguous phase directory for {marker}; reconcile it before retrying")
+    directory = matching[0].relative_to(root).as_posix()
+    return {"phase": str(number).zfill(2), "name": name, "directory": directory}
+
+
 def seed(root: Path, plan_path: Path, source: str) -> dict[str, Any]:
-    phases = validate_plan(json.loads(plan_path.read_text(encoding="utf-8")))
-    output = run_tools(
-        root,
-        "phase",
-        "add-batch",
-        "--descriptions",
-        json.dumps([phase["title"].strip() for phase in phases]),
-    )
-    created = parse_json_output(output)["phases"]
-    if len(created) != len(phases):
-        raise LoopError("gsd-tools created a different number of phases than requested")
+    report = preflight(root)
+    if not report["ok"]:
+        raise LoopError("preflight failed: " + "; ".join(report["problems"]))
+    if not _single_line(source):
+        raise LoopError("source must be a non-empty single line")
+    with _lock(root / ".planning" / ".aiops-autoloop.lock", root):
+        return _seed_locked(root, plan_path, source)
 
+
+def _seed_locked(root: Path, plan_path: Path, source: str) -> dict[str, Any]:
+    plan = json.loads(plan_path.read_text(encoding="utf-8"))
+    phases = validate_plan(plan)
+    plan_id = hashlib.sha256(json.dumps(plan, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     roadmap_path = root / ".planning" / "ROADMAP.md"
-    roadmap = roadmap_path.read_text(encoding="utf-8")
-    seeded = []
-    for phase, entry in zip(phases, created, strict=True):
-        number = int(entry["phase_number"])
-        roadmap = replace_goal(
-            roadmap,
-            number,
-            entry["name"],
-            str(phase["goal"]).strip(),
-            [str(item) for item in phase.get("requirements") or []],
-        )
-        directory = root / entry["directory"]
-        directory.mkdir(parents=True, exist_ok=True)
-        context = directory / f"{entry['padded']}-CONTEXT.md"
-        context.write_text(context_markdown(entry["padded"], phase, source), encoding="utf-8")
-        seeded.append({"phase": entry["padded"], "name": entry["name"], "directory": entry["directory"]})
-    roadmap_path.write_text(roadmap, encoding="utf-8")
+    journal_path = root / ".planning" / "autoloop" / "seeds" / f"{plan_id}.json"
+    if journal_path.exists():
+        journal = json.loads(journal_path.read_text(encoding="utf-8"))
+        if journal.get("plan_id") != plan_id or journal.get("source") != source:
+            raise LoopError("seed journal does not match the plan and source")
+    else:
+        roadmap = roadmap_path.read_text(encoding="utf-8")
+        headings = re.findall(r"(?m)^### Phase [0-9]+: (.+?)[ \t]*$", roadmap)
+        headings += re.findall(r"(?m)^\s*-\s*\[[ xX]\]\s*\*\*Phase [0-9]+: (.+?)\*\*", roadmap)
+        existing = {
+            re.sub(r"^autoloop-[0-9a-f]{12}-[0-9]{2} ", "", heading, flags=re.IGNORECASE).casefold()
+            for heading in headings
+        }
+        for index, phase in enumerate(phases, 1):
+            marker = f"autoloop-{plan_id[:12]}-{index:02}"
+            if phase["title"].strip().casefold() in existing or marker in roadmap.casefold():
+                raise LoopError(f"existing phase conflicts with '{phase['title']}'")
+            if list((root / ".planning" / "phases").glob(f"*-{marker}*")):
+                raise LoopError(f"existing phase directory conflicts with {marker}")
+        journal = {
+            "plan_id": plan_id, "source": source, "gathered": datetime.now(UTC).date().isoformat(), "entries": {}
+        }
+        with _lock(root / ".planning" / ".lock", root):
+            _atomic_write(journal_path, json.dumps(journal, indent=2) + "\n", exclusive=True)
 
-    first, last = seeded[0]["phase"], seeded[-1]["phase"]
-    args = f"--only {first}" if first == last else f"--from {first} --to {last}"
-    return {"created": len(seeded), "phases": seeded, "autonomous_args": args}
+    seeded = []
+    created = 0
+    for index, phase in enumerate(phases, 1):
+        marker = f"autoloop-{plan_id[:12]}-{index:02}"
+        name = f"{marker} {phase['title'].strip()}"
+        roadmap = roadmap_path.read_text(encoding="utf-8")
+        entry = _find_phase(root, roadmap, name, marker)
+        recorded = journal["entries"].get(marker)
+        if recorded is not None and entry != recorded:
+            raise LoopError(f"recorded identity for {marker} changed or disappeared; reconcile it before retrying")
+        if entry is None:
+            run_tools(root, "phase", "add-batch", "--descriptions", json.dumps([name]))
+            created += 1
+            roadmap = roadmap_path.read_text(encoding="utf-8")
+            entry = _find_phase(root, roadmap, name, marker)
+            if entry is None:
+                raise LoopError(f"phase creation did not produce {marker}; inspect before retrying")
+        with _lock(root / ".planning" / ".lock", root):
+            roadmap = roadmap_path.read_text(encoding="utf-8")
+            entry = _find_phase(root, roadmap, name, marker)
+            if entry is None:
+                raise LoopError(f"phase {marker} disappeared; refusing to recreate it")
+            if recorded is not None and entry != recorded:
+                raise LoopError(f"recorded identity for {marker} changed; refusing to alter it")
+            if recorded is None:
+                journal["entries"][marker] = entry
+                _atomic_write(journal_path, json.dumps(journal, indent=2) + "\n")
+            number = int(entry["phase"])
+            directory = root / entry["directory"]
+            context = directory / f"{entry['phase']}-CONTEXT.md"
+            expected = context_markdown(entry["phase"], phase, source, journal["gathered"])
+            if context.exists() and context.read_text(encoding="utf-8") != expected:
+                raise LoopError(f"existing context {context} differs; refusing to overwrite")
+            progress = [p for p in directory.iterdir() if p.name not in {".gitkeep", context.name}]
+            if progress:
+                raise LoopError(f"phase {entry['phase']} has existing progress; refusing to alter it")
+            updated = replace_goal(roadmap, number, name, phase["goal"].strip(), phase.get("requirements") or [])
+            if updated != roadmap:
+                _atomic_write(roadmap_path, updated)
+            if not context.exists():
+                _atomic_write(context, expected, exclusive=True)
+        seeded.append(entry)
+
+    return {"created": created, "phases": seeded}
+
+
+def check_phase(root: Path, plan_path: Path, source: str, number: str) -> dict[str, Any]:
+    plan = json.loads(plan_path.read_text(encoding="utf-8"))
+    phases = validate_plan(plan)
+    plan_id = hashlib.sha256(json.dumps(plan, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    journal_path = root / ".planning" / "autoloop" / "seeds" / f"{plan_id}.json"
+    journal = json.loads(journal_path.read_text(encoding="utf-8"))
+    if journal.get("plan_id") != plan_id or journal.get("source") != source:
+        raise LoopError("seed journal does not match the plan and source")
+    wanted = _phase_id(number)
+    entries = journal.get("entries")
+    if not isinstance(entries, dict):
+        raise LoopError("seed journal has no phase identities")
+    matches = [
+        (index, phase, entries.get(f"autoloop-{plan_id[:12]}-{index:02}"))
+        for index, phase in enumerate(phases, 1)
+    ]
+    matches = [item for item in matches if isinstance(item[2], dict) and _phase_id(item[2]["phase"]) == wanted]
+    if len(matches) != 1:
+        raise LoopError(f"phase {number} is not a unique phase in this reviewed plan")
+    index, phase, recorded = matches[0]
+    marker = f"autoloop-{plan_id[:12]}-{index:02}"
+    name = f"{marker} {phase['title'].strip()}"
+    roadmap = (root / ".planning" / "ROADMAP.md").read_text(encoding="utf-8")
+    if _find_phase(root, roadmap, name, marker) != recorded:
+        raise LoopError(f"phase {number} no longer matches its recorded identity")
+    if (root / ".github" / "gsd-core" / "VERSION").read_text(encoding="utf-8").strip() != SUPPORTED_GSD_VERSION:
+        raise LoopError(f"OpenGSD {SUPPORTED_GSD_VERSION} is required")
+    config_problems, _, _ = _configuration_checks(root)
+    if config_problems:
+        raise LoopError("configuration changed or is invalid: " + "; ".join(config_problems))
+    manager = json.loads(run_tools(root, "query", "init.manager"))
+    phase_rows = [
+        p for p in manager.get("phases", [])
+        if isinstance(p, dict) and _is_phase(p.get("number"), wanted)
+    ]
+    if len(phase_rows) != 1 or phase_rows[0].get("name") != name:
+        raise LoopError(f"OpenGSD does not confirm phase {number}'s identity")
+    state = (root / ".planning" / "STATE.md").read_text(encoding="utf-8")
+    problems = _assess_phase(manager, wanted, _documented_holds(state))
+    return {
+        "phase": recorded["phase"], "machine_ready": not problems, "problems": problems,
+        "manual_checks_required": [
+            "Verify current owner approval and explicit holds from authoritative sources.",
+            "Verify independent predecessor evidence and live-mutation authorization where applicable.",
+        ],
+    }
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -257,6 +588,10 @@ def main(argv: list[str] | None = None) -> int:
     seed_parser = sub.add_parser("seed", help="create GSD phases from a reviewed plan JSON")
     seed_parser.add_argument("plan", type=Path)
     seed_parser.add_argument("--source", default="autonomous loop roadmap intake")
+    check_parser = sub.add_parser("check-phase", help="recheck a phase immediately before execution")
+    check_parser.add_argument("plan", type=Path)
+    check_parser.add_argument("--source", default="autonomous loop roadmap intake")
+    check_parser.add_argument("--phase", required=True)
     args = parser.parse_args(argv)
 
     try:
@@ -265,6 +600,10 @@ def main(argv: list[str] | None = None) -> int:
             result = preflight(root)
             print(json.dumps(result, indent=2))
             return 0 if result["ok"] else 1
+        if args.command == "check-phase":
+            result = check_phase(root, args.plan, args.source, args.phase)
+            print(json.dumps(result, indent=2))
+            return 0 if result["machine_ready"] else 1
         print(json.dumps(seed(root, args.plan, args.source), indent=2))
         return 0
     except (LoopError, json.JSONDecodeError, OSError) as error:
