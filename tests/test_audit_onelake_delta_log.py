@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import importlib.util
+import io
 import json
 import sys
 import urllib.error
+import urllib.request
+from email.message import Message
 from pathlib import Path
 from types import ModuleType
 
@@ -58,8 +61,8 @@ def test_summary_reports_gaps_missing_versions_and_ages() -> None:
     assert summary.gaps == ((1, 4),)
     assert summary.missing == (2, 3)
     assert summary.expected_present == {2: False, 5: True}
-    assert summary.oldest_json == (f"{0:020d}.json", "2026-01-01")
-    assert summary.newest_json == (f"{5:020d}.json", "2026-01-06")
+    assert summary.oldest_json == (f"{0:020d}.json", "2026-01-01T00:00:00+00:00")
+    assert summary.newest_json == (f"{5:020d}.json", "2026-01-06T00:00:00+00:00")
 
 
 def test_checkpoints_and_unrelated_entries_are_not_counted_as_commits() -> None:
@@ -73,9 +76,18 @@ def test_checkpoints_and_unrelated_entries_are_not_counted_as_commits() -> None:
     )
 
     assert summary.versions == (0,)
-    assert summary.checkpoints == (f"{10:020d}.checkpoint.parquet",)
-    assert set(summary.others) == {"_last_checkpoint", "_staged_commits"}
+    assert summary.checkpoints == (10,)
+    assert summary.other_entries == 2
     assert summary.missing == ()
+
+
+def test_large_version_gap_reports_the_total_without_materializing_it() -> None:
+    next_version = 10**12
+    summary = audit_log.summarize_log([_commit(0), _commit(next_version)])
+
+    assert summary.gaps == ((0, next_version),)
+    assert summary.missing_count == next_version - 1
+    assert summary.missing == tuple(range(1, 26))
 
 
 def test_listing_follows_the_continuation_header_across_pages() -> None:
@@ -145,12 +157,44 @@ def test_an_invalid_component_exits_with_a_usage_error(capsys: pytest.CaptureFix
     assert "not allowed" in capsys.readouterr().err
 
 
-def test_json_output_contains_no_data_rows(capsys: pytest.CaptureFixture[str]) -> None:
-    audit_log.main(["ws", "lake", "t", "--json"], fetch=_Fetcher([[_commit(0)]]))
+@pytest.mark.parametrize("args", [[], ["--json"]])
+def test_output_excludes_unrecognized_service_content(args: list[str], capsys: pytest.CaptureFixture[str]) -> None:
+    sentinel = "SYNTHETIC_PRIVATE_ROW"
+    fetch = _Fetcher(
+        [
+            [
+                _commit(0, f"Fri, 02 Jan 2026 10:00:00 GMT {sentinel}"),
+                {"name": f"lake/Tables/t/_delta_log/{sentinel}.checkpoint.parquet"},
+                {"name": f"lake/Tables/t/_delta_log/{0:020d}.checkpoint.parquet"},
+            ]
+        ],
+        checkpoint=json.dumps({"version": 10, "unexpected": sentinel}).encode(),
+    )
 
-    payload = json.loads(capsys.readouterr().out)
-    assert payload["table"] == "t"
-    assert payload["summary"]["versions"] == [0]
+    assert audit_log.main(["ws", "lake", "t", *args], fetch=fetch) == 0
+    out, err = capsys.readouterr()
+    assert not err
+    assert sentinel not in out
+    if args:
+        payload = json.loads(out)
+        assert payload["summary"]["versions"] == [0]
+        assert payload["summary"]["other_entries"] == 1
+        assert json.loads(payload["last_checkpoint"]) == {"version": 10}
+    else:
+        assert "other entries: 1" in out
+        assert '_last_checkpoint: {"version":10}' in out
+
+
+def test_non_metadata_checkpoint_body_is_never_echoed(capsys: pytest.CaptureFixture[str]) -> None:
+    fetch = _Fetcher(
+        [[_commit(0), {"name": f"lake/Tables/t/_delta_log/{0:020d}.checkpoint.parquet"}]],
+        checkpoint=b'{"version":"SYNTHETIC_PRIVATE_ROW"}',
+    )
+
+    assert audit_log.main(["ws", "lake", "t"], fetch=fetch) == 0
+    out, err = capsys.readouterr()
+    assert "_last_checkpoint: unreadable" in out
+    assert "SYNTHETIC_PRIVATE_ROW" not in out + err
 
 
 def test_rfc_1123_modified_times_are_ordered_chronologically_not_alphabetically() -> None:
@@ -162,8 +206,8 @@ def test_rfc_1123_modified_times_are_ordered_chronologically_not_alphabetically(
         ]
     )
 
-    assert summary.oldest_json == (f"{1:020d}.json", "Fri, 02 Jan 2026 10:00:00 GMT")
-    assert summary.newest_json == (f"{0:020d}.json", "Mon, 05 Jan 2026 10:00:00 GMT")
+    assert summary.oldest_json == (f"{1:020d}.json", "2026-01-02T10:00:00+00:00")
+    assert summary.newest_json == (f"{0:020d}.json", "2026-01-05T10:00:00+00:00")
 
 
 def test_a_repeated_continuation_token_stops_the_listing() -> None:
@@ -220,7 +264,62 @@ def test_commit_names_with_non_ascii_digits_are_not_commits() -> None:
     assert summary.versions == ()
 
 
-def test_the_redirect_handler_never_follows_redirects() -> None:
-    handler = audit_log._NoRedirect()
+def test_bearer_requests_target_only_onelake_and_never_follow_redirects(monkeypatch) -> None:
+    from azure import identity
 
-    assert handler.redirect_request(None, None, 302, "Found", {}, "https://elsewhere.example") is None
+    requests = []
+    scopes = []
+    token = "synthetic-offline-bearer"
+    open_url = urllib.request.build_opener
+
+    class Credential:
+        def get_token(self, scope):
+            scopes.append(scope)
+            return type("AccessToken", (), {"token": token})()
+
+    class OfflineHttp(urllib.request.HTTPHandler):
+        def http_open(self, request):
+            raise AssertionError("The audit attempted to use HTTP")
+
+    class OfflineHttps(urllib.request.HTTPSHandler):
+        def https_open(self, request):
+            requests.append(request)
+            assert request.type == "https"
+            headers = Message()
+            if request.selector.endswith("/_last_checkpoint"):
+                headers["Location"] = "https://elsewhere.example/redirect"
+                response = urllib.response.addinfourl(io.BytesIO(b""), headers, request.full_url, 302)
+                response.msg = "Found"
+            else:
+                body = json.dumps(
+                    {
+                        "paths": [_commit(0), {"name": f"lake/Tables/t/_delta_log/{0:020d}.checkpoint.parquet"}],
+                    }
+                ).encode()
+                response = urllib.response.addinfourl(io.BytesIO(body), headers, request.full_url, 200)
+                response.msg = "OK"
+            return response
+
+    monkeypatch.setattr(identity, "DefaultAzureCredential", Credential)
+    monkeypatch.setattr(
+        urllib.request, "build_opener", lambda *handlers: open_url(*handlers, OfflineHttp(), OfflineHttps())
+    )
+    fetch = audit_log._token_fetch()
+
+    for url in (
+        "http://onelake.dfs.fabric.microsoft.com/ws",
+        "https://elsewhere.example/ws",
+        "https://onelake.dfs.fabric.microsoft.com@elsewhere.example/ws",
+    ):
+        with pytest.raises(ValueError):
+            fetch(url)
+    assert not scopes
+    assert not requests
+
+    summary, checkpoint = audit_log.audit(fetch, "ws", "lake", "t")
+    assert summary.versions == (0,)
+    assert checkpoint is None
+    assert scopes == ["https://storage.azure.com/.default"] * 2
+    assert [request.get_method() for request in requests] == ["GET", "GET"]
+    assert all(request.host == "onelake.dfs.fabric.microsoft.com" for request in requests)
+    assert all(request.get_header("Authorization") == f"Bearer {token}" for request in requests)
