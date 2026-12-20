@@ -1079,6 +1079,42 @@ def test_governance_routes_report_unavailable_before_any_sync(tmp_path):
     assert response.json()["error"]["code"] == "provider_unavailable"
 
 
+@pytest.mark.parametrize(
+    "path",
+    ["finops/summary", "identity/summary", "exports/executive"],
+)
+def test_governance_routes_preserve_generation_warnings_and_unavailability(tmp_path, path):
+    warning = "Governance source identity is partial for connection c1"
+    snapshot = GovernanceSnapshot([], warnings=[warning], generation_available=True)
+    scoped = snapshot.scoped(Scope({"subscription": {"sub-a"}}))
+    client = _client(tmp_path, snapshot=scoped)
+
+    response = client.get(f"/api/v1/governance/{path}", headers=_headers())
+
+    assert response.status_code == 200
+    assert response.json()["warnings"].count(warning) == 1
+    snapshot.generation_available = False
+    client = _client(tmp_path, snapshot=snapshot.scoped(Scope({"subscription": {"sub-a"}})))
+
+    response = client.get(f"/api/v1/governance/{path}", headers=_headers())
+
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "provider_unavailable"
+
+
+def test_spn_credentials_uses_connection_registry_without_generation(tmp_path):
+    warning = "Governance generation is unavailable"
+    snapshot = GovernanceSnapshot([], warnings=[warning], generation_available=False)
+    client = _client(tmp_path, snapshot=snapshot.scoped(Scope({"subscription": {"sub-a"}})))
+
+    response = client.get("/api/v1/governance/spn/credentials", headers=_headers())
+
+    assert response.status_code == 200
+    assert response.json()["data"]["count"] == 0
+    assert response.json()["warnings"].count(warning) == 1
+    assert response.json()["evidence"][0]["source_table"] == "connection_registry"
+
+
 def test_search_resolves_exact_identity_id_without_semantic_provider(tmp_path):
     principal_id = "377ec4a4-4482-4433-975f-46e69461cb65"
     snapshot = GovernanceSnapshot(
