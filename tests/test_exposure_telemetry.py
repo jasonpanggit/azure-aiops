@@ -317,6 +317,35 @@ def test_workload_cycle_emits_lkg_and_unknown_coverage_without_workspace_ids() -
     )
 
 
+def test_incomplete_discovery_cannot_report_a_complete_workload_cycle() -> None:
+    meter = _Meter()
+    exposure = ExposureMetrics(meter=meter, environment="test")
+    workload = WorkloadProjection(
+        observations=(),
+        deployments=(),
+        checkpoints=(
+            {
+                "status": "complete",
+                "completeness": "complete",
+                "row_count": 1,
+                "last_success_at": "2026-09-05T00:00:00Z",
+            },
+        ),
+        unknown_reasons=("workspace_discovery_unavailable",),
+    )
+
+    _record_workload_projection_metrics(
+        exposure,
+        workload,
+        completed_at="2026-09-05T00:01:00Z",
+        previous_checkpoints=(),
+    )
+
+    source_cycles = _records(meter, "aiops.exposure.source.cycles")
+    assert source_cycles[0][1]["outcome"] == "partial"
+    assert source_cycles[0][1]["completeness"] == "partial"
+
+
 class _Reader:
     def query(
         self,
