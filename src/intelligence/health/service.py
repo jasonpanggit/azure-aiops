@@ -42,6 +42,7 @@ SUPPORTED_RESOURCE_TYPES: frozenset[str] = frozenset(
     }
 )
 CONTAINER_APP_RESOURCE_TYPE = "microsoft.app/containerapps"
+VIRTUAL_MACHINE_RESOURCE_TYPE = "microsoft.compute/virtualmachines"
 CONTAINER_APP_METRIC_NAMES: tuple[str, ...] = (
     "CpuPercentage",
     "MemoryPercentage",
@@ -276,11 +277,11 @@ class ResourceHealthService:
             ][: self.max_resources]
             if not candidates:
                 continue
-            vm_resources_present = vm_resources_present or any(
-                str(row.get("type", "")).casefold()
-                == "microsoft.compute/virtualmachines"
+            connection_has_vms = any(
+                str(row.get("type", "")).casefold() == VIRTUAL_MACHINE_RESOURCE_TYPE
                 for row in candidates
             )
+            vm_resources_present = vm_resources_present or connection_has_vms
             try:
                 metrics_client = self.metrics_client_factory(connection)
             except (RuntimeError, ValueError) as exc:
@@ -289,7 +290,13 @@ class ResourceHealthService:
                     f"'{connection.connection_id}': {exc}"
                 )
                 continue
-            guest_performance = self._guest_performance_for_connection(connection, warnings)
+            # Guest counters exist only for VMs; skip the Log Analytics and Azure
+            # Monitor Workspace discovery for connections with no VM in scope.
+            guest_performance = (
+                self._guest_performance_for_connection(connection, warnings)
+                if connection_has_vms
+                else {}
+            )
             if guest_performance:
                 guest_performance_found = True
             for row in candidates:
@@ -367,7 +374,11 @@ class ResourceHealthService:
             raise ResourceHealthNotFound("no_active_connection")
 
         warnings: list[str] = []
-        guest_performance = self._guest_performance_for_connection(connection, warnings)
+        guest_performance = (
+            self._guest_performance_for_connection(connection, warnings)
+            if resource_type == VIRTUAL_MACHINE_RESOURCE_TYPE
+            else {}
+        )
         try:
             metrics_client = self.metrics_client_factory(connection)
         except (RuntimeError, ValueError) as exc:
@@ -388,7 +399,7 @@ class ResourceHealthService:
         )
         unavailable = (
             UNAVAILABLE_METRICS
-            if resource_type == "microsoft.compute/virtualmachines"
+            if resource_type == VIRTUAL_MACHINE_RESOURCE_TYPE
             and not guest_performance
             else ()
         )

@@ -758,3 +758,66 @@ def test_snapshot_mixes_vms_and_container_apps():
         "memory_percent",
         "disk_free_percent",
     ]
+
+
+def _guest_discovery_must_not_run(_conn):
+    raise AssertionError("Container App-only scope must not query VM guest sources")
+
+
+def _container_app_only_service(resource_lister):
+    return ResourceHealthService(
+        connections=lambda: [_connection()],
+        resource_lister=resource_lister,
+        metrics_client_factory=lambda _conn: _FakeMetricsClient({"CpuPercentage": {"value": 12.0}}),
+        law_lister=_guest_discovery_must_not_run,
+        guest_performance_reader_factory=lambda _conn: _FakeGuestPerformanceReader(),
+        amw_lister=_guest_discovery_must_not_run,
+        otel_performance_reader_factory=lambda _conn: _FakeOtelPerformanceReader(),
+    )
+
+
+def test_snapshot_skips_vm_guest_sources_for_container_app_only_scope():
+    service = _container_app_only_service(lambda _conn: [_container_app_row()])
+
+    snapshot = service.snapshot(subscription_ids=["sub-1"])
+
+    assert snapshot.warnings == ()
+    assert snapshot.unavailable_metrics == ()
+    assert snapshot.resources[0].cpu_percent == 12.0
+
+
+def test_snapshot_resource_skips_vm_guest_sources_for_a_container_app():
+    service = _container_app_only_service(lambda _conn: pytest.fail("resource_lister must not be called"))
+    row = {
+        "resource_id": _container_app_row()["id"],
+        "resource_name": "app-1",
+        "resource_type": "microsoft.app/containerapps",
+        "subscription_id": "sub-1",
+        "resource_group": "rg",
+    }
+
+    snapshot = service.snapshot_resource(row, subscription_ids=["sub-1"])
+
+    assert snapshot.warnings == ()
+    assert snapshot.unavailable_metrics == ()
+    assert snapshot.resources[0].cpu_percent == 12.0
+
+
+def test_snapshot_still_reads_guest_sources_when_a_vm_shares_the_connection_with_container_apps():
+    discovered = []
+
+    def law_lister(_conn):
+        discovered.append("law")
+        return []
+
+    service = ResourceHealthService(
+        connections=lambda: [_connection()],
+        resource_lister=lambda _conn: [_vm_row("vm-1"), _container_app_row("app-1")],
+        metrics_client_factory=lambda _conn: _FakeMetricsClient({"Percentage CPU": {"value": 5.0}}),
+        law_lister=law_lister,
+        guest_performance_reader_factory=lambda _conn: _FakeGuestPerformanceReader(),
+    )
+
+    service.snapshot(subscription_ids=["sub-1"])
+
+    assert discovered == ["law"]
