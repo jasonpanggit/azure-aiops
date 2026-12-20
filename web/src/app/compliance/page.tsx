@@ -369,9 +369,16 @@ export default function CompliancePage() {
 function ComplianceWorkspace() {
   const { scope } = useScope();
   const policyReadAttempt = useRef(0);
-  const policyRead = useApi(() => {
-    policyReadAttempt.current += 1;
-    return complianceApi.designPolicy(scope);
+  const lastReadFailure = useRef<{ attempt: number; error: Error } | null>(null);
+  const policyRead = useApi((signal) => {
+    const attempt = ++policyReadAttempt.current;
+    return complianceApi.designPolicy(scope).catch((cause: unknown) => {
+      const error = cause instanceof Error ? cause : new Error(String(cause));
+      if (!signal?.aborted && attempt === policyReadAttempt.current) {
+        lastReadFailure.current = { attempt, error };
+      }
+      throw error;
+    });
   }, [scope]);
   const [supersededReadFailure, setSupersededReadFailure] = useState<{
     attempt: number;
@@ -530,9 +537,6 @@ function ComplianceWorkspace() {
 
   async function persistPolicy() {
     if (!policyState || policyBusy) return;
-    const readFailure = policyRead.error
-      ? { attempt: policyReadAttempt.current, error: policyRead.error }
-      : null;
     setPolicyBusy(true);
     setPolicyError("");
     setPolicyNotice("");
@@ -545,7 +549,7 @@ function ComplianceWorkspace() {
       latestPolicyRevision.current = result.data.revision;
       setPolicyState(result.data);
       setPolicyEnvelope(result);
-      setSupersededReadFailure(readFailure);
+      setSupersededReadFailure(lastReadFailure.current);
       setPolicyDraft(result.data.policy);
       setPolicyReason("");
       setPolicyNotice("Policy saved. Previous exceptions require review against this policy revision.");
@@ -561,9 +565,6 @@ function ComplianceWorkspace() {
       setPolicyError("Provide an owner, reason, and future expiry for acceptance.");
       return;
     }
-    const readFailure = policyRead.error
-      ? { attempt: policyReadAttempt.current, error: policyRead.error }
-      : null;
     setPolicyBusy(true);
     setPolicyError("");
     setPolicyNotice("");
@@ -580,7 +581,7 @@ function ComplianceWorkspace() {
       latestPolicyRevision.current = result.data.revision;
       setPolicyState(result.data);
       setPolicyEnvelope(result);
-      setSupersededReadFailure(readFailure);
+      setSupersededReadFailure(lastReadFailure.current);
       setExceptionDraft({ owner: "", reason: "", expiresAt: "" });
       setPolicyNotice(action === "accept" ? "Risk acceptance recorded by the authenticated approver." : "Risk acceptance revoked.");
     } catch (error) {

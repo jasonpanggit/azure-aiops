@@ -374,6 +374,32 @@ describe("Architecture Compliance and Security Posture Intelligence", () => {
     );
   });
 
+  it("uses a successful save when a concurrent reload fails before the save completes", async () => {
+    let rejectReload: (error: Error) => void = () => { throw new Error("Reload has not started"); };
+    let resolveSave: (value: ReturnType<typeof envelope>) => void = () => { throw new Error("Save has not started"); };
+    renderPage();
+    await waitFor(() => expect(screen.getByLabelText("Policy pack name")).toBeEnabled());
+    designPolicy.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectReload = reject; }));
+    saveDesignPolicy.mockImplementationOnce(() => new Promise((resolve) => { resolveSave = resolve; }));
+    fireEvent.click(screen.getByRole("button", { name: "Reload saved policy" }));
+    await waitFor(() => expect(designPolicy).toHaveBeenCalledTimes(2));
+    fireEvent.change(screen.getByLabelText("Policy pack name"), { target: { value: "Concurrent save" } });
+    fireEvent.change(screen.getByLabelText("Policy change reason"), { target: { value: "Review" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save policy revision" }));
+    await act(async () => { rejectReload(new Error("Policy reload unavailable")); });
+    await screen.findByText(/Policy reload unavailable/);
+    await act(async () => {
+      resolveSave(envelope({ ...savedPolicy, revision: 1, policy_revision: 1, policy: { ...savedPolicy.policy, name: "Concurrent save" } }));
+    });
+    await screen.findByText(/Policy saved/);
+    expect(screen.queryByText(/Policy reload unavailable/)).not.toBeInTheDocument();
+    expect(buildComplianceCopilotContext).toHaveBeenLastCalledWith(expect.objectContaining({
+      sourceEnvelopes: expect.objectContaining({
+        design_policy: expect.objectContaining({ data: expect.objectContaining({ revision: 1 }) }),
+      }),
+    }));
+  });
+
   it("uses a successful server exception decision after a failed policy reload", async () => {
     renderPage();
     await waitFor(() => expect(screen.getByRole("button", { name: "Accept selected risk" })).toBeEnabled());
