@@ -90,8 +90,11 @@ class CopilotRequestStore:
             if record.principal_subject != principal_subject or record.request_key != request_key:
                 raise ValueError("Receipt document identity mismatch")
             Scope.from_mapping(record.scope)
-            if record.status == "completed" and (not record.thread_id or record.thread_revision < 1):
-                raise ValueError("Completed receipt lacks exact continuity")
+            if record.status == "completed":
+                if record.revision != 2 or not record.thread_id or record.thread_revision < 1:
+                    raise ValueError("Completed receipt lacks exact continuity")
+            elif record.revision != 1 or record.thread_id or record.thread_revision:
+                raise ValueError("Accepted receipt contains an invalid outcome")
             return record
         except Exception as exc:
             _LOGGER.warning("copilot request receipt read unavailable", exc_info=True)

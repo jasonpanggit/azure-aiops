@@ -143,3 +143,43 @@ def test_missing_configuration_and_invalid_completion_fail_closed(tmp_path):
     with pytest.raises(RequestReceiptUnavailable):
         store.complete("owner", KEY, SCOPE, thread_id="", thread_revision=0)
     assert store.read("owner", KEY, SCOPE)["status"] == "accepted_outcome_unconfirmed"
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"revision": 2},
+        {"thread_id": f"thr-{'b' * 32}", "thread_revision": 1},
+        {"status": "completed", "thread_id": f"thr-{'b' * 32}", "thread_revision": 1},
+    ],
+)
+def test_inconsistent_receipt_is_not_exposed_or_completed(tmp_path, changes):
+    documents = OneLakeDocumentStore(tmp_path)
+    store = CopilotRequestStore(documents, clock=lambda: NOW)
+    store.accept("owner", KEY, SCOPE, {})
+    name = receipt_document_name("owner", KEY)
+    corrupt = documents.read_or_raise(name)
+    corrupt.update(changes)
+    documents.write(name, corrupt, expected_revision=1)
+
+    with pytest.raises(RequestReceiptUnavailable):
+        store.read("owner", KEY, SCOPE)
+    with pytest.raises(RequestReceiptUnavailable):
+        store.complete("owner", KEY, SCOPE, thread_id=f"thr-{'c' * 32}", thread_revision=1)
+    with pytest.raises(RequestReceiptUnavailable):
+        store.accept("owner", KEY, SCOPE, {})
+
+
+def test_slow_admission_at_window_boundary_remains_readable(tmp_path, monkeypatch):
+    documents = OneLakeDocumentStore(tmp_path)
+    clock = FakeClock(NOW + ADMISSION_WINDOW_SECONDS)
+    store = CopilotRequestStore(documents, clock=clock)
+    read = documents.read_or_raise
+
+    def slow_read(name):
+        clock.advance(1)
+        return read(name)
+
+    monkeypatch.setattr(documents, "read_or_raise", slow_read)
+    store.accept("owner", KEY, SCOPE, {})
+    assert store.read("owner", KEY, SCOPE)["status"] == "accepted_outcome_unconfirmed"
