@@ -95,6 +95,24 @@ def test_fabric_client_retries_transient_response_and_paginates() -> None:
     assert calls[-1].endswith("continuationToken=next")
 
 
+def test_fabric_client_keeps_skill_attribution_across_retries() -> None:
+    headers = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        headers.append(request.headers.get("x-ms-fabric-skill"))
+        if len(headers) == 1:
+            return httpx.Response(429, request=request, headers={"Retry-After": "0"})
+        return httpx.Response(200, request=request, json={"value": []})
+
+    client = FabricClient(
+        FakeCredential(),
+        http_client=httpx.Client(transport=httpx.MockTransport(handler)),
+        sleep=lambda _: None,
+    )
+    client.request("POST", "/catalog/search", telemetry_skill="onelake-catalog-govern-cli")
+    assert headers == ["onelake-catalog-govern-cli"] * 2
+
+
 def test_fabric_client_follows_continuation_uri() -> None:
     calls = []
 
