@@ -169,9 +169,9 @@ Ontology and Foundry agents. Architectural principles are in `ARCHITECTURE.md`.
 - The GSD block at the top governs when GSD applies; the Continuation and approval policy governs what follows a
   `gsd-*` command.
 - `.planning/` holds roadmap and phase artifacts; `.planning/STATE.md` is the progress source of truth.
-- To develop autonomously (roadmap, design, implement, review, fix, verify, loop), use the `aiops-autoloop` skill in
-  `.github/skills/aiops-autoloop`. It creates GSD phases from a reviewed plan with `scripts/gsd_autoloop.py seed`, then
-  triggers `gsd-autonomous` for an explicit phase range, and loops on the verification gaps.
+- `aiops-autoloop` phase seeding and dispatch are blocked: the installed autonomous workflow can auto-approve human
+  checkpoints and proceed without independent code review. Do not seed runnable phases or trigger `gsd-autonomous`
+  through that skill until both protections are enforced and independently verified; its preflight is not authorization.
 - Never run `gsd-autonomous` without `--from`, `--to` or `--only`.
 
 ## Maintaining these instructions

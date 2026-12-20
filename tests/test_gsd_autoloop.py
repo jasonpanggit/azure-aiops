@@ -64,6 +64,12 @@ def _clean_git(monkeypatch, root, *, dirty=False, fail_status=False):
     monkeypatch.setattr(autoloop, "_git", fake_git)
 
 
+@pytest.fixture
+def simulated_safe_seed_for_legacy_tests(monkeypatch):
+    # Exercise recovery against disposable fixture projects only, not the production guard.
+    monkeypatch.setattr(autoloop, "_require_safe_seeding", lambda: None)
+
+
 def test_plan_validation_rejects_incomplete_unsafe_or_unapproved_phases():
     assert autoloop.validate_plan({"phases": [_phase()]})[0]["title"] == "Alpha slice"
     for bad in (
@@ -126,6 +132,7 @@ def test_preflight_rejects_auto_advance_and_dirty_checkout(tmp_path, monkeypatch
     _clean_git(monkeypatch, tmp_path)
     report = autoloop.preflight(tmp_path)
     assert report["ok"], report
+    assert any("Seeding and autonomous dispatch remain blocked" in warning for warning in report["warnings"])
     config = tmp_path / ".planning" / "config.json"
     config.write_text(json.dumps({"workflow": {**autoloop.REQUIRED_WORKFLOW_FLAGS, "auto_advance": True}}))
     assert any("workflow.auto_advance must be false" in problem for problem in autoloop.preflight(tmp_path)["problems"])
@@ -242,7 +249,7 @@ def test_git_command_failure_is_not_interpreted_as_clean(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("failure", ["dirty", "git"])
-def test_direct_seed_rejects_failed_preflight_before_writing(tmp_path, monkeypatch, failure):
+def test_direct_seed_rejects_failed_preflight_before_writing(tmp_path, monkeypatch, failure, simulated_safe_seed_for_legacy_tests):
     plan = _setup(tmp_path)
     before = (tmp_path / ".planning" / "ROADMAP.md").read_bytes()
     _clean_git(monkeypatch, tmp_path, dirty=failure == "dirty", fail_status=failure == "git")
@@ -265,7 +272,7 @@ def test_real_git_checkout_dirty_detection(tmp_path):
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node is required for gsd-tools")
-def test_seed_exact_selection_recovery_and_context_preservation(tmp_path, monkeypatch):
+def test_seed_exact_selection_recovery_and_context_preservation(tmp_path, monkeypatch, simulated_safe_seed_for_legacy_tests):
     plan = _setup(tmp_path)
     subprocess.run(["git", "init", "--quiet", str(tmp_path)], check=True)
     _clean_git(monkeypatch, tmp_path)
@@ -308,7 +315,7 @@ def test_seed_exact_selection_recovery_and_context_preservation(tmp_path, monkey
     assert context.read_text() == "owner context\n"
 
 
-def test_duplicate_existing_phase_is_rejected_without_writing(tmp_path, monkeypatch):
+def test_duplicate_existing_phase_is_rejected_without_writing(tmp_path, monkeypatch, simulated_safe_seed_for_legacy_tests):
     plan = _setup(tmp_path)
     _clean_git(monkeypatch, tmp_path)
     roadmap = tmp_path / ".planning" / "ROADMAP.md"
@@ -321,7 +328,7 @@ def test_duplicate_existing_phase_is_rejected_without_writing(tmp_path, monkeypa
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node is required for gsd-tools")
-def test_noncontiguous_phases_select_only_approved_phases(tmp_path, monkeypatch):
+def test_noncontiguous_phases_select_only_approved_phases(tmp_path, monkeypatch, simulated_safe_seed_for_legacy_tests):
     plan = _setup(tmp_path)
     subprocess.run(["git", "init", "--quiet", str(tmp_path)], check=True)
     _clean_git(monkeypatch, tmp_path)
@@ -343,7 +350,7 @@ def test_noncontiguous_phases_select_only_approved_phases(tmp_path, monkeypatch)
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node is required for gsd-tools")
-def test_check_phase_rereads_real_gsd_dependencies_and_holds(tmp_path, monkeypatch):
+def test_check_phase_rereads_real_gsd_dependencies_and_holds(tmp_path, monkeypatch, simulated_safe_seed_for_legacy_tests):
     plan = _setup(tmp_path)
     subprocess.run(["git", "init", "--quiet", str(tmp_path)], check=True)
     roadmap = tmp_path / ".planning" / "ROADMAP.md"
@@ -382,7 +389,7 @@ def test_check_phase_rereads_real_gsd_dependencies_and_holds(tmp_path, monkeypat
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node is required for gsd-tools")
-def test_changed_plan_does_not_duplicate_seeded_title(tmp_path, monkeypatch):
+def test_changed_plan_does_not_duplicate_seeded_title(tmp_path, monkeypatch, simulated_safe_seed_for_legacy_tests):
     plan = _setup(tmp_path)
     subprocess.run(["git", "init", "--quiet", str(tmp_path)], check=True)
     _clean_git(monkeypatch, tmp_path)
@@ -393,7 +400,7 @@ def test_changed_plan_does_not_duplicate_seeded_title(tmp_path, monkeypatch):
     assert len(list((tmp_path / ".planning" / "phases").glob("*autoloop*"))) == 2
 
 
-def test_orphaned_phase_is_preserved_and_not_duplicated(tmp_path, monkeypatch):
+def test_orphaned_phase_is_preserved_and_not_duplicated(tmp_path, monkeypatch, simulated_safe_seed_for_legacy_tests):
     plan = _setup(tmp_path)
     _clean_git(monkeypatch, tmp_path)
 
@@ -414,7 +421,7 @@ def test_orphaned_phase_is_preserved_and_not_duplicated(tmp_path, monkeypatch):
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node is required for gsd-tools")
-def test_existing_progress_is_never_reset(tmp_path, monkeypatch):
+def test_existing_progress_is_never_reset(tmp_path, monkeypatch, simulated_safe_seed_for_legacy_tests):
     plan = _setup(tmp_path)
     subprocess.run(["git", "init", "--quiet", str(tmp_path)], check=True)
     _clean_git(monkeypatch, tmp_path)
@@ -428,7 +435,7 @@ def test_existing_progress_is_never_reset(tmp_path, monkeypatch):
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node is required for gsd-tools")
-def test_recorded_phase_identity_cannot_silently_change(tmp_path, monkeypatch):
+def test_recorded_phase_identity_cannot_silently_change(tmp_path, monkeypatch, simulated_safe_seed_for_legacy_tests):
     plan = _setup(tmp_path)
     subprocess.run(["git", "init", "--quiet", str(tmp_path)], check=True)
     _clean_git(monkeypatch, tmp_path)
@@ -454,7 +461,7 @@ def test_preflight_refuses_auto_advance_that_auto_approves_human_checkpoints(tmp
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node is required for gsd-tools")
-def test_check_phase_refuses_unsafe_upstream_autonomous_dispatch(tmp_path, monkeypatch, capsys):
+def test_check_phase_refuses_unsafe_upstream_autonomous_dispatch(tmp_path, monkeypatch, capsys, simulated_safe_seed_for_legacy_tests):
     plan = _setup(tmp_path)
     subprocess.run(["git", "init", "--quiet", str(tmp_path)], check=True)
     _clean_git(monkeypatch, tmp_path)
@@ -476,7 +483,7 @@ def test_check_phase_refuses_unsafe_upstream_autonomous_dispatch(tmp_path, monke
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node is required for gsd-tools")
 @pytest.mark.parametrize("interrupted_at", ["roadmap", "context"])
-def test_check_phase_rejects_interrupted_seed_after_journaling(tmp_path, monkeypatch, interrupted_at):
+def test_check_phase_rejects_interrupted_seed_after_journaling(tmp_path, monkeypatch, interrupted_at, simulated_safe_seed_for_legacy_tests):
     plan = _setup(tmp_path)
     subprocess.run(["git", "init", "--quiet", str(tmp_path)], check=True)
     _clean_git(monkeypatch, tmp_path)
@@ -505,7 +512,7 @@ def test_check_phase_rejects_interrupted_seed_after_journaling(tmp_path, monkeyp
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node is required for gsd-tools")
 @pytest.mark.parametrize("changed", ["goal", "requirements", "context"])
-def test_check_phase_rejects_changes_to_seeded_plan_artifacts(tmp_path, monkeypatch, changed):
+def test_check_phase_rejects_changes_to_seeded_plan_artifacts(tmp_path, monkeypatch, changed, simulated_safe_seed_for_legacy_tests):
     plan = _setup(tmp_path)
     data = json.loads(plan.read_text())
     data["phases"][0]["requirements"] = ["REQ-1"]
@@ -524,3 +531,37 @@ def test_check_phase_rejects_changes_to_seeded_plan_artifacts(tmp_path, monkeypa
         roadmap.write_text(content.replace(original, "changed", 1))
     with pytest.raises(autoloop.LoopError, match="seed incomplete or changed"):
         autoloop.check_phase(tmp_path, plan, "unit test", entry["phase"])
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is required for gsd-tools")
+@pytest.mark.parametrize("entry_point", ["seed", "seed_locked", "cli"])
+def test_unsafe_seed_never_mutates_or_creates_discoverable_phases(tmp_path, monkeypatch, capsys, entry_point):
+    plan = _setup(tmp_path)
+    subprocess.run(["git", "init", "--quiet", str(tmp_path)], check=True)
+    _clean_git(monkeypatch, tmp_path)
+    planning = tmp_path / ".planning"
+    state = planning / "STATE.md"
+    state.write_text(state.read_text() + "\n## Explicit Holds\n| 01 | human approval pending |\n")
+    (planning / "phases" / "01-foundation" / "01-CONTEXT.md").write_text("existing context\n")
+
+    def snapshot():
+        return {
+            path.relative_to(planning).as_posix(): path.read_bytes()
+            for path in planning.rglob("*") if path.is_file()
+        }, sorted(path.relative_to(planning).as_posix() for path in planning.rglob("*") if path.is_dir())
+
+    def discovery():
+        manager = json.loads(autoloop.run_tools(tmp_path, "query", "init.manager"))
+        return [(p.get("number"), p.get("name")) for p in manager.get("phases", [])]
+
+    before_files, before_phases = snapshot(), discovery()
+    if entry_point == "cli":
+        monkeypatch.setattr(autoloop, "repo_root", lambda: tmp_path)
+        assert autoloop.main(["seed", str(plan), "--source", "unit test"]) == 2
+        assert "seed blocked" in capsys.readouterr().err
+    else:
+        function = autoloop.seed if entry_point == "seed" else autoloop._seed_locked
+        with pytest.raises(autoloop.LoopError, match="seed blocked"):
+            function(tmp_path, plan, "unit test")
+    assert snapshot() == before_files
+    assert discovery() == before_phases

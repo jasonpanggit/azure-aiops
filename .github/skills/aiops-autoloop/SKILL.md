@@ -1,6 +1,6 @@
 ---
 name: aiops-autoloop
-description: Prepare reviewed GSD phases with recovery and readiness checks; autonomous execution is blocked pending enforceable human-approval and independent-review gates.
+description: Review autoloop plans and existing phase readiness; phase seeding and autonomous execution are blocked pending enforceable human-approval and independent-review gates.
 ---
 
 # Autonomous GSD development loop
@@ -9,18 +9,21 @@ Use this skill when the user wants a goal, backlog or set of verification gaps
 turned into shipped, verified work with minimal supervision ("develop this
 autonomously", "run the loop", "create the phases and run gsd-autonomous").
 It sits **on top of** the installed GSD skills and does not replace them.
-Phase preparation remains available; dispatch is blocked as explained below.
+Plan review and read-only checks remain available; seeding and dispatch are
+blocked as explained below.
 Invoking it is not authorization for live changes (see Guardrails).
 
-## Dispatch blocked
+## Seeding and dispatch blocked
 
 Do not invoke `gsd-autonomous` through this skill. OpenGSD 1.24.0 can
 implicitly approve ordinary human-verification checkpoints in auto mode and can
 continue after a skipped or failed code review. Disabling `auto_advance` alone
 does not neutralize chain auto mode or enforce independent review. The helper
-therefore always blocks dispatch, even if other readiness checks pass. These
-blockers require a separately designed and independently verified enforcement
-mechanism; plans, configuration flags and manual assertions do not remove them.
+therefore blocks seeding before any planning mutation and always blocks
+dispatch, even if other readiness checks pass. Direct upstream discovery does
+not consult the helper, so do not manually create equivalent runnable phases
+as a workaround. These blockers require a separately designed and independently
+verified enforcement mechanism; plans, configuration flags and manual assertions do not remove them.
 No protected hold or independent-verification requirement is waived.
 
 ## Step 0 - Preflight (always)
@@ -96,31 +99,19 @@ owner's explicit approval and its scope before any mutation. A plan or generated
 CONTEXT.md does not grant authorization. Prefer more, smaller phases over one
 large one.
 
-## Step 3 - Review the plan, then seed
+## Step 3 - Review the plan; do not seed
 
-Have the plan reviewed by an independent reviewer before it becomes phases,
-covering goals, ordering, criteria and authorization.
-Fix blockers, then:
+Have the plan reviewed by an independent reviewer, covering goals, ordering,
+criteria and authorization. The `seed` command is blocked before creating any
+roadmap, context, lock, directory or journal. Do not bypass the block by
+calling upstream phase creation directly. A successful preflight is not
+permission to seed or dispatch.
 
-```bash
-python3 scripts/gsd_autoloop.py seed <plan.json> --source "<where this came from>"
-```
-
-This creates the phases one at a time (`gsd-tools phase add-batch`), fills each phase's
-Goal/Requirements in `ROADMAP.md`, and writes a ready-for-planning
-`NN-CONTEXT.md` per phase (acceptance criteria, locked decisions, delivery
-rules, and any claimed live-mutation authorization). The command prints candidate phase
-identities, not execution authorization. GSD assigns a default predecessor;
-the actual ROADMAP dependencies, not seed order, govern execution.
-
-Seeding records a plan-identity journal under `.planning/autoloop/seeds/` and
-uses stable phase markers. If interrupted, stop and inspect the journal and
-planning changes. Preserve them in an authorized clean checkpoint before
-retrying the same plan and source: preflight rejects dirty trees, including
-partial seed changes. Conflicting contexts, progress, duplicate identities or
-orphaned directories require manual reconciliation; never reset them. A
-crash can also leave a lock or temporary file: inspect its owner and contents,
-and reconcile it explicitly before resuming; never blindly remove a live lock.
+For an existing, previously seeded phase, preserve its context and progress;
+do not assume it is safe to dispatch. An interrupted earlier seed may have a
+journal, lock or temporary file: inspect its owner and contents and reconcile
+it only through an authorized process; never blindly remove a live lock or
+reset existing work.
 
 ## Step 4 - Check the phases; do not dispatch
 

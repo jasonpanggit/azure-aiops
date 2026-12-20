@@ -7,8 +7,8 @@ two steps that must not be left to free-form prose:
 * ``preflight`` checks that the GSD installation and ``.planning/config.json``
   have the review/verify gates the loop relies on, and prints any fixes as
   ``gsd-tools config-set`` commands. It never edits configuration.
-* ``seed`` checks preflight and turns a reviewed plan into individually
-  identified phases, recording recovery information and exact selection args.
+* ``seed`` is blocked before mutation until the upstream execution gates can
+  enforce human approval and independent review.
 
 Nothing here talks to Azure or runs a phase.
 """
@@ -107,6 +107,7 @@ def _configuration_checks(root: Path) -> tuple[list[str], list[str], list[str]]:
 
 def preflight(root: Path) -> dict[str, Any]:
     problems, warnings, fixes = _configuration_checks(root)
+    warnings.append("Seeding and autonomous dispatch remain blocked pending enforced human and review gates")
 
     version_file = root / ".github" / "gsd-core" / "VERSION"
     version = version_file.read_text(encoding="utf-8").strip() if version_file.is_file() else None
@@ -447,7 +448,15 @@ def _find_phase(root: Path, roadmap: str, name: str, marker: str) -> dict[str, A
     return {"phase": str(number).zfill(2), "name": name, "directory": directory}
 
 
+def _require_safe_seeding() -> None:
+    raise LoopError(
+        "seed blocked: upstream autonomous execution cannot enforce human checkpoint approval "
+        "and independent code review"
+    )
+
+
 def seed(root: Path, plan_path: Path, source: str) -> dict[str, Any]:
+    _require_safe_seeding()
     report = preflight(root)
     if not report["ok"]:
         raise LoopError("preflight failed: " + "; ".join(report["problems"]))
@@ -458,6 +467,7 @@ def seed(root: Path, plan_path: Path, source: str) -> dict[str, Any]:
 
 
 def _seed_locked(root: Path, plan_path: Path, source: str) -> dict[str, Any]:
+    _require_safe_seeding()
     plan = json.loads(plan_path.read_text(encoding="utf-8"))
     phases = validate_plan(plan)
     plan_id = hashlib.sha256(json.dumps(plan, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
@@ -604,7 +614,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("preflight", help="check the GSD installation and workflow gates")
-    seed_parser = sub.add_parser("seed", help="create GSD phases from a reviewed plan JSON")
+    seed_parser = sub.add_parser("seed", help="blocked: upstream execution gates do not enforce required protections")
     seed_parser.add_argument("plan", type=Path)
     seed_parser.add_argument("--source", default="autonomous loop roadmap intake")
     check_parser = sub.add_parser("check-phase", help="recheck a phase immediately before execution")
