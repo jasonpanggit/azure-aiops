@@ -26,12 +26,12 @@ describe("formatDefenderAsset", () => {
     expect(
       formatDefenderAsset({
         ...baseFinding,
-        asset_id: "/subscriptions/a87a8e64-a52a-4aa8-a760-5e8919d23cd1",
-        asset_name: "a87a8e64-a52a-4aa8-a760-5e8919d23cd1",
+        asset_id: "/subscriptions/00000000-0000-4000-8000-000000000001",
+        asset_name: "00000000-0000-4000-8000-000000000001",
         resource_type: "microsoft.resources/subscriptions",
         inventory_kind: "Azure resource",
       })
-    ).toBe("Subscription a87a8e64-a52a-4aa8-a760-5e8919d23cd1 (Subscription)");
+    ).toBe("Subscription 00000000-0000-4000-8000-000000000001 (Subscription)");
   });
 
   it("falls back to the ARM resource name and friendly Azure type for UUID-like asset names", () => {
