@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ScopeSelection } from "@/lib/scope";
 import { buildAccessSignals } from "@/test/accountability-fixtures";
 
@@ -21,6 +21,9 @@ import IdentityPage from "./page";
 
 function envelope(data: object, freshness = "fresh", warnings: string[] = []) {
   return { data, evidence: [{ source_engine: "identity-fixture", source_table: "generation", timestamp: "2026-01-01T00:00:00Z", freshness, confidence: "high" }], warnings };
+}
+function serviceCallCounts() {
+  return Object.fromEntries(Object.entries(services).map(([name, service]) => [name, service.mock.calls.length]));
 }
 const principal = {
   principal_id: "unresolved-principal", principal_type: "User", assignment_count: 2,
@@ -79,6 +82,85 @@ beforeEach(() => {
   }));
 });
 describe("Identity evidence boundaries", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("pages scoped principals independently of credential pagination", async () => {
+    const fetchMock = vi.fn().mockRejectedValue(new Error("Unexpected network request"));
+    vi.stubGlobal("fetch", fetchMock);
+    const principals = Array.from({ length: 23 }, (_, index) => ({
+      ...principal, principal_id: `principal-${index}`, widest_scope: "/subscriptions/sub-a",
+    }));
+    const { credentials, spnSummary } = buildAccessSignals();
+    services.identitySummary.mockResolvedValue(envelope({
+      principal_count: 23, assignment_count: 46, privileged_principal_count: 0,
+      stale_assignment_count: 0, non_human_principal_count: 0,
+    }));
+    services.identityPrincipals.mockResolvedValue(envelope({ principals, count: principals.length }));
+    services.spnCredentials.mockResolvedValue(envelope({
+      credentials: credentials.map((credential) => ({
+        ...credential, subscription_id: "sub-a", scopes: ["sub-a"],
+      })),
+      count: credentials.length, summary: spnSummary,
+    }));
+    render(<IdentityPage />);
+
+    const assignments = await screen.findByRole("region", { name: "Observed principal assignments" });
+    const principalSection = screen.getByRole("region", { name: "Principals and observed grant breadth" });
+    const credentialSection = screen.getByRole("region", { name: "Service principal governance" });
+    expect(within(principalSection).getByText("Showing 1–20 of 23 principals")).toBeTruthy();
+    expect(within(assignments).getByText("principal-0")).toBeTruthy();
+    expect(within(assignments).queryByText("principal-20")).toBeNull();
+    const callsBeforePage = serviceCallCounts();
+    Object.values(callsBeforePage).forEach(count => expect(count).toBeGreaterThan(0));
+    fireEvent.click(within(principalSection).getByRole("button", { name: "Next page" }));
+    expect(within(principalSection).getByText("Showing 21–23 of 23 principals")).toBeTruthy();
+    expect(within(assignments).getByText("principal-20").closest("a")).toHaveAttribute("href", "/search?q=principal-20");
+    expect(within(assignments).queryByText("principal-0")).toBeNull();
+    expect(within(credentialSection).getByText("Showing 1–20 of 23 credentials")).toBeTruthy();
+    expect(services.identityPrincipals).toHaveBeenCalledOnce();
+    expect(services.identityPrincipals).toHaveBeenCalledWith({ subscription: ["sub-a"] });
+    expect(services.spnCredentials).toHaveBeenCalledOnce();
+    expect(serviceCallCounts()).toEqual(callsBeforePage);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("clamps principal pagination after a scoped type filter", async () => {
+    const fetchMock = vi.fn().mockRejectedValue(new Error("Unexpected network request"));
+    vi.stubGlobal("fetch", fetchMock);
+    const principals = Array.from({ length: 23 }, (_, index) => ({
+      ...principal, principal_id: `principal-${index}`,
+      principal_type: index === 22 ? "ServicePrincipal" : "User",
+    }));
+    services.identitySummary.mockResolvedValue(envelope({
+      principal_count: 23, assignment_count: 46, privileged_principal_count: 0,
+      stale_assignment_count: 0, non_human_principal_count: 1,
+    }));
+    services.identityPrincipals.mockResolvedValue(envelope({ principals, count: principals.length }));
+    services.nonHumanIdentities.mockResolvedValue(envelope({
+      identities: [{ principal_id: "principal-22", principal_type: "ServicePrincipal",
+        name: "Automation", resource_id: "", assignment_count: 2 }],
+      count: 1,
+    }));
+    render(<IdentityPage />);
+
+    const section = await screen.findByRole("region", { name: "Principals and observed grant breadth" });
+    const callsBeforePage = serviceCallCounts();
+    Object.values(callsBeforePage).forEach(count => expect(count).toBeGreaterThan(0));
+    fireEvent.click(within(section).getByRole("button", { name: "Next page" }));
+    expect(within(section).getByText("Showing 21–23 of 23 principals")).toBeTruthy();
+    expect(serviceCallCounts()).toEqual(callsBeforePage);
+    fireEvent.change(within(section).getByRole("combobox", { name: "Filter by Type" }), {
+      target: { value: "ServicePrincipal" },
+    });
+    expect(within(section).getByText("Showing 1–1 of 1 principals")).toBeTruthy();
+    expect(within(section).getByText("principal-22")).toBeTruthy();
+    expect(within(section).queryByText("principal-21")).toBeNull();
+    expect(within(section).getByText("1 of 23 shown")).toBeTruthy();
+    expect(services.identityPrincipals).toHaveBeenCalledOnce();
+    expect(serviceCallCounts()).toEqual(callsBeforePage);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("paginates scoped credential records without resolving missing evidence", async () => {
     const fetchMock = vi.fn().mockRejectedValue(new Error("Unexpected network request"));
     vi.stubGlobal("fetch", fetchMock);
