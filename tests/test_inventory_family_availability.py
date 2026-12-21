@@ -1,6 +1,18 @@
 from __future__ import annotations
 
-from intelligence.inventory.registry import InventoryFamily, InventoryFamilyRegistry
+import pytest
+from inventory_query_scenario import ScriptedInventorySqlReader
+
+from api.scope import Scope
+from intelligence.inventory.query_adapter import (
+    FabricSqlInventoryQueryAdapter,
+    InventoryQueryUnavailableError,
+)
+from intelligence.inventory.registry import (
+    InventoryFamily,
+    InventoryFamilyRegistry,
+    default_inventory_registry,
+)
 from intelligence.inventory.service import InventoryService
 
 
@@ -105,3 +117,47 @@ def test_registry_family_appears_in_availability_report() -> None:
     )
 
     assert service.family_availability(registry=registry)["custom"]["state"] == "unavailable"
+
+
+@pytest.mark.parametrize(
+    "malformation",
+    ["missing", "extra", "wrong_family", "wrong_dataset", "negative", "bool", "missing_count",
+     "empty_state", "null_state"],
+)
+def test_invalid_sql_family_availability_is_not_silently_reported(malformation):
+    availability = {
+        spec.family: {
+            "family": spec.family,
+            "logical_dataset": spec.logical_dataset,
+            "row_count": 0,
+            "state": "ready",
+        }
+        for spec in default_inventory_registry().families
+    }
+    if malformation == "missing":
+        del availability["software"]
+    elif malformation == "extra":
+        availability["other"] = {}
+    elif malformation == "wrong_family":
+        availability["os"]["family"] = "paas"
+    elif malformation == "wrong_dataset":
+        availability["os"]["logical_dataset"] = "inventory/resource_observations"
+    elif malformation == "negative":
+        availability["os"]["row_count"] = -1
+    elif malformation == "bool":
+        availability["os"]["row_count"] = True
+    elif malformation == "missing_count":
+        del availability["os"]["row_count"]
+    elif malformation == "empty_state":
+        availability["os"]["state"] = "  "
+    else:
+        availability["os"]["state"] = None
+
+    reader = ScriptedInventorySqlReader([[{"total_count": 0}], []])
+    adapter = FabricSqlInventoryQueryAdapter(
+        reader=reader,
+        generation="gen",
+        family_availability_provider=lambda _scope, _generation: availability,
+    )
+    with pytest.raises(InventoryQueryUnavailableError, match="family availability"):
+        adapter.list_resources(Scope.unrestricted())
