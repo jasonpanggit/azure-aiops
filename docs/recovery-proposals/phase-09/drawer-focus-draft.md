@@ -1,10 +1,11 @@
 # Drawer focus proposal — unapproved draft
 
 > **Not an executable plan or approval.** Before any later execution is considered, reconcile
-> this draft against the separately proposed, unmerged Copilot snapshot/drawer recovery at
-> `864a3aff69892a5fbcb3eb2fa3bb41677a4c23ce`, its eventual disposition, and the then-current
-> target code and evidence. Reassess overlap, gaps, tests, and dependencies; do not assume that
-> recovery has landed or that this draft remains necessary. Any new execution requires its own
+> this draft against the Copilot snapshot/drawer recovery and then-current target code and
+> evidence. Commit `ee81f9681` (#566) recovered related drawer and page-context changes;
+> `864a3aff69892a5fbcb3eb2fa3bb41677a4c23ce` is not an ancestor of the integration
+> baseline. Reassess overlap, gaps, tests, and dependencies; equivalence is not established.
+> Any new execution requires its own
 > authorization, independent review, human accessibility verification, and the original gates.
 > Task wording and success criteria below describe possible future work, not completed work.
 >
@@ -39,6 +40,11 @@ must_haves:
 > not waive reconciliation with the separate recovery or any other approvals or gates.
 > Independent code review and human screen-reader/assistive-technology verification remain pending, as does UI-SPEC
 > checker approval.
+>
+> **Baseline observation, not verification:** #566 includes focus restoration and tests for
+> close paths and 390px/1440px browser cases. Statements below that restoration is absent
+> describe the older proposal, not the current implementation; no test or human pass is
+> implied by source inspection.
 
 <objective>
 Restore keyboard focus to the original invoker whenever the shared Copilot drawer closes, without changing its non-modal behavior.

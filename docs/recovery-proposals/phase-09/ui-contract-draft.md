@@ -2,10 +2,12 @@
 > describe the original NEW worktree and require revalidation against the current base. The
 > active `STATE.md` is outside Phase 09; preservation does not authorize implementation.
 > Checker sign-off and human accessibility verification remain pending.
-> Before later use, reconcile this draft with the separately proposed, unmerged Copilot
-> snapshot/drawer recovery at `864a3aff69892a5fbcb3eb2fa3bb41677a4c23ce`, its eventual
-> disposition, and then-current target code and evidence. Reassess overlap, gaps, tests, and
-> dependencies; no requirement or phase completion follows from this draft.
+> Before later use, reconcile this draft with then-current target code and evidence. Commit
+> `ee81f9681` (#566) recovered related drawer and page-context changes; candidate
+> `864a3aff69892a5fbcb3eb2fa3bb41677a4c23ce` is not an ancestor of the integration baseline.
+> The current drawer includes focus restoration, so historical claims below that it is absent
+> are not current verification. Reassess overlap, gaps, tests, and dependencies; no requirement
+> or phase completion follows from this draft.
 
 # Phase 09 — UI Design Contract
 

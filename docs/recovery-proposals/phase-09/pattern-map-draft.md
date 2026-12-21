@@ -1,17 +1,18 @@
 # Phase 9: Consumer Pivot - Pattern Map
 
 > **Unapproved draft; not execution authority.** Before later use, reconcile these historical
-> observations against the separately proposed, unmerged Copilot snapshot/drawer recovery at
-> `864a3aff69892a5fbcb3eb2fa3bb41677a4c23ce`, its eventual disposition, and current target
-> code and evidence. Reassess overlaps, gaps, tests, and dependencies; no requirement or phase
+> observations against the Copilot snapshot/drawer recovery and current target code and evidence.
+> Commit `ee81f9681` (#566) recovered related changes; the candidate
+> `864a3aff69892a5fbcb3eb2fa3bb41677a4c23ce` is not an ancestor of the integration baseline.
+> Reassess overlaps, gaps, tests, and dependencies; no requirement or phase
 > completion follows from this map. All human, security, and accessibility gates remain.
 
 > **Preserved proposal evidence — not approval or current verification.** This map reflects
-> observations in the original NEW worktree, not a fresh audit of this base. In particular,
-> `web/e2e/snapshot-correction.spec.ts` is absent from this base, despite the historical
-> tracked-file and analog claims below. Revalidate paths, line numbers, code, and scope before
-> using this map. The active `STATE.md` is outside Phase 09; no work or gate is authorized by
-> preserving these notes.
+> observations in the original NEW worktree, not a fresh audit of this base.
+> `web/e2e/snapshot-correction.spec.ts` is now present from #566, and the current drawer
+> includes focus restoration. Historical snippets and gap claims below are not current
+> verification. Revalidate paths, line numbers, code, and scope before using this map. The
+> active `STATE.md` is outside Phase 09; no work or gate is authorized by preserving these notes.
 
 **Mapped:** 2026-12-20
 **Files analyzed:** 12 gap-relevant tracked files
