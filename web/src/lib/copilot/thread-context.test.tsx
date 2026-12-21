@@ -12,6 +12,7 @@ import { ScopeProvider, useScope } from "@/lib/scope-context";
 import {
   COPILOT_THREAD_STORAGE_KEY,
   ThreadContinuityProvider,
+  useOptionalCopilotSessionEnd,
   useThreadContinuity,
 } from "./thread-context";
 
@@ -130,6 +131,7 @@ class MemoryStorage implements Storage {
 
 function Harness({ route }: { route: string }) {
   const { setScope } = useScope();
+  const session = useOptionalCopilotSessionEnd();
   const {
     thread,
     requiresServerRevalidation,
@@ -141,6 +143,7 @@ function Harness({ route }: { route: string }) {
   return (
     <>
       <output aria-label="route">{route}</output>
+      <output aria-label="session ended">{String(session?.sessionEnded)}</output>
       <output aria-label="thread">
         {thread ? `${thread.threadId}:${thread.threadRevision}` : "none"}
       </output>
@@ -457,6 +460,9 @@ describe("ThreadContinuityProvider", () => {
     expect(screen.getByLabelText("thread")).toHaveTextContent("none");
     expect(window.sessionStorage.getItem(COPILOT_THREAD_STORAGE_KEY)).toBeNull();
     expect(screen.getByLabelText("reset reason")).toHaveTextContent("session_end");
+    expect(screen.getByLabelText("session ended")).toHaveTextContent("true");
+    fireEvent.click(screen.getByRole("button", { name: "Accept server thread" }));
+    expect(screen.getByLabelText("session ended")).toHaveTextContent("true");
   });
 
   it.each([
