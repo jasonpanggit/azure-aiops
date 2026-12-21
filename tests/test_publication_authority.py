@@ -24,6 +24,7 @@ from ontology_discovery.maintenance_release import (
     digest,
 )
 from ontology_discovery.publication_authority import PublicationAuthorityIssuer
+from ontology_discovery.sql_publication_control import SqlPublicationError
 
 TARGET_ID = "191c9b47-2839-4983-97e8-2d8c6f1889eb"
 OWNER = "38666bd3-5d4d-4d24-9fe3-fe279785ca93"
@@ -216,7 +217,7 @@ def test_read_only_issuer_cannot_issue_without_authority_client(scenario):
 
 
 @pytest.mark.parametrize(
-    "failure", ["revocation", "signature", "catalog", "session", "release"]
+    "failure", ["revocation", "signature", "catalog", "session", "release", "expiry"]
 )
 def test_read_only_validation_does_not_relax_live_gates(scenario, failure):
     s = scenario
@@ -228,6 +229,8 @@ def test_read_only_validation_does_not_relax_live_gates(scenario, failure):
         s.control.read_attempt.return_value = {"catalog_json": "{}"}
     elif failure == "session":
         s.control.read_control.return_value["epoch"] = 2
+    elif failure == "expiry":
+        s.clock.return_value = s.now + timedelta(minutes=2)
     else:
         s.reader.read.side_effect = MaintenanceDenied("maintenance_release_absent")
     with pytest.raises(MaintenanceDenied):
@@ -316,6 +319,36 @@ def test_signed_wrong_binding_never_reaches_authority(scenario, field, value):
     s.authority.record_grant.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    "field",
+    [
+        "tenant_id",
+        "subscription_id",
+        "connection_id",
+        "workspace_id",
+        "item_id",
+        "definition_fingerprint",
+    ],
+)
+def test_signed_review_rejects_each_wrong_target_component(scenario, field):
+    scenario.payload["target"][field] = "different-synthetic-value"
+    scenario.sign()
+    with pytest.raises(MaintenanceDenied, match="binding_mismatch"):
+        scenario.issuer.issue("admit")
+    scenario.authority.record_grant.assert_not_called()
+    scenario.control.read_control.assert_not_called()
+
+
+@pytest.mark.parametrize("field", ["signature", "caller_identity"])
+def test_signed_review_rejects_unexpected_payload_fields(scenario, field):
+    scenario.payload[field] = "not-authority"
+    scenario.sign()
+    with pytest.raises(MaintenanceDenied, match="payload_invalid"):
+        scenario.issuer.issue("admit")
+    scenario.authority.record_grant.assert_not_called()
+    scenario.control.read_control.assert_not_called()
+
+
 def test_tampered_signature_fails(scenario):
     scenario.envelope["payload"]["evidence_digest"] = "f" * 64
     with pytest.raises(MaintenanceDenied, match="signature_invalid"):
@@ -384,6 +417,27 @@ def test_callback_changes_checked_again_before_write(scenario, change):
     with pytest.raises(MaintenanceDenied):
         s.issuer.issue("admit")
     s.authority.record_grant.assert_not_called()
+
+
+def test_second_release_read_denial_prevents_grant(scenario):
+    scenario.reader.read.side_effect = [
+        scenario.release,
+        MaintenanceDenied("prerequisite_incomplete"),
+    ]
+    with pytest.raises(MaintenanceDenied, match="prerequisite_incomplete"):
+        scenario.issuer.issue("admit")
+    assert scenario.reader.read.call_count == 2
+    scenario.authority.record_grant.assert_not_called()
+
+
+def test_authority_identity_error_propagates_without_retry(scenario):
+    scenario.authority.record_grant.side_effect = SqlPublicationError(
+        "sql_publication:session_identity_mismatch"
+    )
+    with pytest.raises(SqlPublicationError, match="session_identity_mismatch"):
+        scenario.issuer.issue("admit")
+    assert scenario.reader.read.call_count == 2
+    scenario.authority.record_grant.assert_called_once()
 
 
 def test_uncertain_sql_write_is_not_retried(scenario):

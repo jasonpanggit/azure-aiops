@@ -4,6 +4,8 @@ import asyncio
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
+import pytest
+
 from api.scope import Scope
 from fabric.gold_grounding_client import GoldGroundingUnavailable
 from fabric_pipelines.gold_grounding_contract import GoldGroundedFinding
@@ -214,6 +216,41 @@ def test_unparseable_gold_response_degrades_without_claiming_gold_success(monkey
     merged_context = agent.calls[0]["context"]
     assert merged_context["gold_grounding"] is None
     assert merged_context["gold_grounding_degraded"] == "unparseable Gold evidence"
+    assert metrics.query_calls[0]["degraded"] is True
+    assert metrics.query_calls[0]["citation_count"] == 0
+
+
+@pytest.mark.parametrize("invalid_first", [False, True])
+def test_mixed_malformed_gold_content_does_not_reach_narration(monkeypatch, invalid_first) -> None:
+    rows = [
+        {"type": "text", "text": _finding_line()},
+        {"type": "text", "text": "{bad json"},
+    ]
+    if invalid_first:
+        rows.reverse()
+    monkeypatch.setattr(
+        "operations.gold_grounding_specialist.query_gold_grounding",
+        lambda **_kwargs: {"isError": False, "content": rows},
+    )
+    agent = _Agent()
+    metrics = _Metrics()
+    ontology_context = {"findings": [{"summary": "ontology-still-present"}]}
+
+    asyncio.run(
+        answer_with_gold_grounding(
+            question="What changed?",
+            ontology_context=ontology_context,
+            scope=_Scope(),
+            agent=agent,
+            metrics=metrics,
+        )
+    )
+
+    call = agent.calls[0]
+    assert call["context"]["findings"] == ontology_context["findings"]
+    assert call["context"]["gold_grounding"] is None
+    assert call["context"]["gold_grounding_degraded"] == "unparseable Gold evidence"
+    assert "gold_grounding" not in call["evidence_refs"]
     assert metrics.query_calls[0]["degraded"] is True
     assert metrics.query_calls[0]["citation_count"] == 0
 
