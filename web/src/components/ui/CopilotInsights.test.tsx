@@ -1,7 +1,5 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ThreadContinuityProvider, useThreadContinuity } from "@/lib/copilot/thread-context";
-import { ScopeProvider } from "@/lib/scope-context";
 import { buildCopilotSnapshot, toCanonicalInvestigationView } from "@/lib/services";
 import { buildResourceHealthCopilotContext, RESOURCE_HEALTH_INSIGHT_QUESTION } from "@/lib/copilot/page-adapters";
 import type { CanonicalCopilotResult } from "@/lib/types";
@@ -43,21 +41,6 @@ function result(overrides: Partial<CanonicalCopilotResult> & { synthesis?: unkno
     mutation_authorized: false,
     ...overrides,
   } as CanonicalCopilotResult;
-}
-
-function EndSessionControl() {
-  const continuity = useThreadContinuity();
-  return (
-    <>
-      <button type="button" onClick={() => {
-        continuity.resetContinuity("session_end");
-        continuity.acceptServerState({ threadId: `thr-${"a".repeat(32)}`, threadRevision: 1 });
-      }}>
-        End session and accept unrelated thread
-      </button>
-      <button type="button" onClick={() => continuity.resetContinuity("conflict")}>Reset conflicting thread</button>
-    </>
-  );
 }
 
 describe("CopilotInsights", () => {
@@ -463,109 +446,6 @@ describe("CopilotInsights", () => {
       }));
       expect(state.confidence).toBe("medium");
       expect(state.specialists).toEqual(["vulnerability", "patch"]);
-    });
-
-    describe("session-end redaction", () => {
-      afterEach(() => vi.useRealTimers());
-
-      it("redacts a completed insight and does not redispatch after session end", async () => {
-        vi.useFakeTimers();
-        investigateCanonical.mockReset().mockResolvedValue({
-          data: result({
-            synthesis: { status: "synthesized", mode: "foundry", reason: "", narration: "Prior session insight.", domain_count: 1, claims: [], warning: "Prior session warning." },
-          }),
-        });
-        const { rerender } = render(
-          <ScopeProvider><ThreadContinuityProvider>
-            <EndSessionControl /><CopilotInsights snapshot={snapshot} onOpenCopilot={vi.fn()} />
-          </ThreadContinuityProvider></ScopeProvider>,
-        );
-        await act(async () => { vi.advanceTimersByTime(500); });
-        expect(screen.getByText("Prior session insight.")).toBeInTheDocument();
-
-        fireEvent.click(screen.getByRole("button", { name: "End session and accept unrelated thread" }));
-        expect(screen.queryByText("Prior session insight.")).not.toBeInTheDocument();
-        expect(screen.queryByText("Prior session warning.")).not.toBeInTheDocument();
-        expect(screen.getByText("The session ended. Sign in again to refresh insights.")).toBeInTheDocument();
-        expect(screen.getByRole("button", { name: "Refresh insights" })).toBeDisabled();
-        expect(screen.getByRole("button", { name: "Ask a follow-up" })).toBeDisabled();
-
-        rerender(
-          <ScopeProvider><ThreadContinuityProvider>
-            <EndSessionControl /><CopilotInsights key="remounted" snapshot={snapshot} requestedScope={{ subscription: ["sub-b"] }} onOpenCopilot={vi.fn()} />
-          </ThreadContinuityProvider></ScopeProvider>,
-        );
-        await act(async () => { vi.advanceTimersByTime(1000); });
-        expect(investigateCanonical).toHaveBeenCalledTimes(1);
-        expect(screen.queryByText("Prior session insight.")).not.toBeInTheDocument();
-        expect(screen.getByText("The session ended. Sign in again to refresh insights.")).toBeInTheDocument();
-      });
-
-      it("cancels the debounce without dispatching when the session ends", async () => {
-        vi.useFakeTimers();
-        investigateCanonical.mockReset();
-        render(
-          <ScopeProvider><ThreadContinuityProvider>
-            <EndSessionControl /><CopilotInsights snapshot={snapshot} />
-          </ThreadContinuityProvider></ScopeProvider>,
-        );
-        fireEvent.click(screen.getByRole("button", { name: "End session and accept unrelated thread" }));
-        await act(async () => { vi.advanceTimersByTime(1000); });
-        expect(investigateCanonical).not.toHaveBeenCalled();
-        expect(screen.getByText("The session ended. Sign in again to refresh insights.")).toBeInTheDocument();
-      });
-
-      it("does not suppress insights for an unrelated continuity conflict", async () => {
-        vi.useFakeTimers();
-        investigateCanonical.mockReset().mockResolvedValue({
-          data: result({
-            synthesis: { status: "synthesized", mode: "foundry", reason: "", narration: "Current insight.", domain_count: 1, claims: [], warning: "" },
-          }),
-        });
-        render(
-          <ScopeProvider><ThreadContinuityProvider>
-            <EndSessionControl /><CopilotInsights snapshot={snapshot} />
-          </ThreadContinuityProvider></ScopeProvider>,
-        );
-        await act(async () => { vi.advanceTimersByTime(500); });
-        fireEvent.click(screen.getByRole("button", { name: "Reset conflicting thread" }));
-        expect(screen.getByText("Current insight.")).toBeInTheDocument();
-        expect(screen.getByRole("button", { name: "Refresh insights" })).toBeEnabled();
-        expect(investigateCanonical).toHaveBeenCalledTimes(1);
-      });
-
-      it.each(["resolve", "reject"] as const)("ignores a late %s after session end", async (outcome) => {
-        vi.useFakeTimers();
-        let resolveRequest!: (value: { data: CanonicalCopilotResult }) => void;
-        let rejectRequest!: (reason: Error) => void;
-        investigateCanonical.mockReset().mockImplementationOnce(() => new Promise((resolve, reject) => {
-          resolveRequest = resolve;
-          rejectRequest = reject;
-        }));
-        render(
-          <ScopeProvider><ThreadContinuityProvider>
-            <EndSessionControl /><CopilotInsights snapshot={snapshot} />
-          </ThreadContinuityProvider></ScopeProvider>,
-        );
-        await act(async () => { vi.advanceTimersByTime(500); });
-        const signal = investigateCanonical.mock.calls[0][2] as AbortSignal;
-        fireEvent.click(screen.getByRole("button", { name: "End session and accept unrelated thread" }));
-        expect(signal.aborted).toBe(true);
-        await act(async () => {
-          if (outcome === "resolve") {
-            resolveRequest({ data: result({
-              synthesis: { status: "synthesized", mode: "foundry", reason: "", narration: "Late session insight.", domain_count: 1, claims: [], warning: "" },
-            }) });
-          } else {
-            rejectRequest(new Error("Late session error."));
-          }
-          await Promise.resolve();
-        });
-        expect(screen.getByText("The session ended. Sign in again to refresh insights.")).toBeInTheDocument();
-        expect(screen.queryByText("Late session insight.")).not.toBeInTheDocument();
-        expect(screen.queryByText("Late session error.")).not.toBeInTheDocument();
-        expect(investigateCanonical).toHaveBeenCalledTimes(1);
-      });
     });
   });
 });

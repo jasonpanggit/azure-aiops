@@ -7,7 +7,6 @@ import {
   normalizeCopilotSnapshotV2,
   type CopilotEvidenceSnapshotV2,
 } from "@/lib/copilot/page-adapters";
-import { useOptionalCopilotSessionEnd } from "@/lib/copilot/thread-context";
 import type { ScopeSelection } from "@/lib/scope";
 import { investigateCanonical, retainedCopilotAnswer } from "@/lib/services";
 import type {
@@ -178,9 +177,6 @@ export function CopilotInsights({
   const [error, setError] = useState("");
   const [refreshGeneration, setRefreshGeneration] = useState(0);
   const requestGeneration = useRef(0);
-  const session = useOptionalCopilotSessionEnd();
-  const sessionEnded = session?.sessionEnded ?? false;
-  const isSessionEnded = session?.isSessionEnded;
   const question = useMemo(
     () => questionOverride || defaultInsightQuestion(contextLabel),
     [contextLabel, questionOverride],
@@ -193,12 +189,6 @@ export function CopilotInsights({
 
   useEffect(() => {
     const generation = ++requestGeneration.current;
-    if (sessionEnded || isSessionEnded?.()) {
-      setResult(null);
-      setLoading(false);
-      setError("");
-      return () => { requestGeneration.current += 1; };
-    }
     if (!ready) {
       setResult(null);
       setLoading(true);
@@ -226,18 +216,17 @@ export function CopilotInsights({
     setLoading(true);
     setError("");
     const timer = setTimeout(() => {
-      if (isSessionEnded?.()) return;
       investigateInsight(submitted, question, scope, controller.signal)
         .then((next) => {
-          if (requestGeneration.current === generation && !isSessionEnded?.()) setResult(next);
+          if (requestGeneration.current === generation) setResult(next);
         })
         .catch((reason: unknown) => {
-          if (controller.signal.aborted || requestGeneration.current !== generation || isSessionEnded?.()) return;
+          if (controller.signal.aborted || requestGeneration.current !== generation) return;
           setResult(null);
           setError(reason instanceof Error ? reason.message : "Operations Copilot insights are unavailable.");
         })
         .finally(() => {
-          if (requestGeneration.current === generation && !isSessionEnded?.()) setLoading(false);
+          if (requestGeneration.current === generation) setLoading(false);
         });
     }, INSIGHT_DEBOUNCE_MS);
     return () => {
@@ -245,10 +234,10 @@ export function CopilotInsights({
       clearTimeout(timer);
       controller.abort();
     };
-  }, [evidenceAvailable, isSessionEnded, question, ready, refreshGeneration, scopeJson, sessionEnded, snapshotJson]);
+  }, [evidenceAvailable, question, ready, refreshGeneration, scopeJson, snapshotJson]);
 
   const badge = result ? BADGES[result.kind] : BADGES.unavailable;
-  const warning = !sessionEnded && !loading ? result?.warning : "";
+  const warning = !loading ? result?.warning : "";
 
   return (
     <article className="callout copilot-insights" aria-live="polite" aria-busy={loading}>
@@ -256,9 +245,7 @@ export function CopilotInsights({
         <strong>Operations Copilot insights</strong>
         <span>{focusCopy || `Grounded in ${contextLabel || "the current page"}.`}</span>
       </div>
-      {sessionEnded ? (
-        <p>The session ended. Sign in again to refresh insights.</p>
-      ) : loading ? (
+      {loading ? (
         <p>{ready ? "Analyzing authoritative page evidence…" : "Waiting for page evidence to load…"}</p>
       ) : result?.kind === "llm" ? (
         <>
@@ -289,7 +276,7 @@ export function CopilotInsights({
           <p>{warning}</p>
         </details>
       )}
-      {!sessionEnded && !loading && result && (result.confidence || result.specialists?.length || result.provider) ? (
+      {!loading && result && (result.confidence || result.specialists?.length || result.provider) ? (
         <small className="copilot-insights-provenance">
           {[
             result.confidence ? `Synthesis confidence: ${result.confidence}` : "",
@@ -299,14 +286,13 @@ export function CopilotInsights({
         </small>
       ) : null}
       <div className="button-row">
-        <button type="button" className="button button-secondary" onClick={refresh} disabled={sessionEnded}>
+        <button type="button" className="button button-secondary" onClick={refresh}>
           Refresh insights
         </button>
         {onOpenCopilot && (
           <button
             type="button"
             className="button button-ai"
-            disabled={sessionEnded}
             onClick={(event) => {
               event.currentTarget.focus({ preventScroll: true });
               onOpenCopilot();

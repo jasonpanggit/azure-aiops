@@ -66,11 +66,6 @@ interface StoredThread {
 }
 
 const ThreadContext = createContext<ThreadContinuityContextValue | null>(null);
-interface SessionEndState {
-  sessionEnded: boolean;
-  isSessionEnded: () => boolean;
-}
-const SessionEndContext = createContext<SessionEndState | null>(null);
 const pendingStoredThreads = new WeakMap<Storage, ThreadContinuity>();
 
 function sessionStorageForThisTab(): Storage | null {
@@ -211,9 +206,6 @@ export function ThreadContinuityProvider({
     generation: 0,
   }));
   const stateRef = useRef(state);
-  const [sessionEnded, setSessionEnded] = useState(false);
-  const sessionEndedRef = useRef(false);
-  const isSessionEnded = useCallback(() => sessionEndedRef.current, []);
   const scopeFingerprint = normalizedScopeFingerprint(scope);
   const previousScopeFingerprint = useRef(scopeFingerprint);
   const ownershipAttempt = useRef(0);
@@ -237,10 +229,6 @@ export function ThreadContinuityProvider({
   const resetContinuity = useCallback((
     reason: ThreadResetReason = "manual",
   ) => {
-    if (reason === "session_end") {
-      sessionEndedRef.current = true;
-      setSessionEnded(true);
-    }
     pendingRestore.current = null;
     clearPendingStoredThread(storage);
     releaseOwnership();
@@ -433,14 +421,8 @@ export function ThreadContinuityProvider({
     acceptServerState,
     resetContinuity,
   }), [acceptServerState, resetContinuity, state]);
-  const sessionEndValue = useMemo(() => ({
-    sessionEnded,
-    isSessionEnded,
-  }), [isSessionEnded, sessionEnded]);
 
-  return <ThreadContext.Provider value={value}>
-    <SessionEndContext.Provider value={sessionEndValue}>{children}</SessionEndContext.Provider>
-  </ThreadContext.Provider>;
+  return <ThreadContext.Provider value={value}>{children}</ThreadContext.Provider>;
 }
 
 /**
@@ -467,9 +449,4 @@ export function useThreadContinuity(): ThreadContinuityContextValue {
  */
 export function useOptionalThreadContinuity(): ThreadContinuityContextValue | null {
   return useContext(ThreadContext);
-}
-
-/** Session-end stays latched through continuity resets until the provider unmounts. */
-export function useOptionalCopilotSessionEnd(): SessionEndState | null {
-  return useContext(SessionEndContext);
 }
