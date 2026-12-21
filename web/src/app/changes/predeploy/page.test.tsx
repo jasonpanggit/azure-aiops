@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ScopeProvider } from "@/lib/scope-context";
+import { buildChangeAssessment } from "@/test/change-fixtures";
 import PreDeploymentPage from "./page";
 
 const api = vi.hoisted(() => ({
@@ -79,6 +80,62 @@ describe("Predeployment exact Network attachment", () => {
     fireEvent.click(screen.getByRole("button", { name: "Reload exact Network evidence before retrying" }));
     await waitFor(() => expect(api.review).toHaveBeenCalledTimes(2));
     expect(screen.getByRole("checkbox", { name: /Attach this exact Network finding context/ })).not.toBeChecked();
+    expect(api.assess).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows a successful attached assessment as qualified advice after local review", async () => {
+    const selectedScope = { subscription: ["sub-layout"], region: ["australiaeast"] };
+    const assessment = buildChangeAssessment();
+    const resourceId = assessment.change.resource_changes[0].resource_id;
+    const plan = {
+      resource_changes: [{
+        address: "azurerm_network_security_group.payments",
+        mode: "managed", type: "azurerm_network_security_group", name: "payments",
+        provider_name: "registry.terraform.io/hashicorp/azurerm",
+        change: {
+          actions: ["update"],
+          before: { id: resourceId, security_rule: [] },
+          after: { id: resourceId, security_rule: [{ name: "payments", priority: 100 }] },
+          before_sensitive: false, after_sensitive: false,
+        },
+      }],
+    };
+    assessment.scope = selectedScope;
+    assessment.network_review = { ...review, scope: selectedScope, resource_ids: [resourceId] };
+    api.review.mockResolvedValue({ data: assessment.network_review });
+    api.assess.mockResolvedValue({ data: assessment, evidence: [], warnings: [], scope: selectedScope });
+    render(<ScopeProvider initialScope={selectedScope}><PreDeploymentPage /></ScopeProvider>);
+    await screen.findByText(review.title);
+
+    const artifact = screen.getByRole("textbox", { name: "Change artifact (JSON)" });
+    const submit = screen.getByRole("button", { name: "Assess impact" });
+    fireEvent.change(artifact, { target: { value: "{" } });
+    fireEvent.click(screen.getByRole("button", { name: "Inspect artifact locally" }));
+    expect(screen.getByRole("alert")).toHaveTextContent("not valid JSON");
+    expect(submit).toBeDisabled();
+    expect(api.assess).not.toHaveBeenCalled();
+
+    fireEvent.change(artifact, { target: { value: JSON.stringify(plan) } });
+    reviewArtifact();
+    expect(submit).toBeDisabled();
+    expect(api.assess).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("checkbox", { name: /Attach this exact Network finding context/ }));
+    fireEvent.click(submit);
+    expect(await screen.findByRole("region", { name: "Recommendation" })).toBeVisible();
+    expect(api.assess).toHaveBeenCalledWith("terraform_plan", plan, "", {
+      scope: selectedScope, networkReview: reference, signal: expect.any(AbortSignal),
+    });
+
+    const recommendation = screen.getByRole("region", { name: "Recommendation" });
+    expect(within(recommendation).getByText(/not authorization to deploy/)).toBeVisible();
+    expect(within(recommendation).getByText("Validate traffic before deployment.")).toBeVisible();
+    expect(within(recommendation).getByText("Network Owner")).toBeVisible();
+    const unknowns = screen.getByRole("region", { name: "Confidence and unknowns" });
+    expect(within(unknowns).getByText("Current traffic has not been observed.")).toBeVisible();
+    expect(within(unknowns).getByText(/2 discovered resource/)).toBeVisible();
+    const handoff = screen.getByText(/Network finding gap-a retained with assessment/);
+    expect(handoff).toHaveTextContent(reference.reviewed_digest);
+    expect(handoff).toHaveTextContent("Advisory context only; the artifact-to-finding relationship is not verified.");
     expect(api.assess).toHaveBeenCalledTimes(1);
   });
 

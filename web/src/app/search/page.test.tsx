@@ -59,6 +59,46 @@ describe("Scoped operational search", () => {
     expect(screen.queryByText("stale result")).not.toBeInTheDocument();
   });
 
+  it("keeps legacy items scoped and distinguishes an empty result from a failed read", async () => {
+    mocks.scope = { subscription: ["sub-a"], owner: ["Operations"] };
+    mocks.query = "q=resources+missing+ownership";
+    mocks.search.mockResolvedValueOnce({
+      data: { intent: "resources_missing_ownership", items: [{ id: "legacy-resource", name: "Legacy resource" }], count: 1 },
+      evidence: [], scope: mocks.scope, warnings: [], knowledge_version: "search-test",
+    });
+    render(<SearchPage />);
+
+    await screen.findByRole("heading", { name: "Legacy resource" });
+    const link = screen.getByRole("link", { name: /Open authorized context/ });
+    const url = new URL(link.getAttribute("href")!, "http://127.0.0.1");
+    expect(url.pathname).toBe("/investigate");
+    expect(url.searchParams.get("subscription")).toBe("sub-a");
+    expect(url.searchParams.get("owner")).toBe("Operations");
+    expect(url.searchParams.get("value")).toBe("legacy-resource");
+
+    mocks.search.mockResolvedValueOnce({
+      data: { intent: "resources_missing_ownership", results: [], count: 0 },
+      evidence: [], scope: mocks.scope, warnings: [], knowledge_version: "search-test",
+    });
+    fireEvent.submit(screen.getByRole("form", { name: "Find authorized records" }));
+    await screen.findByText("No authorized records found");
+    expect(screen.queryByText("Legacy resource")).not.toBeInTheDocument();
+    expect(screen.queryByText("Search is unavailable")).not.toBeInTheDocument();
+
+    mocks.search.mockRejectedValueOnce(new Error("Source unavailable"));
+    fireEvent.submit(screen.getByRole("form", { name: "Find authorized records" }));
+    await screen.findByText("Source unavailable");
+    expect(screen.getByText("Search is unavailable")).toBeVisible();
+    expect(screen.queryByText("No authorized records found")).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Authorized records" })).not.toBeInTheDocument();
+    expect(mocks.search).toHaveBeenCalledTimes(3);
+    for (const call of mocks.search.mock.calls) {
+      expect(call).toEqual(["resources missing ownership", mocks.scope, {
+        offset: 0, limit: 25, entity_type: "", source: "",
+      }]);
+    }
+  });
+
   it("uses shared suggestion controls and a named form without submitting IME composition", async () => {
     render(<SearchPage />);
     const suggestion = await screen.findByRole("button", { name: "show list of VMs" });

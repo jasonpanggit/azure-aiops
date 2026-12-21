@@ -1432,6 +1432,25 @@ describe("inventory Copilot page adapter", () => {
           }),
         ]),
       );
+      const wire = normalizeCopilotSnapshotV2(context.snapshot);
+      const situationsCoverage = wire.evidence.find((row) =>
+        row.source === "coverage" && row.source_key === "situations",
+      );
+      const connectionsCoverage = wire.evidence.find((row) =>
+        row.source === "coverage" && row.source_key === "connections",
+      );
+      expect(situationsCoverage).toMatchObject({
+        claim_type: "coverage",
+        status: "ok",
+        direct: true,
+        entity: { type: "observation", source: "page/coverage", source_key: "situations" },
+        data: { coverage: { visible_count: 0, total_count: 0, complete: true } },
+      });
+      expect(wire.material_claims.some((claim) =>
+        claim.evidence_refs.includes(situationsCoverage!.evidence_id))).toBe(true);
+      expect(connectionsCoverage?.status).toBe("unavailable");
+      expect(wire.material_claims.some((claim) =>
+        claim.evidence_refs.includes(connectionsCoverage!.evidence_id))).toBe(false);
     });
 
     it("trims low-priority evidence deterministically to the snapshot byte limit", () => {

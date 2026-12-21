@@ -387,7 +387,13 @@ test("Twin keeps graph failure visible and technical export unopened", async ({ 
   await mockWorkspaces(page, ["/twin/graph"]);
   await page.goto("/twin");
   await expect(page.getByRole("heading", { name: "Twin unavailable", exact: true })).toBeVisible();
-  await expect(page.getByText("Inspect full twin export", { exact: true })).toBeVisible();
-  await expect(page.getByRole("region", { name: "Raw twin export data", exact: true })).toHaveCount(0);
+  const disclosure = page.getByText("Inspect full twin export", { exact: true });
+  const exportRegion = page.getByRole("region", { name: "Raw twin export", exact: true });
+  await expect(disclosure).toBeVisible();
+  await expect(exportRegion).toHaveCount(0);
+  await disclosure.click();
+  await expect(exportRegion).toBeVisible();
+  await disclosure.click();
+  await expect(exportRegion).toHaveCount(0);
   await expect(page.locator(".copilot-insights")).toHaveCount(1);
 });

@@ -77,7 +77,8 @@ Local mode passes `--cache-from`/`--cache-to` against a `:buildcache` tag in
 the registry, so an incremental build reuses the dependency stage from the
 previous push instead of re-resolving `uv sync` / `npm ci` every time. The
 first local build populates the cache and is therefore no faster than ACR;
-subsequent ones are substantially faster.
+subsequent ones are substantially faster. Source-manifest builds do not use
+this shared local cache.
 
 ## Usage
 
@@ -85,6 +86,37 @@ subsequent ones are substantially faster.
 AIOPS_BUILD_MODE=local ./infra/scripts/build-and-push.sh
 AIOPS_BUILD_MODE=local ./infra/scripts/build-and-push.sh my-fix --deploy
 ```
+
+## Selected-source candidate builds
+
+For a candidate containing selected uncommitted changes, create a manifest
+from the repository root, replacing the example paths with the intended image
+inputs. Review both those changes and the committed base, including any
+configuration it contains; never include credentials.
+
+```bash
+python3 infra/scripts/build_source_context.py create \
+  --root "$PWD" --output candidate-source.json \
+  src/path/to/changed.py web/path/to/changed.tsx
+```
+
+The manifest is created as a new, owner-only file. It records the current
+commit, selected file hashes and executable bits, and selected deletions.
+Both ACR and local candidate builds use a private staged context based on that
+commit plus only the selected changes. Changed inputs or HEAD, ignored or
+protected selections, symlinks, and unsafe paths are rejected. The printed
+context SHA-256 identifies staged source, not the resulting images: it does
+not attest to base images, downloaded packages, build arguments, or registry
+tags.
+
+Only with explicit authorization to build and push to the registry, set
+`AIOPS_BUILD_SOURCE_MANIFEST` to the reviewed manifest and pass a new image
+tag to `build-and-push.sh`. It checks that the tag is absent for all four
+images; this check is not an atomic reservation. Candidate builds do not
+update `terraform.tfvars` and reject `--deploy`, `--api-authorization-release`,
+and `AIOPS_FORCE_REBUILD=1`. Verify the resulting image digests independently.
+Building or pushing a candidate does not authorize deployment; normal
+candidate-specific validation and deployment approval remain required.
 
 ## When to still prefer ACR
 

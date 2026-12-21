@@ -2611,6 +2611,184 @@ def test_live_parity_validates_the_pinned_version_not_the_last_entry(
     )
 
 
+@pytest.mark.parametrize("target", ["operations_copilot", "network"])
+@pytest.mark.parametrize(
+    "duplicate",
+    [
+        "none", "unrelated", "missing", "identical", "conflicting",
+        "conflicting-reversed", "normalized", "partial", "consistent-fields",
+        "identifier-conflict-hidden", "identifier-conflict-forward",
+        "identifier-conflict-unrelated",
+        "composite-valid", "composite-valid-no-name", "composite-unrelated",
+        "composite-only", "composite-only-no-name", "composite-colon",
+        "composite-wrong-name", "composite-wrong-version", "composite-hidden",
+        "valid-path", "foreign-path-id", "foreign-path-id-no-name",
+        "foreign-path-version", "foreign-path-version-no-name", "foreign-path-unrelated",
+        "malformed-version-path",
+    ],
+)
+def test_live_parity_requires_unique_pinned_version(monkeypatch, target, duplicate):
+    module = _parity_module()
+    manifest = load_specialist_manifest()
+    agents = {
+        specialist.id: {
+            "agent_name": f"aiops-{specialist.foundry.name}-agent",
+            "provider_version_id": "prov-1",
+        }
+        for specialist in manifest.specialists
+    }
+    coordinator = {"agent_name": "operations-copilot", "provider_version_id": "prov-1"}
+    if duplicate == "composite-colon":
+        if target == "operations_copilot":
+            coordinator["provider_version_id"] = "prov:1"
+        else:
+            agents[target]["provider_version_id"] = "prov:1"
+    monkeypatch.setattr(
+        module, "_candidate_mapping",
+        lambda _path: (agents, coordinator, {"operations-mcp": OPERATIONS_CONNECTION_ID}),
+    )
+    monkeypatch.setattr(module, "_access_token", lambda env, *, scope: "offline-token")
+    all_tools = tuple(
+        {tool for specialist in manifest.specialists for tool in specialist.operations_mcp_tools}
+    )
+    monkeypatch.setattr(module, "_live_tool_catalog", lambda url, token: all_tools)
+    specialists_by_name = {
+        agents[specialist.id]["agent_name"]: specialist for specialist in manifest.specialists
+    }
+
+    def fake_get(url, headers):
+        if "/connections?" in url:
+            return {"value": [{"id": OPERATIONS_CONNECTION_ID}, {"id": SEARCH_CONNECTION_ID}]}
+        name = url.split("/agents/", 1)[1].split("/", 1)[0]
+        specialist = specialists_by_name.get(name)
+        if name == coordinator["agent_name"]:
+            specialist_id = "operations_copilot"
+            definition = {"tools": []}
+        else:
+            assert specialist is not None
+            specialist_id = specialist.id
+            definition = {
+                "tools": [
+                    {
+                        "type": "mcp",
+                        "server_label": "operations-mcp",
+                        "server_url": "https://apim.example.net/operations-mcp",
+                        "require_approval": "never",
+                        "project_connection_id": OPERATIONS_CONNECTION_ID,
+                        "allowed_tools": list(specialist.operations_mcp_tools),
+                    },
+                    {
+                        "type": "azure_ai_search",
+                        "azure_ai_search": {
+                            "indexes": [{
+                                "project_connection_id": SEARCH_CONNECTION_ID,
+                                "index_name": "aiops-knowledge",
+                                "query_type": "vector_semantic_hybrid",
+                            }],
+                        },
+                    },
+                ],
+            }
+        entry = {"version": "prov-1", "definition": definition}
+        entries = [entry]
+        if specialist_id == target and duplicate == "unrelated":
+            entries.append({"version": "prov-other", "definition": {"tools": []}})
+        if specialist_id == target and duplicate == "consistent-fields":
+            entry["id"] = f"/agents/{name}/versions/prov-1"
+            entry["versionId"] = "prov-1"
+        if specialist_id == target and duplicate in {
+            "composite-valid", "composite-valid-no-name",
+            "composite-only", "composite-only-no-name", "composite-colon",
+        }:
+            version = "prov:1" if duplicate == "composite-colon" else "prov-1"
+            entry.update({"name": name, "version": version, "id": f"{name}:{version}"})
+            if duplicate in {"composite-only", "composite-only-no-name"}:
+                del entry["version"]
+            if duplicate.endswith("-no-name"):
+                del entry["name"]
+        if specialist_id == target and duplicate == "composite-unrelated":
+            entries.append({"name": name, "version": "prov-other", "id": f"{name}:prov-other"})
+        if specialist_id == target and duplicate == "composite-wrong-name":
+            entry.update({"name": "other-agent", "id": "other-agent:prov-1"})
+        if specialist_id == target and duplicate == "composite-wrong-version":
+            entry.update({"name": name, "id": f"{name}:prov-other"})
+        if specialist_id == target and duplicate == "composite-hidden":
+            entries.append({"name": name, "version": "prov-other", "id": f"{name}:prov-1"})
+        if specialist_id == target and duplicate == "valid-path":
+            entry["id"] = f"/projects/project/agents/{name.upper()}/versions/prov-1"
+        if specialist_id == target and duplicate.startswith("foreign-path-"):
+            field = "version" if duplicate.startswith("foreign-path-version") else "id"
+            bad = {"name": name, "version": "prov-1"}
+            bad[field] = "/agents/other-agent/versions/prov-1"
+            if duplicate.endswith("-no-name"):
+                del bad["name"]
+            if duplicate == "foreign-path-unrelated":
+                bad.update({"version": "prov-other", "id": "/agents/other-agent/versions/prov-other"})
+                entries.append(bad)
+            else:
+                entries = [bad]
+        if specialist_id == target and duplicate == "malformed-version-path":
+            entry["id"] = f"/agents/{name}/versions/prov-1/extra"
+        if specialist_id == target and duplicate.startswith("identifier-conflict-"):
+            version, id_version = {
+                "identifier-conflict-hidden": ("prov-other", "prov-1"),
+                "identifier-conflict-forward": ("prov-1", "prov-other"),
+                "identifier-conflict-unrelated": ("prov-other", "prov-another"),
+            }[duplicate]
+            entries.append({
+                "version": version,
+                "id": f"/agents/{name}/versions/{id_version}",
+                "definition": {"tools": []},
+            })
+        if specialist_id == target and duplicate == "missing":
+            entries = [{"version": "prov-other", "definition": definition}]
+        if specialist_id == target and duplicate in {
+            "identical", "conflicting", "conflicting-reversed", "normalized",
+        }:
+            second = json.loads(json.dumps(entry))
+            if duplicate in {"conflicting", "conflicting-reversed"}:
+                second["definition"]["tools"].append({"type": "unexpected-tool"})
+            if duplicate == "normalized":
+                second["version"] = f"/agents/{name}/versions/prov-1"
+            entries.append(second)
+            if duplicate == "conflicting-reversed":
+                entries.reverse()
+        envelope = "data" if duplicate.startswith("composite-") else "value"
+        response = {envelope: entries}
+        if specialist_id == target and duplicate == "partial":
+            response["nextLink"] = "next-page"
+        return response
+
+    monkeypatch.setattr(module, "_get_json", fake_get)
+    report = module.run_live(env=_live_env(FOUNDRY_CANDIDATE_MAPPING="offline"))
+    if duplicate in {
+        "none", "unrelated", "consistent-fields", "composite-valid",
+        "composite-valid-no-name", "composite-unrelated", "composite-only",
+        "composite-only-no-name", "composite-colon", "valid-path",
+    }:
+        assert report["status"] == "pass"
+        assert report["failures"] == []
+    else:
+        assert report["status"] == "fail"
+        assert module.exit_code(report) == module.EXIT_FAIL
+        expected_kind = (
+            "live_service_error" if duplicate == "partial"
+            or duplicate.startswith(("identifier-conflict-", "foreign-path-"))
+            or duplicate == "malformed-version-path"
+            or duplicate in {
+                "composite-wrong-name", "composite-wrong-version", "composite-hidden",
+            }
+            else "pinned_version_missing" if duplicate == "missing"
+            else "pinned_version_ambiguous"
+        )
+        assert any(
+            failure["kind"] == expected_kind
+            and failure["specialist"] == target
+            for failure in report["failures"]
+        )
+        assert all(row["specialist"] != target for row in report["observed"])
+
+
 def test_live_parity_fails_when_the_pinned_version_is_absent(tmp_path, monkeypatch):
     module = _parity_module()
     _live_module_with_versions(
@@ -2704,6 +2882,24 @@ def test_live_provider_version_normalization_matches_rollout_capture():
 
 
 @pytest.mark.parametrize(
+    "key",
+    ["agentVersion", "agent_version", "versionId", "version_id", "id"],
+)
+def test_live_provider_version_rejects_conflicting_identifiers(key):
+    with pytest.raises(ValueError):
+        _parity_module()._version_entries({
+            "value": [{"version": "prov-1", key: "/agents/network/versions/prov-2"}],
+        })
+
+
+def test_live_provider_version_normalizes_composite_identifier():
+    module = _parity_module()
+    entry = {"name": "aiops-network-agent", "version": "1", "id": "aiops-network-agent:1"}
+    assert module._version_entries({"data": [entry]}) == [entry]
+    assert module._entry_provider_version_id(entry) == "1"
+
+
+@pytest.mark.parametrize(
     "payload",
     [
         None,
@@ -2721,6 +2917,29 @@ def test_live_version_entries_reject_malformed_envelopes(payload):
 
     with pytest.raises((TypeError, ValueError)):
         module._version_entries(payload)
+
+
+@pytest.mark.parametrize(
+    "pagination",
+    [
+        {"has_more": True},
+        {"nextLink": "next-page"},
+        {"next_link": "next-page"},
+        {"@odata.nextLink": "next-page"},
+        {"has_more": "false"},
+        {"nextLink": 1},
+    ],
+)
+def test_live_version_entries_reject_incomplete_or_invalid_pagination(pagination):
+    with pytest.raises(ValueError):
+        _parity_module()._version_entries({"value": [{"version": "prov-1"}], **pagination})
+
+
+def test_live_version_entries_accept_terminal_pagination_markers():
+    entries = [{"version": "prov-1"}]
+    assert _parity_module()._version_entries(
+        {"value": entries, "has_more": False, "nextLink": None, "next_link": ""}
+    ) == entries
 
 
 @pytest.mark.parametrize("key", ["value", "data"])

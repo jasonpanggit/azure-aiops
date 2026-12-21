@@ -2,14 +2,15 @@
 # Defines the AIOps app roles on the Entra app registration and assigns them
 # to the configured AIOPS_API_GATEWAY_GRANTS subjects.
 #
-# Why this is needed: EntraJwtAuthenticator (src/api/auth.py) reads the JWT's
-# `roles` claim and intersects it with each subject's grants from
-# AIOPS_API_GATEWAY_GRANTS (src/api/runtime.py:_gateway_grants). Entra only
-# populates a `roles` claim when the app registration defines appRoles AND the
-# signed-in user/SP has been assigned one of them. Without this one-time setup,
-# every token has an empty roles claim and every principal is rejected with
-# "Entra principal has no configured AIOps grants" regardless of what's in
-# AIOPS_API_GATEWAY_GRANTS.
+# The API's grant resolver intersects a nonempty token `roles` claim with the
+# subject's configured grants. With no roles claim, it retains configured grants
+# except ontology_maintainer, which always requires its own asserted role.
+#
+# WARNING: This script replaces the application's appRoles array with three
+# fixed roles, omitting approver and ontology_maintainer. It assigns only the
+# highest recognized role per subject and does not exit nonzero for every
+# assignment failure. Do not run it as-is on a registration with other roles.
+# Changes to app roles and grants require explicit authorization and review.
 #
 # Requires an identity with Application.ReadWrite.All (or ownership of the app
 # registration) -- run this as a tenant/app admin, not the deployment SPN.

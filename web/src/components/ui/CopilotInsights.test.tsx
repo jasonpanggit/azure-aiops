@@ -82,6 +82,24 @@ describe("CopilotInsights", () => {
     expect(request.snapshot.page_kind).toBe("remediation");
   });
 
+  it("renders the Overview count-comparison disclaimer in the finding itself", async () => {
+    const summary = "Cross-domain counts are not severity-equivalent and may differ from Overview card totals or connection review criteria. Network control ranks first.";
+    investigateCanonical.mockResolvedValue({
+      data: result({
+        synthesis: {
+          status: "deterministic", reason: "deterministic_overview_ranking",
+          domain_count: 4, warning: "",
+          claims: [{
+            finding_id: "overview-ranking", summary, evidence_refs: ["retained:network"],
+            confidence: "medium", freshness: "partial", uncertainty: [],
+          }],
+        },
+      }),
+    });
+    render(<CopilotInsights snapshot={snapshot} contextLabel="Operations overview" />);
+    expect(await screen.findByText(summary)).toBeVisible();
+  });
+
   it("keeps unavailability visible and retains the exact reason in an accessible disclosure", async () => {
     investigateCanonical.mockResolvedValue({
       data: result({

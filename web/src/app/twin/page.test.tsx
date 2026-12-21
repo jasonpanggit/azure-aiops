@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ScopeProvider } from "@/lib/scope-context";
 
 const { compare, graph, scenario, traverse, twinExport } = vi.hoisted(() => ({
@@ -16,6 +16,7 @@ vi.mock("@/lib/services", async () => {
     twinApi: { compare, graph, scenario, traverse, export: twinExport },
     buildCopilotSnapshot: actual.buildCopilotSnapshot,
     copilotEvidenceRows: () => [],
+    investigateCanonical: vi.fn().mockRejectedValue(new Error("Copilot unavailable in this test")),
   };
 });
 
@@ -68,6 +69,7 @@ function renderPage() {
 describe("Operational Digital Twin workspace", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("Unexpected network request")));
     graph.mockResolvedValue(envelope(snapshot));
     compare.mockResolvedValue(envelope({
       current_version: "v1",
@@ -101,6 +103,14 @@ describe("Operational Digital Twin workspace", () => {
     twinExport.mockResolvedValue(envelope({ format: "operational-twin-export", exported_at: "2026-01-01T10:00:00Z", snapshot }));
   });
 
+  afterEach(() => {
+    try {
+      expect(fetch).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("shows current twin, temporal comparison, scenario, traversal, and export context", async () => {
     renderPage();
 
@@ -117,10 +127,16 @@ describe("Operational Digital Twin workspace", () => {
     expect(screen.getByText("Operator validation required")).toBeInTheDocument();
     const disclosure = screen.getByText("Inspect full twin export");
     expect(screen.queryByText("operational-twin-export")).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Raw twin export" })).not.toBeInTheDocument();
     fireEvent.click(disclosure);
     expect(await screen.findByText("operational-twin-export")).toBeInTheDocument();
+    const exportRegion = screen.getByRole("region", { name: "Raw twin export" });
+    expect(exportRegion).toHaveAttribute("tabindex", "0");
+    exportRegion.focus();
+    expect(exportRegion).toHaveFocus();
     fireEvent.click(disclosure);
     await waitFor(() => expect(screen.queryByText("operational-twin-export")).not.toBeInTheDocument());
+    expect(screen.queryByRole("region", { name: "Raw twin export" })).not.toBeInTheDocument();
 
     fireEvent.change(screen.getByLabelText("Scenario"), { target: { value: "cve_exploitation" } });
     await waitFor(() => expect(scenario).toHaveBeenLastCalledWith("cve_exploitation", "vm-payroll-1", {}));

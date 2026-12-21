@@ -89,6 +89,32 @@ def test_unknown_first_detection_and_empty_history() -> None:
     assert empty[0] == "ok" and empty[1] == empty[2] == ()
 
 
+def test_no_new_observations_replay_complete_persisted_history() -> None:
+    missing = observation(1, event_time=iso(1), ingested_at=iso(1))
+    installed = observation(
+        1, event="installed", event_time=iso(2), ingested_at=iso(2),
+        succeeded=True, operation="install-a",
+    )
+    other_install = observation(
+        1, event="installed", event_time=iso(2), ingested_at=iso(2),
+        succeeded=True, operation="install-b",
+    )
+    results = []
+    for history in ([missing], [missing, installed], [missing, other_install]):
+        outcome = _assert_equivalent(persisted_rows(history), projection_of([]))
+        assert outcome[0] == "ok"
+        assert outcome[1] == ()
+        assert len(outcome[2]) == 1
+        current = outcome[2][0]
+        assert current["observation_count"] == len(history)
+        assert current["last_observation_id"] == history[-1].observation_id
+        results.append(current)
+
+    assert results[0]["state"] == "missing" and results[0]["active"]
+    assert all(row["state"] == "installed" and not row["active"] for row in results[1:])
+    assert results[1]["change_version"] != results[2]["change_version"]
+
+
 def test_nothing_visible_before_projected_at() -> None:
     _assert_equivalent(_base_history(), projection_of([]), projected_at=iso(0))
 

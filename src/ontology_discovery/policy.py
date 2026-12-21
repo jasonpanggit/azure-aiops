@@ -289,11 +289,30 @@ def _triple(value: Mapping[str, Any]) -> tuple[str, str, str]:
 
 def _record_scope(value: Mapping[str, Any]) -> str:
     explicit = str(value.get("scope") or "").strip().casefold()
-    if explicit:
-        return explicit
-    tenant = str(value.get("tenant_id") or "").strip().casefold()
-    subscription = str(value.get("subscription_id") or "").strip().casefold()
-    return f"{tenant}/{subscription}" if tenant and subscription else ""
+    if not explicit:
+        if "connection_id" in value:
+            return ""
+        tenant = str(value.get("tenant_id") or "").strip().casefold()
+        subscription = str(value.get("subscription_id") or "").strip().casefold()
+        if not tenant or not subscription:
+            return ""
+        explicit = f"{tenant}/{subscription}"
+    parts = explicit.replace(":", "/").split("/")
+    if (
+        len(parts) not in (2, 3)
+        or any(not part or part != part.strip() for part in parts)
+        or (":" in explicit and "/" in explicit)
+    ):
+        return ""
+    if "connection_id" in value and (
+        len(parts) != 3
+        or str(value["connection_id"] or "").strip().casefold() != parts[2]
+    ):
+        return ""
+    for field, index in (("tenant_id", 0), ("subscription_id", 1)):
+        if field in value and str(value[field] or "").strip().casefold() != parts[index]:
+            return ""
+    return explicit
 
 
 def _evidence_is_fresh(value: Mapping[str, Any], now: datetime) -> bool:

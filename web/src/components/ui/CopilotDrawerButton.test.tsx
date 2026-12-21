@@ -8,9 +8,16 @@ describe("CopilotDrawerButton", () => {
     render(<CopilotDrawerButton onClick={onClick} label="Ask about this page" />);
     const button = screen.getByRole("button", { name: "Ask about this page" });
     expect(button).toHaveClass("button", "button-ai", "copilot-drawer-trigger");
+    expect(button).not.toHaveClass("copilot-drawer-trigger-floating");
     expect(button).toHaveAttribute("title", "Ask about this page");
     fireEvent.click(button);
     expect(onClick).toHaveBeenCalledOnce();
+  });
+
+  it("supports an opt-in floating launcher", () => {
+    render(<CopilotDrawerButton onClick={vi.fn()} floating />);
+    expect(screen.getByRole("button", { name: "Ask Operations Copilot" }))
+      .toHaveClass("copilot-drawer-trigger-floating");
   });
 
   it("focuses the activated launcher before opening the drawer", () => {

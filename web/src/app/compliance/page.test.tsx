@@ -272,6 +272,44 @@ describe("Architecture Compliance and Security Posture Intelligence", () => {
     expect(screen.queryByText("Policy - Control 0")).not.toBeInTheDocument();
   });
 
+  it("paginates scoped deviations and drift independently", async () => {
+    const fetchMock = vi.fn().mockRejectedValue(new Error("Unexpected network request"));
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      const scope = { subscription: ["sub-1"] };
+      policyDeviations.mockResolvedValue(envelope(Array.from({ length: 23 }, (_, index) => ({
+        deviation_id: `deviation-${index}`, kind: "policy", severity: "high",
+        control: `Control ${index}`, status: "open",
+      }))));
+      configurationDrift.mockResolvedValue(envelope(Array.from({ length: 23 }, (_, index) => ({
+        resource: { name: `Drift resource ${index}`, entity_type: "Virtual machine" },
+      }))));
+      render(<ScopeProvider initialScope={scope}><CompliancePage /></ScopeProvider>);
+
+      const deviations = screen.getByRole("region", { name: "Governed compliance deviations" });
+      const drift = screen.getByRole("complementary", { name: "Configuration drift" });
+      expect(await within(deviations).findByText("Showing 1–20 of 23 governed deviations")).toBeVisible();
+      expect(await within(drift).findByText("Showing 1–20 of 23 drift records")).toBeVisible();
+      expect(within(deviations).queryByText("Policy - Control 22")).not.toBeInTheDocument();
+      expect(within(drift).queryByText("Drift resource 22")).not.toBeInTheDocument();
+
+      fireEvent.click(within(deviations).getByRole("button", { name: "Next page" }));
+      expect(within(deviations).getByText("Policy - Control 22")).toBeVisible();
+      expect(within(drift).getByText("Drift resource 0")).toBeVisible();
+      fireEvent.click(within(drift).getByRole("button", { name: "Next page" }));
+      expect(within(drift).getByText("Drift resource 22")).toBeVisible();
+      expect(within(drift).queryByText("Drift resource 0")).not.toBeInTheDocument();
+      expect(within(deviations).getByText("Policy - Control 22")).toBeVisible();
+      expect(policyDeviations).toHaveBeenCalledWith(scope);
+      expect(configurationDrift).toHaveBeenCalledWith(scope);
+      expect(saveDesignPolicy).not.toHaveBeenCalled();
+      expect(decideException).not.toHaveBeenCalled();
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("reports policy as unavailable while loading and after a failed reload", async () => {
     let rejectReload: (error: Error) => void = () => { throw new Error("Reload has not started"); };
     renderPage();
