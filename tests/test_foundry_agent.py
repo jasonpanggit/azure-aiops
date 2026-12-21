@@ -502,6 +502,44 @@ def test_network_topology_projects_only_allowlisted_selected_resource_facts() ->
     assert "token" not in summary
 
 
+def test_network_topology_projects_selected_hubs_without_raw_payload() -> None:
+    selected_id = "/subscriptions/sub-a/vnets/hub-a"
+    findings = normalize_cited_findings(
+        [{
+            "call_id": "topology:0",
+            "specialist_id": "network",
+            "tool": "network_topology",
+            "status": "ok",
+            "data": {
+                "summary": {
+                    "hub_count": 2,
+                    "spoke_count": 7,
+                    "internal_secret": "must-not-pass",
+                },
+                "topology": {
+                    "credential": "must-not-pass",
+                    "hubs": [
+                        {
+                            "vnet_id": "/subscriptions/sub-a/vnets/hub-b",
+                            "name": "must-not-pass",
+                        },
+                        {"vnet_id": selected_id, "name": "hub-a", "peer_count": 3},
+                    ],
+                },
+            },
+            "evidence": [{"evidence_id": "tool:topology:0"}],
+        }],
+        selected_resource_ids={selected_id},
+    )
+
+    summary = findings[0]["summary"]
+    assert "hub_count=2" in summary
+    assert "spoke_count=7" in summary
+    assert "name=hub-a, role=hub, peer_count=3" in summary
+    assert "must-not-pass" not in str(findings)
+    assert "internal_secret" not in str(findings)
+
+
 def test_operations_copilot_cannot_change_required_page_hint() -> None:
     coordinator = _Coordinator([
         json.dumps({
