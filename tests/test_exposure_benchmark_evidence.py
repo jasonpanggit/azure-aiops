@@ -28,6 +28,27 @@ def _authorization() -> ExposureAuthorization:
     )
 
 
+def test_local_benchmark_does_not_require_fabric_configuration(
+    tmp_path, monkeypatch, capsys
+):
+    monkeypatch.delenv("AIOPS_FABRIC_CONFIG", raising=False)
+    monkeypatch.delenv("AIOPS_FABRIC_CONFIG_JSON", raising=False)
+    monkeypatch.setattr(
+        benchmark, "probe_production_adapter",
+        lambda *_args, **_kwargs: pytest.fail("unexpected production probe"),
+    )
+    monkeypatch.setattr(
+        benchmark, "run_local_benchmark", lambda **_kwargs: {"status": "pass"}
+    )
+    missing_config = tmp_path / "nonexistent-fabric-config.yaml"
+    assert not missing_config.exists()
+    assert benchmark.main([
+        "--config", str(missing_config), "--rows", "1",
+        "--warmups", "1", "--measurements", "1",
+    ]) == 0
+    assert "pass" in capsys.readouterr().out
+
+
 @pytest.mark.parametrize("rows", [10, 100])
 def test_synthetic_sql_contract_never_claims_production_certification(rows):
     reader = DeterministicFabricSqlReader(
