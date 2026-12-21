@@ -17,13 +17,28 @@ import { titleize } from "@/lib/format";
 import { useScope } from "@/lib/scope-context";
 import { governanceApi } from "@/lib/services";
 import { useColumnFilters } from "@/lib/table-column-filters";
-import type { AccessReviewPack, AuditExportPack } from "@/lib/types";
+import type { AccessReviewPack, AuditExportPack, Envelope } from "@/lib/types";
 import { CopilotInsights } from "@/components/ui/CopilotInsights";
 import { EDITABLE_POLICY_SECTIONS, GovernanceSettingsEditor } from "@/components/GovernanceSettingsEditor";
 import { GovernanceRetainedExports } from "@/components/GovernanceRetainedExports";
 import { GovernanceCampaigns } from "@/components/GovernanceCampaigns";
 
 type Tab = "reviews" | "exports" | "settings";
+
+function warningStrings(value: unknown): string[] {
+  return Array.isArray(value)
+    ? value.filter((warning): warning is string => typeof warning === "string" && warning.trim().length > 0)
+    : [];
+}
+
+function malformedWarnings(value: unknown): boolean {
+  if (!value || typeof value !== "object" || !Object.prototype.hasOwnProperty.call(value, "warnings")) {
+    return false;
+  }
+  const warnings = (value as { warnings?: unknown }).warnings;
+  return !Array.isArray(warnings) ||
+    warnings.some(warning => typeof warning !== "string" || !warning.trim());
+}
 
 const TABS: { id: Tab; label: string }[] = [
   { id: "reviews", label: "Access reviews" },
@@ -50,6 +65,7 @@ export default function GovernancePage() {
   const [copilotOpen, setCopilotOpen] = useState(false);
   const [pack, setPack] = useState<AccessReviewPack | AuditExportPack | null>(null);
   const [packLabel, setPackLabel] = useState("");
+  const [packResponse, setPackResponse] = useState<Envelope<AccessReviewPack | AuditExportPack> | null>(null);
   const [busy, setBusy] = useState("");
   const [actionError, setActionError] = useState("");
   const requestId = useRef(0);
@@ -57,6 +73,7 @@ export default function GovernancePage() {
   useEffect(() => {
     setPack(null);
     setPackLabel("");
+    setPackResponse(null);
     setBusy("");
     setActionError("");
     return () => { requestId.current += 1; };
@@ -69,7 +86,7 @@ export default function GovernancePage() {
     [scope],
   );
 
-  async function generate(label: string, loader: () => Promise<{ data: unknown }>) {
+  async function generate(label: string, loader: () => Promise<Envelope<AccessReviewPack | AuditExportPack>>) {
     if (busy) return;
     const id = ++requestId.current;
     setBusy(label);
@@ -77,11 +94,13 @@ export default function GovernancePage() {
     try {
       const response = await loader();
       if (id !== requestId.current) return;
-      setPack(response.data as AccessReviewPack | AuditExportPack);
+      setPack(response.data);
+      setPackResponse(response);
       setPackLabel(label);
     } catch (error) {
       if (id !== requestId.current) return;
       setPack(null);
+      setPackResponse(null);
       setActionError(
         error instanceof Error ? error.message : "The pack could not be generated.",
       );
@@ -96,6 +115,13 @@ export default function GovernancePage() {
     { id: "permission", label: "Permission", getValues: (role) => role.permissions },
   ]);
   const rolesPaging = useTablePagination(filteredRoles);
+  const packWarnings = Array.from(new Set([
+    ...warningStrings(packResponse?.warnings),
+    ...warningStrings(pack?.warnings),
+    ...warningStrings(pack?.provenance?.warnings),
+  ]));
+  const hasMalformedWarnings = malformedWarnings(packResponse) ||
+    malformedWarnings(pack) || malformedWarnings(pack?.provenance);
 
   // Read-only contextual Copilot over the already-loaded governance evidence.
   // Optional access-review/export enrichment is never a prerequisite; the
@@ -382,26 +408,43 @@ export default function GovernancePage() {
             <div>
               <h2 id="generated-pack-heading">{titleize(packLabel)} pack</h2>
               <p>
-                Generated {String(pack.generated_at ?? "just now")}. Provenance is
-                recorded inside the pack so a reviewer can trace every figure.
+                Generated {String(pack.provenance?.generated_at ?? pack.generated_at ?? "at an unreported time")}.
               </p>
             </div>
-            <button
-              type="button"
-              className="button button-secondary"
-              onClick={() => download(packLabel, pack)}
-            >
-              Download JSON
-            </button>
+            <div>
+              <button
+                type="button"
+                className="button button-secondary"
+                onClick={() => download(packLabel, pack)}
+              >
+                Download JSON
+              </button>
+              <button
+                type="button"
+                className="button button-secondary"
+                onClick={() => download(`${packLabel}-response-envelope`, packResponse)}
+              >
+                Download response envelope JSON
+              </button>
+            </div>
           </div>
           <div className="card-body">
-            {Array.isArray(pack.warnings) && pack.warnings.length > 0 && (
+            {packWarnings.length > 0 && (
               <StatePanel
                 title="This pack is partial"
-                message={pack.warnings.join(" ")}
+                message={packWarnings.join(" ")}
                 tone="error"
               />
             )}
+            {hasMalformedWarnings && (
+              <StatePanel
+                title="Pack warnings could not be interpreted"
+                message="The service returned malformed warnings. Review the response or contact an administrator."
+                tone="error"
+              />
+            )}
+            <p>The standalone pack does not include response metadata. Download the response envelope to retain the unchanged service response, including its warnings and evidence.</p>
+            {typeof pack.coverage_note === "string" && pack.coverage_note && <p>{pack.coverage_note}</p>}
             <details className="technical-disclosure">
               <summary>Inspect generated JSON</summary>
               <pre className="report-preview" tabIndex={0} aria-label="Generated pack JSON">{JSON.stringify(pack, null, 2)}</pre>
