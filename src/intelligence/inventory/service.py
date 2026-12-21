@@ -52,6 +52,11 @@ _group_page = group_page
 _status_warnings = status_warnings
 
 
+def _os_status_workspace_count(raw: Mapping[str, Any]) -> int | None:
+    count = raw.get("workspace_count", 0)
+    return None if count is None else int(count)
+
+
 @dataclass(frozen=True)
 class InventorySnapshot:
     observations: tuple[MachineObservation, ...]
@@ -130,7 +135,7 @@ class InventorySnapshot:
                         query_version=str(raw.get("query_version") or query_version),
                         row_count=int(raw.get("row_count", _count_source(observations, source_type))),
                         error=str(raw.get("error") or ""),
-                        workspace_count=int(raw.get("workspace_count", 0)),
+                        workspace_count=_os_status_workspace_count(raw),
                     )
                 )
         else:
