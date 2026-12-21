@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import re
 import time
 import uuid
 from collections.abc import Callable, Iterator, Mapping
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from typing import Any, ClassVar, Protocol
+from urllib.parse import parse_qsl, unquote
 
 import httpx
 
@@ -100,7 +102,12 @@ class FabricClient:
         path: str,
         *,
         params: Mapping[str, object] | None = None,
+        strict_items_response: bool = False,
     ) -> Iterator[dict[str, Any]]:
+        """Iterate pages, optionally validating the Core List Items response shape."""
+        if strict_items_response:
+            yield from self._iter_strict_items(path, params=params)
+            return
         base_path = path
         query: Mapping[str, object] | None = dict(params or {})
         next_path = path
@@ -135,6 +142,68 @@ class FabricClient:
                 next_path = base_path
                 query = {"continuationToken": token}
             else:
+                return
+
+    def _iter_strict_items(
+        self, path: str, *, params: Mapping[str, object] | None = None
+    ) -> Iterator[dict[str, Any]]:
+        initial_query = dict(params or {})
+        base_url = httpx.URL(self._trusted_url(path))
+        next_path = path
+        query: Mapping[str, object] | None = initial_query
+        while True:
+            page = self.request("GET", next_path, params=query)
+            if not isinstance(page, dict):
+                raise TypeError("Fabric item list response must be an object")
+            items = page.get("value")
+            if not isinstance(items, list) or any(not isinstance(item, dict) for item in items):
+                raise TypeError("Fabric item list response must contain an array of objects")
+            token = page.get("continuationToken")
+            uri = page.get("continuationUri")
+            if any(value is not None and not isinstance(value, str) for value in (token, uri)):
+                raise TypeError("Fabric item list response has an invalid continuation")
+            if token == "" and uri:
+                raise ValueError("Fabric pagination continuation conflicts with empty token")
+            cursor = _decode_continuation_token(token) if token else None
+            if uri:
+                try:
+                    url = httpx.URL(uri)
+                    same_collection = (
+                        url.is_absolute_url
+                        and not url.username
+                        and not url.password
+                        and not url.fragment
+                        and self._url_origin(url) == self._url_origin(base_url)
+                        and url.raw_path.split(b"?", 1)[0] == base_url.raw_path.split(b"?", 1)[0]
+                    )
+                except (ValueError, httpx.InvalidURL):
+                    same_collection = False
+                if not same_collection:
+                    raise ValueError("Fabric pagination continuation changed collection or origin")
+                try:
+                    raw_query = url.query.decode("ascii")
+                    _validate_percent_encoding(raw_query)
+                    uri_params = parse_qsl(raw_query, keep_blank_values=True, errors="strict")
+                except (UnicodeDecodeError, ValueError):
+                    raise ValueError("Fabric pagination continuation has an invalid query") from None
+                values: dict[str, str] = {}
+                for name, value in uri_params:
+                    if name in values or (
+                        name != "continuationToken" and initial_query.get(name) != value
+                    ):
+                        raise ValueError("Fabric pagination continuation changed filters")
+                    values[name] = value
+                uri_cursor = values.get("continuationToken")
+                if not uri_cursor or not uri_cursor.strip():
+                    raise ValueError("Fabric pagination continuation has no token")
+                if cursor is not None and cursor != uri_cursor:
+                    raise ValueError("Fabric pagination continuation token does not match URI")
+                cursor = uri_cursor
+            if cursor is not None:
+                next_path = path
+                query = {**initial_query, "continuationToken": cursor}
+            yield from items
+            if cursor is None:
                 return
 
     def _send(
@@ -236,6 +305,22 @@ class FabricClient:
         if not isinstance(payload, dict):
             raise TypeError("Fabric API returned a non-object JSON response")
         return payload
+
+
+def _decode_continuation_token(token: str) -> str:
+    _validate_percent_encoding(token)
+    try:
+        cursor = unquote(token, errors="strict")
+    except UnicodeDecodeError:
+        raise ValueError("Fabric pagination continuation token must be valid UTF-8") from None
+    if not cursor.strip():
+        raise ValueError("Fabric pagination continuation has an empty token")
+    return cursor
+
+
+def _validate_percent_encoding(value: str) -> None:
+    if re.search(r"%(?![0-9A-Fa-f]{2})", value):
+        raise ValueError("Fabric pagination continuation has invalid percent encoding")
 
 
 def _retry_delay(value: str | None, attempt: int) -> float:

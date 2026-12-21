@@ -31,7 +31,10 @@ class _FakeClient:
         response = httpx.Response(404, request=request)
         raise httpx.HTTPStatusError("synthetic missing item", request=request, response=response)
 
-    def iter_items(self, path: str, *, params: object = None) -> Iterator[dict[str, Any]]:
+    def iter_items(
+        self, path: str, *, params: object = None, strict_items_response: bool = False
+    ) -> Iterator[dict[str, Any]]:
+        assert strict_items_response
         self.calls.append(("LIST", path, params))
         yield from self.items
         if self.fail_after_items:

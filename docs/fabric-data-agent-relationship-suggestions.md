@@ -94,6 +94,29 @@ so this collision, while real, turned out not to be the actual blocker.
 
 ## How a human completes the loop today
 
+Name-based Data Agent discovery rejects detectably malformed workspace item-list
+responses instead of treating them as empty: each page must contain a `value`
+array of objects, continuation fields must be strings or null, and each item
+must have a usable `displayName`, nonzero UUID `id` and `workspaceId`, the requested
+workspace, and `type` `DataAgent`. A direct ID lookup checks the returned
+item's ID, workspace, type, and name as well (including the Gold grounding
+configuration caller). This follows the
+[Fabric List Items](https://learn.microsoft.com/en-us/rest/api/fabric/core/items/list-items)
+and [Get Item](https://learn.microsoft.com/en-us/rest/api/fabric/core/items/get-item)
+response shapes. Token pagination retains the `type` filter and decodes the
+percent-encoded token once, as in the
+[pagination example](https://learn.microsoft.com/en-us/rest/api/fabric/articles/pagination),
+before the HTTP client encodes it. Continuation URIs must point to the same
+collection and origin, contain a single token, preserve any supplied filter,
+and agree with a supplied token. A token extracted from a validated URI is sent
+with the original filter rather than following an unfiltered URI. These
+conservative checks may reject undocumented continuation formats. Pagination
+can run indefinitely if the service does not terminate; name-based discovery
+does not create or update until the listing completes. A well-formed but
+truncated response without continuation cannot be detected, and no consistent
+snapshot is guaranteed. These checks do not authorize creation, updates, or
+publication, and they do not change definition-update behavior.
+
 1. Run `scripts/deploy-relationship-suggestion-agent.py --publish` (safe
    to rerun — idempotently resolves the existing item by name and
    re-stages+republishes its definition).

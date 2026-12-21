@@ -50,7 +50,7 @@ from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
-from .fabric_client import FabricClient
+from .fabric_client import FabricClient, canonical_fabric_id
 
 if TYPE_CHECKING:
     from ontology_discovery.generation_resolver import (
@@ -108,15 +108,44 @@ class DataAgentManager:
 
     def resolve(self, *, item_id: str = "", display_name: str = "") -> dict[str, Any] | None:
         if item_id:
-            return self.client.request("GET", f"{self.base_path}/{item_id}")
-        matches = [
-            item
-            for item in self.client.iter_items(self.base_path, params={"type": self.ITEM_TYPE})
-            if str(item.get("displayName") or "") == display_name
-        ]
+            item_id = canonical_fabric_id(item_id, "Fabric item ID")
+            item = self.client.request("GET", f"{self.base_path}/{item_id}")
+            self._validate_resolved_item(item, source="Fabric item", expected_id=item_id)
+            return item
+        matches = []
+        for item in self.client.iter_items(
+            self.base_path,
+            params={"type": self.ITEM_TYPE},
+            strict_items_response=True,
+        ):
+            self._validate_resolved_item(item, source="Fabric item list")
+            name = item["displayName"]
+            if name == display_name:
+                matches.append(item)
         if len(matches) > 1:
             raise ValueError(f"Multiple Fabric data agents named {display_name!r}; configure item_id")
         return matches[0] if matches else None
+
+    def _validate_resolved_item(
+        self, item: dict[str, Any], *, source: str, expected_id: str | None = None
+    ) -> None:
+        if not isinstance(item, dict):
+            raise TypeError(f"{source} contains invalid item metadata")
+        try:
+            item_id = canonical_fabric_id(item.get("id"), "Fabric item ID")
+            item_workspace = canonical_fabric_id(item.get("workspaceId"), "Fabric workspace ID")
+            workspace = canonical_fabric_id(self.workspace_id, "Fabric workspace ID")
+        except (TypeError, ValueError):
+            raise TypeError(f"{source} contains invalid item identity") from None
+        if (
+            item_workspace != workspace
+            or item.get("type") != self.ITEM_TYPE
+            or (expected_id is not None and item_id != expected_id)
+        ):
+            raise TypeError(f"{source} contains mismatched item identity or type")
+        name = item.get("displayName")
+        if not isinstance(name, str) or not name.strip():
+            raise TypeError(f"{source} contains an item without a usable display name")
 
     def create(
         self,
