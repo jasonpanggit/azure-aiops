@@ -39,6 +39,19 @@ Runtime request selection is fail closed:
 
 ### Specialist MCP identity staging
 
+The Operations MCP dispatcher emits `mcp_authorization` INFO events through
+`uvicorn.error.aiops.mcp` for tool listings and evaluated or rejected calls.
+Events omit the subject, scope, arguments and evidence; reviewed tool and
+specialist names and fixed outcome labels are retained. The correlation ID is
+logged only in 32-hex or hyphenated UUID form, otherwise as `unknown`; it
+matches the existing HTTP response header when accepted. A UUID supplied by a
+caller is still potentially identifying. `not_evaluated` does not mean allowed
+or denied, and an allowed dispatch may still return a denied tool result.
+These diagnostic events are not a complete audit trail: malformed protocol
+requests and exceptions before event emission are not covered. The existing
+in-memory dispatcher audit entries remain separate and contain actor, scope and
+evidence; apply appropriate access and retention controls.
+
 `allowed_tools` limits the Foundry tool definition; it does not identify the
 agent to the backend. The existing `ProjectManagedIdentity` connection sends
 the same project subject for every specialist. The API intentionally gives
