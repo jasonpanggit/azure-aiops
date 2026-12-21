@@ -36,11 +36,34 @@ The historical TMDL export demonstrates an entity partition with an
 `expressionSource`, but it is a separate 476-part definition and does not
 establish the correct source binding or current column schema for a new JSON
 model. Some current Gold schemas include list-valued columns, for which the
-local validator has no supported type. A safe compatible builder needs a
+local validator has no supported type. A source-backed model needs a
 revision-pinned published Gold contract, reviewed supported column/type and
 metadata mappings, and a documented source-expression and binding contract.
 The historical export alone cannot supply those decisions. This is an offline
 design prerequisite, not authorization for a live comparison or deployment.
+
+The historical architecture document described a physical bootstrap exposing
+technical ingestion, metadata and ontology tables alongside curated tables,
+with many timestamps represented as strings. Treat that description as
+historical context, not a validated inventory of the current model. A curated
+analytical model should review table visibility, timestamp types and semantic
+metadata against current source contracts; visibility alone is not access
+control. See the [analytical design](FABRIC_ENHANCEMENT_PLAN.md#6-analytical-semantic-model-design).
+
+## Offline candidate assembly
+
+`fabric.semantic_model_candidate.build_semantic_model_candidate` is an opt-in
+offline path. It takes caller-supplied table names, column metadata, a nonempty
+named source expression and optional generation/alias information. It binds
+each partition to that expression and runs the local structural validator;
+structural rejection raises `ValueError`. It does not derive or verify source
+schemas or bindings. The validator's unsupported metadata and type
+restrictions still apply.
+
+This candidate path is separate from `deploy_semantic_model`: it neither
+deploys nor changes the default deployment scaffold or adds a deployment gate.
+Local validation does not establish source authority, access, Fabric
+acceptance, or queryability.
 
 ## Checking a saved snapshot
 
