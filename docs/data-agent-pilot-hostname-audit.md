@@ -14,6 +14,13 @@ The manifest is a JSON object with `environment_id`,
 the exact manifest bytes. The digest checks consistency with the caller's
 expected bytes; it does not authenticate or approve the manifest.
 
+The separate, offline ingress-control manifest parser requires an explicit
+top-level `location` and an explicit `target_port` for each app, in addition
+to the fields above. The hostname audit manifest shown here does not provide
+those values and cannot be used to construct control targets. Do not infer
+them; a separately supplied control manifest and its own exact-byte digest
+are required. Parsing it does not authorize or qualify ingress changes.
+
 Observed metadata is a JSON object on standard input containing an
 `environment` and `apps` with `api` and `web`. These values are sanitized
 objects in the Azure Resource Manager GET response shape: environment `id` and

@@ -17,6 +17,7 @@ from intelligence.vulnerability.exposure_prefetch import (
     extract_canonical_exposure_ids,
 )
 from intelligence.vulnerability.models import CVE, SecurityUpdate
+from storage.delta_writer import DeltaWriteMode, DeltaWriter
 from storage.onelake_documents import (
     DocumentConflictError,
     DocumentSnapshot,
@@ -738,6 +739,37 @@ def test_persisted_cursor_advances_past_a_due_failed_target(tmp_path) -> None:
     assert stored["prefetch"]["cve_cursor"].startswith("CVE-2026-9001|")
 
 
+def test_checkpoint_survives_legacy_cache_write(tmp_path) -> None:
+    clock = _Clock()
+    seed, _cache, _nvd, _events = _service(
+        tmp_path, clock, cve_ids=("CVE-2026-9001", "CVE-2026-9002"), max_items=6
+    )
+    assert seed.run().selected_count == 6
+    clock.advance(seconds=61)
+    service, cache, _nvd, _events = _service(
+        tmp_path, clock, cve_ids=("CVE-2026-9001", "CVE-2026-9002"), max_items=1
+    )
+    first = service.run()
+    store = OneLakeDocumentStore(tmp_path)
+    before = store.read("enrichment/items.json")
+    assert first.outcomes[0]["source"] == "nvd"
+    assert before["prefetch"]["cve_cursor"] == "CVE-2026-9001|1|nvd"
+    cache.set("legacy", {"safe": True})
+    after = store.read("enrichment/items.json")
+    assert after["prefetch"]["cve_cursor"] == before["prefetch"]["cve_cursor"]
+    assert after["prefetch"]["generation_id"] == before["prefetch"]["generation_id"]
+    assert after["entries"]["legacy"]["value"] == {"safe": True}
+    clock.advance(seconds=61)
+    resumed, _cache, _nvd, _events = _service(
+        tmp_path, clock, cve_ids=("CVE-2026-9001", "CVE-2026-9002"), max_items=1
+    )
+
+    second = resumed.run()
+    assert [(row["source"], row["identifier"]) for row in second.outcomes] == [
+        ("epss", "CVE-2026-9001")
+    ]
+
+
 def test_partial_provider_failure_preserves_lkg_and_sanitizes_report(tmp_path) -> None:
     clock = _Clock()
     service, cache, nvd, _events = _service(
@@ -759,6 +791,7 @@ def test_partial_provider_failure_preserves_lkg_and_sanitizes_report(tmp_path) -
     assert report.failed_count == 1
     assert failed["payload"] == previous["payload"]
     assert failed["provenance_hash"] == previous["provenance_hash"]
+    assert failed["source_at"] == previous["source_at"]
     assert failed["safe_error_code"] == "provider_unavailable"
     assert "secret provider payload" not in serialized
     assert set(report.outcomes[0]) == {
@@ -770,6 +803,112 @@ def test_partial_provider_failure_preserves_lkg_and_sanitizes_report(tmp_path) -
         "stale",
         "safe_error_code",
     }
+
+
+def test_invalid_provider_timestamp_is_a_per_item_failure(tmp_path, monkeypatch) -> None:
+    clock = _Clock()
+    service, cache, nvd, _events = _service(
+        tmp_path, clock, cve_ids=("CVE-2026-9001",), max_items=3
+    )
+    service.run()
+    previous = cache.get_record("nvd", "CVE-2026-9001", now=clock.now)
+    clock.advance(seconds=61)
+    monkeypatch.setattr(
+        nvd, "fetch_item",
+        lambda identifier: (CVE(cve_id=identifier), "invalid provider timestamp"),
+    )
+
+    report = service.run()
+    failed = cache.get_record("nvd", "CVE-2026-9001", now=clock.now)
+    assert report.status == "partial"
+    assert report.failed_count == 1
+    assert failed["safe_error_code"] == "malformed_response"
+    assert failed["payload"] == previous["payload"]
+    assert failed["source_at"] == previous["source_at"]
+    assert {row["source"] for row in report.outcomes if row["status"] == "succeeded"} == {
+        "epss", "kev"
+    }
+
+
+def test_factory_reads_delta_tables_from_aiops_home(tmp_path, monkeypatch) -> None:
+    from scripts import refresh_exposure_enrichment as cli
+
+    root = tmp_path / "aiops"
+    OneLakeDocumentStore(root).write(
+        "exposure/gold-generation-pointer.json",
+        {"readable_generation_id": "generation-7", "revision": 1},
+        expected_revision=0,
+    )
+    rows = {
+        "gold_exposure_facts": {
+            "read_model_generation_id": "generation-7",
+            "weakness_kind": "kb", "weakness_id": "KB5030001", "active": True,
+        },
+        "gold_exposure_current": {
+            "projection_generation_id": "generation-7",
+            "weakness_kind": "cve", "weakness_id": "CVE-2026-9001", "active": True,
+        },
+        "gold_container_exposure_current": {"cve_id": "CVE-2026-9002"},
+        "silver_patch_findings": {"kb_id": "5030002"},
+        "silver_defender_findings": {"cve_id": "CVE-2026-9003"},
+        "silver_container_image_exposure": {"cve_ids": ["CVE-2026-9004"]},
+    }
+    for table, row in rows.items():
+        DeltaWriter().write(
+            root / "Tables" / table, [{**row, "unrelated": "not projected"}],
+            mode=DeltaWriteMode.OVERWRITE, required_columns=None,
+        )
+    monkeypatch.setenv("AIOPS_HOME", str(root))
+    monkeypatch.setenv("AIOPS_CONNECTION_HOME", str(root / "connections"))
+    service = cli._build_prefetch_service(max_items=1)
+
+    identifiers = service.discovery.discover()
+    assert identifiers.generation_id == "generation-7"
+    assert identifiers.kb_ids == ("KB5030001", "KB5030002")
+    assert identifiers.cve_ids == (
+        "CVE-2026-9001", "CVE-2026-9002", "CVE-2026-9003", "CVE-2026-9004",
+    )
+    assert cli._build_table_reader(str(root))(
+        "silver_patch_findings", ("kb_id",)
+    ) == ({"kb_id": "5030002"},)
+
+
+@pytest.mark.parametrize(
+    "conflict",
+    (["--all-due"], ["--source", "nvd"], ["--id", "CVE-2026-9001"], ["--force"]),
+)
+def test_cli_rejects_conflicting_prefetch_modes(conflict) -> None:
+    from scripts.refresh_exposure_enrichment import main
+
+    output = io.StringIO()
+    result = main(
+        ["--prefetch-generation", *conflict],
+        prefetch_factory=lambda **_kwargs: pytest.fail("must reject before building"),
+        stdout=output,
+    )
+    assert result == 2
+    assert json.loads(output.getvalue())["safe_error_code"] == "invalid_refresh_contract"
+
+
+def test_cli_reports_real_partial_outcomes_without_provider_payloads(tmp_path) -> None:
+    from scripts.refresh_exposure_enrichment import main
+
+    clock = _Clock()
+    service, _cache, nvd, _events = _service(
+        tmp_path, clock, cve_ids=("CVE-2026-9001",), max_items=3
+    )
+    nvd.fail = True
+    output = io.StringIO()
+    result = main(
+        ["--prefetch-generation", "--max-items", "3"],
+        prefetch_factory=lambda *, max_items: service,
+        stdout=output,
+    )
+    report = json.loads(output.getvalue())
+    assert result == 0
+    assert report["status"] == "partial"
+    assert report["failed_count"] == 1
+    assert "secret provider payload" not in output.getvalue()
 
 
 def test_cli_generation_prefetch_emits_bounded_safe_report() -> None:

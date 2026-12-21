@@ -370,6 +370,43 @@ def test_revision_conflict_is_retried_only_once(
     assert len(transport.requests) == 4
 
 
+@pytest.mark.parametrize(
+    "details",
+    [
+        {"reason": "non_production_environment_required"},
+        {"current_revision": True},
+        {"current_revision": -1},
+    ],
+)
+def test_conflict_without_valid_revision_is_not_retried(
+    azure_config_dir: Path,
+    details: dict[str, object],
+) -> None:
+    transport = FakeTransport(
+        [
+            _response(200, {"data": {}}),
+            _response(403, {"error": {"code": "forbidden"}}),
+            _response(409, {"error": {"code": "conflict", "details": details}}),
+            _accepted(),
+        ]
+    )
+
+    report = collector.collect_evidence(
+        _config(azure_config_dir),
+        {"connection_id": CONNECTION_ID},
+        env=_environment(),
+        runner=_runner_spy([]),
+        transport=transport,
+        nonce_factory=lambda: "non-revision-conflict",
+    )
+
+    assert report["status"] == "FAIL"
+    assert report["failure_status"] == "maintenance_conflict_revision_missing"
+    assert report["request_count"] == 3
+    assert [request["method"] for request in transport.requests] == ["GET", "POST", "POST"]
+    assert transport.requests[-1]["token"] == MAINTENANCE_TOKEN
+
+
 @pytest.mark.parametrize("accepted_status", [200, 201, 202])
 def test_only_success_statuses_with_durable_authorized_command_are_accepted(
     azure_config_dir: Path,

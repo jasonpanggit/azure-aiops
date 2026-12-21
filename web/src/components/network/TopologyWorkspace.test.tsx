@@ -742,6 +742,68 @@ describe("TopologyWorkspace export and selection honesty", () => {
     expect(screen.queryByText(/Partial topology —/)).not.toBeInTheDocument();
   });
 
+  it("retains a matching selection when filtering by a normalized search", () => {
+    const onSelectionChange = vi.fn();
+    renderWorkspace({ onSelectionChange });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Select first graph node" }),
+    );
+    const selection = onSelectionChange.mock.lastCall?.[0];
+    expect(selection).toEqual(
+      expect.objectContaining({
+        node: expect.objectContaining({ label: "vnet-0" }),
+        edge: null,
+      }),
+    );
+
+    fireEvent.change(
+      screen.getByRole("textbox", { name: "Highlight topology nodes by name" }),
+      { target: { value: "  VNET-0  " } },
+    );
+    fireEvent.click(
+      screen.getByRole("checkbox", { name: "Filter (hide non-matches)" }),
+    );
+
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(onSelectionChange).toHaveBeenLastCalledWith(selection);
+    expect(
+      screen.queryByText(/Selection cleared — the selected resource is hidden/),
+    ).not.toBeInTheDocument();
+  });
+
+  it("keeps an unmatched highlighted selection until filtering hides it", async () => {
+    const onSelectionChange = vi.fn();
+    renderWorkspace({ onSelectionChange });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Select first graph node" }),
+    );
+    const selection = onSelectionChange.mock.lastCall?.[0];
+    expect(selection?.node).toEqual(expect.objectContaining({ label: "vnet-0" }));
+
+    fireEvent.change(
+      screen.getByRole("textbox", { name: "Highlight topology nodes by name" }),
+      { target: { value: "does-not-match-selected-node" } },
+    );
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(onSelectionChange).toHaveBeenLastCalledWith(selection);
+
+    fireEvent.click(
+      screen.getByRole("checkbox", { name: "Filter (hide non-matches)" }),
+    );
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
+    );
+    expect(onSelectionChange).toHaveBeenLastCalledWith({ node: null, edge: null });
+    expect(
+      screen.getByText(
+        "Selection cleared — the selected resource is hidden by the current filter.",
+      ).closest('[role="status"]'),
+    ).not.toBeNull();
+    expect(
+      screen.getByRole("application", { name: "Interactive network topology graph" }),
+    ).toHaveFocus();
+  });
+
   it("clears a selected node when a changed filter hides it", async () => {
     renderWorkspace();
     fireEvent.click(
