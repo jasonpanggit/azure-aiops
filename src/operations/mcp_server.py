@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 from collections.abc import Mapping
 from typing import Any
@@ -17,7 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 
 from operations.specialist_manifest import load_specialist_manifest
 
-LOGGER = logging.getLogger("aiops.mcp")
+LOGGER = logging.getLogger("uvicorn.error.aiops.mcp")
 MCP_VERSION = "2025-06-18"
 MAX_MESSAGE_BYTES = 128 * 1024
 MAX_ARGUMENT_BYTES = 32 * 1024
@@ -42,6 +43,10 @@ REVIEWED_TOOLS = tuple(
     )
 )
 _LEGACY_REVIEWED_TOOLS = _SPECIALIST_MANIFEST.legacy_operations_mcp_tools
+_AUDIT_CORRELATION = re.compile(
+    r"(?:[0-9a-fA-F]{32}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-"
+    r"[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})"
+)
 
 
 class MCPRequest(BaseModel):
@@ -237,6 +242,34 @@ def _safe_size(value: Any, maximum: int) -> bool:
         return False
 
 
+def _audit_authorization(
+    correlation_id: str,
+    specialist_id: str | None,
+    operation: str,
+    tool: str,
+    decision: str,
+    status: str,
+    duration_ms: int | None = None,
+) -> None:
+    correlation = (
+        correlation_id
+        if isinstance(correlation_id, str) and _AUDIT_CORRELATION.fullmatch(correlation_id)
+        else "unknown"
+    )
+    if not specialist_id:
+        specialist = "legacy"
+    elif specialist_id == "ontology_curator" or specialist_id in _SPECIALIST_MANIFEST.specialist_ids:
+        specialist = specialist_id
+    else:
+        specialist = "unknown"
+    LOGGER.info(
+        "mcp_authorization correlation_id=%s specialist=%s operation=%s "
+        "tool=%s decision=%s status=%s duration_ms=%s",
+        correlation, specialist, operation, tool if tool in REVIEWED_TOOLS else "unknown",
+        decision, status, duration_ms if duration_ms is not None else "unknown",
+    )
+
+
 class MCPServer:
     """Per-process bounded dispatcher.  It contains no provider access."""
 
@@ -262,6 +295,10 @@ class MCPServer:
         except ValidationError:
             return _error(-32600, "Invalid MCP request", request_id)
         if self.calls >= MAX_CALLS and request.method == "tools/call":
+            _audit_authorization(
+                correlation_id, specialist_id, "tools/call",
+                str(request.params.get("name") or ""), "not_evaluated", "budget_exhausted",
+            )
             return {
                 "jsonrpc": "2.0", "id": request.id,
                 "result": {
@@ -286,6 +323,9 @@ class MCPServer:
                 reviewed_tools_for_specialist(specialist_id)
                 if specialist_id
                 else _LEGACY_REVIEWED_TOOLS
+            )
+            _audit_authorization(
+                correlation_id, specialist_id, "tools/list", "", "allowed", "listed",
             )
             return {
                 "jsonrpc": "2.0",
@@ -313,11 +353,14 @@ class MCPServer:
             }
 
         if name not in REVIEWED_TOOLS:
+            _audit_authorization(correlation_id, specialist_id, "tools/call", name, "denied", "unauthorized")
             return _tool_error("Unknown or unauthorized tool")
         if specialist_id:
             if name not in reviewed_tools_for_specialist(specialist_id):
+                _audit_authorization(correlation_id, specialist_id, "tools/call", name, "denied", "unauthorized")
                 return _tool_error("Unknown or unauthorized tool")
         elif name not in _LEGACY_REVIEWED_TOOLS:
+            _audit_authorization(correlation_id, specialist_id, "tools/call", name, "denied", "unauthorized")
             return _tool_error("Unknown or unauthorized tool")
         try:
             args, missing = validate_tool_arguments(
@@ -326,6 +369,7 @@ class MCPServer:
                 require_required=False,
             )
         except ValueError:
+            _audit_authorization(correlation_id, specialist_id, "tools/call", name, "not_evaluated", "invalid_arguments")
             return _tool_error("Invalid tool arguments")
 
         if name == "incidents":
@@ -335,6 +379,7 @@ class MCPServer:
                 args.get("scenario") in OBSERVABILITY_SCENARIOS
                 and specialist_id != "resource_health_observability"
             ):
+                _audit_authorization(correlation_id, specialist_id, "tools/call", name, "denied", "unauthorized")
                 return _tool_error("Unknown or unauthorized tool")
 
         if missing:
@@ -352,6 +397,7 @@ class MCPServer:
             # model see that the call yielded nothing and carry on with the
             # tools that did return evidence. The tool still never executes
             # without its arguments, so nothing is under-scoped.
+            _audit_authorization(correlation_id, specialist_id, "tools/call", name, "allowed", "missing_arguments")
             return {
                 "jsonrpc": "2.0", "id": request.id,
                 "result": {
@@ -397,10 +443,10 @@ class MCPServer:
             "status": result.status,
             "evidence": output.get("evidence", []),
         })
-        LOGGER.info(
-            "mcp_tool_call correlation_id=%s actor=%s scope=%s tool=%s status=%s duration_ms=%.0f",
-            correlation_id, getattr(principal, "subject", ""), scope.to_dict(), name,
-            result.status, (time.monotonic() - started) * 1000,
+        _audit_authorization(
+            correlation_id, specialist_id, "tools/call", name, "allowed",
+            result.status if result.status in {"ok", "empty", "partial", "unavailable", "denied"} else "unknown",
+            max(0, min(round((time.monotonic() - started) * 1000), 86_400_000)),
         )
         return {
             "jsonrpc": "2.0", "id": request.id,
