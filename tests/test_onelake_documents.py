@@ -539,6 +539,34 @@ def test_remote_listing_of_confirmed_missing_prefix_is_empty(tmp_path):
     assert store.list_names("state/missing", limit=1) == ([], None)
 
 
+@pytest.mark.parametrize("phase", ["by_page", "next"])
+@pytest.mark.parametrize("code", ["PathNotFound", "CapacityNotActive", "NotFound", None])
+def test_remote_lazy_listing_only_treats_confirmed_missing_path_as_empty(
+    tmp_path, phase, code,
+):
+    from azure.core.exceptions import ResourceNotFoundError
+
+    error = _not_found_error(code)
+
+    class _Pages:
+        def by_page(self, *, continuation_token):
+            if phase == "by_page":
+                raise error
+            return self
+
+        def __next__(self):
+            raise error
+
+    store = _remote_store(tmp_path, object())
+    store._file_system_client.get_paths = lambda **_kwargs: _Pages()
+    if code == "PathNotFound":
+        assert store.list_names("state/missing", limit=1) == ([], None)
+    else:
+        with pytest.raises(ResourceNotFoundError) as raised:
+            store.list_names("state/missing", limit=1)
+        assert raised.value is error
+
+
 @pytest.mark.parametrize("code", ["CapacityNotActive", "NotFound", None])
 def test_remote_replace_surfaces_unavailable_storage(tmp_path, monkeypatch, code):
     from azure.core.exceptions import ResourceNotFoundError
