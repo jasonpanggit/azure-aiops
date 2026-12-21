@@ -216,7 +216,7 @@ def test_read_only_issuer_cannot_issue_without_authority_client(scenario):
 
 
 @pytest.mark.parametrize(
-    "failure", ["revocation", "signature", "catalog", "session", "release"]
+    "failure", ["revocation", "signature", "catalog", "session", "release", "expiry"]
 )
 def test_read_only_validation_does_not_relax_live_gates(scenario, failure):
     s = scenario
@@ -228,6 +228,8 @@ def test_read_only_validation_does_not_relax_live_gates(scenario, failure):
         s.control.read_attempt.return_value = {"catalog_json": "{}"}
     elif failure == "session":
         s.control.read_control.return_value["epoch"] = 2
+    elif failure == "expiry":
+        s.clock.return_value = s.now + timedelta(minutes=2)
     else:
         s.reader.read.side_effect = MaintenanceDenied("maintenance_release_absent")
     with pytest.raises(MaintenanceDenied):
@@ -314,6 +316,26 @@ def test_signed_wrong_binding_never_reaches_authority(scenario, field, value):
     with pytest.raises(MaintenanceDenied):
         s.issuer.issue("admit")
     s.authority.record_grant.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "tenant_id",
+        "subscription_id",
+        "connection_id",
+        "workspace_id",
+        "item_id",
+        "definition_fingerprint",
+    ],
+)
+def test_signed_review_rejects_each_wrong_target_component(scenario, field):
+    scenario.payload["target"][field] = "different-synthetic-value"
+    scenario.sign()
+    with pytest.raises(MaintenanceDenied, match="binding_mismatch"):
+        scenario.issuer.issue("admit")
+    scenario.authority.record_grant.assert_not_called()
+    scenario.control.read_control.assert_not_called()
 
 
 def test_tampered_signature_fails(scenario):
