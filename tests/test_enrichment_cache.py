@@ -71,6 +71,32 @@ def test_get_entry_exposes_age_for_per_value_ttls(tmp_path):
     assert age == pytest.approx(100)
 
 
+def test_invalid_persisted_timestamps_are_ignored_without_losing_valid_entries(caplog):
+    class _Store:
+        def read(self, name):
+            return {
+                "entries": {
+                    "infinite": {"at": "Infinity", "value": "bad"},
+                    "negative_infinite": {"at": "-Infinity", "value": "bad"},
+                    "nan": {"at": "NaN", "value": "bad"},
+                    "overflow": {"at": 10**400, "value": "bad"},
+                    "invalid": {"at": "not-a-timestamp", "value": "bad"},
+                    "valid": {"at": 940, "value": "good"},
+                }
+            }
+
+    cache = EnrichmentCache("cache/feed.json", store=_Store(), clock=_Clock())
+    for key in ("infinite", "negative_infinite", "nan", "overflow", "invalid"):
+        assert cache.get_entry(key) == (False, None, 0.0)
+    assert cache.get_entry("valid") == (True, "good", 60)
+    assert cache.get("valid", ttl_seconds=60) == (False, None)
+    assert cache.get("valid", ttl_seconds=61) == (True, "good")
+    assert [record.getMessage() for record in caplog.records] == [
+        "enrichment_cache_invalid_timestamps count=5"
+    ]
+    assert caplog.records[0].levelname == "WARNING"
+
+
 def test_cache_survives_a_new_process(tmp_path):
     """The whole point of the OneLake tier: a fresh instance (a restarted
     replica) reads back what a previous one wrote."""

@@ -203,6 +203,40 @@ def test_granular_container_products_preserve_tag_aliases_and_per_cve_evidence()
     assert moved.logical_images[0]["imageTags"] == ["v2"]
 
 
+def test_granular_container_products_canonicalize_digest_case() -> None:
+    lowercase = _granular_image_row(
+        "openssl", ["Critical"], ["CVE-2026-1001"], digest=DIGEST_A
+    )
+    uppercase = _granular_image_row(
+        "openssl", ["Critical"], ["CVE-2026-1001"], digest=DIGEST_A.upper()
+    )
+
+    lower_products = normalize_container_image_products([lowercase], OBSERVED)
+    upper_products = normalize_container_image_products([uppercase], OBSERVED)
+    products = normalize_container_image_products([lowercase, uppercase], OBSERVED)
+
+    assert len(lower_products.digests) == len(upper_products.digests) == 1
+    assert len(lower_products.vulnerability_observations) == 1
+    assert len(upper_products.vulnerability_observations) == 1
+    assert upper_products.digests[0]["imageDigest"] == DIGEST_A
+    assert (
+        upper_products.digests[0]["imageDigestId"]
+        == lower_products.digests[0]["imageDigestId"]
+    )
+    assert (
+        upper_products.vulnerability_observations[0]["vulnerabilityObservationId"]
+        == lower_products.vulnerability_observations[0]["vulnerabilityObservationId"]
+    )
+    assert len(products.digests) == 1
+    assert products.digests[0]["imageDigest"] == DIGEST_A
+    assert len(products.vulnerability_observations) == 1
+    assert products.vulnerability_observations[0]["imageDigest"] == DIGEST_A
+    assert (
+        products.vulnerability_observations[0]["imageDigestId"]
+        == products.digests[0]["imageDigestId"]
+    )
+
+
 def test_granular_container_products_reject_conflicting_source_digest_evidence() -> None:
     first = _granular_image_row(
         "openssl",
