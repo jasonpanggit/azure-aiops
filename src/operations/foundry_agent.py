@@ -997,6 +997,23 @@ class FoundryPromptAgent:
                 raise FoundryAgentError(
                     "Foundry agent request exceeded its time budget"
                 ) from exc
+        output = response.get("output")
+        if output is not None:
+            if not isinstance(output, list) or any(not isinstance(item, dict) for item in output):
+                raise FoundryAgentError("Foundry agent returned invalid output")
+            for item in output:
+                output_type = item.get("type")
+                if output_type is None:
+                    if "content" not in item or set(item) - {"content", "id", "role", "status"}:
+                        raise FoundryAgentError("Foundry agent returned invalid untyped output")
+                    continue
+                if not isinstance(output_type, str):
+                    raise FoundryAgentError("Foundry agent returned invalid output")
+                if (
+                    output_type.endswith(("_call", "_call_output"))
+                    or output_type == "mcp_approval_request"
+                ):
+                    raise FoundryAgentError("Foundry agent returned unexpected tool activity")
         text = _extract_text(response)
         if not text:
             raise FoundryAgentError("Foundry agent returned an empty answer")
