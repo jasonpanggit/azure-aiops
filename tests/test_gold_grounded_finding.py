@@ -100,3 +100,13 @@ def test_parse_gold_grounded_findings_fails_closed_on_malformed_evidence() -> No
     )
 
     assert findings == []
+
+
+@pytest.mark.parametrize("invalid_line", ["{bad json", '{"finding_id":"incomplete"}'])
+@pytest.mark.parametrize("invalid_first", [False, True])
+def test_parse_gold_grounded_findings_rejects_mixed_invalid_object_batches(
+    invalid_line: str, invalid_first: bool
+) -> None:
+    valid_line = GoldGroundedFinding.model_validate(_valid_finding_payload()).model_dump_json()
+    lines = [invalid_line, valid_line] if invalid_first else [valid_line, invalid_line]
+    assert parse_gold_grounded_findings("\n".join(lines)) == []
