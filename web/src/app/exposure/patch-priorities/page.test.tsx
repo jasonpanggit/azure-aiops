@@ -421,6 +421,92 @@ describe("Patch priorities", () => {
     expect(detailUrl.searchParams.has("cursor")).toBe(false);
   });
 
+  it("submits a KB search within scope and restarts the bound result page", async () => {
+    navigation.params = new URLSearchParams(
+      "subscription=sub-1&q=kernel&severity=critical&page_size=25&cursor=old-cursor&page=2&generation=generation-17",
+    );
+    const view = render(<PatchPrioritiesPage />);
+    await screen.findByText("KB600001");
+    navigation.replace.mockClear();
+
+    const search = screen.getByRole("searchbox", {
+      name: "Search patches and vulnerabilities",
+    });
+    fireEvent.change(search, { target: { value: "  KB600002  " } });
+    fireEvent.keyDown(search, { key: "Enter" });
+
+    expect(navigation.replace).toHaveBeenCalledTimes(1);
+    const destination = new URL(navigation.replace.mock.calls[0][0], "http://localhost");
+    expect(destination.searchParams.get("q")).toBe("KB600002");
+    expect(destination.searchParams.get("subscription")).toBe("sub-1");
+    expect(destination.searchParams.get("severity")).toBe("critical");
+    expect(destination.searchParams.has("cursor")).toBe(false);
+    expect(destination.searchParams.has("generation")).toBe(false);
+    expect(destination.searchParams.has("page")).toBe(false);
+
+    const response = exposureEnvelope();
+    const filters = [
+      { field: "search", operator: "contains", value: "KB600002" },
+      { field: "severity", operator: "eq", value: "critical" },
+    ];
+    const completeness = {
+      ...response.data.completeness,
+      represented: 1,
+      total: 1,
+      excluded: 0,
+    };
+    api.exposureItems.mockClear();
+    api.exposureItems.mockResolvedValueOnce({
+      ...response,
+      data: {
+        ...response.data,
+        total_count: 1,
+        items: [{
+          ...response.data.items[0],
+          exposure_id: "exposure-server-1-kb600002",
+          weakness_id: "KB600002",
+          recommendation: "Install KB600002",
+          finding_title: "KB600002 security update",
+          detail_path: "/exposure/kbs/KB600002",
+          evidence_refs: [{ source_id: "aum-server-1-kb600002" }],
+        }],
+        next_cursor: null,
+        applied: { ...response.data.applied, filters },
+        completeness,
+        contract: {
+          ...response.data.contract,
+          query: { ...response.data.contract.query, filters },
+          counts: { ...response.data.contract.counts, returned: 1, represented: 1, total: 1, excluded: 0 },
+          completeness,
+        },
+      },
+      pagination: { ...response.pagination, total: 1, next_cursor: null },
+    });
+    navigation.params = destination.searchParams;
+    view.rerender(<PatchPrioritiesPage />);
+
+    await waitFor(() => expect(api.exposureItems).toHaveBeenCalledTimes(1));
+    expect(api.exposureItems).toHaveBeenCalledWith(
+      expect.objectContaining({
+        scope: { subscription: ["sub-1"] },
+        filters: expect.objectContaining({
+          search: "KB600002",
+          severity: "critical",
+          target_kind: "server",
+          source_family: "aum",
+        }),
+        cursor: null,
+        cursorHistory: [],
+        page: 1,
+        generation: "",
+      }),
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
+    expect(await screen.findByRole("link", { name: "KB600002" })).toBeVisible();
+    expect(screen.getByText("KB600002 security update")).toBeVisible();
+    expect(screen.queryByRole("link", { name: "KB600001" })).not.toBeInTheDocument();
+  });
+
   it("keeps current rows while a canonical server filter request is pending", async () => {
     render(<PatchPrioritiesPage />);
     await screen.findByText("KB600001");
