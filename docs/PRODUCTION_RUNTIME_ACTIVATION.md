@@ -51,15 +51,41 @@ exports credentials or bearer tokens. See
 [`runbooks/copilot-orchestration-rollout.md`](runbooks/copilot-orchestration-rollout.md)
 for the exact external onboarding evidence required before live parity.
 
-For future rollback validation, compare MAF against the deterministic baseline:
+For future rollback validation, after all required deployment approvals, set
+`API_URL`, `AIOPS_ENTRA_API_AUDIENCE`, and `AZURE_SUBSCRIPTION_ID` from the
+verified setup for the intended deployment. Compare MAF against the
+deterministic baseline. First, deploy and evaluate the deterministic mode:
 
 ```bash
+(
+set -e
+: "${API_URL:?Set API_URL from the verified deployment setup}"
+: "${AIOPS_ENTRA_API_AUDIENCE:?Set the verified API audience}"
+: "${AZURE_SUBSCRIPTION_ID:?Set the authorized subscription}"
 AIOPS_AGENT_ORCHESTRATION_MODE=deterministic ./infra/scripts/deploy.sh apply
-python3 scripts/evaluate_agents.py --out .planning/eval/deterministic.json
+python3 scripts/evaluate_agents.py --api "$API_URL" --resource "$AIOPS_ENTRA_API_AUDIENCE" \
+  --subscription "$AZURE_SUBSCRIPTION_ID" --out .planning/eval/deterministic.json
+)
+```
+
+Before deploying MAF, independently verify that the saved baseline covers the
+intended full corpus and has no timed-out or failed cases. A zero evaluator
+exit code alone does not establish a complete baseline. Stop if that evidence
+or the required approval is missing. Then, separately:
+
+```bash
+(
+set -e
+: "${API_URL:?Set API_URL from the verified deployment setup}"
+: "${AIOPS_ENTRA_API_AUDIENCE:?Set the verified API audience}"
+: "${AZURE_SUBSCRIPTION_ID:?Set the authorized subscription}"
 AIOPS_AGENT_ORCHESTRATION_MODE=maf ./infra/scripts/deploy.sh apply
 python3 scripts/evaluate_agents.py \
+  --api "$API_URL" --resource "$AIOPS_ENTRA_API_AUDIENCE" \
+  --subscription "$AZURE_SUBSCRIPTION_ID" \
   --out .planning/eval/maf.json \
   --baseline .planning/eval/deterministic.json
+)
 ```
 
 Keep MAF enabled while routing, narration, groundedness, and tool correctness

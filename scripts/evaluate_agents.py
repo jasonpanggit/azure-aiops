@@ -11,9 +11,9 @@ It is deliberately a script, not a test: it costs real model calls and needs a
 deployed environment, so it must never run in CI by accident.
 
     az login
-    python3 scripts/evaluate_agents.py
-    python3 scripts/evaluate_agents.py --baseline .planning/eval/baseline.json
-    python3 scripts/evaluate_agents.py --baseline .planning/eval/deterministic.json --maf .planning/eval/maf.json
+    python3 scripts/evaluate_agents.py --api "$API_URL" --resource "$API_RESOURCE" --subscription "$SUBSCRIPTION_ID"
+    python3 scripts/evaluate_agents.py --api "$API_URL" --resource "$API_RESOURCE" --subscription "$SUBSCRIPTION_ID" --baseline .planning/eval/baseline.json
+    python3 scripts/evaluate_agents.py --api "$API_URL" --resource "$API_RESOURCE" --subscription "$SUBSCRIPTION_ID" --baseline .planning/eval/deterministic.json --maf .planning/eval/maf.json
 
 What is scored, per question:
 
@@ -59,10 +59,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
-DEFAULT_API = (
-    "https://aiops-dev-api.greenpond-732382e3.australiaeast.azurecontainerapps.io"
-)
-DEFAULT_RESOURCE = "api://306c1437-0e7d-43bd-940b-79b878166331"
 REQUEST_TIMEOUT_SECONDS = 300
 # Each investigation occupies a worker for 15-100s and the dev API runs a
 # single replica, so firing cases back to back saturates it and the gateway
@@ -2769,8 +2765,8 @@ def emit_runtime_validation_evidence(
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--api", default=DEFAULT_API)
-    parser.add_argument("--resource", default=DEFAULT_RESOURCE)
+    parser.add_argument("--api", help="deployed API base URL (required for live runs)")
+    parser.add_argument("--resource", help="API token resource (required for live runs)")
     parser.add_argument(
         "--subscription",
         action="append",
@@ -2891,6 +2887,8 @@ def main() -> int:
         print(json.dumps({"artifact": str(args.validate_artifact), "status": "invalid", "problems": problems}, indent=2))
         return 1
 
+    if not args.api or not args.api.strip() or not args.resource or not args.resource.strip():
+        parser.error("--api and --resource are required for live evaluation")
     if not args.subscription:
         raise SystemExit(
             "at least one --subscription is required for evaluation requests"

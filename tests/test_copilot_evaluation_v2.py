@@ -4255,6 +4255,48 @@ def test_snapshot_schema_gate_only_applies_to_context_snapshot_pages():
             assert evidence["snapshot_schema_ok"] is None, case.case_id
 
 
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        [],
+        ["--api", "https://api.example.test"],
+        ["--resource", "api://test"],
+        ["--api", " ", "--resource", "api://test"],
+        ["--api", "https://api.example.test", "--resource", " "],
+    ],
+)
+def test_live_evaluation_requires_explicit_target_before_credentials(
+    monkeypatch, arguments
+):
+    import sys
+
+    evaluate_agents = _load_evaluate_agents()
+    monkeypatch.setattr(
+        evaluate_agents, "_token", lambda *_: pytest.fail("live token requested")
+    )
+    monkeypatch.setattr(
+        sys, "argv", ["evaluate_agents.py", "--subscription", "sub-a", *arguments]
+    )
+    with pytest.raises(SystemExit) as error:
+        evaluate_agents.main()
+    assert error.value.code == 2
+
+
+def test_offline_artifact_validation_needs_no_live_target(tmp_path, monkeypatch):
+    import sys
+
+    evaluate_agents = _load_evaluate_agents()
+    monkeypatch.setattr(
+        evaluate_agents, "_token", lambda *_: pytest.fail("live token requested")
+    )
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["evaluate_agents.py", "--validate-artifact", str(tmp_path / "missing.json")],
+    )
+    assert evaluate_agents.main() == 2
+
+
 def test_main_release_run_executes_cases_from_the_external_corpus(
     tmp_path, monkeypatch
 ):
@@ -4332,6 +4374,10 @@ def test_main_release_run_executes_cases_from_the_external_corpus(
         "argv",
         [
             "evaluate_agents.py",
+            "--api",
+            "https://api.example.test",
+            "--resource",
+            "api://test",
             "--dataset",
             str(dataset),
             "--thresholds",
