@@ -251,6 +251,70 @@ describe("Architecture Compliance and Security Posture Intelligence", () => {
     expect(screen.queryByRole("button", { name: /Route finding 0/ })).not.toBeInTheDocument();
   });
 
+  it("keeps section links and scoped finding context available across violation pages", async () => {
+    const fetchMock = vi.fn().mockRejectedValue(new Error("Unexpected network request"));
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      const scope = { subscription: ["sub-1"] };
+      topology.mockResolvedValue(envelope({
+        topology: {
+          hubs: [], spokes: [], isolated: [], links: [], shared_services: [],
+          unresolved_peer_vnet_ids: [], connection_ids: [], counts: {}, resources: [], relationships: [],
+        },
+        summary: {},
+      }));
+      ruleFindings.mockResolvedValue(envelope({ findings: [], summary: {} }));
+      exposures.mockResolvedValue(envelope([]));
+      gaps.mockResolvedValue(envelope({
+        gaps: Array.from({ length: 24 }, (_, index) => ({
+          gap_id: `paged-gap-${index}`, category: "route", severity: "high",
+          title: `Route finding ${index}`, detail: `Loaded route observation ${index}`,
+          resource_id: `route-resource-${index}`, resource_name: `route-${index}`,
+          resource_type: "routeTable", evidence: { index }, recommendation: "Restore the approved hub route",
+          basis: `Observed route ${index}`, connection_id: "prod", subscription_id: "sub-1", environment: "prod",
+        })),
+        intended_design_declared: true, summary: {},
+      }));
+      render(<ScopeProvider initialScope={scope}><CompliancePage /></ScopeProvider>);
+
+      const navigation = screen.getByRole("navigation", { name: "Compliance sections" });
+      for (const [label, id] of [
+        ["Violations", "compliance-violations"],
+        ["Governed deviations", "compliance-deviations"],
+        ["Configuration drift", "compliance-drift"],
+        ["Policy administration", "compliance-policy"],
+        ["Exceptions and risk acceptance", "compliance-exceptions"],
+      ]) {
+        expect(within(navigation).getByRole("link", { name: label })).toHaveAttribute("href", `#${id}`);
+        expect(document.getElementById(id)).toBeInTheDocument();
+      }
+
+      const range = await screen.findByText("Showing 1–20 of 24 violations");
+      const firstFinding = screen.getByRole("button", { name: /Route finding 0/ });
+      expect(firstFinding).toHaveTextContent("high");
+      expect(firstFinding).toHaveTextContent("Open");
+      expect(firstFinding).toHaveAttribute("aria-expanded", "true");
+      expect(within(firstFinding.parentElement as HTMLElement).getByText("Loaded route observation 0", { selector: "p" })).toBeVisible();
+      expect(screen.getByText("24 evaluated violations")).toBeVisible();
+      fireEvent.click(within(range.closest(".table-footer") as HTMLElement).getByRole("button", { name: "Next page" }));
+      expect(await screen.findByText("Showing 21–24 of 24 violations")).toBeVisible();
+      const nextFinding = screen.getByRole("button", { name: /Route finding 20/ });
+      expect(nextFinding).toHaveTextContent("high");
+      expect(nextFinding).toHaveTextContent("Open");
+      expect(nextFinding).toHaveAttribute("aria-expanded", "true");
+      expect(within(nextFinding.parentElement as HTMLElement).getByText("Loaded route observation 20", { selector: "p" })).toBeVisible();
+      expect(within(nextFinding.parentElement as HTMLElement).getByText("Observed route 20", { selector: "dd" })).toBeVisible();
+      expect(screen.getByText("24 evaluated violations")).toBeVisible();
+      expect(designPolicy).toHaveBeenCalledWith(scope);
+      expect(gaps).toHaveBeenCalledWith(scope);
+      expect(saveDesignPolicy).not.toHaveBeenCalled();
+      expect(decideException).not.toHaveBeenCalled();
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("sends only the currently displayed governed deviation page and its loaded total", async () => {
     const deviations = Array.from({ length: 24 }, (_, index) => ({
       deviation_id: `deviation-${index}`, kind: "policy", observed_at: "2026-01-01T00:00:00Z",
