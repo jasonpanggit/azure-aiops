@@ -1,10 +1,11 @@
 # Snapshot replay proposal — unapproved draft
 
 > **Not an executable plan or approval.** Before any later execution is considered, reconcile
-> this draft against the separately proposed, unmerged Copilot snapshot/drawer recovery at
-> `864a3aff69892a5fbcb3eb2fa3bb41677a4c23ce`, its eventual disposition, and the then-current
-> target code and evidence. Reassess overlap, gaps, tests, and dependencies; do not assume that
-> recovery has landed or that this draft remains necessary. Any new execution requires its own
+> this draft against the Copilot snapshot/drawer recovery, the then-current target code, and
+> evidence. Commit `ee81f9681` (#566) recovered related page-context and drawer changes;
+> `864a3aff69892a5fbcb3eb2fa3bb41677a4c23ce` is not an ancestor of the integration
+> baseline. This does not establish equivalence or exact ledger replay. Reassess overlap,
+> gaps, tests, and dependencies. Any new execution requires its own
 > authorization and all original gates, including the blocking human retention decision.
 > Task wording and success criteria below describe possible future work, not completed work.
 >
@@ -39,9 +40,9 @@ must_haves:
 > **Preserved proposal — not approved or executed.** The active `STATE.md` is outside Phase 09;
 > this document does not schedule work or grant authority. Its context references have been
 > localized to this worktree and must be revalidated before any future execution.
-> `web/e2e/snapshot-correction.spec.ts`, cited as existing prior evidence, is absent from this
-> base and must be reconciled before relying on it. The fixture, config, replay spec, and
-> summary named as outputs are also not present yet.
+> `web/e2e/snapshot-correction.spec.ts` is now present from #566; its presence does not prove
+> the proposed browser-to-retained-ledger replay. The proposed ledger fixture, config, replay
+> spec, and summary were absent from the integration baseline when checked.
 > Task 2 remains a blocking human decision after Task 1; no new durable snapshot copy is
 > approved here. All original scope, security, independent-review, and verification gates remain.
 
