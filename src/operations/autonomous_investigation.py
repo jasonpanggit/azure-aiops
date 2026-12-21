@@ -28,6 +28,7 @@ from operations.cve_response import (
 )
 from operations.foundry_agent import (
     SPECIALIST_CONTRACT_VERSION,
+    MicrosoftAgentFrameworkFoundryAgent,
     provider_usage_receipt,
     specialist_catalog,
 )
@@ -773,6 +774,13 @@ def _synthesis(
     }
 
     if foundry_agent is None:
+        return synthesis
+
+    if isinstance(foundry_agent, MicrosoftAgentFrameworkFoundryAgent):
+        _LOGGER.warning("foundry_synthesis_skipped reason=maf_tools_not_disabled")
+        synthesis["narration_warning"] = (
+            "Foundry narration unavailable; deterministic findings returned"
+        )
         return synthesis
 
     grounding = {

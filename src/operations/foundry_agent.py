@@ -97,6 +97,18 @@ _SAFE_EXECUTIVE_NEXT_CHECK = (
 _TRUE_ENV_VALUES = frozenset({"1", "true", "yes", "on"})
 
 
+def narration_only_required() -> bool:
+    """Keep mediated Azure retrieval and hosted tool execution mutually exclusive."""
+    return any(
+        os.environ.get(name, "").strip()
+        for name in (
+            "AIOPS_AZURE_MCP_URL",
+            "AIOPS_AZURE_MCP_AUDIENCE",
+            "AIOPS_AZURE_MCP_API_CLIENT_ID",
+        )
+    )
+
+
 def _version_pinning_required() -> bool:
     return (
         os.environ.get("AIOPS_FOUNDRY_VERSION_PINNING_REQUIRED", "").strip().casefold()
@@ -1149,6 +1161,12 @@ class MicrosoftAgentFrameworkFoundryAgent:
         self._build_sdk_agent()
 
     async def _run_agent(self, prompt: str, *, max_output_tokens: int | None = None) -> Any:
+        if self.specialist_id.strip().casefold() == EXECUTIVE_SPECIALIST_ID:
+            raise FoundryAgentError(
+                "Executive synthesis requires the REST client to enforce tool-free execution"
+            )
+        if narration_only_required():
+            raise FoundryAgentError("Mediated Azure retrieval requires the tool-free REST client")
         sdk_agent = self._build_sdk_agent()
         if max_output_tokens is None:
             return await sdk_agent.run(prompt)
@@ -1250,7 +1268,11 @@ def select_foundry_agent_class(
     """
 
     specialist = (specialist_id or "").strip().casefold()
-    if specialist == EXECUTIVE_SPECIALIST_ID or _agent_endpoints_enabled():
+    if (
+        specialist == EXECUTIVE_SPECIALIST_ID
+        or _agent_endpoints_enabled()
+        or narration_only_required()
+    ):
         return rest_agent_class
     version = (
         os.environ.get(f"FOUNDRY_{specialist.upper()}_AGENT_VERSION", "").strip()
