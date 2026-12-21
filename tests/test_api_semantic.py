@@ -155,8 +155,10 @@ def test_incident_route_reports_unavailable_when_no_engine_is_registered(client)
     assert response.json()["error"]["details"]["capability"] == "incidents"
 
 
+@pytest.mark.parametrize("has_incident", [False, True])
 def test_unrestricted_incidents_use_all_active_onboarded_subscriptions(
     tmp_path,
+    has_incident: bool,
 ) -> None:
     onboarding = SubscriptionOnboardingService(tmp_path / "aiops")
     active_subscription_ids = [
@@ -192,7 +194,7 @@ def test_unrestricted_incidents_use_all_active_onboarded_subscriptions(
                         "incident_id": "incident-live-1",
                         "subscription_id": active_subscription_ids[0],
                     }
-                ],
+                ] if has_incident else [],
             }
 
     def hybrid_incidents(subscription_ids: list[str]) -> LiveIncidentProvider:
@@ -215,7 +217,10 @@ def test_unrestricted_incidents_use_all_active_onboarded_subscriptions(
 
     assert response.status_code == 200, response.text
     assert captured_subscription_ids == [active_subscription_ids]
-    assert response.json()["data"]["incidents"][0]["incident_id"] == "incident-live-1"
+    incidents = response.json()["data"]["incidents"]
+    assert [item["incident_id"] for item in incidents] == (
+        ["incident-live-1"] if has_incident else []
+    )
 
 
 def test_unrestricted_service_detail_routes_use_active_subscription_hybrid_fallbacks(
