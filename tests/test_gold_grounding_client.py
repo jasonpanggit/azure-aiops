@@ -73,6 +73,37 @@ def test_query_gold_grounding_retries_http_errors_then_raises_unavailable(
     assert sleeps == []
 
 
+@pytest.mark.parametrize("status_code", [401, 403, 429, 503])
+def test_query_gold_grounding_does_not_retry_http_status_failures(
+    monkeypatch: pytest.MonkeyPatch, status_code: int
+) -> None:
+    calls = 0
+    sleeps: list[float] = []
+
+    def fake_post(*_args, **_kwargs) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if calls > 1:
+            return _response({"result": {"content": []}})
+        return _response({"detail": "synthetic provider detail"}, status_code=status_code)
+
+    monkeypatch.setattr("fabric.gold_grounding_client.httpx.post", fake_post)
+    monkeypatch.setattr("fabric.gold_grounding_client.time.sleep", sleeps.append)
+
+    with pytest.raises(GoldGroundingUnavailable) as exc_info:
+        query_gold_grounding(
+            workspace_id="workspace-id",
+            data_agent_id="agent-id",
+            tool_name="tool",
+            question="q",
+            token="delegated-token",
+        )
+
+    assert calls == 1
+    assert sleeps == []
+    assert "synthetic provider detail" not in str(exc_info.value)
+
+
 def test_query_gold_grounding_fails_closed_on_json_decode_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

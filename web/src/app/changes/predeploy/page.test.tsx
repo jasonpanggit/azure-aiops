@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ScopeProvider } from "@/lib/scope-context";
-import { buildChangeAssessment } from "@/test/change-fixtures";
+import { buildChangeAssessment, buildChangeHistory } from "@/test/change-fixtures";
 import PreDeploymentPage from "./page";
 
 const api = vi.hoisted(() => ({
@@ -60,6 +60,38 @@ describe("Predeployment exact Network attachment", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("filters scoped assessment history after paging without refetching or showing an empty page", async () => {
+    api.query = "";
+    const history = buildChangeHistory().map((row, index) => ({
+      ...row,
+      risk_level: index >= 20 ? "low" : "high",
+    }));
+    api.assessments.mockResolvedValue({ data: history });
+    render(<ScopeProvider initialScope={scope}><PreDeploymentPage /></ScopeProvider>);
+
+    const section = await screen.findByRole("region", { name: "Recent assessments" });
+    fireEvent.click(within(section).getByText("Browse recent assessments"));
+    expect(api.assessments).toHaveBeenCalledWith(scope);
+    expect(within(section).getByText("Recorded assessment 0")).toBeVisible();
+    fireEvent.click(within(section).getByRole("button", { name: "Next page" }));
+    expect(within(section).getByText("Recorded assessment 20")).toBeVisible();
+    expect(within(section).queryByText("Recorded assessment 0")).not.toBeInTheDocument();
+
+    fireEvent.change(within(section).getByRole("combobox", { name: "Filter by Risk" }), {
+      target: { value: "high" },
+    });
+    expect(within(section).getByText("20 of 23 shown")).toBeVisible();
+    expect(within(section).getByText("Recorded assessment 0")).toBeVisible();
+    expect(within(section).queryByText("Recorded assessment 20")).not.toBeInTheDocument();
+    expect(within(section).getByText("Showing 1–20 of 20 assessments")).toBeVisible();
+
+    fireEvent.click(within(section).getByRole("button", { name: "Clear filters" }));
+    expect(within(section).getByText("23 of 23 shown")).toBeVisible();
+    expect(within(section).getByText("Recorded assessment 0")).toBeVisible();
+    expect(api.assessments).toHaveBeenCalledTimes(1);
+    expect(api.assess).not.toHaveBeenCalled();
   });
 
   it("requires an explicit attachment and keeps a separately entered artifact", async () => {

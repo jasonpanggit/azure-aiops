@@ -12,7 +12,13 @@ from time import perf_counter
 import pytest
 
 import network.topology as topology_module
-from network.models import NetworkSnapshot, VNet, VNetPeering
+from network.models import (
+    NetworkSecurityGroup,
+    NetworkSecurityRule,
+    NetworkSnapshot,
+    VNet,
+    VNetPeering,
+)
 from network.topology import (
     SUMMARY_BYTE_CEILING,
     SUMMARY_MIN_NODES,
@@ -241,6 +247,69 @@ def test_g1_small_summary_payload_budget() -> None:
     assert "rules" not in controls["AzureFirewall"]["details"]
     assert "rule_collections" not in controls["FirewallPolicy"]["details"]
     assert "rules" not in controls["FirewallRuleCollection"]["details"]
+
+
+@pytest.mark.parametrize(
+    ("custom_count", "observed_default"), [(0, False), (1, False), (0, True), (1, True)]
+)
+def test_summary_nsg_preserves_full_projection_without_expanding_rules(
+    monkeypatch: pytest.MonkeyPatch, custom_count: int, observed_default: bool
+) -> None:
+    rules = (
+        *(
+            (NetworkSecurityRule(resource_id="/nsg/custom", name="custom"),)
+            if custom_count
+            else ()
+        ),
+        *(
+            (NetworkSecurityRule(resource_id="/nsg/default", name="default", is_default=True),)
+            if observed_default
+            else ()
+        ),
+    )
+    nsg = NetworkSecurityGroup(
+        resource_id="/nsg/example",
+        name="example",
+        rules=rules,
+        subnet_ids=("/subnet/example",),
+        support_team="network team",
+        tags={"team": "network"},
+    )
+    topology = build_topology(NetworkSnapshot(nsgs=(nsg,)))
+    full_node = topology.to_dict(detail="full")["resources"][0]
+    expected = topology_module._lean_summary_node(full_node)
+    assert expected["details"]["custom_rule_count"] == custom_count
+    assert expected["details"]["effective_rule_count"] == custom_count + (
+        1 if observed_default else 6
+    )
+
+    def forbidden(*_args: object, **_kwargs: object) -> None:
+        pytest.fail("summary must not expand NSG rules")
+
+    monkeypatch.setattr(NetworkSecurityGroup, "to_dict", forbidden)
+    monkeypatch.setattr(NetworkSecurityGroup, "effective_rules", forbidden)
+    assert topology.to_dict(detail="summary")["resources"] == [expected]
+
+
+def test_summary_nsg_subclass_keeps_custom_serialization() -> None:
+    class ExtendedNSG(NetworkSecurityGroup):
+        def to_dict(self) -> dict:
+            return {**super().to_dict(), "extra_evidence": "observed"}
+
+        def effective_rules(self) -> tuple[NetworkSecurityRule, ...]:
+            return self.rules
+
+    nsg = ExtendedNSG(
+        resource_id="/nsg/example",
+        name="example",
+        rules=(NetworkSecurityRule(resource_id="/nsg/custom", name="custom"),),
+    )
+    topology = build_topology(NetworkSnapshot(nsgs=(nsg,)))
+    full_node = topology.to_dict(detail="full")["resources"][0]
+    summary_node = topology.to_dict(detail="summary")["resources"][0]
+    assert summary_node == topology_module._lean_summary_node(full_node)
+    assert summary_node["details"]["extra_evidence"] == "observed"
+    assert summary_node["details"]["effective_rule_count"] == 1
 
 
 def test_g2_enterprise_summary_payload_budget() -> None:
