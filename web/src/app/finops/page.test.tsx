@@ -1,7 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const { services, scope } = vi.hoisted(() => ({
-  scope: {},
+  scope: {} as { subscription?: string[] },
   services: {
     finopsSummary: vi.fn(),
     finopsVerifiedRemediations: vi.fn(),
@@ -184,7 +184,32 @@ beforeEach(() => {
   );
 });
 
+afterEach(() => {
+  delete scope.subscription;
+});
+
 describe("FinOps source recovery", () => {
+  it("retries attribution independently without presenting a failure as an empty result", async () => {
+    scope.subscription = ["sub-a"];
+    services.finopsAttribution.mockRejectedValueOnce(new Error("Attribution offline"));
+    services.finopsAttribution.mockResolvedValueOnce(envelope({ dimension: "subscription", count: 0, groups: [] }));
+    render(<FinOpsPage />);
+
+    expect(await screen.findByText("Attribution is unavailable")).toBeVisible();
+    expect(screen.getByText("Attribution offline")).toBeVisible();
+    expect(screen.queryByText("No attributed savings")).not.toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Savings opportunities" })).toBeVisible();
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry attribution" }));
+    expect(await screen.findByText("No attributed savings")).toBeVisible();
+    expect(services.finopsAttribution).toHaveBeenCalledTimes(2);
+    expect(services.finopsAttribution).toHaveBeenLastCalledWith("subscription", scope);
+    expect(services.finopsSummary).toHaveBeenCalledTimes(1);
+    expect(services.finopsOpportunities).toHaveBeenCalledTimes(1);
+    expect(services.finopsWaste).toHaveBeenCalledTimes(1);
+    expect(services.finopsVerifiedRemediations).toHaveBeenCalledTimes(1);
+  });
+
   it("shows independent source failures and retries only the selected source", async () => {
     services.finopsSummary.mockRejectedValueOnce(new Error("Summary source unavailable"));
     services.finopsWaste.mockRejectedValueOnce(new Error("Inventory source unavailable"));

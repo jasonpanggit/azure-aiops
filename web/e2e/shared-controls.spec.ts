@@ -145,8 +145,13 @@ test("matches Copilot launch, follow-up and composer colors to ordinary primary 
   for (const action of await actions.all()) {
     await expect(action).toHaveCSS("background-color", "rgb(15, 108, 189)");
     await expect(action).toHaveCSS("color", "rgb(255, 255, 255)");
+    await expect(action).toHaveCSS("border-top-color", "rgb(15, 108, 189)");
     await expect(action).toHaveCSS("box-shadow", "none");
   }
+  await expect(page.locator(".copilot-drawer-trigger .copilot-mark"))
+    .toHaveCSS("background-image", "none");
+  await expect(page.locator(".copilot-drawer-trigger .copilot-mark"))
+    .toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
   await expect(page.getByRole("button", { name: "Refresh insights" }))
     .toHaveCSS("background-image", "none");
   await expect(page.getByRole("button", { name: "Refresh insights" }))

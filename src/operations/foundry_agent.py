@@ -787,6 +787,8 @@ class FoundryPromptAgent:
             if specialist
             else os.environ.get("FOUNDRY_AGENT_VERSION", "").strip()
         )
+        if specialist == EXECUTIVE_SPECIALIST_ID and not specialist_name:
+            agent_version = os.environ.get("FOUNDRY_AGENT_VERSION", "").strip()
         use_agent_endpoint = _agent_endpoints_enabled()
         if (
             (_version_pinning_required() and not agent_version)
@@ -1130,6 +1132,8 @@ class MicrosoftAgentFrameworkFoundryAgent:
             if specialist
             else os.environ.get("FOUNDRY_AGENT_VERSION", "").strip()
         )
+        if specialist == EXECUTIVE_SPECIALIST_ID and not specialist_name:
+            agent_version = os.environ.get("FOUNDRY_AGENT_VERSION", "").strip()
         if _version_pinning_required() and not agent_version:
             return None
         try:

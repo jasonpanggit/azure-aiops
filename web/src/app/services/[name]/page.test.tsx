@@ -1,7 +1,7 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { ScopeProvider } from "@/lib/scope-context";
+import { ScopeProvider, useScope } from "@/lib/scope-context";
 
 const mocks = vi.hoisted(() => ({
   buildServiceDetailCopilotContext: vi.fn(),
@@ -161,5 +161,63 @@ function renderPage() {
         }),
       ),
     );
+  });
+
+  it("isolates late previous-scope context while preserving independent current evidence", async () => {
+    let resolveOld!: (value: ReturnType<typeof envelope>) => void;
+    const oldContext = new Promise<ReturnType<typeof envelope>>(resolve => { resolveOld = resolve; });
+    const scopeA = { subscription: ["sub-a"] };
+    const scopeB = { subscription: ["sub-b"] };
+    mocks.businessService.mockImplementation((_name, scope) => scope.subscription[0] === "sub-a"
+      ? oldContext
+      : Promise.resolve(envelope({
+        subject: { entity_type: "BusinessService", name: "Demo", owner: "Owner B" },
+        sections: { dependencies: [{ entity_type: "Application", name: "Application B" }] },
+        source_status: { "semantic-graph": "ok" },
+      }, [])));
+    mocks.risk.mockImplementation((_name, scope) => scope.subscription[0] === "sub-b"
+      ? Promise.reject(new Error("Scoped risk source unavailable"))
+      : Promise.resolve(envelope({ subject: { name: "Demo" }, risk: {} }, [])));
+    mocks.impact.mockImplementation((_name, scope) => {
+      const suffix = scope.subscription[0] === "sub-a" ? "a" : "b";
+      return Promise.resolve(envelope({
+        root: { name: "Demo" }, impacted_resources: [{
+          name: `VM ${suffix.toUpperCase()}`, entity_type: "Resource",
+          resource_id: `/subscriptions/sub-${suffix}/resourceGroups/rg-${suffix}/providers/Microsoft.Compute/virtualMachines/vm-${suffix}`,
+        }], source_status: { "semantic-graph": "ok" },
+      }, []));
+    });
+
+    function ChangeScope() {
+      const { setScope } = useScope();
+      return <button type="button" onClick={() => setScope(scopeB)}>Select scope B</button>;
+    }
+
+    render(<ScopeProvider initialScope={scopeA}><ChangeScope /><ServiceDetailPage params={{ name: "Demo" }} /></ScopeProvider>);
+    await waitFor(() => expect(mocks.businessService).toHaveBeenCalledWith("Demo", scopeA));
+    fireEvent.click(screen.getByRole("button", { name: "Select scope B" }));
+    const brief = await screen.findByRole("region", { name: "Typed service brief" });
+    expect(within(brief).getByText("Owner B")).toBeInTheDocument();
+    expect(within(brief).getByText(/Semantic risk score: unavailable; level: unavailable/)).toBeInTheDocument();
+    const risk = screen.getByRole("region", { name: "Aggregated risk" });
+    expect(within(risk).getByText("Scoped risk source unavailable")).toBeInTheDocument();
+    const dependencies = screen.getByRole("region", { name: "Navigable service dependencies" });
+    const destination = new URL(within(dependencies).getByRole("link", { name: "VM B" }).getAttribute("href")!, "http://127.0.0.1");
+    expect(destination.pathname).toBe("/inventory/assets");
+    expect(destination.searchParams.get("subscription")).toBe("sub-b");
+    expect(destination.searchParams.get("resource_id")).toContain("/subscriptions/sub-b/");
+    expect(within(dependencies).getByRole("link", { name: "Application B" })).toBeInTheDocument();
+    for (const load of [mocks.businessService, mocks.risk, mocks.impact]) {
+      expect(load).toHaveBeenCalledWith("Demo", scopeB);
+    }
+
+    await act(async () => resolveOld(envelope({
+      subject: { entity_type: "BusinessService", name: "Demo", owner: "Late owner A" },
+      sections: { dependencies: [{ entity_type: "Application", name: "Late application A" }] },
+    }, [])));
+    expect(screen.queryByText("Late owner A")).not.toBeInTheDocument();
+    expect(screen.queryByText("Late application A")).not.toBeInTheDocument();
+    expect(within(brief).getByText("Owner B")).toBeInTheDocument();
+    expect(within(risk).getByText("Scoped risk source unavailable")).toBeInTheDocument();
   });
 });

@@ -675,6 +675,39 @@ def _container_app_row(name="app-1"):
     }
 
 
+@pytest.mark.parametrize("error_type", [RuntimeError, ValueError])
+@pytest.mark.parametrize("resource_type", ["vm", "container_app"])
+def test_snapshot_resource_isolates_metrics_client_factory_failure(error_type, resource_type):
+    source = _vm_row() if resource_type == "vm" else _container_app_row()
+    row = {
+        "resource_id": source["id"],
+        "resource_name": source["name"],
+        "resource_type": source["type"],
+        "subscription_id": source["subscriptionId"],
+        "resource_group": source["resourceGroup"],
+    }
+
+    def failing_factory(_connection):
+        raise error_type("metrics client unavailable")
+
+    service = ResourceHealthService(
+        connections=lambda: [_connection()],
+        resource_lister=lambda _conn: pytest.fail("resource listing is forbidden"),
+        metrics_client_factory=failing_factory,
+    )
+
+    snapshot = service.snapshot_resource(row, subscription_ids=["sub-1"])
+
+    assert len(snapshot.resources) == 1
+    resource = snapshot.resources[0]
+    assert resource.resource_id == row["resource_id"]
+    assert resource.status == "unknown"
+    assert resource.error == "metrics client unavailable"
+    assert snapshot.unavailable_metrics == (
+        ("memory_percent", "disk_free_percent") if resource_type == "vm" else ()
+    )
+
+
 def test_snapshot_returns_utilization_for_container_apps():
     connection = _connection()
     queried_metrics = {}

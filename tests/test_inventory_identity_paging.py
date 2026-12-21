@@ -11,6 +11,7 @@ from intelligence.inventory.query_adapter import (
 )
 from intelligence.inventory.read_port import InventoryReadPort
 from intelligence.inventory.service import InventoryService
+from onboarding.agent_queries import ContextQueryService
 from onboarding.config import ConnectorConfig
 from onboarding.ingestion_service import IngestionService
 from onboarding.inventory_read_adapter import InventoryReadAdapter
@@ -72,6 +73,40 @@ def test_real_identity_consumers_capture_exact_authorized_total_in_one_scan(
     # The scan pages through one authorized scope; every read is scope-bound.
     assert calls
     assert all(scope == SCOPE for scope, _ in calls)
+
+
+def test_agent_query_returns_all_scoped_servers_beyond_old_ceiling():
+    def resource_id(subscription, index):
+        return (
+            f"/subscriptions/{subscription}/resourceGroups/rg/providers/"
+            f"Microsoft.Compute/virtualMachines/vm-{index:06d}"
+        )
+
+    observations = [
+        {
+            "resource_id": resource_id(subscription, index),
+            "machine_name": f"vm-{index:06d}",
+            "source_type": "azure_vm",
+            "os_name": "Windows",
+            "os_version": "Unknown",
+            "subscription_id": subscription,
+            "resource_group": "rg",
+            "observed_at": "2026-08-26T06:00:00Z",
+            "source_status": "ready",
+            "evidence": [],
+        }
+        for subscription, count in (("sub-a", 10_001), ("sub-b", 1))
+        for index in range(count)
+    ]
+    port = InventoryReadPort(InventoryService({"observations": observations}))
+    service = ContextQueryService(inventory_adapter=InventoryReadAdapter(port), scope=SCOPE)
+
+    answer = service.answer("show me all vms")
+
+    assert answer["count"] == 10_001
+    assert {row["id"] for row in answer["items"]} == {
+        resource_id("sub-a", index) for index in range(10_001)
+    }
 
 
 @pytest.mark.parametrize("fault,message", [

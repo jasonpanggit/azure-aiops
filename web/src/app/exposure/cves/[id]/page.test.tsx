@@ -69,12 +69,6 @@ vi.mock("@/components/ui/CopilotDrawer", () => ({
     ) : null,
 }));
 
-vi.mock("@/components/ui/CopilotDrawerButton", () => ({
-  CopilotDrawerButton: ({ onClick, label }: { onClick: () => void; label: string }) => (
-    <button type="button" onClick={onClick}>{label}</button>
-  ),
-}));
-
 import CveDetailPage from "./page";
 
 function contract(
@@ -456,11 +450,11 @@ describe("CVE detail", () => {
 
     expect(await screen.findByText("NVD and CVSS is unavailable")).toBeInTheDocument();
 
-    await user.click(
-      await screen.findByRole("button", {
-        name: "Ask Copilot about CVE-2026-0001",
-      }),
-    );
+    const launcher = await screen.findByRole("button", {
+      name: "Ask Copilot about CVE-2026-0001",
+    });
+    expect(launcher).toHaveClass("copilot-drawer-trigger-floating");
+    await user.click(launcher);
 
     expect(
       screen.getByRole("dialog", { name: "Copilot for CVE-2026-0001" }),

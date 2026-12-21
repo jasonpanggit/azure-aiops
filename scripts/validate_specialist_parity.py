@@ -1145,9 +1145,17 @@ def _candidate_mapping(
     }, connections
 
 
-def _entry_provider_version_id(entry: dict[str, Any]) -> str:
+def _entry_provider_version_id(
+    entry: dict[str, Any], *, expected_agent_name: str | None = None
+) -> str:
     """Extract the immutable provider version identifier from a live entry."""
 
+    entry_name = entry.get("name")
+    if isinstance(entry_name, str) and entry_name:
+        if expected_agent_name is not None and entry_name != expected_agent_name:
+            raise ValueError("agent version entry has a conflicting agent name")
+        expected_agent_name = entry_name
+    identifiers: set[str] = set()
     for key in (
         "version",
         "agentVersion",
@@ -1160,19 +1168,36 @@ def _entry_provider_version_id(entry: dict[str, Any]) -> str:
         if not isinstance(value, str):
             continue
         normalized = value.strip()
+        if key == "id" and expected_agent_name and normalized.startswith(
+            expected_agent_name + ":"
+        ):
+            normalized = normalized[len(expected_agent_name) + 1:]
         if "/" in normalized:
-            path = "/" + normalized.strip("/")
-            marker = "/versions/"
-            if marker not in path:
+            parts = [part for part in normalized.split("/") if part]
+            if not any(part.casefold() == "versions" for part in parts):
                 continue
-            normalized = path.rsplit(marker, 1)[-1].strip("/")
+            if (
+                len(parts) < 4
+                or parts[-4].casefold() != "agents"
+                or parts[-2].casefold() != "versions"
+                or (
+                    expected_agent_name is not None
+                    and parts[-3].casefold() != expected_agent_name.casefold()
+                )
+            ):
+                raise ValueError("agent version entry has a conflicting version path")
+            normalized = parts[-1]
         if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,255}", normalized):
-            return normalized
-    return ""
+            identifiers.add(normalized)
+    if len(identifiers) > 1:
+        raise ValueError("agent version entry has conflicting version identifiers")
+    return next(iter(identifiers), "")
 
 
-def _version_entries(payload: Any) -> list[dict[str, Any]]:
-    """Validate and return one Foundry agent versions collection."""
+def _version_entries(
+    payload: Any, *, expected_agent_name: str | None = None
+) -> list[dict[str, Any]]:
+    """Validate and return one complete Foundry agent versions collection."""
 
     if not isinstance(payload, dict):
         raise TypeError("agent versions response must be an object")
@@ -1184,6 +1209,16 @@ def _version_entries(payload: Any) -> list[dict[str, Any]]:
         not isinstance(entry, dict) for entry in entries
     ):
         raise ValueError("agent versions envelope must be a list of objects")
+    has_more = payload.get("has_more", False)
+    links = [payload.get(key) for key in ("nextLink", "next_link", "@odata.nextLink")]
+    if not isinstance(has_more, bool) or any(
+        link is not None and not isinstance(link, str) for link in links
+    ):
+        raise ValueError("agent versions pagination is malformed")
+    if has_more or any(links):
+        raise ValueError("agent versions inventory is incomplete")
+    for entry in entries:
+        _entry_provider_version_id(entry, expected_agent_name=expected_agent_name)
     return entries
 
 
@@ -1524,17 +1559,17 @@ def run_live(env: dict[str, str] | None = None) -> dict[str, Any]:
             f"{endpoint}/agents/{coordinator_name}/versions?api-version={api_version}",
             {"Authorization": "Bearer " + foundry_token},
         )
-        coordinator_entries = _version_entries(coordinator_versions)
-        coordinator_pinned = next(
-            (
-                entry
-                for entry in coordinator_entries
-                if isinstance(entry, dict)
-                and _entry_provider_version_id(entry) == coordinator_version
-            ),
-            None,
+        coordinator_entries = _version_entries(
+            coordinator_versions, expected_agent_name=coordinator_name
         )
-        if coordinator_pinned is None:
+        coordinator_matches = [
+            entry
+            for entry in coordinator_entries
+            if _entry_provider_version_id(
+                entry, expected_agent_name=coordinator_name
+            ) == coordinator_version
+        ]
+        if not coordinator_matches:
             failures.append(
                 _failure(
                     "pinned_version_missing",
@@ -1543,7 +1578,17 @@ def run_live(env: dict[str, str] | None = None) -> dict[str, Any]:
                     provider_version_id=coordinator_version,
                 )
             )
+        elif len(coordinator_matches) > 1:
+            failures.append(
+                _failure(
+                    "pinned_version_ambiguous",
+                    specialist="operations_copilot",
+                    server=FOUNDRY_SERVICE,
+                    provider_version_id=coordinator_version,
+                )
+            )
         else:
+            coordinator_pinned = coordinator_matches[0]
             coordinator_definition = coordinator_pinned.get("definition")
             failures.extend(
                 validate_coordinator_definition(coordinator_definition)
@@ -1603,23 +1648,21 @@ def run_live(env: dict[str, str] | None = None) -> dict[str, Any]:
             continue
 
         try:
-            entries = _version_entries(versions)
+            entries = _version_entries(versions, expected_agent_name=agent_name)
         except (TypeError, ValueError) as error:
             failure = _live_failure(error, service=FOUNDRY_SERVICE)
             failure["specialist"] = specialist.id
             failures.append(failure)
             continue
 
-        pinned = next(
-            (
-                entry
-                for entry in entries
-                if isinstance(entry, dict)
-                and _entry_provider_version_id(entry) == provider_version_id
-            ),
-            None,
-        )
-        if pinned is None:
+        matches = [
+            entry
+            for entry in entries
+            if _entry_provider_version_id(
+                entry, expected_agent_name=agent_name
+            ) == provider_version_id
+        ]
+        if not matches:
             failures.append(
                 _failure(
                     "pinned_version_missing",
@@ -1630,6 +1673,18 @@ def run_live(env: dict[str, str] | None = None) -> dict[str, Any]:
             )
             continue
 
+        if len(matches) > 1:
+            failures.append(
+                _failure(
+                    "pinned_version_ambiguous",
+                    specialist=specialist.id,
+                    server=FOUNDRY_SERVICE,
+                    provider_version_id=provider_version_id,
+                )
+            )
+            continue
+
+        pinned = matches[0]
         definition = pinned.get("definition")
         failures.extend(
             validate_agent_mcp_definition(

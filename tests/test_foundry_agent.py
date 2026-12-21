@@ -1190,6 +1190,114 @@ def test_executive_synthesis_uses_rest_path_instead_of_preview_maf(
     assert selected is FoundryPromptAgent
 
 
+@pytest.fixture
+def configured_environment(monkeypatch):
+    monkeypatch.setenv("FOUNDRY_PROJECT_ENDPOINT", "https://example.invalid")
+    monkeypatch.setenv("FOUNDRY_AGENT_NAME", "legacy-coordinator")
+    monkeypatch.setenv("FOUNDRY_AGENT_VERSION", "coordinator-version")
+    monkeypatch.delenv("FOUNDRY_EXECUTIVE_SUMMARY_AGENT_NAME", raising=False)
+    monkeypatch.delenv("FOUNDRY_EXECUTIVE_SUMMARY_AGENT_VERSION", raising=False)
+    monkeypatch.delenv("FOUNDRY_NETWORK_AGENT_NAME", raising=False)
+    monkeypatch.delenv("FOUNDRY_NETWORK_AGENT_VERSION", raising=False)
+    monkeypatch.delenv("FOUNDRY_USE_AGENT_ENDPOINTS", raising=False)
+    monkeypatch.delenv("AIOPS_FOUNDRY_VERSION_PINNING_REQUIRED", raising=False)
+    return monkeypatch
+
+
+@pytest.mark.parametrize("agent_class", [FoundryPromptAgent, MicrosoftAgentFrameworkFoundryAgent])
+@pytest.mark.parametrize("pin_required", [False, True])
+def test_missing_executive_name_falls_back_to_matching_coordinator_version(
+    configured_environment, agent_class, pin_required
+):
+    configured_environment.setenv("FOUNDRY_EXECUTIVE_SUMMARY_AGENT_NAME", "   ")
+    configured_environment.setenv("FOUNDRY_EXECUTIVE_SUMMARY_AGENT_VERSION", "executive-version")
+    if pin_required:
+        configured_environment.setenv("AIOPS_FOUNDRY_VERSION_PINNING_REQUIRED", "true")
+    agent = agent_class.from_env("  EXECUTIVE_SUMMARY  ")
+    assert agent is not None
+    assert (agent.agent_name, agent.agent_version) == ("legacy-coordinator", "coordinator-version")
+
+
+@pytest.mark.parametrize("agent_class", [FoundryPromptAgent, MicrosoftAgentFrameworkFoundryAgent])
+@pytest.mark.parametrize("pin_required", [False, True])
+def test_fallback_never_borrows_a_version_from_a_missing_executive(
+    configured_environment, agent_class, pin_required
+):
+    configured_environment.delenv("FOUNDRY_AGENT_VERSION")
+    configured_environment.setenv("FOUNDRY_EXECUTIVE_SUMMARY_AGENT_VERSION", "executive-version")
+    if pin_required:
+        configured_environment.setenv("AIOPS_FOUNDRY_VERSION_PINNING_REQUIRED", "true")
+    agent = agent_class.from_env("executive_summary")
+    if pin_required:
+        assert agent is None
+    else:
+        assert agent is not None
+        assert (agent.agent_name, agent.agent_version) == ("legacy-coordinator", "")
+
+
+@pytest.mark.parametrize("agent_class", [FoundryPromptAgent, MicrosoftAgentFrameworkFoundryAgent])
+def test_explicit_executive_name_and_pin_remain_selected(configured_environment, agent_class):
+    configured_environment.setenv("FOUNDRY_EXECUTIVE_SUMMARY_AGENT_NAME", "executive")
+    configured_environment.setenv("FOUNDRY_EXECUTIVE_SUMMARY_AGENT_VERSION", "executive-version")
+    configured_environment.setenv("AIOPS_FOUNDRY_VERSION_PINNING_REQUIRED", "true")
+    agent = agent_class.from_env("executive_summary")
+    assert agent is not None
+    assert (agent.agent_name, agent.agent_version) == ("executive", "executive-version")
+
+
+@pytest.mark.parametrize("agent_class", [FoundryPromptAgent, MicrosoftAgentFrameworkFoundryAgent])
+def test_explicit_executive_never_borrows_coordinator_version(configured_environment, agent_class):
+    configured_environment.setenv("FOUNDRY_EXECUTIVE_SUMMARY_AGENT_NAME", "executive")
+    configured_environment.setenv("AIOPS_FOUNDRY_VERSION_PINNING_REQUIRED", "true")
+    assert agent_class.from_env("executive_summary") is None
+
+
+def test_executive_coordinator_fallback_sends_matching_pin_and_disables_tools(
+    configured_environment
+):
+    configured_environment.setenv("FOUNDRY_EXECUTIVE_SUMMARY_AGENT_VERSION", "executive-version")
+    configured_environment.setenv("FOUNDRY_USE_AGENT_ENDPOINTS", "true")
+    agent = FoundryPromptAgent.from_env("executive_summary")
+    assert agent is not None
+    captured = {}
+
+    def fake_post(path, payload, *, versioned):
+        captured.update(path=path, payload=payload, versioned=versioned)
+        return {"output_text": "Cited result"}
+
+    configured_environment.setattr(agent, "_post", fake_post)
+    agent.answer(question="Summarize", context={})
+    assert captured["path"].startswith("/agents/legacy-coordinator/endpoint/")
+    assert captured["payload"]["agent_reference"] == {
+        "type": "agent_reference",
+        "name": "legacy-coordinator",
+        "version": "coordinator-version",
+    }
+    assert captured["payload"]["tool_choice"] == "none"
+
+
+def test_dedicated_executive_fallback_requires_coordinator_pin(configured_environment):
+    configured_environment.delenv("FOUNDRY_AGENT_VERSION")
+    configured_environment.setenv("FOUNDRY_EXECUTIVE_SUMMARY_AGENT_VERSION", "executive-version")
+    configured_environment.setenv("FOUNDRY_USE_AGENT_ENDPOINTS", "true")
+    assert FoundryPromptAgent.from_env("executive_summary") is None
+
+
+@pytest.mark.parametrize("agent_class", [FoundryPromptAgent, MicrosoftAgentFrameworkFoundryAgent])
+def test_non_executive_legacy_fallback_is_unchanged(configured_environment, agent_class):
+    agent = agent_class.from_env("network")
+    assert agent is not None
+    assert agent.agent_name == "legacy-coordinator"
+
+
+@pytest.mark.parametrize("agent_class", [FoundryPromptAgent, MicrosoftAgentFrameworkFoundryAgent])
+def test_generic_coordinator_selection_is_unchanged(configured_environment, agent_class):
+    configured_environment.setenv("AIOPS_FOUNDRY_VERSION_PINNING_REQUIRED", "true")
+    agent = agent_class.from_env()
+    assert agent is not None
+    assert (agent.agent_name, agent.agent_version) == ("legacy-coordinator", "coordinator-version")
+
+
 def test_version_pinning_required_disables_unversioned_legacy_agent(monkeypatch) -> None:
     monkeypatch.setenv("FOUNDRY_PROJECT_ENDPOINT", "https://example")
     monkeypatch.setenv("FOUNDRY_NETWORK_AGENT_NAME", "network-agent")

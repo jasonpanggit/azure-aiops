@@ -54,6 +54,60 @@ describe("Retained inventory exports", () => {
     expect(api.create).not.toHaveBeenCalled();
   });
 
+  it("keeps cross-family captured rows in their separately downloaded batches", async () => {
+    const retained = {
+      ...manifest,
+      created_at: new Date(Date.now() - 1000).toISOString(),
+      expires_at: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+    };
+    const vmRows = Array.from({ length: 500 }, (_, index) => {
+      const name = `vm-${String(index).padStart(3, "0")}`;
+      return {
+        family: "os", resource_name: name, resource_type: "microsoft.compute/virtualmachines",
+        resource_id: `/subscriptions/sub-a/resourceGroups/rg-a/providers/Microsoft.Compute/virtualMachines/${name}`,
+        subscription_id: "sub-a", resource_group: "rg-a", environment: "production",
+        location: "australiaeast", observed_at: retained.observed_at,
+      };
+    });
+    const platformRow = {
+      family: "paas", resource_name: "app-final", resource_type: "microsoft.app/containerapps",
+      resource_id: "/subscriptions/sub-a/resourceGroups/rg-a/providers/Microsoft.App/containerApps/app-final",
+      subscription_id: "sub-a", resource_group: "rg-a", environment: "production",
+      location: "australiaeast", observed_at: retained.observed_at,
+    };
+    const csvLine = (values: string[]) => values.map(value => `"${value}"`).join(",");
+    api.current.mockResolvedValue(envelope({ export: retained }));
+    api.batch.mockImplementation((_scope, _id, offset) => Promise.resolve(envelope({
+      manifest: retained, resources: offset === 0 ? vmRows : [platformRow],
+      offset, next_offset: offset === 0 ? 500 : null,
+    })));
+
+    render(<InventoryExport {...props} />);
+    await screen.findByText(retained.generation_id);
+    fireEvent.click(screen.getByRole("button", { name: "Download selected batch (CSV)" }));
+    await waitFor(() => expect(downloadCsv).toHaveBeenCalledTimes(1));
+    const [firstCsv, firstFilename] = downloadCsv.mock.calls[0];
+    expect(api.batch).toHaveBeenNthCalledWith(1, scope, retained.export_id, 0);
+    expect(firstFilename).toBe(`inventory-${retained.export_id}-0.csv`);
+    expect(firstCsv).toBe(`${[csvLine(columns), ...vmRows.map(row => csvLine(Object.values(row)))].join("\r\n")}\r\n`);
+    expect(firstCsv.split("\r\n")).toHaveLength(502);
+    expect(firstCsv).toContain('"vm-000"');
+    expect(firstCsv).toContain('"vm-499"');
+    expect(firstCsv).not.toContain('"app-final"');
+    expect(screen.getByRole("combobox", { name: "Captured batch" })).toHaveValue("500");
+
+    fireEvent.click(screen.getByRole("button", { name: "Download selected batch (CSV)" }));
+    await waitFor(() => expect(downloadCsv).toHaveBeenCalledTimes(2));
+    const [secondCsv, secondFilename] = downloadCsv.mock.calls[1];
+    expect(api.batch).toHaveBeenNthCalledWith(2, scope, retained.export_id, 500);
+    expect(secondFilename).toBe(`inventory-${retained.export_id}-500.csv`);
+    expect(secondCsv).toBe(`${csvLine(columns)}\r\n${csvLine(Object.values(platformRow))}\r\n`);
+    expect(secondCsv.split("\r\n")).toHaveLength(3);
+    expect(secondCsv).toContain('"paas","app-final"');
+    expect(secondCsv).not.toContain('"vm-499"');
+    expect(api.create).not.toHaveBeenCalled();
+  });
+
   it("resumes a bookmarked batch while the active provider is unavailable", async () => {
     render(<InventoryExport {...props} generationId="" initialId={manifest.export_id} initialOffset={500} />);
     await screen.findByText("retained-generation-1");

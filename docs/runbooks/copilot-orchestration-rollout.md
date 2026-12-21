@@ -398,6 +398,13 @@ own-tool success, and foreign-tool denial. Do not impersonate that context,
 widen generic grants, or replace live results with manifest-derived catalogs
 to make parity pass. Metadata comparison alone is not runtime qualification.
 
+The parity gate fails on duplicate pinned-version entries, conflicting usable
+version identifiers in an entry, or a version list that indicates more pages.
+Foundry composite IDs and version paths are compared against the expected
+agent name and version.
+It does not follow continuation links; investigate the incomplete inventory
+rather than treating the result as a pass.
+
 Each promotion is an additive revision deploy. The previous revision is retained
 so a rollback is a revision/mode switch, never a rebuild.
 

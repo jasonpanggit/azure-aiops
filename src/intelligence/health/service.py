@@ -386,7 +386,12 @@ class ResourceHealthService:
                 def __init__(self, message: str) -> None:
                     self.message = message
 
-                def query_resource_metrics(self, resource_id: str) -> dict[str, Any]:
+                def query_resource_metrics(
+                    self,
+                    resource_id: str,
+                    *,
+                    metric_names: tuple[str, ...] = (),
+                ) -> dict[str, Any]:
                     raise RuntimeError(self.message)
 
             metrics_client = _UnavailableMetricsReader(str(exc))

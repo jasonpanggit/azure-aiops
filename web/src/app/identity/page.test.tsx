@@ -1,6 +1,7 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ScopeSelection } from "@/lib/scope";
+import { buildAccessSignals } from "@/test/accountability-fixtures";
 
 const { services, currentScope, buildContext } = vi.hoisted(() => ({
   services: {
@@ -78,6 +79,50 @@ beforeEach(() => {
   }));
 });
 describe("Identity evidence boundaries", () => {
+  it("paginates scoped credential records without resolving missing evidence", async () => {
+    const fetchMock = vi.fn().mockRejectedValue(new Error("Unexpected network request"));
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      const { credentials, spnSummary } = buildAccessSignals();
+      const scopedCredentials = credentials.map((credential) => ({
+        ...credential, subscription_id: "sub-a", scopes: ["sub-a"],
+      }));
+      scopedCredentials[21] = {
+        ...scopedCredentials[21], observed_assignment_count: 0,
+        assignment_lookup_state: "resolved", expires_at: "2026-12-31T00:00:00Z",
+        days_to_expiry: 10, rotation_status: "expiring_soon", issues: [],
+      };
+      services.spnCredentials.mockResolvedValue(envelope({
+        credentials: scopedCredentials, count: scopedCredentials.length,
+        summary: { ...spnSummary, unknown_expiry_count: 22, expiring_soon_count: 1 },
+      }));
+      render(<IdentityPage />);
+
+      const section = await screen.findByRole("region", { name: "Service principal governance" });
+      expect(await within(section).findByText("Showing 1–20 of 23 credentials")).toBeTruthy();
+      expect(within(section).getAllByText("Not resolvable")).toHaveLength(20);
+      expect(within(section).getAllByText("Not recorded")).toHaveLength(20);
+      expect(within(section).queryByText("Payments connection 22")).toBeNull();
+      expect(services.spnCredentials).toHaveBeenCalledWith(currentScope.value);
+
+      fireEvent.click(within(section).getByRole("button", { name: "Next page" }));
+      expect(within(section).getByText("Showing 21–23 of 23 credentials")).toBeTruthy();
+      expect(within(section).getAllByText("Not resolvable")).toHaveLength(2);
+      expect(within(section).getAllByText("Not recorded")).toHaveLength(2);
+      const resolved = within(section).getByText("Payments connection 21").closest("tr")!;
+      expect(within(resolved).getByText("0")).toBeTruthy();
+      expect(within(resolved).queryByText("Not resolvable")).toBeNull();
+      expect(within(resolved).queryByText("Not recorded")).toBeNull();
+      expect(within(screen.getByRole("region", { name: "Observed principal assignments" }))
+        .getByText("unresolved-principal")).toBeTruthy();
+      expect(services.spnCredentials).toHaveBeenCalledTimes(1);
+      expect(services.identityPrincipals).toHaveBeenCalledTimes(1);
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("allocates six principal columns without changing evidence or the accessible scroller", async () => {
     render(<IdentityPage />);
     await screen.findByText("1 unresolved role/action records; 1 unknown change ages");

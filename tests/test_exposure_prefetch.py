@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import json
+from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -16,7 +17,11 @@ from intelligence.vulnerability.exposure_prefetch import (
     extract_canonical_exposure_ids,
 )
 from intelligence.vulnerability.models import CVE, SecurityUpdate
-from storage.onelake_documents import DocumentSnapshot, OneLakeDocumentStore
+from storage.onelake_documents import (
+    DocumentConflictError,
+    DocumentSnapshot,
+    OneLakeDocumentStore,
+)
 
 
 class _Clock:
@@ -138,6 +143,48 @@ def _service(
         nvd,
         events,
     )
+
+
+class _MemoryStore:
+    def __init__(self, document: dict[str, Any]) -> None:
+        self.document = deepcopy(document)
+
+    def read(self, _name: str) -> dict[str, Any]:
+        return deepcopy(self.document)
+
+    def write(
+        self, _name: str, payload: dict[str, Any], *, expected_revision: int
+    ) -> None:
+        if self.document.get("revision", 0) != expected_revision:
+            raise DocumentConflictError("revision changed")
+        self.document = deepcopy(payload)
+
+
+def test_cursor_conflict_retries_preserve_same_generation() -> None:
+    initial = {"revision": 1, "prefetch": {"generation_id": "generation-6"}}
+    store = _MemoryStore(initial)
+    service = ExposurePrefetchService(
+        discovery=_Discovery(),
+        worker=EnrichmentWorker(EnrichmentCache("enrichment/items.json", store=store)),
+        checkpoint_store=store,
+    )
+    store.document = {
+        "revision": 2,
+        "records": {"keep": {"payload": "value"}},
+        "prefetch": {
+            "generation_id": "generation-7",
+            "cve_cursor": "concurrent-cve",
+        },
+    }
+
+    updated = service._save_cursor(
+        initial, generation_id="generation-7", field="msrc_cursor", value="new-msrc"
+    )
+
+    assert updated["records"] == {"keep": {"payload": "value"}}
+    assert updated["prefetch"]["cve_cursor"] == "concurrent-cve"
+    assert updated["prefetch"]["msrc_cursor"] == "new-msrc"
+    assert updated["prefetch"]["generation_id"] == "generation-7"
 
 
 def test_extracts_stable_canonical_ids_from_published_and_source_tables() -> None:

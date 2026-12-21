@@ -20,6 +20,7 @@ from ontology_discovery.contracts import (
 from ontology_discovery.coordinator import ProposalPolicyCoordinator
 from ontology_discovery.policy import (
     ProposalPolicy,
+    _record_scope,
     evaluate_release_eligibility,
 )
 from ontology_discovery.store import (
@@ -170,7 +171,11 @@ def test_exact_triple_helpers_have_one_authoritative_source() -> None:
         (("proposal", "subject_type", "Application"), "endpoint_type_mismatch"),
         (("proposal", "predicate", "contains"), "unsupported_triple"),
         (("entity", "app-1", "scope", "tenant-1/sub-2"), "cross_scope"),
+        (("entity", "app-1", "tenant_id", "tenant-2"), "cross_scope"),
+        (("entity", "app-1", "subscription_id", "sub-2"), "cross_scope"),
         (("evidence", "evidence-1", "scope", "tenant-1/sub-2"), "cross_scope"),
+        (("evidence", "evidence-1", "tenant_id", "tenant-2"), "cross_scope"),
+        (("evidence", "evidence-1", "subscription_id", "sub-2"), "cross_scope"),
         (("evidence", "evidence-1", "freshness", "stale"), "stale_evidence"),
         (("evidence", "evidence-1", "supports", False), "unsupported_evidence"),
         (("evidence", "evidence-1", "contradicts", True), "contradictory_evidence"),
@@ -209,6 +214,258 @@ def test_policy_fails_closed_for_every_deterministic_defect(
 
     assert decision.admitted is False
     assert expected_reason in decision.reasons
+
+
+@pytest.mark.parametrize("scope", ["tenant-1/sub-1", "tenant-1:sub-1:connection-1"])
+@pytest.mark.parametrize("kind", ["entities", "evidence_records"])
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [("tenant_id", "tenant-2"), ("subscription_id", "sub-2"), ("tenant_id", None)],
+)
+def test_policy_rejects_conflicting_components_before_pair_release(
+    scope: str, kind: str, field: str, value: str | None,
+) -> None:
+    inputs = _policy_inputs()
+    inputs["scope"] = scope
+    for row in inputs["entities"].values():
+        row["scope"] = scope
+    for row in inputs["evidence_records"].values():
+        row["scope"] = scope
+    row_id = "app-1" if kind == "entities" else "evidence-1"
+    inputs[kind][row_id][field] = value
+
+    decision = ProposalPolicy(
+        shadow_mode=False, allow_pair_release_testing=True, now=lambda: NOW,
+    ).evaluate(
+        _proposal(),
+        review_status="accepted",
+        admission_release={
+            "status": "enabled",
+            "subject_type": "VirtualMachine",
+            "predicate": "member_of",
+            "object_type": "Application",
+        },
+        **inputs,
+    )
+
+    assert decision.policy_eligible is False
+    assert decision.admitted is False
+    assert "cross_scope" in decision.reasons
+
+
+@pytest.mark.parametrize("kind", ["entities", "evidence_records"])
+@pytest.mark.parametrize("connection_id", ["other", "", None])
+def test_policy_rejects_conflicting_connection_before_pair_release(
+    kind: str, connection_id: str | None,
+) -> None:
+    inputs = _policy_inputs()
+    scope = "tenant-1:sub-1:connection-1"
+    inputs["scope"] = scope
+    for collection in ("entities", "evidence_records"):
+        for row in inputs[collection].values():
+            row["scope"] = scope
+    row_id = "app-1" if kind == "entities" else "evidence-1"
+    inputs[kind][row_id]["connection_id"] = connection_id
+
+    decision = ProposalPolicy(
+        shadow_mode=False, allow_pair_release_testing=True, now=lambda: NOW,
+    ).evaluate(
+        _proposal(),
+        review_status="accepted",
+        admission_release={
+            "status": "enabled",
+            "subject_type": "VirtualMachine",
+            "predicate": "member_of",
+            "object_type": "Application",
+        },
+        **inputs,
+    )
+
+    assert decision.policy_eligible is False
+    assert decision.admitted is False
+    assert "cross_scope" in decision.reasons
+
+
+@pytest.mark.parametrize("kind", ["entities", "evidence_records"])
+@pytest.mark.parametrize(
+    "scope",
+    ["tenant-1/sub-1", "tenant-1:sub-1:", "tenant-1::connection-1",
+     "tenant-1: :connection-1", "tenant-1:sub-1:connection-1:extra",
+     "tenant-1:sub-1/connection-1"],
+)
+def test_policy_rejects_unbindable_connection_scope(kind: str, scope: str) -> None:
+    inputs = _policy_inputs()
+    inputs["scope"] = scope
+    for collection in ("entities", "evidence_records"):
+        for row in inputs[collection].values():
+            row["scope"] = scope
+            row.pop("tenant_id", None)
+            row.pop("subscription_id", None)
+    row_id = "app-1" if kind == "entities" else "evidence-1"
+    inputs[kind][row_id]["connection_id"] = "connection-1"
+
+    decision = ProposalPolicy(now=lambda: NOW).evaluate(_proposal(), **inputs)
+
+    assert decision.policy_eligible is False
+    assert "cross_scope" in decision.reasons
+
+
+@pytest.mark.parametrize("kind", ["entities", "evidence_records"])
+@pytest.mark.parametrize("missing", ["omitted", "", None])
+def test_policy_rejects_connection_without_explicit_scope(
+    kind: str, missing: str | None,
+) -> None:
+    inputs = _policy_inputs()
+    row_id = "app-1" if kind == "entities" else "evidence-1"
+    row = inputs[kind][row_id]
+    row.update(tenant_id="tenant-1", subscription_id="sub-1", connection_id="connection-1")
+    if missing == "omitted":
+        del row["scope"]
+    else:
+        row["scope"] = missing
+
+    decision = ProposalPolicy(now=lambda: NOW).evaluate(_proposal(), **inputs)
+
+    assert decision.policy_eligible is False
+    assert "cross_scope" in decision.reasons
+
+
+@pytest.mark.parametrize(
+    "scope",
+    [
+        "tenant-1::connection-1",
+        "tenant-1:sub-1:",
+        "/sub-1",
+        "tenant-1//connection-1",
+        "tenant-1: :connection-1",
+        "tenant-1:sub-1:connection-1:extra",
+        "tenant-1:sub-1/connection-1",
+        "tenant-1",
+    ],
+)
+def test_policy_rejects_malformed_scope_without_optional_components(scope: str) -> None:
+    inputs = _policy_inputs()
+    inputs["scope"] = scope
+    for collection in ("entities", "evidence_records"):
+        for row in inputs[collection].values():
+            row["scope"] = scope
+            row.pop("tenant_id", None)
+            row.pop("subscription_id", None)
+            row.pop("connection_id", None)
+
+    decision = ProposalPolicy(
+        shadow_mode=False, allow_pair_release_testing=True, now=lambda: NOW,
+    ).evaluate(
+        _proposal(),
+        review_status="accepted",
+        admission_release={
+            "status": "enabled",
+            "subject_type": "VirtualMachine",
+            "predicate": "member_of",
+            "object_type": "Application",
+        },
+        **inputs,
+    )
+
+    assert decision.policy_eligible is False
+    assert decision.admitted is False
+    assert "cross_scope" in decision.reasons
+
+
+def test_record_scope_rejects_empty_subscription_even_when_field_is_none() -> None:
+    assert _record_scope({
+        "scope": "tenant-1::connection-1",
+        "tenant_id": "tenant-1",
+        "subscription_id": None,
+    }) == ""
+
+
+@pytest.mark.parametrize(
+    "record",
+    [
+        {"tenant_id": "tenant-1", "subscription_id": "sub-1:extra"},
+        {"tenant_id": "tenant-1/extra", "subscription_id": "sub-1"},
+    ],
+)
+def test_record_scope_rejects_malformed_component_fallback(record: dict[str, str]) -> None:
+    assert _record_scope(record) == ""
+
+
+@pytest.mark.parametrize("scope", ["tenant-1:sub-1:connection-1", "tenant-1/sub-1/connection-1"])
+def test_policy_accepts_matching_connection_scope(scope: str) -> None:
+    inputs = _policy_inputs()
+    inputs["scope"] = scope
+    for collection in ("entities", "evidence_records"):
+        for row in inputs[collection].values():
+            row.update(scope=scope, connection_id=" CONNECTION-1 ")
+
+    decision = ProposalPolicy(now=lambda: NOW).evaluate(_proposal(), **inputs)
+
+    assert decision.policy_eligible is True
+    assert decision.reasons == ("shadow_review_only",)
+
+    released = ProposalPolicy(
+        shadow_mode=False, allow_pair_release_testing=True, now=lambda: NOW,
+    ).evaluate(
+        _proposal(),
+        review_status="accepted",
+        admission_release={
+            "status": "enabled",
+            "subject_type": "VirtualMachine",
+            "predicate": "member_of",
+            "object_type": "Application",
+        },
+        **inputs,
+    )
+    assert released.policy_eligible is True
+    assert released.admitted is True
+
+
+@pytest.mark.parametrize(
+    "scope",
+    ["tenant-1/sub-1", "tenant-1:sub-1", "tenant-1:sub-1:connection-1",
+     "tenant-1/sub-1/connection-1"],
+)
+def test_policy_accepts_matching_scope_components(scope: str) -> None:
+    inputs = _policy_inputs()
+    inputs["scope"] = scope
+    for row in inputs["entities"].values():
+        row.update(scope=scope.upper(), tenant_id=" TENANT-1 ", subscription_id=" SUB-1 ")
+    for row in inputs["evidence_records"].values():
+        row.update(scope=scope, tenant_id="tenant-1", subscription_id="sub-1")
+
+    decision = ProposalPolicy(now=lambda: NOW).evaluate(_proposal(), **inputs)
+
+    assert decision.policy_eligible is True
+    assert decision.reasons == ("shadow_review_only",)
+
+    released = ProposalPolicy(
+        shadow_mode=False, allow_pair_release_testing=True, now=lambda: NOW,
+    ).evaluate(
+        _proposal(),
+        review_status="accepted",
+        admission_release={
+            "status": "enabled",
+            "subject_type": "VirtualMachine",
+            "predicate": "member_of",
+            "object_type": "Application",
+        },
+        **inputs,
+    )
+    assert released.policy_eligible is True
+    assert released.admitted is True
+
+
+def test_policy_accepts_scope_without_optional_components_and_component_fallback() -> None:
+    inputs = _policy_inputs()
+    del inputs["entities"]["vm-1"]["scope"]
+    inputs["evidence_records"]["evidence-1"].pop("tenant_id", None)
+    inputs["evidence_records"]["evidence-1"].pop("subscription_id", None)
+
+    decision = ProposalPolicy(now=lambda: NOW).evaluate(_proposal(), **inputs)
+
+    assert decision.policy_eligible is True
+    assert decision.reasons == ("shadow_review_only",)
 
 
 def test_accepted_review_is_durable_but_shadow_never_admits_model_edge() -> None:

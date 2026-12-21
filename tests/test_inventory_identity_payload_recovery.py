@@ -6,23 +6,108 @@ import json
 
 import pytest
 from inventory_harness import InventoryScanFixture, inventory_identity_rows
-from inventory_query_scenario import inventory_query_rows
+from inventory_query_scenario import SqliteInventorySqlReader, inventory_query_rows
 
+from api.scope import Scope
 from intelligence.inventory.fabric_contracts import (
     generation_qualified_inventory_contracts,
 )
-from intelligence.inventory.local_query_adapter import BoundedLocalInventoryQueryAdapter
+from intelligence.inventory.local_query_adapter import (
+    BoundedLocalInventoryQueryAdapter,
+    InventoryFallbackIncompleteError,
+)
 from intelligence.inventory.models import resource_payload_hash
 from intelligence.inventory.normalization import normalize_paas_resources
 from intelligence.inventory.payload_store import InventoryPayloadStore
 from intelligence.inventory.product_reader import _generation_adapter
 from intelligence.inventory.query_adapter import (
+    FabricSqlInventoryQueryAdapter,
     InventoryQueryUnavailableError,
     InventoryScanBatch,
 )
 from intelligence.inventory.read_port import InventoryReadPort
 from intelligence.inventory.service import InventoryService
 from storage.onelake_documents import OneLakeDocumentStore
+
+
+def _provider(name, resource_type):
+    return {
+        "id": f"/subscriptions/sub-a/resourceGroups/rg/providers/{resource_type}/{name}",
+        "name": name,
+        "type": resource_type,
+        "tenantId": "tenant-a",
+        "subscriptionId": "sub-a",
+        "resourceGroup": "rg",
+        "location": "east",
+        "tags": {},
+        "properties": {},
+    }
+
+
+@pytest.mark.parametrize("after_first_batch", [False, True])
+def test_local_identity_scan_rejects_snapshot_change(after_first_batch):
+    resources = [
+        _provider(name, "microsoft.web/sites")
+        for name in ("first", "second")
+    ]
+    service = InventoryService(
+        {
+            "generation_id": "gen-1",
+            "resource_observations": normalize_paas_resources(
+                resources, "2026-01-01", run_id="run"
+            ),
+        }
+    )
+    adapter = BoundedLocalInventoryQueryAdapter(service, max_rows=2)
+    scan = adapter.scan_resources(Scope.unrestricted(), batch_size=1)
+    if after_first_batch:
+        assert not next(scan).complete
+    service.snapshot = InventoryService({"generation_id": "gen-2"}).snapshot
+    with pytest.raises(InventoryFallbackIncompleteError, match="snapshot changed"):
+        next(scan)
+
+
+@pytest.mark.parametrize("backend", ["sql", "local"])
+def test_missing_provider_observation_aborts_identity_ingestion(backend):
+    resource = _provider("vm", "microsoft.compute/virtualmachines")
+    if backend == "sql":
+        row = normalize_paas_resources([resource], "2026-01-01", run_id="run")[0]
+        reader = SqliteInventorySqlReader({"gen-1": [row]})
+        table = generation_qualified_inventory_contracts()[
+            "inventory/resource_observations"
+        ].table_name
+        reader.connection.execute(f'DELETE FROM dbo."{table}"')
+        port = FabricSqlInventoryQueryAdapter(
+            reader=reader,
+            active_generation_provider=lambda: "gen-1",
+            sql_generation_visibility_verifier=lambda _generation: True,
+        )
+    else:
+        observation = {
+            "resource_id": resource["id"],
+            "machine_name": "vm",
+            "source_type": "azure_vm",
+            "subscription_id": "sub-a",
+            "resource_group": "rg",
+            "observed_at": "2026-01-01",
+            "source_status": "ready",
+            "evidence": [],
+        }
+        service = InventoryService({"generation_id": "gen-1", "observations": [observation]})
+        port = BoundedLocalInventoryQueryAdapter(service, max_rows=2)
+
+    metadata = {}
+    with pytest.raises(InventoryQueryUnavailableError, match="identity payload is incomplete"):
+        inventory_identity_rows(port, ["sub-a"], metadata)
+    assert metadata == {}
+
+
+@pytest.mark.parametrize("field", ["tags", "properties"])
+def test_missing_provider_fields_fail_before_normalization(field):
+    resource = _provider("vm", "microsoft.compute/virtualmachines")
+    del resource[field]
+    with pytest.raises(ValueError, match="provider payload is incomplete"):
+        normalize_paas_resources([resource], "2026-01-01", run_id="run")
 
 
 @pytest.mark.parametrize("backend", ["sql", "local"])
