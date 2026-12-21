@@ -73,7 +73,9 @@ def test_rejects_mismatched_metadata(fault):
 @pytest.mark.parametrize(
     "ingress",
     [None, {"fqdn": f"pilot-api.internal.{DOMAIN}", "external": True},
-     {"fqdn": f"pilot-api.{DOMAIN}", "external": "true"}],
+     {"fqdn": f"pilot-api.{DOMAIN}", "external": "true"},
+     {"fqdn": f"pilot-api.{DOMAIN}", "external": False},
+     {"fqdn": f"pilot-api.{DOMAIN}"}],
 )
 def test_external_mode_requires_expected_hostname_and_boolean(ingress):
     manifest, observed = _metadata("external")
@@ -81,11 +83,15 @@ def test_external_mode_requires_expected_hostname_and_boolean(ingress):
     assert not audit.verify_hostnames(manifest, observed, "external")
 
 
-def test_absent_mode_rejects_even_internal_ingress():
+@pytest.mark.parametrize(
+    ("fqdn", "external"),
+    [(f"pilot-web.internal.{DOMAIN}", False), (f"pilot-web.{DOMAIN}", True)],
+)
+def test_absent_mode_rejects_any_ingress(fqdn, external):
     manifest, observed = _metadata("absent")
     observed["apps"]["web"]["properties"]["configuration"]["ingress"] = {
-        "fqdn": f"pilot-web.internal.{DOMAIN}",
-        "external": False,
+        "fqdn": fqdn,
+        "external": external,
     }
     assert not audit.verify_hostnames(manifest, observed, "absent")
 
