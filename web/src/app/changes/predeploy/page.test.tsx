@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ScopeProvider } from "@/lib/scope-context";
 import PreDeploymentPage from "./page";
@@ -36,6 +36,29 @@ describe("Predeployment exact Network attachment", () => {
     api.assessments.mockResolvedValue({ data: [] });
     api.review.mockResolvedValue({ data: review });
     api.assess.mockRejectedValue(new Error("Fixture assessment unavailable"));
+  });
+
+  it("retries the source catalog without retrying failed assessment history", async () => {
+    api.query = "";
+    api.sources.mockRejectedValue(new Error("Catalog offline"));
+    api.assessments.mockRejectedValue(new Error("History offline"));
+    render(<ScopeProvider initialScope={scope}><PreDeploymentPage /></ScopeProvider>);
+    expect(await screen.findByText("Change source catalog is unavailable")).toBeVisible();
+    expect(await screen.findByText("Assessment history is unavailable")).toBeVisible();
+    api.sources.mockResolvedValue({ data: { sources: ["terraform_plan"] } });
+    vi.useFakeTimers();
+    try {
+      fireEvent.click(screen.getByRole("button", { name: "Retry change sources" }));
+      await act(async () => { await vi.advanceTimersByTimeAsync(800); });
+      expect(api.sources).toHaveBeenCalledTimes(2);
+      expect(within(screen.getByLabelText("Change source")).getAllByRole("option")).toHaveLength(1);
+      expect(screen.queryByText("Change source catalog is unavailable")).not.toBeInTheDocument();
+      await act(async () => { await vi.advanceTimersByTimeAsync(800); });
+      expect(screen.getByText("Assessment history is unavailable")).toBeVisible();
+      expect(api.assessments).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("requires an explicit attachment and keeps a separately entered artifact", async () => {
