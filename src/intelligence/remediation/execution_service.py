@@ -1301,7 +1301,7 @@ class RemediationExecutionService:
     def abandon(self, execution_id: str, *, requested_by: str) -> dict[str, Any]:
         """Operator self-service recovery for a safe, quiescent SRE request.
 
-        Distinct from :meth:`cancel`: this never contacts Azure SRE Agent
+        Distinct from :meth:`cancel`: this only reads Azure SRE Agent state
         and never claims to reject or cancel anything server-side. It only
         ends *this repo's own local tracking* of a running thread once a
         FRESH verification proves the thread has no pending approval, no
@@ -1430,13 +1430,13 @@ class RemediationExecutionService:
                 message=_append_note(
                     record.get("message"),
                     "The operator abandoned local tracking of this request. "
-                    "Azure SRE Agent was not contacted and no provider "
+                    "Azure SRE Agent was checked read-only; no provider "
                     "cancellation occurred.",
                 ),
                 failure_details=(
                     "The operator abandoned tracking of this quiescent Azure "
                     "SRE Agent request through the self-service recovery "
-                    "control. Azure SRE Agent was not contacted and no "
+                    "control. Azure SRE Agent was checked read-only and no "
                     "provider cancellation occurred; verify the thread "
                     "directly before assuming no action was taken."
                 ),

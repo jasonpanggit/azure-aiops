@@ -241,6 +241,9 @@ def test_abandon_terminalizes_a_quiescent_sre_request_without_provider_cancellat
     stored = store.get(running["execution_id"])
     assert stored["status"] == "failed"
     assert stored["provider_job_id"] == THREAD_URL
+    assert "checked read-only" in stored["message"]
+    assert "checked read-only" in stored["failure_details"]
+    assert "no provider cancellation occurred" in stored["failure_details"]
     assert stored["next_verification_at"] == "" or not store.list_due_for_verification(
         now=NOW
     )
