@@ -131,6 +131,8 @@ def annotate_mapping(row: SoftwareObservation, mapping: SoftwareMapping) -> Soft
 
 
 def scopes_overlap(left: Any, right: Any) -> bool:
+    if not left.is_satisfiable() or not right.is_satisfiable():
+        return False
     for dimension in set(left.dimensions) & set(right.dimensions):
         if not left.values(dimension) & right.values(dimension):
             return False

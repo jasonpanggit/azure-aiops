@@ -168,6 +168,50 @@ def test_other_subscription_scope_never_widens() -> None:
     assert service.mapping_detail(rejected_id, other) is None
 
 
+@pytest.mark.parametrize("name", ["delta", "epsilon"])
+def test_disjoint_effective_scope_cannot_read_mappings(name) -> None:
+    repository = _seeded()
+    before = _state(repository)
+    service = MappingReadService(repository)
+    scope = Scope.from_mapping({"subscription": ["sub-a"]}).intersect(
+        Scope.from_mapping({"subscription": ["sub-b"]})
+    )
+    mapping = next(item for item in repository.read().mappings if item.raw_name == name)
+
+    assert not scope.is_satisfiable()
+    assert service.mapping_collection(scope)["data"]["mappings"] == []
+    assert service.mapping_detail(mapping.mapping_id, scope) is None
+    assert _state(repository) == before
+
+
+@pytest.mark.parametrize("decision", ["approved", "rejected"])
+@pytest.mark.parametrize("name", ["delta", "epsilon"])
+def test_disjoint_effective_scope_cannot_decide_mappings(name, decision) -> None:
+    repository = _seeded()
+    before = _state(repository)
+    service = MappingReadService(repository)
+    scope = Scope.from_mapping({"subscription": ["sub-a"]}).intersect(
+        Scope.from_mapping({"subscription": ["sub-b"]})
+    )
+    mapping = next(item for item in repository.read().mappings if item.raw_name == name)
+
+    with pytest.raises(MappingNotFound):
+        service.decide(
+            mapping.mapping_id, scope, decision=decision, expected_revision=mapping.revision,
+            actor="reviewer",
+        )
+    assert _state(repository) == before
+
+
+def test_disjoint_scope_never_overlaps_even_unrestricted_scope() -> None:
+    disjoint = Scope.from_mapping({"subscription": ["sub-a"]}).intersect(
+        Scope.from_mapping({"subscription": ["sub-b"]})
+    )
+    assert not scopes_overlap(disjoint, Scope.unrestricted())
+    assert not scopes_overlap(Scope.unrestricted(), disjoint)
+    assert not scopes_overlap(disjoint, disjoint)
+
+
 @pytest.mark.parametrize("scope_values", SCOPES)
 def test_detail_matches_previous_behaviour_including_unknown_id(scope_values) -> None:
     repository = _seeded()
