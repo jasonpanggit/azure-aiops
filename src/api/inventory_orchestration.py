@@ -16,7 +16,7 @@ from typing import Any
 
 from onboarding.config import ConnectorConfig
 from storage.datasets import source_run_binding
-from storage.locking import RunLock
+from storage.locking import LeaseLostError, RunLock
 from storage.renewing_run import renewing_run_lock
 
 logger = logging.getLogger(__name__)
@@ -111,7 +111,9 @@ def _run_inventory_refresh_locked(
         connection_started = time.monotonic()
         try:
             pipeline = build_connection_inventory_pipeline(config, connection, resolver)
-            result = pipeline.refresh()
+            result = pipeline.refresh(assert_source_lock_held=assert_lock_held)
+        except LeaseLostError:
+            raise
         except Exception as exc:  # noqa: BLE001 - isolate one connection's failure
             outcome = {"status": "failed", "error": str(exc)}
             output_dir = ""
@@ -166,6 +168,7 @@ def _run_inventory_refresh_locked(
             connection_output_dirs[connection_id] = output_dir
             connection_results[connection_id] = outcome
 
+    assert_lock_held()
     inventory_source_runs: dict[str, str] = {}
     inventory_manifest_hashes: dict[str, str] = {}
     inventory_source_identities: dict[str, dict[str, str]] = {}
