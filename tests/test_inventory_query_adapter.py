@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 from inventory_query_scenario import (
+    ScriptedInventorySqlReader,
     SqlCall,
     SqliteInventorySqlReader,
     assert_same,
@@ -84,6 +85,81 @@ def _ids(rows: list[dict[str, Any]]) -> list[str]:
 
 def _in(scope: Scope, rows: list[dict[str, Any]] = ROWS) -> list[dict[str, Any]]:
     return [row for row in rows if scope.matches({"subscription": row["subscription_id"]})]
+
+
+@pytest.mark.parametrize(
+    ("total", "pages", "first_emitted"),
+    [
+        (0, [[{"family": "os", "resource_id": "unexpected"}]], False),
+        (1, [[]], False),
+        (1, [[{"family": "os", "resource_id": "a"},
+              {"family": "os", "resource_id": "b"}]], False),
+        (3, [[{"family": "os", "resource_id": "a"},
+              {"family": "os", "resource_id": "b"},
+              {"family": "os", "resource_id": "c"}], []], True),
+    ],
+)
+def test_scan_rejects_count_and_page_contradictions(total, pages, first_emitted):
+    reader = ScriptedInventorySqlReader([[{"total_count": total}], *pages])
+    adapter = _adapter(reader, generation="gen")
+    scan = adapter.scan_resources(ALL, batch_size=2)
+    if first_emitted:
+        assert not next(scan).complete
+    with pytest.raises(InventoryQueryUnavailableError, match="captured count"):
+        list(scan)
+
+
+@pytest.mark.parametrize(
+    "count_row", [{}, {"total_count": None}, {"total_count": True}, {"total_count": -1}]
+)
+def test_scan_rejects_unusable_exact_counts(count_row):
+    reader = ScriptedInventorySqlReader([[count_row]])
+    adapter = _adapter(reader, generation="gen")
+    with pytest.raises(InventoryQueryUnavailableError, match="count"):
+        list(adapter.scan_resources(ALL, batch_size=2))
+    assert len(reader.calls) == 1
+
+
+@pytest.mark.parametrize("confirmation", [None, False])
+def test_scan_refuses_missing_or_nonaffirmative_visibility(confirmation):
+    seen = []
+
+    def verify(generation):
+        seen.append(generation)
+        return confirmation
+
+    reader = ScriptedInventorySqlReader([])
+    adapter = FabricSqlInventoryQueryAdapter(
+        reader=reader,
+        active_generation_provider=lambda: "gen",
+        sql_generation_visibility_verifier=verify if confirmation is not None else None,
+    )
+    with pytest.raises(InventoryQueryUnavailableError, match="visibility"):
+        adapter.scan_resources(ALL)
+    assert not reader.calls
+    assert seen == ([] if confirmation is None else ["gen"])
+
+
+def test_scan_does_not_complete_if_final_visibility_check_errors():
+    checks = []
+
+    def verify(generation):
+        checks.append(generation)
+        if len(checks) == 2:
+            raise OSError("visibility unavailable")
+        return True
+
+    reader = SqliteInventorySqlReader({"gen": ROWS[:3]}, os_table=False)
+    adapter = FabricSqlInventoryQueryAdapter(
+        reader=reader,
+        active_generation_provider=lambda: "gen",
+        sql_generation_visibility_verifier=verify,
+    )
+    scan = adapter.scan_resources(ALL, batch_size=2)
+    assert not next(scan).complete
+    with pytest.raises(OSError, match="visibility unavailable"):
+        list(scan)
+    assert checks == ["gen", "gen"]
 
 
 def test_scope_first_sql_binds_values_and_pins_generation(paged_reader) -> None:
