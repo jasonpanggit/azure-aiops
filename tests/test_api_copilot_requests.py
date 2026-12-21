@@ -1,8 +1,12 @@
 """Opt-in request admission is durable, authorized, and never redispatched."""
 import time
+from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier, Event
 from unittest.mock import Mock
 
 import pytest
+from fastapi.testclient import TestClient
 from test_api_copilot_history import PARAMS, SCOPE
 from test_api_multi_agent import TOKEN, _auth, _client
 from test_investigation_thread_store import FakeClock
@@ -13,7 +17,9 @@ from api.routers import copilot
 from operations import orchestration_service
 from operations.copilot_request_store import receipt_document_name
 from operations.investigation_thread_store import InvestigationThreadStore
+from operations.tools import ToolResult
 from storage.onelake_documents import OneLakeDocumentStore
+from tests.copilot_authorization_fixtures import enable_authorized_canary
 
 _CANONICAL_ADAPTER = copilot._investigate_via_canonical
 
@@ -123,6 +129,100 @@ def test_real_canonical_adapter_records_one_retained_turn_and_exact_receipt(tmp_
     assert history.status_code == 200
     assert len(history.json()["data"]["turns"]) == 1
     assert history.json()["data"]["turns"][0]["observation_status"] == "historical"
+
+
+@pytest.mark.parametrize("keyed_first", [False, True])
+def test_canonical_session_continues_across_keyed_and_unkeyed_calls(tmp_path, monkeypatch, keyed_first):
+    enable_authorized_canary(monkeypatch)
+    client, documents, _, key, _ = _fixture(tmp_path, monkeypatch)
+    store = InvestigationThreadStore(documents=documents)
+    monkeypatch.setattr(copilot, "investigation_thread_store", lambda: store)
+    monkeypatch.setattr(orchestration_service, "investigation_thread_store", lambda: store)
+    monkeypatch.setattr(orchestration_service, "_legacy_session_threads", OrderedDict())
+    monkeypatch.setattr(copilot, "_investigate_via_canonical", _CANONICAL_ADAPTER)
+    provider = Mock(return_value=ToolResult(status="ok", data={"summary": "Evidence"}))
+    monkeypatch.setattr(orchestration_service, "call_tool", provider)
+    body = {"question": "Show network topology", "session_id": "shared-session"}
+    first = client.post(
+        "/api/v1/copilot/investigate", params=PARAMS, headers=_auth(),
+        json={**body, **({"request_key": key} if keyed_first else {})},
+    )
+    assert first.status_code == 200, first.text
+    first_calls = provider.call_count
+    assert first_calls > 0
+    assert first.json()["data"]["tool_calls"][0]["data"]["summary"] == "Evidence"
+    second = client.post(
+        "/api/v1/copilot/investigate", params=PARAMS, headers=_auth(),
+        json={**body, **({} if keyed_first else {"request_key": key})},
+    )
+    assert second.status_code == 200, second.text
+    assert provider.call_count > first_calls
+    assert second.json()["data"]["tool_calls"][0]["data"]["summary"] == "Evidence"
+    assert second.json()["data"]["thread_id"] == first.json()["data"]["thread_id"]
+    assert second.json()["data"]["thread_revision"] == 2
+    history = client.get("/api/v1/copilot/history/shared-session", params=PARAMS, headers=_auth())
+    assert history.status_code == 200, history.text
+    assert len(history.json()["data"]["turns"]) == 2
+
+
+def test_overlapping_canonical_requests_with_same_key_dispatch_once(tmp_path, monkeypatch):
+    enable_authorized_canary(monkeypatch)
+    client, documents, _, key, payload = _fixture(tmp_path, monkeypatch)
+    store = InvestigationThreadStore(documents=documents)
+    monkeypatch.setattr(copilot, "investigation_thread_store", lambda: store)
+    monkeypatch.setattr(orchestration_service, "investigation_thread_store", lambda: store)
+    monkeypatch.setattr(orchestration_service, "_legacy_session_threads", OrderedDict())
+    execute = Mock(wraps=_CANONICAL_ADAPTER)
+    monkeypatch.setattr(copilot, "_investigate_via_canonical", execute)
+    entered, finish = Event(), Event()
+
+    def blocked_provider(*args, **kwargs):
+        entered.set()
+        assert finish.wait(timeout=10)
+        return ToolResult(status="ok", data={"summary": "Evidence"})
+
+    provider = Mock(side_effect=blocked_provider)
+    monkeypatch.setattr(orchestration_service, "call_tool", provider)
+    admission_barrier = Barrier(2)
+    create_only = documents.create_only
+    receipt_name = receipt_document_name("operator@example.com", key)
+
+    def synchronized_create(name, document):
+        if name == receipt_name:
+            admission_barrier.wait(timeout=10)
+        return create_only(name, document)
+
+    monkeypatch.setattr(documents, "create_only", synchronized_create)
+    payload["question"] = "Show network topology"
+    preflight = client.post(
+        "/api/v1/copilot/investigate", params=PARAMS, headers=_auth(), json={},
+    )
+    assert preflight.status_code == 400, preflight.text
+    assert preflight.json()["error"]["code"] == "invalid_request"
+    clients = [TestClient(client.app) for _ in range(2)]
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        requests = [
+            executor.submit(
+                request_client.post,
+                "/api/v1/copilot/investigate", params=PARAMS, headers=_auth(), json=payload,
+            )
+            for request_client in clients
+        ]
+        provider_entered = entered.wait(timeout=12)
+        try:
+            if provider_entered:
+                duplicate = client.post(
+                    "/api/v1/copilot/investigate", params=PARAMS, headers=_auth(), json=payload,
+                )
+                assert duplicate.status_code == 409, duplicate.text
+        finally:
+            finish.set()
+        responses = [request.result(timeout=15) for request in requests]
+    details = [(response.status_code, str(response.request.url), response.text) for response in responses]
+    assert provider_entered, details
+    assert sorted(response.status_code for response in responses) == [200, 409], details
+    execute.assert_called_once()
+    assert provider.call_count > 0
 
 
 def _exact_fixture(tmp_path, monkeypatch):
