@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -324,6 +325,93 @@ def test_source_callers_refuse_publication_after_acquisition_lease_loss(tmp_path
     assert DatasetStore(tmp_path).current_generation() is None
     assert not (tmp_path / "state/state.json").exists()
     assert lease.released and clock.stopped
+
+
+def test_loss_after_activation_stops_hash_update_without_claiming_rollback(tmp_path, monkeypatch):
+    store = DatasetStore(tmp_path)
+    store.publish({"entities/VirtualMachine": [{"id": "old"}]}, {}, {"runId": "old"})
+    old_hashes = store.hash_path.read_bytes()
+    activate = store._activate_generation
+    lease = Lease()
+
+    def activate_then_lose(generation):
+        activate(generation)
+        lease.lost = True
+
+    monkeypatch.setattr(store, "_activate_generation", activate_then_lose)
+    with pytest.raises(LeaseLostError):
+        store.publish(
+            {"entities/VirtualMachine": [{"id": "new"}]}, {}, {"runId": "new"},
+            assert_lock_held=lease.assert_held,
+        )
+
+    assert store.read_dataset("entities/VirtualMachine") == [{"id": "new"}]
+    assert store.hash_path.read_bytes() == old_hashes
+
+
+def test_inventory_stops_before_next_table_after_lease_loss(tmp_path):
+    from intelligence.inventory.fabric_publication import InventoryFabricPublisher
+
+    lease = Lease()
+    writes = []
+
+    class OneLake:
+        def publish_table(self, contract, rows):
+            writes.append(contract.table_name)
+            lease.lost = True
+            return SimpleNamespace(
+                table_uri="unused",
+                result=SimpleNamespace(
+                    rows_processed=0, rows_added=0, rows_removed=0, skipped=False, version=1
+                ),
+            )
+
+    store = DatasetStore(tmp_path)
+    publisher = InventoryFabricPublisher(store, onelake=OneLake())
+    with pytest.raises(LeaseLostError):
+        publisher.publish(
+            {"inventory/os_observations": [], "inventory/source_status": []},
+            assert_lock_held=lease.assert_held,
+        )
+    assert writes == ["inventory_os_observations"]
+    assert store.current_generation() is None
+
+
+@pytest.mark.parametrize("caller", ["inventory", "ingestion"])
+def test_source_callers_refuse_publication_after_parent_lease_loss(tmp_path, monkeypatch, caller):
+    from intelligence.inventory import pipeline
+    from onboarding import ingestion_service
+    from onboarding.config import ConnectorConfig
+
+    clock = ClockEvent()
+    monkeypatch.setattr(renewing_run, "Event", lambda: clock)
+    parent = Lease()
+    connection = Lease()
+    module = pipeline if caller == "inventory" else ingestion_service
+    monkeypatch.setattr(module, "RunLock", lambda root: connection)
+    fixture = Path(__file__).parent / "fixtures" / (
+        "mock_inventory_arg.json" if caller == "inventory" else "mock_arg_responses.json"
+    )
+    rows = json.loads(fixture.read_text())
+
+    class Source:
+        def fetch(self, specs, subscriptions):
+            parent.lost = True
+            return {spec.name: list(rows.get(spec.name, [])) for spec in specs}
+
+    config = ConnectorConfig(output_dir=tmp_path, subscriptions=("sub-a",), cost_management_enabled=False)
+    service = (
+        pipeline.InventoryPipeline(config, source=Source()) if caller == "inventory"
+        else ingestion_service.IngestionService(config, source=Source())
+    )
+    with pytest.raises(LeaseLostError):
+        if caller == "inventory":
+            service.refresh(assert_source_lock_held=parent.assert_held)
+        else:
+            service.run(assert_source_lock_held=parent.assert_held)
+    assert DatasetStore(tmp_path).current_generation() is None
+    assert not (tmp_path / "state/state.json").exists()
+    assert connection.released and clock.stopped
 
 
 def test_ingestion_does_not_advance_watermark_after_publication_lease_loss(tmp_path, monkeypatch):

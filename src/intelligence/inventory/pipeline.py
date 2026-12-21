@@ -56,9 +56,20 @@ class InventoryPipeline:
         )
         self.publisher = publisher or InventoryFabricPublisher(self.store)
 
-    def refresh(self) -> InventoryRefreshResult:
+    def refresh(
+        self, *, assert_source_lock_held: Callable[[], None] | None = None
+    ) -> InventoryRefreshResult:
+        if assert_source_lock_held is not None:
+            assert_source_lock_held()
         with renewing_run_lock(RunLock(self.config.output_dir)) as lock:
-            return self._refresh_locked(assert_lock_held=lock.assert_held)
+            if assert_source_lock_held is None:
+                return self._refresh_locked(assert_lock_held=lock.assert_held)
+
+            def assert_locks_held() -> None:
+                assert_source_lock_held()
+                lock.assert_held()
+
+            return self._refresh_locked(assert_lock_held=assert_locks_held)
 
     def _refresh_locked(self, *, assert_lock_held: Callable[[], None]) -> InventoryRefreshResult:
         started = self.clock().astimezone(UTC).replace(microsecond=0)

@@ -83,7 +83,9 @@ class FakePipeline:
         self._entity_rows = entity_rows
         self._subscriptions = subscriptions
 
-    def refresh(self):
+    def refresh(self, *, assert_source_lock_held=None):
+        if assert_source_lock_held is not None:
+            assert_source_lock_held()
         if self._fail:
             raise RuntimeError("acquisition boom")
 
@@ -134,9 +136,9 @@ def test_refresh_stops_before_combined_promotion_when_outer_lease_is_lost(tmp_pa
     lost = False
 
     class LosingPipeline(FakePipeline):
-        def refresh(self):
+        def refresh(self, *, assert_source_lock_held=None):
             nonlocal lost
-            result = super().refresh()
+            result = super().refresh(assert_source_lock_held=assert_source_lock_held)
             lost = True
             return result
 
@@ -154,6 +156,76 @@ def test_refresh_stops_before_combined_promotion_when_outer_lease_is_lost(tmp_pa
     with pytest.raises(LeaseLostError, match="outer_lease_lost"):
         run_inventory_refresh_all_connections(
             str(config_path), registry_root=str(tmp_path), assert_lock_held=assert_held,
+        )
+    assert store.current_generation() == generation
+    assert store.read_dataset("inventory/os_observations") == [{"resource_id": "last-good"}]
+
+
+def test_refresh_passes_outer_lease_to_connections_and_propagates_loss(tmp_path, monkeypatch):
+    from api.inventory_orchestration import run_inventory_refresh_all_connections
+
+    _build_registry(tmp_path)
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text(f"storage:\n  output_dir: {tmp_path / 'compat'}\n")
+    lost = False
+    checks = []
+
+    def assert_held():
+        checks.append("outer")
+        if lost:
+            raise LeaseLostError("outer_lease_lost")
+
+    class LosingPipeline:
+        def refresh(self, *, assert_source_lock_held):
+            nonlocal lost
+            lost = True
+            assert_source_lock_held()
+
+    monkeypatch.setattr(
+        "onboarding.runtime.build_connection_inventory_pipeline",
+        lambda *_args, **_kwargs: LosingPipeline(),
+    )
+    with pytest.raises(LeaseLostError, match="outer_lease_lost"):
+        run_inventory_refresh_all_connections(
+            str(config_path), registry_root=str(tmp_path), assert_lock_held=assert_held,
+        )
+    assert len(checks) >= 2
+    assert not (tmp_path / "compat" / "current").exists()
+
+
+@pytest.mark.parametrize("require_all_connections", [False, True])
+def test_connection_lease_loss_aborts_combined_refresh(
+    tmp_path, monkeypatch, require_all_connections
+):
+    from api.inventory_orchestration import run_inventory_refresh_all_connections
+    from storage.datasets import DatasetStore
+
+    _build_registry(tmp_path)
+    combined_root = tmp_path / "compat"
+    store = DatasetStore(combined_root)
+    store.publish({"inventory/os_observations": [{"resource_id": "last-good"}]}, {}, {"runId": "old"})
+    generation = store.current_generation()
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text(f"storage:\n  output_dir: {combined_root}\n")
+
+    class LostConnection(FakePipeline):
+        def refresh(self, *, assert_source_lock_held=None):
+            raise LeaseLostError("connection_lease_lost")
+
+    def build(_config, connection, _resolver):
+        kind = LostConnection if connection.connection_id == "conn-b" else FakePipeline
+        return kind(
+            tmp_path / "connections" / connection.connection_id,
+            [{"resource_id": connection.connection_id}],
+            subscriptions=[connection.subscription_id],
+        )
+
+    monkeypatch.setattr("onboarding.runtime.build_connection_inventory_pipeline", build)
+    with pytest.raises(LeaseLostError, match="connection_lease_lost"):
+        run_inventory_refresh_all_connections(
+            str(config_path),
+            registry_root=str(tmp_path),
+            require_all_connections=require_all_connections,
         )
     assert store.current_generation() == generation
     assert store.read_dataset("inventory/os_observations") == [{"resource_id": "last-good"}]
