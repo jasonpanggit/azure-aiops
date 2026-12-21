@@ -3,10 +3,48 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
 from deltalake import DeltaTable
 
 from onboarding import cli
 from onboarding.inventory_refresh import run_inventory_refresh
+
+
+def test_remote_refresh_rejects_mismatched_fabric_binding_before_connecting(
+    tmp_path, monkeypatch
+) -> None:
+    from fabric.auth import FabricAuthConfig
+    from fabric.config import FabricRuntimeConfig
+    from fabric.deployment_bindings import FabricDeploymentBindingError
+    from onboarding.config import ConnectorConfig
+
+    config = ConnectorConfig(output_dir=tmp_path)
+    fabric_config = FabricRuntimeConfig(
+        workspace_id="11111111-1111-4111-8111-111111111111",
+        lakehouse_id="33333333-3333-4333-8333-333333333333",
+        auth=FabricAuthConfig(mode="managed_identity"),
+        source_data_root=tmp_path,
+    )
+    monkeypatch.setattr(ConnectorConfig, "load", lambda _path: config)
+    monkeypatch.setattr(FabricRuntimeConfig, "load", lambda _path: fabric_config)
+    for variable in ("AZURE_TENANT_ID", "AIOPS_DEPLOYMENT_TENANT_ID", "AZURE_CLIENT_ID"):
+        monkeypatch.delenv(variable, raising=False)
+    monkeypatch.setenv("FABRIC_WORKSPACE_ID", "22222222-2222-4222-8222-222222222222")
+    for path in (
+        "onboarding.azure_clients.AzureMcpClient",
+        "onboarding.azure_clients.AzureCliArgClient",
+        "onboarding.discovery_source.AzureResourceGraphSource",
+        "onboarding.monitor_logs.AzureMonitorLogsClient",
+        "azure.identity.DefaultAzureCredential",
+    ):
+        monkeypatch.setattr(path, lambda *args, **kwargs: object())
+    monkeypatch.setattr(
+        "fabric.auth.build_credential",
+        lambda *_args: pytest.fail("remote Fabric credential must not be constructed"),
+    )
+
+    with pytest.raises(FabricDeploymentBindingError, match="FABRIC_WORKSPACE_ID"):
+        run_inventory_refresh("config.yaml", fabric_config_path="fabric.yaml")
 
 
 def test_selected_connection_refresh_uses_registered_connection_orchestrator(
