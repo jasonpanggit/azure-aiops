@@ -19,11 +19,14 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from .models import (
+    DEFAULT_SECURITY_RULES,
     FABRIC_CAPACITY_RESOURCE_TYPE,
     FABRIC_PRIVATE_LINK_SCOPE,
     AzureFirewall,
     FirewallRule,
     FirewallRuleCollection,
+    NetworkResource,
+    NetworkSecurityGroup,
     NetworkSnapshot,
     PrivateLinkResource,
     SharedService,
@@ -1160,8 +1163,14 @@ def _resource_payload(resource: Any) -> dict[str, Any]:
     return resource.to_dict() if hasattr(resource, "to_dict") else dict(resource)
 
 
-def _resource_node(resource: Any, *, role: str = "", details: dict[str, Any] | None = None) -> dict[str, Any]:
-    payload = _resource_payload(resource)
+def _resource_node(
+    resource: Any,
+    *,
+    role: str = "",
+    details: dict[str, Any] | None = None,
+    base_payload: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    payload = _resource_payload(resource) if base_payload is None else base_payload
     return {
         "id": resource.resource_id,
         "name": resource.name,
@@ -1310,6 +1319,21 @@ def _topology_resources(
         if detail == "full" or nic.attached_resource_id or nic.nsg_id
     )
     for nsg in snapshot.nsgs:
+        if detail == "summary" and type(nsg) is NetworkSecurityGroup:
+            # Summary drops the rule collections, but retains their counts.
+            custom_rule_count = sum(not rule.is_default for rule in nsg.rules)
+            default_rule_count = 0 if nsg.has_observed_defaults else len(DEFAULT_SECURITY_RULES)
+            nodes.append(
+                _resource_node(
+                    nsg,
+                    base_payload=NetworkResource.to_dict(nsg),
+                    details={
+                        "custom_rule_count": custom_rule_count,
+                        "effective_rule_count": len(nsg.rules) + default_rule_count,
+                    },
+                )
+            )
+            continue
         effective_rules = nsg.effective_rules()
         nodes.append(
             _resource_node(
