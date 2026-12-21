@@ -175,6 +175,39 @@ test("keeps disabled and keyboard-focus states distinct", async ({ page }) => {
   await expect(refresh).toHaveCSS("outline-width", "3px");
 });
 
+test("matches primary and Copilot colors through hover, focus and disabled states", async ({ page }) => {
+  await page.setContent(`
+    <button class="button button-primary">Primary action</button>
+    <button class="button button-ai">Ask a follow-up</button>
+    <button class="button button-primary" disabled>Disabled primary action</button>
+    <button class="button button-ai" disabled>Disabled Copilot action</button>
+    <a class="button button-primary" aria-disabled="true">Unavailable primary action</a>
+    <a class="button button-ai" aria-disabled="true">Unavailable Copilot action</a>
+  `);
+  await page.addStyleTag({ content: styles });
+  const primary = page.getByRole("button", { name: "Primary action", exact: true });
+  const followUp = page.getByRole("button", { name: "Ask a follow-up" });
+  for (const action of [primary, followUp]) {
+    await action.hover();
+    await expect(action).toHaveCSS("background-color", "rgb(17, 94, 163)");
+    await expect(action).toHaveCSS("background-image", "none");
+    await expect(action).toHaveCSS("filter", "none");
+    await action.focus();
+    await expect(action).toHaveCSS("outline-color", "rgb(15, 108, 189)");
+    await expect(action).toHaveCSS("outline-width", "3px");
+  }
+  const disabledActions = page.locator('.button:is(:disabled, [aria-disabled="true"])');
+  await expect(disabledActions).toHaveCount(4);
+  for (const action of await disabledActions.all()) {
+    await action.hover();
+    await expect(action).toHaveCSS("background-color", "rgb(15, 108, 189)");
+    await expect(action).toHaveCSS("background-image", "none");
+    await expect(action).toHaveCSS("filter", "none");
+    await expect(action).toHaveCSS("opacity", "0.55");
+    await expect(action).toHaveCSS("cursor", "not-allowed");
+  }
+});
+
 for (const width of [2560, 1912, 1440, 820, 768, 375, 320]) {
   test(`lays out the production Copilot callout classes and diagnostics at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });
