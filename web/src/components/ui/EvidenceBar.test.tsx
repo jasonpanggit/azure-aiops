@@ -96,6 +96,21 @@ describe("EvidenceBar graph freshness", () => {
     expect(disclosure).toHaveTextContent("Fourth source is degraded");
   });
 
+  it("trims and deduplicates warnings before calculating singular overflow", () => {
+    render(
+      <EvidenceBar
+        warnings={[" First ", "Second", "First", "  Third  ", "Third", "  "]}
+      />,
+    );
+
+    const warningRegion = screen.getByLabelText("Data warnings");
+    const disclosure = screen.getByText("Show 1 more warning").closest("details");
+    expect(warningRegion.querySelectorAll("li")).toHaveLength(3);
+    expect(disclosure).not.toHaveAttribute("open");
+    expect(disclosure?.querySelectorAll("li")).toHaveLength(1);
+    expect(disclosure).toHaveTextContent("Third");
+  });
+
   it.each([
     [{ logs: "unavailable" }, "Source coverage unavailable", "critical"],
     [{ logs: "unavailable", azure_vm: "ready" }, "Source coverage incomplete", "warning"],
