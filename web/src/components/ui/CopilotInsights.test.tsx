@@ -363,6 +363,76 @@ describe("CopilotInsights", () => {
       expect(signal).toBeInstanceOf(AbortSignal);
     });
 
+    it.each(["resolve", "reject"] as const)(
+      "ignores a late %s from a previous scope after a new insight is displayed",
+      async (outcome) => {
+        vi.useFakeTimers();
+        let resolveOld!: (value: { data: CanonicalCopilotResult }) => void;
+        let rejectOld!: (reason: Error) => void;
+        investigateCanonical.mockImplementationOnce(() => new Promise((resolve, reject) => {
+          resolveOld = resolve;
+          rejectOld = reject;
+        })).mockResolvedValueOnce({
+          data: result({
+            synthesis: { status: "synthesized", mode: "foundry", reason: "", narration: "New scope insight.", domain_count: 1, claims: [], warning: "" },
+          }),
+        });
+
+        const { rerender } = render(<CopilotInsights snapshot={snapshot} requestedScope={{ subscription: ["sub-a"] }} />);
+        await act(async () => { vi.advanceTimersByTime(500); });
+        const [oldRequest, oldScope, oldSignal] = investigateCanonical.mock.calls[0];
+        expect(oldRequest.requested_scope).toEqual({ subscription: ["sub-a"] });
+        expect(oldScope).toEqual({ subscription: ["sub-a"] });
+
+        rerender(<CopilotInsights snapshot={snapshot} requestedScope={{ subscription: ["sub-b"] }} />);
+        expect(oldSignal.aborted).toBe(true);
+        await act(async () => { vi.advanceTimersByTime(500); });
+        expect(screen.getByText("New scope insight.")).toBeInTheDocument();
+        const [newRequest, newScope] = investigateCanonical.mock.calls[1];
+        expect(newRequest.requested_scope).toEqual({ subscription: ["sub-b"] });
+        expect(newScope).toEqual({ subscription: ["sub-b"] });
+
+        await act(async () => {
+          if (outcome === "resolve") {
+            resolveOld({ data: result({
+              synthesis: { status: "synthesized", mode: "foundry", reason: "", narration: "Old scope insight.", domain_count: 1, claims: [], warning: "" },
+            }) });
+          } else {
+            rejectOld(new Error("Old scope error."));
+          }
+          await Promise.resolve();
+        });
+        expect(screen.getByText("New scope insight.")).toBeInTheDocument();
+        expect(screen.queryByText("Old scope insight.")).not.toBeInTheDocument();
+        expect(screen.queryByText("Old scope error.")).not.toBeInTheDocument();
+        expect(investigateCanonical).toHaveBeenCalledTimes(2);
+      },
+    );
+
+    it("does not display a late insight or issue another request while the page is not ready", async () => {
+      vi.useFakeTimers();
+      let resolveOld!: (value: { data: CanonicalCopilotResult }) => void;
+      investigateCanonical.mockImplementationOnce(() => new Promise((resolve) => {
+        resolveOld = resolve;
+      }));
+      const { rerender } = render(<CopilotInsights snapshot={snapshot} ready />);
+      await act(async () => { vi.advanceTimersByTime(500); });
+      const signal = investigateCanonical.mock.calls[0][2] as AbortSignal;
+      rerender(<CopilotInsights snapshot={snapshot} ready={false} />);
+      expect(signal.aborted).toBe(true);
+
+      await act(async () => {
+        resolveOld({ data: result({
+          synthesis: { status: "synthesized", mode: "foundry", reason: "", narration: "Stale insight.", domain_count: 1, claims: [], warning: "" },
+        }) });
+        vi.advanceTimersByTime(1000);
+        await Promise.resolve();
+      });
+      expect(screen.getByText(/Waiting for page evidence to load/)).toBeInTheDocument();
+      expect(screen.queryByText("Stale insight.")).not.toBeInTheDocument();
+      expect(investigateCanonical).toHaveBeenCalledTimes(1);
+    });
+
     it("reports the lowest synthesis claim confidence and selected specialists", () => {
       const state = interpretInsightResult(result({
         selected_specialists: ["vulnerability", "patch"],
