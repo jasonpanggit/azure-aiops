@@ -8,12 +8,17 @@ import {
 } from "@/lib/copilot/thread-context";
 import { buildNetworkCopilotContext, normalizeCopilotSnapshotV2, type CanonicalCopilotResult } from "@/lib/copilot/page-adapters";
 import { ScopeProvider, useScope } from "@/lib/scope-context";
-import { toCanonicalInvestigationView, type CopilotInvestigation } from "@/lib/services";
+import { copilotApi, toCanonicalInvestigationView, type CopilotInvestigation } from "@/lib/services";
+import { apiRequest } from "@/lib/api-client";
 import { ApiError, type Envelope, type EvidenceItem } from "@/lib/types";
 import { CopilotDrawer } from "./CopilotDrawer";
 import { IncidentScenarioInvestigation } from "@/components/IncidentScenarioInvestigation";
 
 const { investigateCanonical } = vi.hoisted(() => ({ investigateCanonical: vi.fn() }));
+vi.mock("@/lib/api-client", async () => {
+  const actual = await vi.importActual<typeof import("@/lib/api-client")>("@/lib/api-client");
+  return { ...actual, apiRequest: vi.fn() };
+});
 vi.mock("@/lib/copilot/page-adapters", async () => {
   const actual = await vi.importActual<typeof import("@/lib/copilot/page-adapters")>("@/lib/copilot/page-adapters");
   return { ...actual, investigateCanonical };
@@ -490,6 +495,7 @@ describe("CopilotDrawer", () => {
 
   beforeEach(() => {
     investigateCanonical.mockReset();
+    vi.mocked(apiRequest).mockReset();
     window.sessionStorage.clear();
     const lockManager = new DrawerTestLockManager();
     vi.stubGlobal("navigator", Object.create(
@@ -511,6 +517,7 @@ describe("CopilotDrawer", () => {
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
 
@@ -1429,7 +1436,7 @@ describe("CopilotDrawer", () => {
     expect(window.sessionStorage.getItem(COPILOT_THREAD_STORAGE_KEY)).toBeNull();
   });
 
-  function questionOnlyResult(): Envelope<CopilotInvestigation> {
+  function questionOnlyResult(withThread: boolean): Envelope<CopilotInvestigation> {
     return {
       data: {
         question: "Ask before logout",
@@ -1455,8 +1462,10 @@ describe("CopilotDrawer", () => {
           evidence: [],
           warning: "Coverage is partial.",
         }],
-        thread_id: "thr-99999999999999999999999999999999",
-        thread_revision: 1,
+        ...(withThread ? {
+          thread_id: "thr-99999999999999999999999999999999",
+          thread_revision: 1,
+        } : {}),
       },
       evidence: [],
       scope: {},
@@ -1464,8 +1473,14 @@ describe("CopilotDrawer", () => {
     };
   }
 
-  it("renders a question-only answer and incident evidence while the session is active", async () => {
-    investigateCanonical.mockResolvedValue(questionOnlyResult());
+  async function useRealQuestionOnlyService() {
+    const actual = await vi.importActual<typeof import("@/lib/services")>("@/lib/services");
+    vi.spyOn(copilotApi, "investigate").mockImplementation(actual.copilotApi.investigate);
+  }
+
+  it.each([true, false])("renders a question-only answer and incident evidence while active (thread metadata: %s)", async (withThread) => {
+    await useRealQuestionOnlyService();
+    vi.mocked(apiRequest).mockResolvedValue(questionOnlyResult(withThread));
     render(
       <TestProviders>
         <CopilotDrawer open onClose={vi.fn()} starterQuestions={[{ label: "Ask before logout" }]} />
@@ -1477,14 +1492,15 @@ describe("CopilotDrawer", () => {
     expect(screen.getByText("A late incident evidence detail.")).toBeInTheDocument();
   });
 
-  it("redacts a late question-only response after the session ends", async () => {
+  it.each([true, false])("redacts a late question-only response after the session ends (thread metadata: %s)", async (withThread) => {
+    await useRealQuestionOnlyService();
     const threadId = "thr-88888888888888888888888888888888";
     window.sessionStorage.setItem(COPILOT_THREAD_STORAGE_KEY, JSON.stringify({
       thread_id: threadId,
       thread_revision: 2,
     }));
     let resolveRequest: ((value: Envelope<CopilotInvestigation>) => void) | undefined;
-    investigateCanonical.mockReturnValue(new Promise((resolve) => {
+    vi.mocked(apiRequest).mockReturnValue(new Promise((resolve) => {
       resolveRequest = resolve;
     }));
 
@@ -1494,6 +1510,7 @@ describe("CopilotDrawer", () => {
           <CopilotDrawer
             open
             onClose={vi.fn()}
+            requestedScope={{ subscription: ["sub-a"] }}
             starterQuestions={[{ label: "Ask before logout" }]}
           />
         </SessionEndControl>
@@ -1501,14 +1518,22 @@ describe("CopilotDrawer", () => {
     );
     await waitFor(() => expect(screen.getByLabelText("active continuity")).toHaveTextContent(threadId));
     fireEvent.click(screen.getByRole("button", { name: /^Ask before logout/ }));
-    await waitFor(() => expect(investigateCanonical).toHaveBeenCalledTimes(1));
-    expect(investigateCanonical.mock.calls[0][0]).not.toHaveProperty("snapshot");
-    expect(investigateCanonical.mock.calls[0][0].thread_id).toBe(threadId);
+    await waitFor(() => expect(apiRequest).toHaveBeenCalledTimes(1));
+    const [path, options] = vi.mocked(apiRequest).mock.calls[0];
+    expect(path).toBe("/copilot/investigate");
+    expect(options?.method).toBe("POST");
+    expect(options?.query).toEqual(new URLSearchParams("subscription=sub-a"));
+    expect(options?.body).toEqual({
+      question: "Ask before logout",
+      session_id: threadId,
+      tool: "",
+      tool_arguments: {},
+    });
     fireEvent.click(screen.getByRole("button", { name: "End session" }));
     expect(window.sessionStorage.getItem(COPILOT_THREAD_STORAGE_KEY)).toBeNull();
 
     await act(async () => {
-      resolveRequest?.(questionOnlyResult());
+      resolveRequest?.(questionOnlyResult(withThread));
       await Promise.resolve();
     });
 
