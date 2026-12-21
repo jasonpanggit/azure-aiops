@@ -86,6 +86,43 @@ def test_source_failure_is_not_successful_empty(service: InventoryService) -> No
     assert any("partial" in warning for warning in result["warnings"])
 
 
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [({"workspace_count": None}, None), ({"workspace_count": 0}, 0),
+     ({"workspace_count": "3"}, 3), ({}, 0)],
+)
+def test_os_source_workspace_count_preserves_unknown_and_known_values(
+    raw: dict, expected: int | None
+) -> None:
+    service = InventoryService({
+        "source_status": {"azure_vm": {"state": "partial", **raw}},
+    })
+
+    assert service.collection(Scope.unrestricted())["data"]["source_status"]["azure_vm"][
+        "workspace_count"
+    ] == expected
+
+
+@pytest.mark.parametrize("state", ["ready", "partial"])
+def test_software_source_rejects_null_workspace_count(state: str) -> None:
+    with pytest.raises(TypeError):
+        InventoryService({
+            "software_source_status": {"logs": {"state": state, "workspace_count": None}},
+        })
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"), [({"workspace_count": 0}, 0), ({"workspace_count": "3"}, 3), ({}, 0)]
+)
+def test_software_source_workspace_count_preserves_known_values(
+    raw: dict, expected: int
+) -> None:
+    service = InventoryService({"software_source_status": {"logs": {"state": "partial", **raw}}})
+    assert service.software_collection(Scope.unrestricted())["data"]["source_status"]["logs"][
+        "workspace_count"
+    ] == expected
+
+
 def test_empty_success_is_distinct_from_unavailable() -> None:
     empty = InventoryService(
         [
