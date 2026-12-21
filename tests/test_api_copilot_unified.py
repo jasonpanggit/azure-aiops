@@ -316,6 +316,25 @@ def test_shadow_plan_preview_degrades_coordinator_outage(failure):
     assert preview["selected_tools"] == ["inventory_resources"]
 
 
+def test_shadow_inventory_preview_rejects_mutation_and_reports_fallback():
+    from api.routers.copilot import _canonical_plan_preview
+
+    preview, validated = _canonical_plan_preview(
+        planner=lambda _request: _candidate(mutation_intent=True),
+        request=_request(),
+        scope=Scope({"subscription": ["sub-a"]}),
+    )
+
+    assert validated is False
+    assert preview["policy_status"] == "fallback"
+    assert preview["fallback_reason"] == "candidate_rejected:mutation_forbidden"
+    assert preview["selected_tools"] == ["inventory_resources"]
+    assert preview["external_io"] == {
+        "tool_calls": 0,
+        "model_or_narration_calls": 0,
+    }
+
+
 def test_rejected_candidate_executes_only_the_validated_fallback():
     calls: list[str] = []
     rejected = _candidate(mutation_intent=True)
@@ -4027,6 +4046,157 @@ def test_bound_network_hub_uses_network_tool_when_semantic_provider_is_deferred(
     )
     assert "untrusted_browser_summary" not in response.text
     assert "semantic provider is deferred" not in response.text.casefold()
+
+
+@pytest.mark.parametrize("rollout_mode", ["compatibility", "shadow", "canary"])
+@pytest.mark.parametrize("request_case", ["bound", "mismatched_hint", "outside_grant"])
+def test_deferred_semantic_network_respects_hint_and_reader_grant(
+    tmp_path,
+    monkeypatch,
+    rollout_mode,
+    request_case,
+):
+    from test_api_copilot_investigation import TOKEN
+
+    from api.rbac import Grant, Principal
+    from operations.tools import call_tool
+
+    monkeypatch.setenv("AIOPS_COPILOT_ROLLOUT_MODE", rollout_mode)
+    if rollout_mode == "canary":
+        enable_authorized_canary(monkeypatch)
+    body = _network_hub_canonical_body()
+    query_subscription = "sub-a"
+    if request_case == "outside_grant":
+        other_vnet = body["hint"]["arguments"]["vnet_id"].replace(
+            "/subscriptions/sub-a/", "/subscriptions/sub-b/"
+        )
+        body["requested_scope"] = {"subscription": ["sub-b"]}
+        body["hint"]["arguments"]["vnet_id"] = other_vnet
+        body["snapshot"]["selected_entities"][0]["resource_id"] = other_vnet
+        evidence = body["snapshot"]["evidence"][1]
+        evidence["resource_id"] = other_vnet
+        evidence["source_key"] = other_vnet
+        evidence["entity"]["resource_id"] = other_vnet
+        query_subscription = "sub-b"
+    vnet_id = body["hint"]["arguments"]["vnet_id"]
+    if request_case == "mismatched_hint":
+        body["hint"]["arguments"]["vnet_id"] = vnet_id.replace(
+            "demo-vnet", "other-vnet"
+        )
+
+    tool_calls = []
+    provider_calls = []
+    semantic_loads = []
+    scoped_calls = []
+    hub_calls = []
+
+    class HubService:
+        snapshot = SimpleNamespace(
+            observed_at="2026-09-15T00:00:00Z",
+            vnets=(SimpleNamespace(resource_id=vnet_id.casefold(), name="demo-vnet"),),
+        )
+
+        def scoped(self, scope):
+            scoped_calls.append(scope)
+            return self
+
+        def hub_dependents(self, resolved_vnet_id):
+            hub_calls.append(resolved_vnet_id)
+            return {
+                "hub_vnet_id": resolved_vnet_id,
+                "hub_name": "demo-vnet",
+                "dependent_vnets": [],
+                "dependent_count": 0,
+            }
+
+    def network_provider(subscription_ids):
+        provider_calls.append(subscription_ids)
+        return HubService()
+
+    def recording_call_tool(path):
+        def invoke(name, arguments, **kwargs):
+            tool_calls.append((path, name, dict(arguments), kwargs["scope"]))
+            return call_tool(name, arguments, **kwargs)
+
+        return invoke
+
+    context = _context(
+        tmp_path,
+        None,
+        principals={
+            TOKEN: Principal(
+                subject="operator@example.com",
+                grants=(Grant("reader", Scope.from_mapping({"subscription": ["sub-a"]})),),
+            )
+        },
+    )
+    context.hybrid_network_provider = network_provider
+    context.provider_runtime = ProviderRuntime(
+        {
+            "semantic": ProviderSpec(
+                lambda: semantic_loads.append("semantic"),
+                required=False,
+                scheduled=False,
+            ),
+        }
+    )
+    provider_resolutions = []
+    resolve_provider = context.resolve_provider
+
+    def recording_resolve_provider(name, *, optional=False):
+        provider_resolutions.append((name, optional))
+        return resolve_provider(name, optional=optional)
+
+    monkeypatch.setattr(context, "resolve_provider", recording_resolve_provider)
+    monkeypatch.setattr(
+        "operations.investigation.call_tool", recording_call_tool("compatibility")
+    )
+    monkeypatch.setattr(
+        "api.routers.copilot.call_tool", recording_call_tool("canonical")
+    )
+
+    response = TestClient(create_app(context), raise_server_exceptions=False).post(
+        f"/api/v1/copilot/investigations?subscription={query_subscription}",
+        headers=HEADERS,
+        json=body,
+    )
+
+    assert semantic_loads == []
+    if request_case != "bound":
+        if request_case == "outside_grant":
+            assert response.status_code == 403, response.text
+            assert provider_resolutions == []
+        else:
+            assert response.status_code == 400, response.text
+            assert response.json()["error"]["details"]["field"] == "hint.arguments.vnet_id"
+            assert ("semantic", True) in provider_resolutions
+        assert tool_calls == []
+        assert provider_calls == []
+        assert scoped_calls == []
+        assert hub_calls == []
+        return
+
+    assert ("semantic", True) in provider_resolutions
+    assert response.status_code == 200, response.text
+    data = response.json()["data"]
+    rollout = data["rollout"]
+    assert rollout["mode"] == rollout_mode
+    assert rollout["canonical_enabled"] is (rollout_mode == "canary")
+    assert rollout["shadow_enabled"] is (rollout_mode == "shadow")
+    assert rollout["shadow_validated"] is (rollout_mode == "shadow")
+    if rollout_mode == "shadow":
+        assert rollout["shadow_reason"] == "accepted"
+    assert data["selected_tools"] == ["hub_dependents"]
+    assert data["mutation_authorized"] is False
+    assert len(tool_calls) == 1
+    dispatch, name, arguments, effective_scope = tool_calls[0]
+    assert dispatch == ("canonical" if rollout_mode == "canary" else "compatibility")
+    assert (name, arguments) == ("hub_dependents", {"vnet_id": vnet_id})
+    assert effective_scope.values("subscription") == {"sub-a"}
+    assert provider_calls == [["sub-a"]]
+    assert len(scoped_calls) == 1
+    assert scoped_calls[0].subscription_ids == ("sub-a",)
+    assert hub_calls == [vnet_id.casefold()]
 
 
 @pytest.mark.parametrize("rollout_mode", ["compatibility", "shadow", "canary"])
