@@ -129,8 +129,10 @@ def test_untrusted_event_fields_and_budget_are_bounded(dispatch, caplog, monkeyp
 
 
 def test_authorization_logger_is_enabled_by_uvicorn_production_config():
+    import os
     import subprocess
     import sys
+    from pathlib import Path
 
     script = """
 import logging.config
@@ -139,7 +141,11 @@ from operations.mcp_server import LOGGER
 logging.config.dictConfig(LOGGING_CONFIG)
 LOGGER.info("mcp_authorization test")
 """
-    result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=True)
+    env = os.environ | {"PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src")}
+    result = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, env=env, check=False
+    )
+    assert result.returncode == 0, result.stderr
     assert "mcp_authorization test" in result.stderr
 
 
