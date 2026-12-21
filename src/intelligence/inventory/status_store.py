@@ -6,7 +6,12 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from fabric.product_manifest import DomainProduct, DomainProductManifest, ProductTable
+from fabric.product_manifest import (
+    DomainProduct,
+    DomainProductManifest,
+    ProductTable,
+    schema_hash,
+)
 from storage.onelake_documents import DocumentConflictError, OneLakeDocumentStore
 from storage.product_reads import BoundedProductDocuments, ProductReadError
 
@@ -89,6 +94,7 @@ class InventoryStatusStager:
                 entry is None
                 or len(tables) != 1
                 or tables[0].physical_name != contract.table_name
+                or schema_hash(tables[0].schema) != entry.schema_hash
                 or tables[0].content_hash != entry.content_hash
                 or len(tables[0].canonical_rows) != entry.row_count
             ):

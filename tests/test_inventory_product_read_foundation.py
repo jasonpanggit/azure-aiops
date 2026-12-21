@@ -16,6 +16,7 @@ from azure.core.exceptions import ClientAuthenticationError, ResourceModifiedErr
 from deltalake import write_deltalake
 
 from fabric.product_manifest import (
+    DomainProduct,
     DomainProductManifest,
     ProductQuality,
     ProductTable,
@@ -36,6 +37,7 @@ from intelligence.inventory.payload_store import (
 from intelligence.inventory.product_authority import InventoryProductAuthority
 from intelligence.inventory.publisher_gate import GATE_VERSION
 from intelligence.inventory.status_store import (
+    InventoryStatusStager,
     InventoryStatusStore,
     InventoryStatusUnavailableError,
 )
@@ -175,6 +177,23 @@ def test_read_schemas_match_exact_existing_product_without_changing_legacy_contr
                 "product_generation_id", "source_type", "requested_scope"
             )
         assert (original.schema, original.identity_fields) == legacy[name]
+
+
+def test_status_stager_rejects_mismatched_table_schema_before_write(product, monkeypatch):
+    tables = tuple(
+        replace(table, schema=pa.schema([]))
+        if table.logical_name == "inventory/software_source_status"
+        else table
+        for table in product.tables
+    )
+    candidate = DomainProduct(manifest=product.manifest, tables=tables)
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("invalid status table reached the document writer")
+
+    monkeypatch.setattr(OneLakeDocumentStore, "create_only", forbidden)
+    with pytest.raises(InventoryStatusUnavailableError, match="status table mismatch"):
+        InventoryStatusStager(product.root).stage(candidate)
 
 
 def test_product_and_receipt_verify_without_any_writes(product, monkeypatch):
