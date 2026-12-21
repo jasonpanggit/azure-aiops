@@ -4749,15 +4749,20 @@ def test_absent_rollout_mode_fails_closed_to_compatibility(
     assert rollout["canonical_enabled"] is False
 
 
-def test_unrestricted_no_hint_network_hub_uses_live_provider(
+@pytest.mark.parametrize("with_hint", [False, True], ids=["without-hint", "with-hint"])
+def test_unrestricted_network_hub_uses_live_provider(
     tmp_path,
     monkeypatch,
+    with_hint,
 ):
     monkeypatch.setenv("AIOPS_COPILOT_ROLLOUT_MODE", "compatibility")
     body = _network_hub_canonical_body()
-    body.pop("hint")
     old_vnet_id = body["snapshot"]["selected_entities"][0]["resource_id"]
     vnet_id = old_vnet_id.replace("/sub-a/", "/sub-1/")
+    if with_hint:
+        body["hint"]["arguments"]["vnet_id"] = vnet_id
+    else:
+        body.pop("hint")
     body["requested_scope"] = {}
     body["snapshot"]["selected_entities"][0]["resource_id"] = vnet_id
     selected_evidence = body["snapshot"]["evidence"][1]

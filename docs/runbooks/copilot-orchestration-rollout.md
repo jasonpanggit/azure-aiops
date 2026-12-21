@@ -543,17 +543,24 @@ than redeploying it.
     --thresholds tests/fixtures/copilot_release_thresholds.v1.json
   ```
 
-  This is one corpus run: the evaluator derives every deterministic gate from
-  that run's controlled per-case evidence. The runtime result contributes only
-  the exact revision, scoped-topology check, runtime readiness, and offline/live
-  parity facts it actually measured. Parity cannot turn an unrelated mutation,
-  snapshot, citation, scope, tool, or route gate true. The evaluator rejects
-  missing/extra/non-boolean runtime checks and revision mismatches, then
+  This is one corpus run: the evaluator combines controlled per-case evidence
+  with runtime checks for the deterministic gates. `tool_grant_parity` has no
+  applicable per-case field; it depends on offline and live specialist parity
+  and runtime readiness. Configured grants are not evidence that a tool was
+  executed, and the `tool_correctness` score can pass with zero calls. The
+  separate authenticated specialist-context qualification above remains a
+  promotion prerequisite. Offline parity screens Azure MCP manifest grants for
+  mutation-capable names; live parity checks the Operations MCP catalog, not
+  live Azure MCP grant parity. The runtime result contributes only the exact
+  revision, scoped-topology check, runtime readiness, and offline/live parity
+  facts it actually measured. Parity cannot turn an unrelated mutation,
+  snapshot, citation, scope, tool-correctness, or route gate true. The evaluator
+  rejects missing/extra/non-boolean runtime checks and revision mismatches, then
   atomically replaces `VALIDATION_EVIDENCE_JSON` only after deriving the full
-  gate set. Do not hand-author that file. A missing or unproven case field
-  records a false gate and HOLD; a failed or incomplete runtime result produces
-  no replacement evidence file. `validate-runtime-e2e.sh` also rejects shared
-  ingress: `API_URL` must be the revision-specific FQDN returned for
+  gate set. Do not hand-author that file. A missing or unproven applicable case
+  field records a false gate and HOLD; a failed or incomplete runtime result
+  produces no replacement evidence file. `validate-runtime-e2e.sh` also rejects
+  shared ingress: `API_URL` must be the revision-specific FQDN returned for
   `CANDIDATE_REVISION`, so traffic cannot be served by the prior active revision.
   Exit `0` is `PROMOTE`; exit `3` is `HOLD` or
   `HOLD_OR_DISABLE_MODE`. Copy the temporary artifact into
