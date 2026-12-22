@@ -1,16 +1,19 @@
 ---
-gsd_state_version: 1.0
+gsd_state_version: "1.0"
 milestone: v1.0
-milestone_name: milestone
-current_plan: "Phase 4 milestone target; active work is Fabric publication and reader prerequisite repair"
+current_plan: Phase 4 milestone target; active work is Fabric publication and reader prerequisite repair
 status: in_progress
-stopped_at: "Qualified serving candidate is live for staged subscription resource pages; migrate remaining operations and scopes before compatibility retirement"
-last_updated: "2026-12-01"
+stopped_at: Phase 4 context captured; offline implementation authorized after verified Git integration. Phase 3 remains human_needed for live UAT.
+last_updated: "2026-12-22T08:06:04.685Z"
+last_activity: 2026-09-20
+last_activity_desc: "Completed quick task 260920-f9f: required-first provider startup ordering with fail-closed readiness"
+state_head: 753d629cb7dbacfcaa293915ccfee0d156802187
 progress:
-  total_phases: 17
+  total_phases: 24
   completed_phases: 11
-  total_plans: 165
-  completed_plans: 148
+  total_plans: 212
+  completed_plans: 167
+milestone_name: milestone
 current_phase_name: Domain Coverage and Operational Twin
 ---
 
@@ -381,9 +384,9 @@ Last activity: 2026-09-20 - Completed quick task 260920-f9f: required-first prov
 
 ## Session
 
-**Last session:** 2026-10-31T06:03:09Z
-**Stopped at:** Phase 4 remains ready for planning; the separate DEV publication-v4 identity proof succeeded for the narrow read-only identity-isolation scope, with signer trust, retained catalog, retention, and publication activation still unqualified
-**Resume file:** .planning/phases/03.1-exposure-reliability-and-scale/03.1-20-SUMMARY.md
+**Last session:** 2026-12-22T08:06:03.447Z
+**Stopped at:** Phase 4 context captured; offline implementation authorized after verified Git integration. Phase 3 remains human_needed for live UAT.
+**Resume file:** .planning/phases/04-domain-coverage-and-operational-twin/04-CONTEXT.md
 
 ## Accumulated Context
 
