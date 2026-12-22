@@ -1,0 +1,84 @@
+table inventory_software_source_status
+	lineageTag: e1a29b5f-ef47-402f-aed6-adc3c45f81f7
+	sourceLineageTag: [dbo].[inventory_software_source_status]
+
+	column source_type
+		dataType: string
+		lineageTag: 468f9697-3dc9-4ae7-93ac-091f437138a5
+		sourceLineageTag: source_type
+		summarizeBy: none
+		sourceColumn: source_type
+
+		annotation SummarizationSetBy = Automatic
+
+	column state
+		dataType: string
+		lineageTag: cf6be39b-27a3-431e-8f12-13436086c011
+		sourceLineageTag: state
+		summarizeBy: none
+		sourceColumn: state
+
+		annotation SummarizationSetBy = Automatic
+
+	column observed_at
+		dataType: string
+		lineageTag: 72498d40-6540-4921-98f6-cf878e67389b
+		sourceLineageTag: observed_at
+		summarizeBy: none
+		sourceColumn: observed_at
+
+		annotation SummarizationSetBy = Automatic
+
+	column query_version
+		dataType: string
+		lineageTag: 83ce947e-ef6f-4ca8-9659-a6c810185847
+		sourceLineageTag: query_version
+		summarizeBy: none
+		sourceColumn: query_version
+
+		annotation SummarizationSetBy = Automatic
+
+	column row_count
+		dataType: int64
+		formatString: 0
+		lineageTag: 782e2a93-8b32-4542-88d1-ed97b15ac722
+		sourceLineageTag: row_count
+		summarizeBy: sum
+		sourceColumn: row_count
+
+		annotation SummarizationSetBy = Automatic
+
+	column error
+		dataType: string
+		lineageTag: 151644d6-47bd-4fc3-bad0-754702919b7f
+		sourceLineageTag: error
+		summarizeBy: none
+		sourceColumn: error
+
+		annotation SummarizationSetBy = Automatic
+
+	column workspace_count
+		dataType: int64
+		formatString: 0
+		lineageTag: 32a95ade-3c60-4671-81db-ddb12b225987
+		sourceLineageTag: workspace_count
+		summarizeBy: sum
+		sourceColumn: workspace_count
+
+		annotation SummarizationSetBy = Automatic
+
+	column requested_scope
+		dataType: string
+		lineageTag: 3459e24f-bcc3-4314-8a73-06541eb9e687
+		sourceLineageTag: requested_scope
+		summarizeBy: none
+		sourceColumn: requested_scope
+
+		annotation SummarizationSetBy = Automatic
+
+	partition inventory_software_source_status = entity
+		mode: directLake
+		source
+			entityName: inventory_software_source_status
+			expressionSource: 'DirectLake - operational_context_graph_v2'
+

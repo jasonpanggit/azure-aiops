@@ -1,0 +1,163 @@
+table ontology_environment_entities
+	lineageTag: 6fe6efbc-acf5-4e00-8610-96b33a8cacc0
+	sourceLineageTag: [dbo].[ontology_environment_entities]
+
+	column tenant_id
+		dataType: string
+		lineageTag: 8e719e14-3f63-4d68-8206-468ae7727823
+		sourceLineageTag: tenant_id
+		summarizeBy: none
+		sourceColumn: tenant_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column subscription_id
+		dataType: string
+		lineageTag: f3684797-f422-4ec2-b6ab-571a5a526b37
+		sourceLineageTag: subscription_id
+		summarizeBy: none
+		sourceColumn: subscription_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column resource_id
+		dataType: string
+		lineageTag: acf97812-3fa5-4ac5-ab3c-390e54bd9f28
+		sourceLineageTag: resource_id
+		summarizeBy: none
+		sourceColumn: resource_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column timestamp
+		dataType: string
+		lineageTag: a647c120-c9d8-48d3-bd48-7c1b59ac6ef6
+		sourceLineageTag: timestamp
+		summarizeBy: none
+		sourceColumn: timestamp
+
+		annotation SummarizationSetBy = Automatic
+
+	column change_version
+		dataType: string
+		lineageTag: aa5f424c-3384-45fe-92f4-8585d507a9fd
+		sourceLineageTag: change_version
+		summarizeBy: none
+		sourceColumn: change_version
+
+		annotation SummarizationSetBy = Automatic
+
+	column ingestion_run_id
+		dataType: string
+		lineageTag: e61b28bd-1879-4f83-9985-b79504e625a2
+		sourceLineageTag: ingestion_run_id
+		summarizeBy: none
+		sourceColumn: ingestion_run_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column entity_type
+		dataType: string
+		lineageTag: a47f8b64-f5b8-4fb8-a6f3-aa3f83930718
+		sourceLineageTag: entity_type
+		summarizeBy: none
+		sourceColumn: entity_type
+
+		annotation SummarizationSetBy = Automatic
+
+	column name
+		dataType: string
+		lineageTag: 1eb11730-344d-4691-82cb-f993dbfea17c
+		sourceLineageTag: name
+		summarizeBy: none
+		sourceColumn: name
+
+		annotation SummarizationSetBy = Automatic
+
+	column resource_type
+		dataType: string
+		lineageTag: a4ad0cb9-4c91-4405-89d5-5e4bec61a4e9
+		sourceLineageTag: resource_type
+		summarizeBy: none
+		sourceColumn: resource_type
+
+		annotation SummarizationSetBy = Automatic
+
+	column location
+		dataType: string
+		lineageTag: d6445d42-9327-46dc-9738-8957741f74f0
+		sourceLineageTag: location
+		summarizeBy: none
+		sourceColumn: location
+
+		annotation SummarizationSetBy = Automatic
+
+	column payload_json
+		dataType: string
+		lineageTag: 8b85d919-9a1f-43ae-8056-e3e84396dff9
+		sourceLineageTag: payload_json
+		summarizeBy: none
+		sourceColumn: payload_json
+
+		annotation SummarizationSetBy = Automatic
+
+	column lineage_json
+		dataType: string
+		lineageTag: ffd200a0-7297-4961-942c-9e5de430dcab
+		sourceLineageTag: lineage_json
+		summarizeBy: none
+		sourceColumn: lineage_json
+
+		annotation SummarizationSetBy = Automatic
+
+	column semantic_metadata_json
+		dataType: string
+		lineageTag: 98b3ebc3-5da7-4987-b9fd-d27bf18ebe4e
+		sourceLineageTag: semantic_metadata_json
+		summarizeBy: none
+		sourceColumn: semantic_metadata_json
+
+		annotation SummarizationSetBy = Automatic
+
+	column lifecycle_status
+		dataType: string
+		lineageTag: 8669bba2-0720-4895-9764-ecf1198b695e
+		sourceLineageTag: lifecycle_status
+		summarizeBy: none
+		sourceColumn: lifecycle_status
+
+		annotation SummarizationSetBy = Automatic
+
+	column valid_from
+		dataType: string
+		lineageTag: 2cb067d1-c7aa-4a45-96bb-f2e005410b4f
+		sourceLineageTag: valid_from
+		summarizeBy: none
+		sourceColumn: valid_from
+
+		annotation SummarizationSetBy = Automatic
+
+	column retired_at
+		dataType: string
+		lineageTag: 4c6a2658-7cb5-4ac1-b4de-deec90deaed4
+		sourceLineageTag: retired_at
+		summarizeBy: none
+		sourceColumn: retired_at
+
+		annotation SummarizationSetBy = Automatic
+
+	column ontology_version
+		dataType: string
+		lineageTag: 4442a0ac-b7c3-4689-9bfa-13bf26486130
+		sourceLineageTag: ontology_version
+		summarizeBy: none
+		sourceColumn: ontology_version
+
+		annotation SummarizationSetBy = Automatic
+
+	partition ontology_environment_entities = entity
+		mode: directLake
+		source
+			entityName: ontology_environment_entities
+			expressionSource: 'DirectLake - operational_context_graph_v2'
+

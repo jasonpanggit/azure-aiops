@@ -1,0 +1,406 @@
+"use client";
+
+import { useEffect, useMemo, useState } from "react";
+import { CopilotDrawer } from "@/components/ui/CopilotDrawer";
+import { CopilotDrawerButton } from "@/components/ui/CopilotDrawerButton";
+import { EvidenceBar } from "@/components/ui/EvidenceBar";
+import { MetricCard } from "@/components/ui/MetricCard";
+import { OperationsSignalChart } from "@/components/ui/OperationsSignalChart";
+import { PageHeader } from "@/components/ui/PageHeader";
+import { StatePanel } from "@/components/ui/StatePanel";
+import { StatusBadge, statusTone } from "@/components/ui/StatusBadge";
+import { useApi } from "@/hooks/useApi";
+import { useScope } from "@/lib/scope-context";
+import { buildCopilotSnapshot, copilotEvidenceRows, vulnerabilityApi } from "@/lib/services";
+
+/** Defender for Cloud detection, monitoring, and posture management view. */
+export default function DefenderPosturePage() {
+  const { scope } = useScope();
+  const [query, setQuery] = useState("");
+  const [debouncedQuery, setDebouncedQuery] = useState("");
+  const [copilotOpen, setCopilotOpen] = useState(false);
+
+  useEffect(() => {
+    const handle = setTimeout(() => setDebouncedQuery(query.trim()), 300);
+    return () => clearTimeout(handle);
+  }, [query]);
+
+  const summary = useApi(() => vulnerabilityApi.summary(scope), [scope]);
+  const defenderPosture = useApi(
+    () => vulnerabilityApi.defenderPosture(scope, debouncedQuery || undefined),
+    [scope, debouncedQuery]
+  );
+  const defenderOverview = useApi(() => vulnerabilityApi.defenderOverview(scope), [scope]);
+  const defenderAlerts = useApi(() => vulnerabilityApi.defenderAlerts(scope), [scope]);
+  const defenderAttackPaths = useApi(() => vulnerabilityApi.defenderAttackPaths(scope), [scope]);
+  const defenderControls = useApi(() => vulnerabilityApi.defenderSecureScoreControls(scope), [scope]);
+
+  const sourceErrors = [
+    { label: "Summary", error: summary.error },
+    { label: "Defender alerts", error: defenderAlerts.error },
+    { label: "Defender attack paths", error: defenderAttackPaths.error },
+    { label: "Defender secure score", error: defenderOverview.error ?? defenderControls.error },
+    { label: "Defender posture", error: defenderPosture.error },
+  ].filter((entry): entry is { label: string; error: Error } => entry.error != null);
+
+  const fatalError = summary.error;
+  const loading = summary.loading || defenderOverview.loading || defenderAlerts.loading || defenderAttackPaths.loading || defenderControls.loading || defenderPosture.loading;
+
+  const postureInventorySummary = useMemo(() => {
+    const counts = (defenderPosture.data?.data ?? []).reduce<Record<string, number>>((result, item) => {
+      result[item.inventory_kind] = (result[item.inventory_kind] ?? 0) + 1;
+      return result;
+    }, {});
+    return Object.entries(counts)
+      .map(([kind, count]) => `${kind}: ${count}`)
+      .join(" · ");
+  }, [defenderPosture.data]);
+
+  return (
+    <div className="page-container">
+      <PageHeader
+        eyebrow="Exposure management"
+        title="What is Defender for Cloud observing?"
+        description="Monitor active threats, attack paths, and security posture recommendations across Defender for Cloud enabled plans and subscriptions."
+        actions={<CopilotDrawerButton onClick={() => setCopilotOpen(true)} label="Ask Copilot about Defender findings" />}
+        metadata={
+          <>
+            <span>{summary.data?.data.defender_observed_asset_count ?? 0} Defender-observed assets</span>
+            <span>{summary.data?.data.defender_finding_count ?? 0} Defender findings</span>
+            <span>{summary.data?.data.defender_posture_count ?? summary.data?.data.defender_recommendation_count ?? 0} posture recommendations</span>
+            <span>{postureInventorySummary || "Defender inventory coverage"}</span>
+            <span>Posture data refreshes with each sync</span>
+          </>
+        }
+      />
+
+      <EvidenceBar
+        evidence={[
+          ...(summary.data?.evidence ?? []),
+          ...(defenderPosture.data?.evidence ?? []),
+          ...(defenderOverview.data?.evidence ?? []),
+          ...(defenderAlerts.data?.evidence ?? []),
+          ...(defenderAttackPaths.data?.evidence ?? []),
+          ...(defenderControls.data?.evidence ?? []),
+        ]}
+        knowledgeVersion={summary.data?.knowledge_version}
+        warnings={[
+          ...(summary.data?.warnings ?? []),
+          ...(defenderPosture.data?.warnings ?? []),
+          ...(defenderOverview.data?.warnings ?? []),
+          ...(defenderAlerts.data?.warnings ?? []),
+          ...(defenderAttackPaths.data?.warnings ?? []),
+          ...(defenderControls.data?.warnings ?? []),
+        ]}
+        fallbackTimestamp={summary.data?.data.freshness}
+      />
+
+      <div className="metric-grid exposure-metrics">
+        <MetricCard
+          label="Defender-observed assets"
+          value={summary.data?.data.defender_observed_asset_count ?? "—"}
+          detail="Inventory assets with actionable Defender vulnerability subassessments"
+          tone={(summary.data?.data.defender_observed_asset_count ?? 0) > 0 ? "warning" : "default"}
+        />
+        <MetricCard
+          label="Defender findings"
+          value={summary.data?.data.defender_finding_count ?? "—"}
+          detail="Actionable CVE-bearing Defender subassessments"
+          tone={(summary.data?.data.defender_finding_count ?? 0) > 0 ? "critical" : "success"}
+        />
+        <MetricCard
+          label="Posture recommendations"
+          value={summary.data?.data.defender_posture_count ?? summary.data?.data.defender_recommendation_count ?? "—"}
+          detail={postureInventorySummary || "Unhealthy recommendations across protected resource families"}
+          tone={(summary.data?.data.defender_posture_count ?? summary.data?.data.defender_recommendation_count ?? 0) > 0 ? "warning" : "success"}
+        />
+        <MetricCard
+          label="Signal coverage"
+          value={`${Object.values(defenderOverview.data?.data.coverage ?? {}).filter((state) => state.availability === "available").length}/4`}
+          detail="Unavailable sources remain unknown, never healthy"
+          tone={Object.values(defenderOverview.data?.data.coverage ?? {}).some((state) => state.availability !== "available") ? "warning" : "success"}
+        />
+      </div>
+
+      <section className="card dashboard-visual-card exposure-signal-card">
+        <div className="card-header">
+          <div>
+            <h2>Exposure profile</h2>
+            <p>Prioritization signals across the authorized environment.</p>
+          </div>
+          <span className="visual-card-kicker">Decision view</span>
+        </div>
+        <div className="card-body">
+          <OperationsSignalChart
+            signals={[
+              { label: "Critical CVEs", value: summary.data?.data.critical_count ?? 0, tone: "critical" },
+              { label: "Internet exposed", value: summary.data?.data.internet_exposed_count ?? 0, tone: "critical" },
+              { label: "Reachable assets", value: summary.data?.data.reachable_server_count ?? 0, tone: "warning" },
+              { label: "Affected services", value: summary.data?.data.affected_business_service_count ?? 0, tone: "info" },
+            ]}
+          />
+        </div>
+      </section>
+
+      <section className="card">
+        <div className="card-header">
+          <div>
+            <h2>Active threats and attack paths</h2>
+            <p>
+              Observed Defender alerts and Defender CSPM exploit routes remain distinct from posture findings so
+              one underlying issue is not counted as multiple vulnerabilities.
+            </p>
+          </div>
+          <span className="visual-card-kicker">Threat evidence</span>
+        </div>
+        <div className="card-body">
+          <div className="metric-grid exposure-metrics">
+            <MetricCard
+              label="Active alerts"
+              value={defenderOverview.data?.data.active_alert_count ?? "—"}
+              detail={`${defenderOverview.data?.data.critical_alert_count ?? 0} critical alerts`}
+              tone={(defenderOverview.data?.data.critical_alert_count ?? 0) > 0 ? "critical" : "warning"}
+            />
+            <MetricCard
+              label="Attack paths"
+              value={defenderOverview.data?.data.attack_path_count ?? "—"}
+              detail="Exploitable routes reported by Defender CSPM"
+              tone={(defenderOverview.data?.data.attack_path_count ?? 0) > 0 ? "critical" : "success"}
+            />
+            <MetricCard
+              label={
+                defenderOverview.data?.data.secure_scores.length === 1
+                  ? `Secure score — ${defenderOverview.data.data.secure_scores[0].subscription_id}`
+                  : "Secure scores"
+              }
+              value={
+                defenderOverview.data?.data.secure_scores.length === 1
+                  ? `${Math.round(defenderOverview.data.data.secure_scores[0].percentage * 100)}%`
+                  : defenderOverview.data?.data.secure_scores.length
+                    ? `${defenderOverview.data.data.secure_scores.length} subscriptions`
+                    : "Unknown"
+              }
+              detail={
+                defenderOverview.data?.data.secure_scores.length
+                  ? defenderOverview.data.data.secure_scores
+                      .map((score) => `${score.subscription_id}: ${Math.round(score.percentage * 100)}%`)
+                      .join(" · ")
+                  : "No secure-score snapshot is available"
+              }
+              tone={defenderOverview.data?.data.secure_scores.length ? "success" : "default"}
+            />
+          </div>
+
+          <div className="table-scroll" style={{ marginTop: "1rem" }}>
+            <table className="operations-table exposure-table">
+              <thead>
+                <tr>
+                  <th>Active alert</th>
+                  <th>Severity</th>
+                  <th>Affected inventory</th>
+                  <th>Observed</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(defenderAlerts.data?.data ?? []).slice(0, 8).map((alert) => (
+                  <tr key={alert.id}>
+                    <td>
+                      <strong>{alert.title || "Unnamed Defender alert"}</strong>
+                      <div className="table-secondary">{alert.intent || alert.productName || alert.description}</div>
+                    </td>
+                    <td><StatusBadge label={alert.severity} tone={statusTone(alert.severity)} compact /></td>
+                    <td>{alert.resourceIds.length ? alert.resourceIds.map((id) => id.split("/").pop()).join(", ") : "Unresolved entity"}</td>
+                    <td>{alert.timeGenerated || "Unknown"}<div className="table-secondary">{alert.status}</div></td>
+                  </tr>
+                ))}
+                {!defenderAlerts.loading && (defenderAlerts.data?.data.length ?? 0) === 0 && (
+                  <tr><td colSpan={4}>No active alert evidence is available for this scope.</td></tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+
+          <div className="table-scroll" style={{ marginTop: "1rem" }}>
+            <table className="operations-table exposure-table">
+              <thead>
+                <tr>
+                  <th>Attack path</th>
+                  <th>Potential impact</th>
+                  <th>Graph</th>
+                  <th>Identity resolution</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(defenderAttackPaths.data?.data ?? []).slice(0, 8).map((path) => {
+                  const unresolved = path.nodes.filter((node) => !node.resolved).length;
+                  return (
+                    <tr key={path.id}>
+                      <td><strong>{path.title || "Unnamed attack path"}</strong><div className="table-secondary">{path.riskCategories.join(", ")}</div></td>
+                      <td>{path.potentialImpact || path.description || "Review path impact in Defender."}</td>
+                      <td>{path.nodeCount} nodes · {path.connectionCount} connections</td>
+                      <td><StatusBadge label={unresolved ? `${unresolved} unresolved` : "Resolved"} tone={unresolved ? "warning" : "success"} compact /></td>
+                    </tr>
+                  );
+                })}
+                {!defenderAttackPaths.loading && (defenderAttackPaths.data?.data.length ?? 0) === 0 && (
+                  <tr><td colSpan={4}>No attack-path evidence is available. Defender CSPM may be unavailable or have no current paths.</td></tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <section className="card">
+        <div className="card-header">
+          <div>
+            <h2>Secure-score improvement opportunities</h2>
+            <p>Controls are ranked by available score gain, with affected resource counts retained as posture evidence.</p>
+          </div>
+          <span className="visual-card-kicker">Posture trajectory</span>
+        </div>
+        <div className="card-body">
+          {(defenderControls.data?.data.length ?? 0) === 0 ? (
+            <p className="muted">Secure-score controls are unavailable for this scope; posture is unknown.</p>
+          ) : (
+            <OperationsSignalChart
+              signals={(defenderControls.data?.data ?? []).slice(0, 6).map((control) => ({
+                label: control.title,
+                value: Math.max(0, control.maxScore - control.currentScore),
+                tone: control.unhealthyResourceCount > 0 ? "warning" : "success",
+              }))}
+            />
+          )}
+        </div>
+      </section>
+
+      <section className="card">
+        <div className="card-header">
+          <div>
+            <h2>Defender for Cloud posture</h2>
+            <p>
+              Recommendations and CVE subassessments across all enabled Defender plans. Missing Defender data is
+              shown as unknown rather than treated as healthy.
+            </p>
+          </div>
+          <span className="visual-card-kicker">Defender evidence</span>
+        </div>
+        <div className="card-body">
+          <div className="metric-grid exposure-metrics">
+            <MetricCard
+              label="Defender-observed assets"
+              value={summary.data?.data.defender_observed_asset_count ?? "—"}
+              detail="Inventory assets with actionable Defender vulnerability subassessments"
+              tone={(summary.data?.data.defender_observed_asset_count ?? 0) > 0 ? "warning" : "default"}
+            />
+            <MetricCard
+              label="Defender findings"
+              value={summary.data?.data.defender_finding_count ?? "—"}
+              detail="Actionable CVE-bearing Defender subassessments"
+              tone={(summary.data?.data.defender_finding_count ?? 0) > 0 ? "critical" : "success"}
+            />
+            <MetricCard
+              label="Defender recommendations"
+              value={summary.data?.data.defender_posture_count ?? summary.data?.data.defender_recommendation_count ?? "—"}
+              detail={postureInventorySummary || "Unhealthy recommendations across protected resource families"}
+              tone={(summary.data?.data.defender_posture_count ?? summary.data?.data.defender_recommendation_count ?? 0) > 0 ? "warning" : "success"}
+            />
+          </div>
+          {defenderPosture.error ? (
+            <p className="muted">Defender recommendation evidence is currently unavailable.</p>
+          ) : (defenderPosture.data?.data.length ?? 0) === 0 ? (
+            <p className="muted">
+              No unhealthy Defender recommendations were observed. This is not an all-clear when a Defender plan is not enabled or has no current assessment data.
+            </p>
+          ) : (
+            <div className="table-scroll" style={{ marginTop: "1rem" }}>
+              <table className="operations-table exposure-table">
+                <thead>
+                  <tr>
+                    <th>Asset</th>
+                    <th>Defender plan</th>
+                    <th>Severity</th>
+                    <th>Recommendation</th>
+                    <th>Remediation</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {defenderPosture.data?.data.slice(0, 12).map((finding) => (
+                    <tr key={finding.assessment_id}>
+                      <td>
+                        <strong>{finding.asset_name || finding.asset_id}</strong>
+                        <div className="table-secondary">{finding.resource_type || finding.inventory_kind}</div>
+                      </td>
+                      <td>
+                        <StatusBadge label={finding.defender_plan} tone="neutral" />
+                        <div className="table-secondary">{finding.inventory_kind}</div>
+                      </td>
+                      <td>
+                        <StatusBadge label={finding.severity} tone={statusTone(finding.severity)} compact />
+                        <div className="table-secondary">{finding.status}</div>
+                      </td>
+                      <td>
+                        <strong>{finding.recommendation || "Unnamed Defender recommendation"}</strong>
+                        {finding.description && <div className="table-secondary">{finding.description}</div>}
+                      </td>
+                      <td>{finding.remediation || "Review the Defender recommendation for remediation guidance."}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      </section>
+
+      {fatalError ? (
+        <StatePanel
+          title="Defender posture intelligence is unavailable"
+          message={`${fatalError.message}. The workbench will not treat missing Defender data as an all-clear state.`}
+          tone="error"
+        />
+      ) : loading ? (
+        <StatePanel
+          title="Loading Defender findings"
+          message="Collecting alerts, attack paths, secure scores, and posture recommendations."
+          tone="loading"
+        />
+      ) : (
+        <>
+          {sourceErrors.length > 0 && (
+            <StatePanel
+              title="Some Defender sources are degraded"
+              message={`${sourceErrors.map((entry) => `${entry.label}: ${entry.message}`).join(" · ")}. Sections below reflect only the sources that loaded.`}
+              tone="error"
+            />
+          )}
+        </>
+      )}
+
+      <CopilotDrawer
+        open={copilotOpen}
+        onClose={() => setCopilotOpen(false)}
+        contextLabel="Defender posture"
+        snapshot={buildCopilotSnapshot({
+          pageKind: "vulnerability",
+          pageId: "defender-posture",
+          scope,
+          filters: { query: query ? [query] : [], reachable: [] },
+          evidence: copilotEvidenceRows("vulnerability", [
+            ...(summary.data?.evidence ?? []),
+            ...(defenderPosture.data?.evidence ?? []),
+            ...(defenderOverview.data?.evidence ?? []),
+            ...(defenderAlerts.data?.evidence ?? []),
+            ...(defenderAttackPaths.data?.evidence ?? []),
+            ...(defenderControls.data?.evidence ?? []),
+          ], [...(defenderPosture.data?.data ?? [])]),
+        })}
+        starterQuestions={[
+          { label: "Which Defender plans have the most open recommendations?", tool: "cve_exposure", toolArguments: {} },
+          { label: "What are the active attack paths?", tool: "cve_exposure", toolArguments: {} },
+          { label: "How is our secure score trending?", tool: "cve_exposure", toolArguments: {} },
+        ]}
+      />
+    </div>
+  );
+}

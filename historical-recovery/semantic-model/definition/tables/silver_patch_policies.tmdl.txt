@@ -1,0 +1,102 @@
+table silver_patch_policies
+	lineageTag: 3e9033fc-a193-415e-b30e-4ffeacdbeb48
+	sourceLineageTag: [dbo].[silver_patch_policies]
+
+	column tenant_id
+		dataType: string
+		lineageTag: b368df90-b05d-4c0a-b851-9bcb02cb3fb0
+		sourceLineageTag: tenant_id
+		summarizeBy: none
+		sourceColumn: tenant_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column subscription_id
+		dataType: string
+		lineageTag: 44202daf-0318-4d1d-b13d-fbb1ee80e163
+		sourceLineageTag: subscription_id
+		summarizeBy: none
+		sourceColumn: subscription_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column resource_id
+		dataType: string
+		lineageTag: daf5126c-d5cd-4618-9265-4b56031a8694
+		sourceLineageTag: resource_id
+		summarizeBy: none
+		sourceColumn: resource_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column timestamp
+		dataType: string
+		lineageTag: eb0dc3c8-cdd6-4a24-92fd-8e796195a0f5
+		sourceLineageTag: timestamp
+		summarizeBy: none
+		sourceColumn: timestamp
+
+		annotation SummarizationSetBy = Automatic
+
+	column change_version
+		dataType: string
+		lineageTag: 898585e2-d47d-4b8c-8d30-46f4bec1b63e
+		sourceLineageTag: change_version
+		summarizeBy: none
+		sourceColumn: change_version
+
+		annotation SummarizationSetBy = Automatic
+
+	column ingestion_run_id
+		dataType: string
+		lineageTag: 74ea81ac-02c9-4c97-9866-310caf984618
+		sourceLineageTag: ingestion_run_id
+		summarizeBy: none
+		sourceColumn: ingestion_run_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column name
+		dataType: string
+		lineageTag: 9570fe9d-2130-4240-bdf3-51608072861d
+		sourceLineageTag: name
+		summarizeBy: none
+		sourceColumn: name
+
+		annotation SummarizationSetBy = Automatic
+
+	column environment
+		dataType: string
+		lineageTag: fecca631-0631-4d84-8fb8-3af66c265690
+		sourceLineageTag: environment
+		summarizeBy: none
+		sourceColumn: environment
+
+		annotation SummarizationSetBy = Automatic
+
+	column max_patch_age_days
+		dataType: int64
+		formatString: 0
+		lineageTag: 594c28fc-1ed8-4964-ae8b-b3315247fbed
+		sourceLineageTag: max_patch_age_days
+		summarizeBy: sum
+		sourceColumn: max_patch_age_days
+
+		annotation SummarizationSetBy = Automatic
+
+	column minimum_compliance_score
+		dataType: int64
+		formatString: 0
+		lineageTag: 07dd687c-6f9b-4559-9b0c-255d884e3065
+		sourceLineageTag: minimum_compliance_score
+		summarizeBy: sum
+		sourceColumn: minimum_compliance_score
+
+		annotation SummarizationSetBy = Automatic
+
+	partition silver_patch_policies = entity
+		mode: directLake
+		source
+			entityName: silver_patch_policies
+			expressionSource: 'DirectLake - operational_context_graph_v2'
+

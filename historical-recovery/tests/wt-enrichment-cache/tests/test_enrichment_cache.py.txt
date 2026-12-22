@@ -1,0 +1,370 @@
+"""Unit tests for `intelligence.vulnerability.enrichment_cache.EnrichmentCache`.
+
+The cache exists so external CVE enrichment (MSRC/NVD/EPSS/KEV) survives a
+restart and is shared across replicas rather than each one cold-starting and
+multiplying load on rate-limited public feeds. The behaviours worth pinning
+are therefore: TTL expiry, that a cached *empty* value is a real hit (negative
+caching), durability across process restarts, and that a broken store degrades
+to an in-memory cache instead of breaking the caller.
+"""
+
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
+
+import pytest
+
+from intelligence.vulnerability.enrichment_cache import EnrichmentCache
+from storage.onelake_documents import DocumentConflictError, OneLakeDocumentStore
+
+
+class _Clock:
+    def __init__(self) -> None:
+        self.now = 1_000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def test_miss_then_hit(tmp_path):
+    cache = EnrichmentCache("cache/feed.json", store=OneLakeDocumentStore(tmp_path))
+    assert cache.get("CVE-1") == (False, None)
+
+    cache.set("CVE-1", {"score": 1})
+    assert cache.get("CVE-1") == (True, {"score": 1})
+
+
+def test_empty_value_is_a_hit(tmp_path):
+    """Negative caching depends on this: an empty payload must be
+    distinguishable from an absent key, or a throttled upstream is retried on
+    every single request."""
+    cache = EnrichmentCache("cache/feed.json", store=OneLakeDocumentStore(tmp_path))
+    cache.set("CVE-1", {})
+
+    hit, value = cache.get("CVE-1")
+    assert hit is True
+    assert value == {}
+
+
+def test_entry_expires_after_ttl(tmp_path):
+    clock = _Clock()
+    cache = EnrichmentCache(
+        "cache/feed.json", store=OneLakeDocumentStore(tmp_path), ttl_seconds=60, clock=clock
+    )
+    cache.set("CVE-1", {"score": 1})
+
+    clock.now += 59
+    assert cache.get("CVE-1")[0] is True
+
+    clock.now += 2
+    assert cache.get("CVE-1") == (False, None)
+
+
+def test_get_entry_exposes_age_for_per_value_ttls(tmp_path):
+    clock = _Clock()
+    cache = EnrichmentCache(
+        "cache/feed.json", store=OneLakeDocumentStore(tmp_path), ttl_seconds=60, clock=clock
+    )
+    cache.set("CVE-1", {})
+    clock.now += 100
+
+    found, value, age = cache.get_entry("CVE-1")
+    assert (found, value) == (True, {})
+    assert age == pytest.approx(100)
+
+
+def test_cache_survives_a_new_process(tmp_path):
+    """The whole point of the OneLake tier: a fresh instance (a restarted
+    replica) reads back what a previous one wrote."""
+    EnrichmentCache("cache/feed.json", store=OneLakeDocumentStore(tmp_path)).set("CVE-1", {"score": 1})
+
+    revived = EnrichmentCache("cache/feed.json", store=OneLakeDocumentStore(tmp_path))
+    assert revived.get("CVE-1") == (True, {"score": 1})
+
+
+def test_expired_entries_are_dropped_on_flush(tmp_path):
+    """Otherwise the document grows without bound as CVE ids churn."""
+    clock = _Clock()
+    store = OneLakeDocumentStore(tmp_path)
+    cache = EnrichmentCache("cache/feed.json", store=store, ttl_seconds=60, clock=clock)
+    cache.set("old", {"score": 1})
+    clock.now += 120
+    cache.set("new", {"score": 2})
+
+    assert set(store.read("cache/feed.json")["entries"]) == {"new"}
+
+
+def test_legacy_flush_preserves_concurrent_worker_and_prefetch_updates(
+    tmp_path, monkeypatch
+):
+    clock = _Clock()
+    store = OneLakeDocumentStore(tmp_path)
+    document = "cache/feed.json"
+    store.write(
+        document,
+        {
+            "schema_version": "2.0.0",
+            "entries": {},
+            "records": {"old": {"payload": "old"}},
+            "prefetch": {"generation_id": "g1", "cve_cursor": "old"},
+            "revision": 1,
+        },
+        expected_revision=0,
+    )
+    original_read = store.read
+    injected = False
+
+    original_snapshot = store.read_snapshot
+
+    def read_with_concurrent_update(name):
+        nonlocal injected
+        snapshot = original_snapshot(name)
+        if not injected:
+            injected = True
+            store.write(
+                name,
+                {
+                    **snapshot.payload,
+                    "entries": {"other": {"at": clock.now, "value": "other"}},
+                    "records": {**snapshot.payload["records"], "new": {"payload": "new"}},
+                    "prefetch": {"generation_id": "g1", "cve_cursor": "new"},
+                    "revision": snapshot.payload["revision"] + 1,
+                },
+                expected_revision=snapshot.payload["revision"],
+            )
+        return snapshot
+
+    monkeypatch.setattr(store, "read_snapshot", read_with_concurrent_update)
+    cache = EnrichmentCache(document, store=store, clock=clock)
+    cache.set("local", "local")
+    stored = original_read(document)
+    assert stored["records"] == {
+        "old": {"payload": "old"},
+        "new": {"payload": "new"},
+    }
+    assert stored["prefetch"]["cve_cursor"] == "new"
+    assert set(stored["entries"]) == {"local", "other"}
+    assert stored["revision"] == 3
+
+
+def test_legacy_flush_keeps_a_newer_value_from_another_replica(tmp_path):
+    clock = _Clock()
+    store = OneLakeDocumentStore(tmp_path)
+    older = EnrichmentCache("cache/feed.json", store=store, clock=clock)
+    older.set("shared", "old")
+    clock.now += 1
+    EnrichmentCache("cache/feed.json", store=store, clock=clock).set("shared", "new")
+    clock.now += 1
+    older.set("local", "local")
+    assert store.read("cache/feed.json")["entries"]["shared"]["value"] == "new"
+
+
+def test_legacy_flush_does_not_replay_unchanged_tied_timestamp(tmp_path):
+    clock = _Clock()
+    store = OneLakeDocumentStore(tmp_path)
+    older = EnrichmentCache("cache/feed.json", store=store, clock=clock)
+    older.set("shared", "old")
+    EnrichmentCache("cache/feed.json", store=store, clock=clock).set("shared", "new")
+    older.set("local", "local")
+    assert store.read("cache/feed.json")["entries"]["shared"]["value"] == "new"
+
+
+def test_failed_flush_keeps_local_update_after_initial_load(tmp_path, monkeypatch):
+    clock = _Clock()
+    store = OneLakeDocumentStore(tmp_path)
+    EnrichmentCache("cache/feed.json", store=store, clock=clock).set("shared", "old")
+
+    def conflict(*_args, **_kwargs):
+        raise DocumentConflictError("concurrent write")
+
+    monkeypatch.setattr(store, "replace_if_match", conflict)
+    cache = EnrichmentCache("cache/feed.json", store=store, clock=clock)
+    cache.set("shared", "new")
+    assert cache.get("shared") == (True, "new")
+
+
+def test_failed_flush_is_retried_with_next_update(tmp_path, monkeypatch):
+    store = OneLakeDocumentStore(tmp_path)
+    original_create = store.create_only
+
+    def conflict(*_args, **_kwargs):
+        raise DocumentConflictError("concurrent write")
+
+    monkeypatch.setattr(store, "create_only", conflict)
+    cache = EnrichmentCache("cache/feed.json", store=store)
+    cache.set("first", "one")
+    monkeypatch.setattr(store, "create_only", original_create)
+    cache.set("second", "two")
+    assert set(store.read("cache/feed.json")["entries"]) == {"first", "second"}
+
+
+def test_failed_pending_update_does_not_replace_later_tied_update(tmp_path, monkeypatch):
+    clock = _Clock()
+    store = OneLakeDocumentStore(tmp_path)
+    original_create = store.create_only
+
+    def conflict(*_args, **_kwargs):
+        raise DocumentConflictError("concurrent write")
+
+    older = EnrichmentCache("cache/feed.json", store=store, clock=clock)
+    monkeypatch.setattr(store, "create_only", conflict)
+    older.set("shared", "old")
+    monkeypatch.setattr(store, "create_only", original_create)
+    EnrichmentCache("cache/feed.json", store=store, clock=clock).set("shared", "new")
+    older.set("other", "other")
+    assert store.read("cache/feed.json")["entries"]["shared"]["value"] == "new"
+
+
+def test_failed_open_read_does_not_erase_unversioned_document(tmp_path, monkeypatch):
+    store = OneLakeDocumentStore(tmp_path)
+    document = "cache/feed.json"
+    store.write(
+        document,
+        {"records": {"keep": {"payload": "original"}}, "prefetch": {"cursor": "keep"}},
+        expected_revision=0,
+    )
+    original_read = store.read
+    calls = 0
+
+    def transient_empty(name):
+        nonlocal calls
+        calls += 1
+        return {} if calls == 2 else original_read(name)
+
+    monkeypatch.setattr(store, "read", transient_empty)
+    EnrichmentCache(document, store=store).set("new", "value")
+    saved = original_read(document)
+    assert saved["records"]["keep"]["payload"] == "original"
+    assert saved["prefetch"]["cursor"] == "keep"
+
+
+def test_snapshot_read_failure_preserves_unversioned_document(tmp_path, monkeypatch):
+    store = OneLakeDocumentStore(tmp_path)
+    document = "cache/feed.json"
+    original = {"records": {"keep": {"payload": "original"}}, "prefetch": {"cursor": "keep"}}
+    store.write(document, original, expected_revision=0)
+
+    def unavailable(*_args, **_kwargs):
+        raise OSError("read unavailable")
+
+    monkeypatch.setattr(store, "read_snapshot", unavailable)
+    cache = EnrichmentCache(document, store=store)
+    cache.set("new", "value")
+    assert cache.get("new") == (True, "value")
+    assert store.read(document) == original
+
+
+def test_snapshot_cas_retries_changed_unversioned_document(tmp_path, monkeypatch):
+    store = OneLakeDocumentStore(tmp_path)
+    document = "cache/feed.json"
+    store.write(document, {"records": {"original": {}}}, expected_revision=0)
+    original_snapshot = store.read_snapshot
+    injected = False
+
+    def concurrent_update(name):
+        nonlocal injected
+        snapshot = original_snapshot(name)
+        if not injected:
+            injected = True
+            store.write(name, {"records": {"new": {}}}, expected_revision=0)
+        return snapshot
+
+    monkeypatch.setattr(store, "read_snapshot", concurrent_update)
+    EnrichmentCache(document, store=store).set("local", "value")
+    assert store.read(document)["records"] == {"new": {}}
+    assert store.read(document)["entries"]["local"]["value"] == "value"
+
+
+def test_oversized_timestamp_does_not_break_set(tmp_path):
+    store = OneLakeDocumentStore(tmp_path)
+    store.write(
+        "cache/feed.json",
+        {"entries": {"shared": {"at": 10**400, "value": "old"}}, "revision": 1},
+        expected_revision=0,
+    )
+    cache = EnrichmentCache("cache/feed.json", store=store)
+    cache.set("shared", "new")
+    assert cache.get("shared") == (True, "new")
+    assert store.read("cache/feed.json")["entries"]["shared"]["value"] == "new"
+
+
+def test_initial_load_cannot_overwrite_a_concurrent_set(tmp_path, monkeypatch):
+    clock = _Clock()
+    store = OneLakeDocumentStore(tmp_path)
+    EnrichmentCache("cache/feed.json", store=store, clock=clock).set("shared", "old")
+    cache = EnrichmentCache("cache/feed.json", store=store, clock=clock)
+    original_read = store.read
+    loading = Event()
+    release = Event()
+
+    def blocked_read(name):
+        snapshot = original_read(name)
+        if not loading.is_set():
+            loading.set()
+            assert release.wait(timeout=5)
+        return snapshot
+
+    monkeypatch.setattr(store, "read", blocked_read)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        setter = pool.submit(cache.set, "shared", "new")
+        try:
+            assert loading.wait(timeout=5)
+            getter = pool.submit(cache.get, "shared")
+        finally:
+            release.set()
+        setter.result(timeout=5)
+        getter.result(timeout=5)
+    assert cache.get("shared") == (True, "new")
+    assert original_read("cache/feed.json")["entries"]["shared"]["value"] == "new"
+
+
+def test_nonfinite_persisted_timestamp_does_not_override_update(tmp_path):
+    clock = _Clock()
+    store = OneLakeDocumentStore(tmp_path)
+    store.write(
+        "cache/feed.json",
+        {"entries": {"shared": {"at": "Infinity", "value": "old"}}, "revision": 1},
+        expected_revision=0,
+    )
+    cache = EnrichmentCache("cache/feed.json", store=store, clock=clock)
+    assert cache.get("shared") == (False, None)
+    cache.set("shared", "new")
+    assert store.read("cache/feed.json")["entries"]["shared"]["value"] == "new"
+
+
+def test_legacy_flush_logs_exhausted_conflicts_and_retains_memory(
+    tmp_path, monkeypatch, caplog
+):
+    store = OneLakeDocumentStore(tmp_path)
+
+    def conflict(*_args, **_kwargs):
+        raise DocumentConflictError("concurrent write")
+
+    monkeypatch.setattr(store, "create_only", conflict)
+    cache = EnrichmentCache("cache/feed.json", store=store)
+    cache.set("CVE-1", {"score": 1})
+    assert cache.get("CVE-1") == (True, {"score": 1})
+    assert "enrichment_cache_flush_conflict" in caplog.text
+    assert store.read("cache/feed.json") == {}
+
+
+def test_without_a_store_the_cache_is_memory_only():
+    cache = EnrichmentCache("cache/feed.json", store=None)
+    cache.set("CVE-1", {"score": 1})
+    assert cache.get("CVE-1") == (True, {"score": 1})
+
+
+def test_store_failures_never_reach_the_caller(tmp_path):
+    """A cache must degrade, not break the endpoint it accelerates."""
+
+    class _BrokenStore:
+        def read(self, name):
+            raise RuntimeError("onelake unavailable")
+
+        def put(self, name, payload):
+            raise RuntimeError("onelake unavailable")
+
+    cache = EnrichmentCache("cache/feed.json", store=_BrokenStore())
+    cache.set("CVE-1", {"score": 1})
+    assert cache.get("CVE-1") == (True, {"score": 1})

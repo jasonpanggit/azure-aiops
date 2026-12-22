@@ -1,0 +1,183 @@
+table ontology_rel_enforces_policy_azure_firewall_firewall_policy
+	lineageTag: 4ee106a6-850e-4f94-b2e5-a49c051baa6f
+	sourceLineageTag: [dbo].[ontology_rel_enforces_policy_azure_firewall_firewall_policy]
+
+	column tenant_id
+		dataType: string
+		lineageTag: 08c197bf-c6ba-4fe3-b322-d07ed4f00388
+		sourceLineageTag: tenant_id
+		summarizeBy: none
+		sourceColumn: tenant_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column subscription_id
+		dataType: string
+		lineageTag: dd03ad0e-4d7c-4e10-8396-f2500b366b08
+		sourceLineageTag: subscription_id
+		summarizeBy: none
+		sourceColumn: subscription_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column resource_id
+		dataType: string
+		lineageTag: ecb110a1-e336-4803-95e1-a23fa47fc60b
+		sourceLineageTag: resource_id
+		summarizeBy: none
+		sourceColumn: resource_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column timestamp
+		dataType: string
+		lineageTag: 08b9b905-fa3b-4821-a101-00ae3d6257d1
+		sourceLineageTag: timestamp
+		summarizeBy: none
+		sourceColumn: timestamp
+
+		annotation SummarizationSetBy = Automatic
+
+	column change_version
+		dataType: string
+		lineageTag: 73389c3c-c900-49ab-b5bf-f5336d0dad6b
+		sourceLineageTag: change_version
+		summarizeBy: none
+		sourceColumn: change_version
+
+		annotation SummarizationSetBy = Automatic
+
+	column ingestion_run_id
+		dataType: string
+		lineageTag: a78e3dfc-637f-4a9e-8ffe-f7b4c113ca2e
+		sourceLineageTag: ingestion_run_id
+		summarizeBy: none
+		sourceColumn: ingestion_run_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column subject_id
+		dataType: string
+		lineageTag: 403e7c9d-39f9-4b8a-852d-dad51984127e
+		sourceLineageTag: subject_id
+		summarizeBy: none
+		sourceColumn: subject_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column subject_type
+		dataType: string
+		lineageTag: da8ebbf1-ee6c-46fd-857d-dbd93db0c4a7
+		sourceLineageTag: subject_type
+		summarizeBy: none
+		sourceColumn: subject_type
+
+		annotation SummarizationSetBy = Automatic
+
+	column predicate
+		dataType: string
+		lineageTag: 9ab1afc2-576e-402c-a7a9-bef4bad0540c
+		sourceLineageTag: predicate
+		summarizeBy: none
+		sourceColumn: predicate
+
+		annotation SummarizationSetBy = Automatic
+
+	column object_id
+		dataType: string
+		lineageTag: faa347c3-3d7c-49d8-be1d-ab8085a2e95c
+		sourceLineageTag: object_id
+		summarizeBy: none
+		sourceColumn: object_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column object_type
+		dataType: string
+		lineageTag: 2bbbce88-5b74-44b4-b6a0-19b97b397197
+		sourceLineageTag: object_type
+		summarizeBy: none
+		sourceColumn: object_type
+
+		annotation SummarizationSetBy = Automatic
+
+	column confidence
+		dataType: double
+		lineageTag: e429ed71-247b-49a2-95b0-3f2d4bebeae0
+		sourceLineageTag: confidence
+		summarizeBy: sum
+		sourceColumn: confidence
+
+		annotation SummarizationSetBy = Automatic
+
+		annotation PBI_FormatHint = {"isGeneralNumber":true}
+
+	column source
+		dataType: string
+		lineageTag: 17b57748-fe78-4715-811c-b5cd9941ba16
+		sourceLineageTag: source
+		summarizeBy: none
+		sourceColumn: source
+
+		annotation SummarizationSetBy = Automatic
+
+	column payload_json
+		dataType: string
+		lineageTag: 4faecec5-30e9-4bad-bb66-4e579a0bd6e8
+		sourceLineageTag: payload_json
+		summarizeBy: none
+		sourceColumn: payload_json
+
+		annotation SummarizationSetBy = Automatic
+
+	column lineage_json
+		dataType: string
+		lineageTag: e81dd00c-451f-493c-909f-6cc4bb87f76b
+		sourceLineageTag: lineage_json
+		summarizeBy: none
+		sourceColumn: lineage_json
+
+		annotation SummarizationSetBy = Automatic
+
+	column lifecycle_status
+		dataType: string
+		lineageTag: 7a895758-01eb-4eb6-b56c-70391a8f0308
+		sourceLineageTag: lifecycle_status
+		summarizeBy: none
+		sourceColumn: lifecycle_status
+
+		annotation SummarizationSetBy = Automatic
+
+	column valid_from
+		dataType: string
+		lineageTag: 113dcc6f-1d9d-4354-85c2-9b87d1ced07e
+		sourceLineageTag: valid_from
+		summarizeBy: none
+		sourceColumn: valid_from
+
+		annotation SummarizationSetBy = Automatic
+
+	column retired_at
+		dataType: string
+		lineageTag: ef28679b-2d91-4062-9b16-92bb7cebde30
+		sourceLineageTag: retired_at
+		summarizeBy: none
+		sourceColumn: retired_at
+
+		annotation SummarizationSetBy = Automatic
+
+	column ontology_version
+		dataType: string
+		lineageTag: 9e68b299-efa1-4c07-8064-a745fd9e41d6
+		sourceLineageTag: ontology_version
+		summarizeBy: none
+		sourceColumn: ontology_version
+
+		annotation SummarizationSetBy = Automatic
+
+	partition ontology_rel_enforces_policy_azure_firewall_firewall_policy = entity
+		mode: directLake
+		source
+			entityName: ontology_rel_enforces_policy_azure_firewall_firewall_policy
+			expressionSource: 'DirectLake - operational_context_graph_v2'
+

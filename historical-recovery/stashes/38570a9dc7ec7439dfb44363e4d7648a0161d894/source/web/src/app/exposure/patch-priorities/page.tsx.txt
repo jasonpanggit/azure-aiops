@@ -1,0 +1,573 @@
+"use client";
+
+import Link from "next/link";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { PatchInventory } from "@/components/exposure/PatchInventory";
+import { CopilotDrawer } from "@/components/ui/CopilotDrawer";
+import { CopilotDrawerButton } from "@/components/ui/CopilotDrawerButton";
+import { EvidenceBar } from "@/components/ui/EvidenceBar";
+import { MetricCard } from "@/components/ui/MetricCard";
+import { OperationsSignalChart } from "@/components/ui/OperationsSignalChart";
+import { PageHeader } from "@/components/ui/PageHeader";
+import { StatePanel } from "@/components/ui/StatePanel";
+import { StatusBadge, statusTone } from "@/components/ui/StatusBadge";
+import { TableColumnFilters } from "@/components/ui/TableColumnFilters";
+import { TablePagination } from "@/components/ui/TablePagination";
+import { useColumnFilters } from "@/lib/table-column-filters";
+import { useTablePagination } from "@/lib/use-table-pagination";
+import { useApi } from "@/hooks/useApi";
+import { useScope } from "@/lib/scope-context";
+import { buildCopilotSnapshot, copilotEvidenceRows, vulnerabilityApi } from "@/lib/services";
+
+/** Patch remediation priorities, KB/CVE inventory, SLA compliance, and risk exceptions. */
+export default function PatchPrioritiesPage() {
+  const { scope } = useScope();
+  const [query, setQuery] = useState("");
+  const [debouncedQuery, setDebouncedQuery] = useState("");
+  const [reachableOnly, setReachableOnly] = useState(false);
+  const [copilotOpen, setCopilotOpen] = useState(false);
+  const [exceptionsToken, setExceptionsToken] = useState(0);
+  const [revokingId, setRevokingId] = useState<string | null>(null);
+  const [revokeError, setRevokeError] = useState<string | null>(null);
+  const [selectedExceptions, setSelectedExceptions] = useState<Set<string>>(new Set());
+  const [bulkRevoking, setBulkRevoking] = useState(false);
+
+  useEffect(() => {
+    const handle = setTimeout(() => setDebouncedQuery(query.trim()), 300);
+    return () => clearTimeout(handle);
+  }, [query]);
+
+  const listFilters = useMemo(
+    () => ({ q: debouncedQuery || undefined, reachableOnly }),
+    [debouncedQuery, reachableOnly]
+  );
+
+  const summary = useApi(() => vulnerabilityApi.summary(scope), [scope]);
+  const exposures = useApi(() => vulnerabilityApi.exposures(scope, listFilters), [scope, listFilters]);
+  const patches = useApi(() => vulnerabilityApi.patchPriorities(scope, listFilters), [scope, listFilters]);
+  const servers = useApi(() => vulnerabilityApi.assetExposures(scope, listFilters), [scope, listFilters]);
+  const sla = useApi(() => vulnerabilityApi.slaCompliance(scope), [scope]);
+  const riskExceptions = useApi(() => vulnerabilityApi.riskExceptions(scope), [scope, exceptionsToken]);
+
+  const revokeException = useCallback(async (exceptionId: string) => {
+    setRevokingId(exceptionId);
+    setRevokeError(null);
+    try {
+      await vulnerabilityApi.revokeRiskException(exceptionId);
+      setExceptionsToken((token) => token + 1);
+      setSelectedExceptions((prev) => {
+        const next = new Set(prev);
+        next.delete(exceptionId);
+        return next;
+      });
+    } catch (err) {
+      setRevokeError(err instanceof Error ? err.message : "Failed to revoke risk exception.");
+    } finally {
+      setRevokingId(null);
+    }
+  }, []);
+
+  const revokeExceptions = useCallback(async (exceptionIds: string[]) => {
+    setBulkRevoking(true);
+    setRevokeError(null);
+    const failures: string[] = [];
+    for (const id of exceptionIds) {
+      try {
+        await vulnerabilityApi.revokeRiskException(id);
+      } catch {
+        failures.push(id);
+      }
+    }
+    setExceptionsToken((token) => token + 1);
+    setSelectedExceptions(new Set());
+    setBulkRevoking(false);
+    if (failures.length > 0) {
+      setRevokeError(`Failed to revoke ${failures.length} of ${exceptionIds.length} selected exceptions.`);
+    }
+  }, []);
+
+  const expiringExceptionIds = useMemo(() => {
+    const now = new Date();
+    const inSevenDays = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
+    return new Set(
+      (riskExceptions.data?.data ?? [])
+        .filter((exception) => {
+          const expiresAt = exception.expires_at ? new Date(exception.expires_at) : null;
+          return expiresAt && expiresAt > now && expiresAt <= inSevenDays;
+        })
+        .map((exception) => exception.exception_id)
+    );
+  }, [riskExceptions.data?.data]);
+
+  const cveFilters = useColumnFilters({
+    filters: {
+      severity: { label: "Severity", values: ["Critical", "High", "Medium", "Low"] },
+      status: { label: "Status", values: ["Open", "Remediated"] },
+    },
+  });
+
+  const filteredCves = useMemo(() => {
+    let results = exposures.data?.data ?? [];
+    if (cveFilters.active.severity?.length) {
+      results = results.filter((c) => cveFilters.active.severity?.includes(c.severity));
+    }
+    if (cveFilters.active.status?.length) {
+      results = results.filter((c) => cveFilters.active.status?.includes(c.status));
+    }
+    return results;
+  }, [exposures.data?.data, cveFilters.active.severity, cveFilters.active.status]);
+
+  const cvePaging = useTablePagination(filteredCves, 10);
+
+  const patchFilters = useColumnFilters({
+    filters: {
+      severity: { label: "Severity", values: ["Critical", "High", "Medium", "Low"] },
+      status: { label: "Status", values: ["Open", "Remediated"] },
+    },
+  });
+
+  const filteredPatches = useMemo(() => {
+    let results = patches.data?.data ?? [];
+    if (patchFilters.active.severity?.length) {
+      results = results.filter((p) => patchFilters.active.severity?.includes(p.severity));
+    }
+    if (patchFilters.active.status?.length) {
+      results = results.filter((p) => patchFilters.active.status?.includes(p.status));
+    }
+    return results;
+  }, [patches.data?.data, patchFilters.active.severity, patchFilters.active.status]);
+
+  const patchPaging = useTablePagination(filteredPatches, 10);
+
+  const serverFilters = useColumnFilters({
+    filters: {
+      severity: { label: "Severity", values: ["Critical", "High", "Medium", "Low"] },
+      status: { label: "Status", values: ["Open", "Remediated"] },
+    },
+  });
+
+  const filteredServers = useMemo(() => {
+    let results = servers.data?.data ?? [];
+    if (serverFilters.active.severity?.length) {
+      results = results.filter((s) => serverFilters.active.severity?.includes(s.severity));
+    }
+    if (serverFilters.active.status?.length) {
+      results = results.filter((s) => serverFilters.active.status?.includes(s.status));
+    }
+    return results;
+  }, [servers.data?.data, serverFilters.active.severity, serverFilters.active.status]);
+
+  const serverPaging = useTablePagination(filteredServers, 10);
+
+  const bestPatch = useMemo(() => {
+    if (!patches.data?.data || patches.data.data.length === 0) return null;
+    return patches.data.data[0];
+  }, [patches.data?.data]);
+
+  return (
+    <div className="page-container">
+      <PageHeader
+        heading="Patch priorities & remediation queue"
+        hint="Prioritized patches, CVE inventory, SLA compliance, and risk exceptions across your scope."
+        actions={
+          <CopilotDrawerButton
+            onClick={() => setCopilotOpen(true)}
+            disabled={exposures.loading || patches.loading}
+          />
+        }
+        evidence={
+          summary.data?.evidence && summary.data.evidence.length > 0
+            ? [summary.data.evidence[0]]
+            : undefined
+        }
+      />
+
+      {summary.loading && (
+        <StatePanel state="loading" label="Loading exposure summary…" />
+      )}
+      {summary.error && (
+        <StatePanel state="error" label="Failed to load exposure summary" detail={summary.error} />
+      )}
+
+      {!summary.loading && !summary.error && (
+        <>
+          <PatchInventory scope={scope} filters={listFilters} />
+
+          {bestPatch && (
+            <section className="best-action-card">
+              <div className="best-action-rank">01</div>
+              <div>
+                <span>Highest risk reduction per patch</span>
+                <h2>{bestPatch.kb_id}</h2>
+                <p>{bestPatch.recommended_action}</p>
+              </div>
+              <div className="best-action-facts">
+                <div>
+                  <strong>{bestPatch.cve_ids.length}</strong>
+                  <span>CVEs removed</span>
+                </div>
+                <div>
+                  <strong>{bestPatch.reachable_server_count}</strong>
+                  <span>Reachable servers</span>
+                </div>
+                <div>
+                  <strong>{bestPatch.affected_business_service_count}</strong>
+                  <span>Business services</span>
+                </div>
+              </div>
+              <Link className="button button-primary" href={`/exposure/kbs/${encodeURIComponent(bestPatch.kb_id)}`}>
+                Open KB details
+              </Link>
+            </section>
+          )}
+
+          {sla.data?.data && (
+            <section className="card">
+              <div className="card-header">
+                <div>
+                  <h2>SLA compliance &amp; aging</h2>
+                  <p>
+                    Snapshot-in-time view of currently open findings: how much is within its remediation SLA vs.
+                    overdue, and how long open findings have been outstanding.
+                  </p>
+                </div>
+              </div>
+              <div className="card-body">
+                <div className="metric-grid exposure-metrics">
+                  <MetricCard
+                    label="Overall compliance"
+                    value={
+                      sla.data.data.overall_compliance_rate === null
+                        ? "—"
+                        : `${Math.round(sla.data.data.overall_compliance_rate * 100)}%`
+                    }
+                    detail={`${sla.data.data.compliant_count} of ${sla.data.data.tracked_count} tracked findings within SLA`}
+                    tone={(sla.data.data.overdue_count ?? 0) > 0 ? "warning" : "success"}
+                  />
+                  <MetricCard
+                    label="Overdue findings"
+                    value={sla.data.data.overdue_count}
+                    detail={`${sla.data.data.open_count} total open findings`}
+                    tone={(sla.data.data.overdue_count ?? 0) > 0 ? "critical" : "success"}
+                  />
+                </div>
+                <div className="table-scroll">
+                  <table className="operations-table">
+                    <thead>
+                      <tr>
+                        <th>Severity</th>
+                        <th>Open</th>
+                        <th>Compliance</th>
+                        <th>Overdue</th>
+                        <th>Avg days open</th>
+                        <th>Max days open</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {sla.data.data.by_severity.map((row) => (
+                        <tr key={row.severity}>
+                          <td><StatusBadge label={row.severity} tone={statusTone(row.severity)} compact /></td>
+                          <td>{row.open_count}</td>
+                          <td>
+                            {row.compliance_rate === null ? "—" : `${Math.round(row.compliance_rate * 100)}%`}
+                          </td>
+                          <td>{row.overdue_count}</td>
+                          <td>{row.avg_days_open}</td>
+                          <td>{row.max_days_open}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                <div style={{ marginTop: "0.75rem" }}>
+                  <p className="table-secondary" style={{ marginBottom: "0.5rem" }}>Aging (days open)</p>
+                  <OperationsSignalChart
+                    signals={Object.entries(sla.data.data.aging_buckets).map(([bucket, count], index, all) => ({
+                      label: bucket,
+                      value: count,
+                      tone: index >= all.length - 1 ? "critical" : index >= all.length - 2 ? "warning" : "info",
+                    }))}
+                  />
+                </div>
+              </div>
+            </section>
+          )}
+
+          {(riskExceptions.data?.data.length ?? 0) > 0 && (
+            <section className="card">
+              <div className="card-header">
+                <div>
+                  <h2>Active risk exceptions</h2>
+                  <p>
+                    CVEs where risk has been formally accepted. These findings stay visible elsewhere on this page but
+                    are excluded from SLA compliance tracking while the exception is active.
+                    {expiringExceptionIds.size > 0 && (
+                      <> <strong>{expiringExceptionIds.size}</strong> {expiringExceptionIds.size === 1 ? "exception expires" : "exceptions expire"} within 7 days.</>
+                    )}
+                  </p>
+                </div>
+                {selectedExceptions.size > 0 && (
+                  <button
+                    type="button"
+                    className="button button-quiet"
+                    disabled={bulkRevoking}
+                    onClick={() => void revokeExceptions(Array.from(selectedExceptions))}
+                  >
+                    {bulkRevoking ? "Revoking…" : `Revoke selected (${selectedExceptions.size})`}
+                  </button>
+                )}
+              </div>
+              {revokeError && (
+                <div className="card-body">
+                  <p className="muted" role="alert">{revokeError}</p>
+                </div>
+              )}
+              <div className="table-scroll">
+                <table className="operations-table">
+                  <thead>
+                    <tr>
+                      <th aria-label="Select">
+                        <input
+                          type="checkbox"
+                          aria-label="Select all risk exceptions"
+                          checked={
+                            (riskExceptions.data?.data.length ?? 0) > 0 &&
+                            selectedExceptions.size === (riskExceptions.data?.data.length ?? 0)
+                          }
+                          onChange={(event) => {
+                            if (event.target.checked) {
+                              setSelectedExceptions(new Set((riskExceptions.data?.data ?? []).map((exception) => exception.exception_id)));
+                            } else {
+                              setSelectedExceptions(new Set());
+                            }
+                          }}
+                        />
+                      </th>
+                      <th>CVE</th>
+                      <th>Scope</th>
+                      <th>Reason</th>
+                      <th>Approved by</th>
+                      <th>Expires</th>
+                      <th aria-label="Revoke" />
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(riskExceptions.data?.data ?? []).map((exception) => {
+                      const isExpiring = expiringExceptionIds.has(exception.exception_id);
+                      return (
+                        <tr key={exception.exception_id}>
+                          <td>
+                            <input
+                              type="checkbox"
+                              aria-label={`Select ${exception.cve_id}`}
+                              checked={selectedExceptions.has(exception.exception_id)}
+                              onChange={(event) => {
+                                setSelectedExceptions((prev) => {
+                                  const next = new Set(prev);
+                                  if (event.target.checked) {
+                                    next.add(exception.exception_id);
+                                  } else {
+                                    next.delete(exception.exception_id);
+                                  }
+                                  return next;
+                                });
+                              }}
+                            />
+                          </td>
+                          <td>
+                            <Link className="table-primary-link" href={`/exposure/cves/${encodeURIComponent(exception.cve_id)}`}>
+                              {exception.cve_id}
+                            </Link>
+                          </td>
+                          <td>{exception.server_id || "All affected assets"}</td>
+                          <td>{exception.reason}</td>
+                          <td>{exception.approved_by || "Unrecorded"}</td>
+                          <td>
+                            {exception.expires_at || "No expiry"}
+                            {isExpiring && <StatusBadge tone="warning" label="Expiring soon" />}
+                          </td>
+                          <td>
+                            <button
+                              type="button"
+                              className="button button-quiet"
+                              disabled={revokingId === exception.exception_id}
+                              onClick={() => void revokeException(exception.exception_id)}
+                            >
+                              {revokingId === exception.exception_id ? "Revoking…" : "Revoke"}
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          )}
+
+          <div className="queue-toolbar">
+            <label className="search-field">
+              <span>Find exposure</span>
+              <input
+                type="search"
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                placeholder="CVE, KB, service scope, or severity"
+              />
+            </label>
+            <label className="toggle-field">
+              <input
+                type="checkbox"
+                checked={reachableOnly}
+                onChange={(event) => setReachableOnly(event.target.checked)}
+              />
+              <span>Reachable only</span>
+            </label>
+          </div>
+
+          <div className="queue-container">
+            {exposures.loading && (
+              <StatePanel state="loading" label="Loading CVE inventory…" />
+            )}
+            {exposures.error && (
+              <StatePanel state="error" label="Failed to load CVEs" detail={exposures.error} />
+            )}
+            {!exposures.loading && !exposures.error && (
+              <>
+                <section className="card">
+                  <div className="card-header">
+                    <div>
+                      <h2>CVE exposure</h2>
+                      <p>
+                        {filteredCves.length === 0 ? (
+                          <>All CVEs have been remediated or do not match your search.</>
+                        ) : (
+                          <>
+                            {filteredCves.length} {filteredCves.length === 1 ? "CVE" : "CVEs"} across{" "}
+                            {(summary.data?.data.exposed_server_count ?? 0)} exposed assets. Patch a critical KB to
+                            maximize risk reduction.
+                          </>
+                        )}
+                      </p>
+                    </div>
+                    <EvidenceBar
+                      evidence={exposures.data?.evidence ?? []}
+                      contextDescription="CVE exposure" />
+                  </div>
+                  {filteredCves.length === 0 ? (
+                    <div className="card-body">
+                      <p className="muted">No CVEs found matching your criteria.</p>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="table-scroll">
+                        <table className="operations-table">
+                          <thead>
+                            <tr>
+                              <th>
+                                <TableColumnFilters
+                                  filterState={cveFilters}
+                                  column="severity"
+                                  label="Severity" />
+                              </th>
+                              <th>
+                                <TableColumnFilters
+                                  filterState={cveFilters}
+                                  column="status"
+                                  label="Status" />
+                              </th>
+                              <th>CVE</th>
+                              <th>KB</th>
+                              <th>Action</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {cvePaging.pageRows.map((exposure) => (
+                              <tr key={exposure.cve_id}>
+                                <td>
+                                  <StatusBadge label={exposure.severity} tone={statusTone(exposure.severity)} compact />
+                                </td>
+                                <td>
+                                  <StatusBadge
+                                    label={exposure.defender_finding_count ? "Defender observed" : "Other source"}
+                                    tone={exposure.defender_finding_count ? "warning" : "neutral"}
+                                  />
+                                  <div className="table-secondary">
+                                    {exposure.defender_finding_count
+                                      ? `${exposure.defender_finding_count} findings across ${exposure.defender_observed_asset_count} assets`
+                                      : "No Defender subassessment"}
+                                  </div>
+                                  {exposure.defender_recommendations?.[0] && (
+                                    <div className="table-secondary">{exposure.defender_recommendations[0]}</div>
+                                  )}
+                                </td>
+                                <td>
+                                  {exposure.missing_kb ? (
+                                    <Link className="table-primary-link" href={`/exposure/kbs/${encodeURIComponent(exposure.missing_kb)}`}>
+                                      {exposure.missing_kb}
+                                    </Link>
+                                  ) : (
+                                    <span>No KB mapped</span>
+                                  )}
+                                  <div className="table-secondary">{exposure.recommended_patch || "Recommended patch"}</div>
+                                </td>
+                                <td>
+                                  <Link
+                                    className="table-secondary"
+                                    href={`/remediation?cve=${encodeURIComponent(exposure.cve_id)}`}
+                                    style={{ marginRight: "0.75rem" }}
+                                  >
+                                    Remediate
+                                  </Link>
+                                  <Link className="table-open-link" href={`/exposure/cves/${encodeURIComponent(exposure.cve_id)}`} aria-label={`Open ${exposure.cve_id}`}>
+                                    →
+                                  </Link>
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                      <TablePagination
+                        total={cvePaging.total}
+                        pageRows={cvePaging.pageRows.length}
+                        page={cvePaging.page}
+                        onPageChange={cvePaging.setPage}
+                        pageSize={cvePaging.pageSize}
+                        onPageSizeChange={cvePaging.setPageSize}
+                        label="CVEs"
+                      />
+                    </>
+                  )}
+                </section>
+              </>
+            )}
+          </div>
+        </>
+      )}
+
+      <CopilotDrawer
+        open={copilotOpen}
+        onClose={() => setCopilotOpen(false)}
+        contextLabel="Patch priorities &amp; remediation"
+        snapshot={buildCopilotSnapshot({
+          pageKind: "vulnerability",
+          pageId: "patch-priorities",
+          scope,
+          filters: { query: query ? [query] : [], reachable: reachableOnly ? ["true"] : [] },
+          evidence: copilotEvidenceRows("vulnerability", [
+            ...(summary.data?.evidence ?? []),
+            ...(exposures.data?.evidence ?? []),
+            ...(patches.data?.evidence ?? []),
+            ...(servers.data?.evidence ?? []),
+          ], [...filteredCves, ...filteredPatches, ...filteredServers]),
+        })}
+        starterQuestions={[
+          { label: "What should be patched first?", tool: "cve_exposure", toolArguments: {} },
+          { label: "Which KBs reduce the most risk?", tool: "cve_exposure", toolArguments: {} },
+          { label: "What's our SLA compliance status?", tool: "cve_exposure", toolArguments: {} },
+        ]}
+      />
+    </div>
+  );
+}

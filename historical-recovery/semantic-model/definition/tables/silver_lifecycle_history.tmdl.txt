@@ -1,0 +1,110 @@
+table silver_lifecycle_history
+	lineageTag: 24b23861-394c-4d56-9b0a-03d1b2dfa84b
+	sourceLineageTag: [dbo].[silver_lifecycle_history]
+
+	column tenant_id
+		dataType: string
+		lineageTag: ca0f1944-edcf-4ed4-867d-cb112100abe9
+		sourceLineageTag: tenant_id
+		summarizeBy: none
+		sourceColumn: tenant_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column subscription_id
+		dataType: string
+		lineageTag: 4c681dc3-efcc-43dc-815a-07fbe650a8cc
+		sourceLineageTag: subscription_id
+		summarizeBy: none
+		sourceColumn: subscription_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column resource_id
+		dataType: string
+		lineageTag: 57ba8b9a-2494-4de7-84d9-44d19e80afca
+		sourceLineageTag: resource_id
+		summarizeBy: none
+		sourceColumn: resource_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column timestamp
+		dataType: string
+		lineageTag: 463a2394-d7f5-487a-8537-8ca12bf98931
+		sourceLineageTag: timestamp
+		summarizeBy: none
+		sourceColumn: timestamp
+
+		annotation SummarizationSetBy = Automatic
+
+	column change_version
+		dataType: string
+		lineageTag: f8243e9b-ad9f-4adc-a01f-77552ca0f8cd
+		sourceLineageTag: change_version
+		summarizeBy: none
+		sourceColumn: change_version
+
+		annotation SummarizationSetBy = Automatic
+
+	column ingestion_run_id
+		dataType: string
+		lineageTag: c5c60e4a-3252-4955-8e94-e3b5d48cd674
+		sourceLineageTag: ingestion_run_id
+		summarizeBy: none
+		sourceColumn: ingestion_run_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column resource_key
+		dataType: string
+		lineageTag: f39f2e9c-ebca-4ddc-8ac1-d636c38affc5
+		sourceLineageTag: resource_key
+		summarizeBy: none
+		sourceColumn: resource_key
+
+		annotation SummarizationSetBy = Automatic
+
+	column observed_at
+		dataType: string
+		lineageTag: fe60178a-d29f-4115-89fb-414051d933cb
+		sourceLineageTag: observed_at
+		summarizeBy: none
+		sourceColumn: observed_at
+
+		annotation SummarizationSetBy = Automatic
+
+	column lifecycle_status
+		dataType: string
+		lineageTag: a1d712f2-4523-4800-8f80-cf9e88d397fd
+		sourceLineageTag: lifecycle_status
+		summarizeBy: none
+		sourceColumn: lifecycle_status
+
+		annotation SummarizationSetBy = Automatic
+
+	column risk_score
+		dataType: int64
+		formatString: 0
+		lineageTag: 556bdfbb-7694-46eb-bb33-074b4f187d1f
+		sourceLineageTag: risk_score
+		summarizeBy: sum
+		sourceColumn: risk_score
+
+		annotation SummarizationSetBy = Automatic
+
+	column modernization_state
+		dataType: string
+		lineageTag: cb1693f0-3689-42f9-8b56-6d764980747c
+		sourceLineageTag: modernization_state
+		summarizeBy: none
+		sourceColumn: modernization_state
+
+		annotation SummarizationSetBy = Automatic
+
+	partition silver_lifecycle_history = entity
+		mode: directLake
+		source
+			entityName: silver_lifecycle_history
+			expressionSource: 'DirectLake - operational_context_graph_v2'
+

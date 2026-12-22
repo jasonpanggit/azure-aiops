@@ -1,0 +1,400 @@
+from __future__ import annotations
+
+from dataclasses import replace
+from datetime import UTC, datetime
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+from intelligence.inventory.pipeline import InventoryPipeline, _checked_query_rows
+from intelligence.inventory.sources.arg import inventory_resource_specs
+from intelligence.vulnerability.acquisition import (
+    AcquisitionBatchFailure,
+    AcquisitionFailure,
+    AcquisitionFailureCode,
+    AcquisitionSuccess,
+    PagingProof,
+    safe_error_summary,
+)
+
+
+class _Source:
+    def __init__(self, defect: str) -> None:
+        self.defect = defect
+
+    def fetch(self, specs, subscriptions):
+        now = datetime(2026, 11, 6, tzinfo=UTC)
+        outcomes = {
+            spec.name: AcquisitionSuccess(
+                connection_id="conn-a",
+                query_name=spec.name,
+                source_family=spec.name,
+                scope=tuple(subscriptions),
+                attempted_at=now,
+                completed_at=now,
+                paging=PagingProof(1, 100, 1, 0, True, provider_verified=True),
+                watermark=None,
+                sequence="test",
+                rows=(),
+            )
+            for spec in specs
+        }
+        name = "inventory_resources"
+        if self.defect == "missing":
+            del outcomes[name]
+        elif self.defect == "unexpected":
+            outcomes["unexpected"] = outcomes[name]
+        elif self.defect == "query":
+            outcomes[name] = replace(outcomes[name], query_name="other")
+        elif self.defect == "family":
+            outcomes[name] = replace(outcomes[name], source_family="other")
+        elif self.defect == "scope":
+            outcomes[name] = replace(outcomes[name], scope=("sub-b",))
+        elif self.defect == "connection":
+            outcomes[name] = replace(outcomes[name], connection_id="conn-b")
+        elif self.defect == "count":
+            outcomes[name] = replace(
+                outcomes[name], paging=PagingProof(1, 100, 1, 0, True, provider_count_conflict=True)
+            )
+        elif self.defect == "mixed":
+            outcomes[name] = []
+        elif self.defect == "raw-missing":
+            return {key: [] for key in outcomes if key != name}
+        return outcomes
+
+
+@pytest.mark.parametrize(
+    ("defect", "error"),
+    [
+        ("missing", "query outcomes"),
+        ("unexpected", "query outcomes"),
+        ("query", "query identity"),
+        ("family", "query identity"),
+        ("scope", "scope"),
+        ("connection", "connection"),
+        ("count", "conflicting provider counts"),
+        ("mixed", "mixed query result formats"),
+        ("raw-missing", "query outcomes"),
+    ],
+)
+def test_invalid_acquisition_never_reaches_publication(defect: str, error: str) -> None:
+    publisher = Mock()
+    pipeline = InventoryPipeline(
+        SimpleNamespace(subscriptions=("sub-a",), connection_context={"connection_id": "conn-a"}),
+        source=_Source(defect),
+        store=Mock(),
+        publisher=publisher,
+    )
+
+    with pytest.raises((RuntimeError, TypeError), match=error):
+        pipeline._refresh_locked(assert_lock_held=lambda: None)
+
+    publisher.publish.assert_not_called()
+
+
+def test_valid_typed_and_legacy_results_remain_supported() -> None:
+    specs = inventory_resource_specs()
+    typed = _Source("").fetch(specs, ["SUB-A"])
+    assert _checked_query_rows(typed, specs, ["sub-a"], "CONN-A") == {
+        "inventory_resources": []
+    }
+    assert _checked_query_rows(
+        {"inventory_resources": []}, specs, ["sub-a"], "", allow_unbound_offline=True
+    ) == {
+        "inventory_resources": []
+    }
+
+
+def test_complete_typed_batch_reaches_publication() -> None:
+    publisher = Mock()
+    publisher.publish.return_value = {"status": "completed"}
+    store = Mock()
+    store.read_dataset.return_value = []
+    pipeline = InventoryPipeline(
+        SimpleNamespace(subscriptions=("sub-a",), connection_context={"connection_id": "conn-a"}),
+        source=_Source(""),
+        store=store,
+        publisher=publisher,
+    )
+
+    assert pipeline._refresh_locked(assert_lock_held=lambda: None).manifest["status"] == "completed"
+    publisher.publish.assert_called_once()
+
+
+def test_bound_provider_failure_remains_fail_closed() -> None:
+    specs = inventory_resource_specs()
+    now = datetime(2026, 11, 6, tzinfo=UTC)
+    code = AcquisitionFailureCode.PROVIDER_TIMEOUT
+    result = AcquisitionFailure(
+        connection_id="conn-a",
+        query_name="inventory_resources",
+        source_family="inventory_resources",
+        scope=("sub-a",),
+        attempted_at=now,
+        completed_at=now,
+        error_code=code,
+        error_summary=safe_error_summary(code),
+    )
+    with pytest.raises(AcquisitionBatchFailure):
+        _checked_query_rows({"inventory_resources": result}, specs, ["sub-a"], "conn-a")
+
+
+@pytest.mark.parametrize("connection_id", ["conn-a", ""])
+def test_unbound_batches_cannot_publish_by_default(connection_id: str) -> None:
+    class RawSource:
+        def fetch(self, specs, subscriptions):
+            return {spec.name: [] for spec in specs}
+
+    publisher = Mock()
+    store = Mock()
+    store.read_dataset.return_value = []
+    pipeline = InventoryPipeline(
+        SimpleNamespace(subscriptions=("sub-a",), connection_context={"connection_id": connection_id}),
+        source=RawSource(),
+        store=store,
+        publisher=publisher,
+    )
+    with pytest.raises(RuntimeError, match="unbound"):
+        pipeline._refresh_locked(assert_lock_held=lambda: None)
+    publisher.publish.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        {"id": "/subscriptions/sub-b/resourceGroups/rg/providers/X/t/r", "subscriptionId": "sub-b"},
+        {"id": "/subscriptions/sub-b/resourceGroups/rg/providers/X/t/r", "subscriptionId": "sub-a"},
+        {"id": "/subscriptions/sub-a/resourceGroups/rg/providers/X/t/r", "subscriptionId": "sub-b"},
+        {"id": "/subscriptions/sub-a/resourceGroups/rg/providers/X/t/r"},
+        {"subscriptionId": "sub-a"},
+        {"id": "/providers/X/subscriptions/sub-a", "subscriptionId": "sub-a"},
+        {"id": "/subscriptions/sub-a/resourceGroups/rg/providers/X/t/r", "subscriptionId": "sub-a",
+         "subscription_id": "sub-b"},
+        {"id": "/subscriptions/sub-a/resourceGroups/rg/providers/X/t/r",
+         "resource_id": "/subscriptions/sub-b/resourceGroups/rg/providers/X/t/r",
+         "subscriptionId": "sub-a"},
+    ],
+)
+@pytest.mark.parametrize(
+    "query", ["inventory_native_vm_os", "inventory_arc_os", "inventory_resources",
+              "inventory_log_analytics_workspaces"],
+)
+def test_typed_rows_require_consistent_in_scope_resource_identity(query: str, row: dict) -> None:
+    from intelligence.inventory.sources.arg import (
+        inventory_log_analytics_workspace_specs,
+        inventory_os_specs,
+        inventory_resource_specs,
+    )
+
+    specs = [*inventory_os_specs(), *inventory_resource_specs(), *inventory_log_analytics_workspace_specs()]
+    results = _Source("").fetch(specs, ["sub-a"])
+    results[query] = replace(
+        results[query], rows=(row,), paging=PagingProof(1, 100, 1, 1, True, provider_verified=True)
+    )
+    with pytest.raises(RuntimeError, match="resource identity"):
+        _checked_query_rows(results, specs, ["sub-a"], "conn-a")
+
+
+def test_typed_rows_accept_matching_case_insensitive_identities() -> None:
+    specs = inventory_resource_specs()
+    results = _Source("").fetch(specs, ["SUB-A"])
+    row = {
+        "id": "/subscriptions/Sub-A/resourceGroups/rg/providers/X/t/r",
+        "resource_id": "/SUBSCRIPTIONS/sub-a/RESOURCEGROUPS/RG/providers/x/t/r",
+        "subscriptionId": "SUB-A",
+        "subscription_id": "sub-a",
+    }
+    results["inventory_resources"] = replace(
+        results["inventory_resources"], rows=(row,),
+        paging=PagingProof(1, 100, 1, 1, True, provider_verified=True)
+    )
+    assert _checked_query_rows(results, specs, ["sub-a"], "conn-a") == {
+        "inventory_resources": [row]
+    }
+
+
+def test_out_of_scope_typed_row_cannot_reach_publication() -> None:
+    class OutOfScopeSource(_Source):
+        def fetch(self, specs, subscriptions):
+            results = super().fetch(specs, subscriptions)
+            row = {
+                "id": "/subscriptions/sub-b/resourceGroups/rg/providers/X/t/r",
+                "subscriptionId": "sub-b",
+            }
+            results["inventory_native_vm_os"] = replace(
+                results["inventory_native_vm_os"],
+                rows=(row,),
+                paging=PagingProof(1, 100, 1, 1, True, provider_verified=True),
+            )
+            return results
+
+    publisher = Mock()
+    pipeline = InventoryPipeline(
+        SimpleNamespace(subscriptions=("sub-a",), connection_context={"connection_id": "conn-a"}),
+        source=OutOfScopeSource(""),
+        store=Mock(),
+        publisher=publisher,
+    )
+    with pytest.raises(RuntimeError, match="resource identity"):
+        pipeline._refresh_locked(assert_lock_held=lambda: None)
+    publisher.publish.assert_not_called()
+
+
+def test_empty_subscription_identity_cannot_start_acquisition() -> None:
+    source = Mock()
+    publisher = Mock()
+    pipeline = InventoryPipeline(
+        SimpleNamespace(subscriptions=("  ",), connection_context={}),
+        source=source,
+        store=Mock(),
+        publisher=publisher,
+    )
+    with pytest.raises(ValueError, match="subscription scope"):
+        pipeline._refresh_locked(assert_lock_held=lambda: None)
+    source.fetch.assert_not_called()
+    publisher.publish.assert_not_called()
+
+
+def test_real_arg_adapter_unverified_empty_cannot_publish() -> None:
+    import httpx
+
+    from onboarding.azure_clients import AzureResourceGraphClient
+    from onboarding.discovery_source import AzureResourceGraphSource
+
+    credential = SimpleNamespace(get_token=lambda _: SimpleNamespace(token="fixture"))
+    client = AzureResourceGraphClient(
+        credential,
+        requester=lambda *_args, **_kwargs: httpx.Response(200, json={"data": []}),
+    )
+    source = AzureResourceGraphSource(mcp=None, arg=client, connection_id="conn-a")
+    publisher = Mock()
+    store = Mock()
+    store.read_dataset.return_value = []
+    pipeline = InventoryPipeline(
+        SimpleNamespace(subscriptions=("sub-a",), connection_context={"connection_id": "conn-a"}),
+        source=source,
+        store=store,
+        publisher=publisher,
+    )
+    with pytest.raises(RuntimeError, match="provider.*verif"):
+        pipeline._refresh_locked(assert_lock_held=lambda: None)
+    publisher.publish.assert_not_called()
+
+
+def test_real_arg_adapter_verified_empty_remains_accepted() -> None:
+    import httpx
+
+    from onboarding.azure_clients import AzureResourceGraphClient
+    from onboarding.discovery_source import AzureResourceGraphSource
+
+    credential = SimpleNamespace(get_token=lambda _: SimpleNamespace(token="fixture"))
+    client = AzureResourceGraphClient(
+        credential,
+        requester=lambda *_args, **_kwargs: httpx.Response(
+            200, json={"data": [], "count": 0, "totalRecords": 0, "resultTruncated": "false"}
+        ),
+    )
+    source = AzureResourceGraphSource(mcp=None, arg=client, connection_id="conn-a")
+    publisher = Mock()
+    publisher.publish.return_value = {"status": "completed"}
+    store = Mock()
+    store.read_dataset.return_value = []
+    pipeline = InventoryPipeline(
+        SimpleNamespace(subscriptions=("sub-a",), connection_context={"connection_id": "conn-a"}),
+        source=source,
+        store=store,
+        publisher=publisher,
+    )
+    assert pipeline._refresh_locked(assert_lock_held=lambda: None).manifest["status"] == "completed"
+    publisher.publish.assert_called_once()
+
+
+def test_unverified_nonempty_result_cannot_replace_inventory() -> None:
+    specs = inventory_resource_specs()
+    results = _Source("").fetch(specs, ["sub-a"])
+    row = {
+        "id": "/subscriptions/sub-a/resourceGroups/rg/providers/X/t/r",
+        "subscriptionId": "sub-a",
+    }
+    results["inventory_resources"] = replace(
+        results["inventory_resources"], rows=(row,), paging=PagingProof(1, 100, 1, 1, True)
+    )
+    with pytest.raises(RuntimeError, match="provider.*verif"):
+        _checked_query_rows(results, specs, ["sub-a"], "conn-a")
+
+
+def test_truthy_non_boolean_is_not_provider_verification() -> None:
+    specs = inventory_resource_specs()
+    results = _Source("").fetch(specs, ["sub-a"])
+    results["inventory_resources"] = replace(
+        results["inventory_resources"],
+        paging=PagingProof(1, 100, 1, 0, True, provider_verified="true"),
+    )
+    with pytest.raises(RuntimeError, match="provider.*verif"):
+        _checked_query_rows(results, specs, ["sub-a"], "conn-a")
+
+
+@pytest.mark.parametrize("registered,onelake", [(True, False), (False, True)])
+def test_offline_opt_in_cannot_bypass_connection_or_fabric_binding(
+    tmp_path, registered: bool, onelake: bool
+) -> None:
+    from intelligence.inventory.fabric_publication import InventoryFabricPublisher
+    from onboarding.config import ConnectorConfig
+    from storage.datasets import DatasetStore
+
+    class RawSource:
+        def fetch(self, specs, subscriptions):
+            return {spec.name: [] for spec in specs}
+
+    store = DatasetStore(tmp_path)
+    publisher = InventoryFabricPublisher(store, onelake=object() if onelake else None)
+    config = ConnectorConfig(
+        output_dir=tmp_path,
+        subscriptions=("sub-a",),
+        connection_context={"connection_id": "conn-a"} if registered else {},
+    )
+    pipeline = InventoryPipeline(
+        config, source=RawSource(), store=store, publisher=publisher, allow_unbound_offline=True
+    )
+    with pytest.raises(RuntimeError, match="unbound"):
+        pipeline.refresh()
+    assert store.current_generation() is None
+
+
+def test_offline_opt_in_cannot_write_to_a_remote_store(tmp_path) -> None:
+    from intelligence.inventory.fabric_publication import InventoryFabricPublisher
+    from onboarding.config import ConnectorConfig
+    from storage.datasets import DatasetStore
+
+    class RawSource:
+        def fetch(self, specs, subscriptions):
+            return {spec.name: [] for spec in specs}
+
+    store = DatasetStore(tmp_path)
+    store.is_remote = True
+    publisher = InventoryFabricPublisher(store)
+    pipeline = InventoryPipeline(
+        ConnectorConfig(output_dir=tmp_path, subscriptions=("sub-a",)),
+        source=RawSource(),
+        store=store,
+        publisher=publisher,
+        allow_unbound_offline=True,
+    )
+    with pytest.raises(RuntimeError, match="unbound"):
+        pipeline._refresh_locked(assert_lock_held=lambda: None)
+
+
+def test_explicit_offline_local_mode_supports_legacy_sources(tmp_path) -> None:
+    from onboarding.config import ConnectorConfig
+
+    class RawSource:
+        def fetch(self, specs, subscriptions):
+            return {spec.name: [] for spec in specs}
+
+    pipeline = InventoryPipeline(
+        ConnectorConfig(output_dir=tmp_path, subscriptions=("sub-a",)),
+        source=RawSource(),
+        allow_unbound_offline=True,
+    )
+    assert pipeline.refresh().manifest["status"] == "completed"

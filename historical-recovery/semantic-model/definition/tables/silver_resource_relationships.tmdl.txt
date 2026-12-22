@@ -1,0 +1,120 @@
+table silver_resource_relationships
+	lineageTag: 9c171922-e09c-4035-879d-33af4d695f74
+	sourceLineageTag: [dbo].[silver_resource_relationships]
+
+	column tenant_id
+		dataType: string
+		lineageTag: 8cffbcda-e1f7-46aa-9584-c025050bf244
+		sourceLineageTag: tenant_id
+		summarizeBy: none
+		sourceColumn: tenant_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column subscription_id
+		dataType: string
+		lineageTag: 91b4722a-ad85-4db1-a757-043e2708ac30
+		sourceLineageTag: subscription_id
+		summarizeBy: none
+		sourceColumn: subscription_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column resource_id
+		dataType: string
+		lineageTag: b4d4eed6-2c0e-4e41-a3d2-dffc4dca9c95
+		sourceLineageTag: resource_id
+		summarizeBy: none
+		sourceColumn: resource_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column timestamp
+		dataType: string
+		lineageTag: f0fa37f3-f164-4a44-a7d5-b7b2814fcc5b
+		sourceLineageTag: timestamp
+		summarizeBy: none
+		sourceColumn: timestamp
+
+		annotation SummarizationSetBy = Automatic
+
+	column change_version
+		dataType: string
+		lineageTag: b8b7172b-d87e-4c0b-ae85-12395184fdea
+		sourceLineageTag: change_version
+		summarizeBy: none
+		sourceColumn: change_version
+
+		annotation SummarizationSetBy = Automatic
+
+	column ingestion_run_id
+		dataType: string
+		lineageTag: e49e26ea-1223-4917-8a8c-7cc8f10a3573
+		sourceLineageTag: ingestion_run_id
+		summarizeBy: none
+		sourceColumn: ingestion_run_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column subject_id
+		dataType: string
+		lineageTag: 2d5932ee-4347-413b-a70f-16b5938e8ab8
+		sourceLineageTag: subject_id
+		summarizeBy: none
+		sourceColumn: subject_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column predicate
+		dataType: string
+		lineageTag: 7b87a4bb-7f99-4179-b34c-090a099b3d77
+		sourceLineageTag: predicate
+		summarizeBy: none
+		sourceColumn: predicate
+
+		annotation SummarizationSetBy = Automatic
+
+	column object_id
+		dataType: string
+		lineageTag: 55ee155e-bdd8-4331-9b4f-7f993c0835ac
+		sourceLineageTag: object_id
+		summarizeBy: none
+		sourceColumn: object_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column confidence
+		dataType: double
+		lineageTag: c14362f8-e75e-47d6-8ea4-bddbb8c6f7f2
+		sourceLineageTag: confidence
+		summarizeBy: sum
+		sourceColumn: confidence
+
+		annotation SummarizationSetBy = Automatic
+
+		annotation PBI_FormatHint = {"isGeneralNumber":true}
+
+	column source
+		dataType: string
+		lineageTag: 7f11db25-2890-4f8a-9cf6-1299b5276304
+		sourceLineageTag: source
+		summarizeBy: none
+		sourceColumn: source
+
+		annotation SummarizationSetBy = Automatic
+
+	column payload_json
+		dataType: string
+		lineageTag: ce938e68-6c09-4518-87be-b3b5aa71eea3
+		sourceLineageTag: payload_json
+		summarizeBy: none
+		sourceColumn: payload_json
+
+		annotation SummarizationSetBy = Automatic
+
+	partition silver_resource_relationships = entity
+		mode: directLake
+		source
+			entityName: silver_resource_relationships
+			expressionSource: 'DirectLake - operational_context_graph_v2'
+

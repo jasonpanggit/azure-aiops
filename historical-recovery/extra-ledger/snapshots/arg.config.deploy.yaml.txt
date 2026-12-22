@@ -1,0 +1,36 @@
+azure:
+  # Standalone refresh is scoped to the platform deployment supplied by setup.
+  # Registered connections replace this scope with their own tenant and subscription.
+  use_deployment_scope: true
+  subscriptions: []
+  management_groups: []
+  tenant_id: ""
+  mcp_command: ["azmcp"]
+  page_size: 1000
+  max_pages: 1000
+  command_timeout_seconds: 60
+  max_query_workers: 6
+  change_overlap_minutes: 10
+  cost_management:
+    enabled: true
+    lookback_days: 30
+  # 120s was too tight for a ~60-table OneLake publish at write_workers=4 and
+  # regularly tripped `_run_publish_with_timeout`, marking otherwise-healthy
+  # syncs as failed. Raised alongside fabric.write_workers (see
+  # fabric.config.deploy.yaml) instead of only extending the timeout, since
+  # most of that cost is unnecessary full-table OVERWRITE writes (tracked
+  # separately -- see sync_service._MERGE_WRITE_TABLES).
+  # A full subscription snapshot can contain hundreds of Fabric tables. A zero
+  # value leaves the background publish unbounded while this investigation
+  # confirms the actual Fabric completion time.
+  publish_timeout_seconds: 0
+
+storage:
+  # output_dir is intentionally unset: it inherits AIOPS_HOME, which Terraform
+  # points at the Fabric lakehouse (abfss://.../Files/aiops). That keeps durable
+  # state in OneLake so the connection registry survives Container Apps
+  # revisions -- a container-local path is wiped on every deploy, which left
+  # /api/v1/inventory/refresh reporting "No active subscription connections are
+  # registered" after each release. It also guarantees the refresh writer and
+  # the API reader agree on one root.
+  retain_raw_queries: false

@@ -1,0 +1,383 @@
+"use client";
+
+import { useCallback, useMemo, useState } from "react";
+import { useApi } from "@/hooks/useApi";
+import { useScope } from "@/lib/scope-context";
+import { vulnerabilityApi } from "@/lib/services";
+import { PageHeader } from "@/components/ui/PageHeader";
+import { StatePanel } from "@/components/ui/StatePanel";
+import { MetricCard } from "@/components/ui/MetricCard";
+import { StatusBadge } from "@/components/ui/StatusBadge";
+
+/** Focused page for patch remediation: inventory, SLA compliance, KB/CVE details, risk exceptions. */
+export default function PatchPrioritiesPage() {
+  const { scope } = useScope();
+  const [query, setQuery] = useState("");
+  const [debouncedQuery, setDebouncedQuery] = useState("");
+  const [exceptionsToken, setExceptionsToken] = useState(0);
+  const [selectedExceptions, setSelectedExceptions] = useState<Set<string>>(new Set());
+  const [revokingId, setRevokingId] = useState<string | null>(null);
+  const [revokeError, setRevokeError] = useState<string | null>(null);
+
+  // Debounce search query
+  useMemo(() => {
+    const handle = setTimeout(() => setDebouncedQuery(query.trim()), 300);
+    return () => clearTimeout(handle);
+  }, [query]);
+
+  const listFilters = useMemo(
+    () => ({ q: debouncedQuery || undefined }),
+    [debouncedQuery]
+  );
+
+  const patches = useApi(() => vulnerabilityApi.patchPriorities(scope, listFilters), [
+    scope,
+    listFilters,
+  ]);
+  const sla = useApi(() => vulnerabilityApi.slaCompliance(scope), [scope]);
+  const riskExceptions = useApi(
+    () => vulnerabilityApi.riskExceptions(scope, listFilters),
+    [scope, listFilters, exceptionsToken]
+  );
+  const exposures = useApi(() => vulnerabilityApi.exposures(scope, listFilters), [
+    scope,
+    listFilters,
+  ]);
+
+  const revokeException = useCallback(async (exceptionId: string) => {
+    setRevokingId(exceptionId);
+    setRevokeError(null);
+    try {
+      await vulnerabilityApi.revokeRiskException(exceptionId);
+      setExceptionsToken((token) => token + 1);
+      setSelectedExceptions((prev) => {
+        const next = new Set(prev);
+        next.delete(exceptionId);
+        return next;
+      });
+    } catch (err) {
+      setRevokeError(err instanceof Error ? err.message : "Failed to revoke exception");
+    } finally {
+      setRevokingId(null);
+    }
+  }, []);
+
+  const revokeBulk = useCallback(async () => {
+    if (selectedExceptions.size === 0) return;
+    for (const exceptionId of selectedExceptions) {
+      await revokeException(exceptionId);
+    }
+  }, [selectedExceptions, revokeException]);
+
+  const allLoading = useMemo(
+    () => patches.loading || sla.loading || riskExceptions.loading || exposures.loading,
+    [patches.loading, sla.loading, riskExceptions.loading, exposures.loading]
+  );
+
+  const anyError = useMemo(
+    () => patches.error || sla.error || riskExceptions.error || exposures.error,
+    [patches.error, sla.error, riskExceptions.error, exposures.error]
+  );
+
+  return (
+    <div className="page-container">
+      <PageHeader
+        heading="Patch priorities"
+        hint="Remediation queue, SLA compliance tracking, CVE inventory, and risk exception management."
+      />
+
+      {allLoading && <StatePanel state="loading" label="Loading patch data…" />}
+      {anyError && (
+        <StatePanel state="error" label="Failed to load patch data" detail={anyError} />
+      )}
+
+      {!allLoading && !anyError && (
+        <>
+          {/* SLA Compliance Overview */}
+          {sla.data?.data && (
+            <section className="card">
+              <div className="card-header">
+                <h2>SLA compliance</h2>
+              </div>
+              <div className="card-body">
+                <div className="metric-grid">
+                  <MetricCard
+                    label="Critical SLA"
+                    value={`${sla.data.data.critical_sla_compliance}%`}
+                    detail={`${sla.data.data.critical_overdue} overdue`}
+                    tone={
+                      sla.data.data.critical_sla_compliance >= 90
+                        ? "success"
+                        : sla.data.data.critical_sla_compliance >= 70
+                          ? "warning"
+                          : "critical"
+                    }
+                  />
+                  <MetricCard
+                    label="High SLA"
+                    value={`${sla.data.data.high_sla_compliance}%`}
+                    detail={`${sla.data.data.high_overdue} overdue`}
+                    tone={
+                      sla.data.data.high_sla_compliance >= 90
+                        ? "success"
+                        : sla.data.data.high_sla_compliance >= 70
+                          ? "warning"
+                          : "critical"
+                    }
+                  />
+                  <MetricCard
+                    label="Total patches"
+                    value={sla.data.data.total_patches}
+                    detail={`${sla.data.data.total_exceptions} exceptions`}
+                    tone="neutral"
+                  />
+                </div>
+              </div>
+            </section>
+          )}
+
+          {/* Patch Search */}
+          <section className="card">
+            <div className="card-header">
+              <h2>Patch inventory</h2>
+              <p>Search and filter available patches</p>
+            </div>
+            <div className="card-body">
+              <div style={{ marginBottom: "1rem" }}>
+                <input
+                  type="text"
+                  placeholder="Search patches by KB, CVE, or resource…"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  style={{
+                    width: "100%",
+                    padding: "0.5rem",
+                    border: "1px solid var(--border-color)",
+                    borderRadius: "4px",
+                  }}
+                />
+              </div>
+
+              {patches.data?.data && patches.data.data.length > 0 ? (
+                <div style={{ overflowX: "auto" }}>
+                  <table style={{ width: "100%", borderCollapse: "collapse" }}>
+                    <thead>
+                      <tr style={{ borderBottom: "1px solid var(--border-color)" }}>
+                        <th style={{ padding: "0.5rem", textAlign: "left" }}>KB</th>
+                        <th style={{ padding: "0.5rem", textAlign: "left" }}>Title</th>
+                        <th style={{ padding: "0.5rem", textAlign: "left" }}>Severity</th>
+                        <th style={{ padding: "0.5rem", textAlign: "left" }}>Resources</th>
+                        <th style={{ padding: "0.5rem", textAlign: "left" }}>Released</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {patches.data.data.map((patch: any) => (
+                        <tr key={patch.id} style={{ borderBottom: "1px solid var(--border-color)" }}>
+                          <td style={{ padding: "0.5rem" }}>{patch.kb_number}</td>
+                          <td style={{ padding: "0.5rem" }}>{patch.title}</td>
+                          <td style={{ padding: "0.5rem" }}>
+                            <StatusBadge status={patch.severity} label={patch.severity} />
+                          </td>
+                          <td style={{ padding: "0.5rem" }}>{patch.affected_resource_count}</td>
+                          <td style={{ padding: "0.5rem", fontSize: "0.875rem" }}>
+                            {new Date(patch.release_date).toLocaleDateString()}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <StatePanel state="empty" label="No patches found" />
+              )}
+            </div>
+          </section>
+
+          {/* Best Patch Card */}
+          {patches.data?.data && patches.data.data.length > 0 && patches.data.data[0] && (
+            <section className="card">
+              <div className="card-header">
+                <h2>Recommended patch</h2>
+                <p>Highest impact patch by SLA and affected resources</p>
+              </div>
+              <div className="card-body">
+                <div className="best-patch-item" style={{ padding: "1rem", backgroundColor: "var(--background-secondary)", borderRadius: "4px" }}>
+                  <div style={{ marginBottom: "1rem" }}>
+                    <h3 style={{ margin: "0 0 0.5rem 0" }}>{patches.data.data[0].title}</h3>
+                    <p style={{ margin: "0 0 0.5rem 0", fontSize: "0.875rem" }}>
+                      KB {patches.data.data[0].kb_number}
+                    </p>
+                    <p style={{ margin: "0", fontSize: "0.875rem", color: "var(--text-secondary)" }}>
+                      {patches.data.data[0].description}
+                    </p>
+                  </div>
+                  <div
+                    style={{
+                      display: "grid",
+                      gridTemplateColumns: "1fr 1fr",
+                      gap: "1rem",
+                      fontSize: "0.875rem",
+                    }}
+                  >
+                    <div>
+                      <strong>Severity:</strong> {patches.data.data[0].severity}
+                    </div>
+                    <div>
+                      <strong>Resources affected:</strong> {patches.data.data[0].affected_resource_count}
+                    </div>
+                    <div>
+                      <strong>Released:</strong> {new Date(patches.data.data[0].release_date).toLocaleDateString()}
+                    </div>
+                    <div>
+                      <strong>SLA days:</strong> {patches.data.data[0].sla_days}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </section>
+          )}
+
+          {/* CVE Exposure Table */}
+          {exposures.data?.data && exposures.data.data.length > 0 && (
+            <section className="card">
+              <div className="card-header">
+                <h2>CVE exposure</h2>
+                <p>{exposures.data.data.length} CVEs across resources</p>
+              </div>
+              <div className="card-body">
+                <div style={{ overflowX: "auto" }}>
+                  <table style={{ width: "100%", borderCollapse: "collapse" }}>
+                    <thead>
+                      <tr style={{ borderBottom: "1px solid var(--border-color)" }}>
+                        <th style={{ padding: "0.5rem", textAlign: "left" }}>CVE ID</th>
+                        <th style={{ padding: "0.5rem", textAlign: "left" }}>Severity</th>
+                        <th style={{ padding: "0.5rem", textAlign: "left" }}>CVSS</th>
+                        <th style={{ padding: "0.5rem", textAlign: "left" }}>Resources</th>
+                        <th style={{ padding: "0.5rem", textAlign: "left" }}>First seen</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {exposures.data.data.map((exposure: any) => (
+                        <tr key={exposure.id} style={{ borderBottom: "1px solid var(--border-color)" }}>
+                          <td style={{ padding: "0.5rem", fontFamily: "monospace" }}>{exposure.cve_id}</td>
+                          <td style={{ padding: "0.5rem" }}>
+                            <StatusBadge status={exposure.severity} label={exposure.severity} />
+                          </td>
+                          <td style={{ padding: "0.5rem" }}>{exposure.cvss_score}</td>
+                          <td style={{ padding: "0.5rem" }}>{exposure.affected_resource_count}</td>
+                          <td style={{ padding: "0.5rem", fontSize: "0.875rem" }}>
+                            {new Date(exposure.first_seen_at).toLocaleDateString()}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </section>
+          )}
+
+          {/* Risk Exceptions */}
+          {riskExceptions.data?.data && riskExceptions.data.data.length > 0 && (
+            <section className="card">
+              <div className="card-header">
+                <h2>Risk exceptions</h2>
+                <p>{riskExceptions.data.data.length} exceptions to normal remediation SLA</p>
+              </div>
+              <div className="card-body">
+                {selectedExceptions.size > 0 && (
+                  <div
+                    style={{
+                      marginBottom: "1rem",
+                      padding: "0.5rem",
+                      backgroundColor: "var(--info-background)",
+                      borderRadius: "4px",
+                    }}
+                  >
+                    <p style={{ margin: "0 0 0.5rem 0" }}>
+                      {selectedExceptions.size} selected
+                    </p>
+                    <button
+                      onClick={revokeBulk}
+                      disabled={revokingId !== null}
+                      style={{
+                        padding: "0.5rem 1rem",
+                        backgroundColor: "var(--error-color)",
+                        color: "white",
+                        border: "none",
+                        borderRadius: "4px",
+                        cursor: revokingId ? "wait" : "pointer",
+                      }}
+                    >
+                      {revokingId ? "Revoking…" : "Revoke selected"}
+                    </button>
+                  </div>
+                )}
+                {revokeError && (
+                  <div
+                    style={{
+                      marginBottom: "1rem",
+                      padding: "0.5rem",
+                      backgroundColor: "var(--error-background)",
+                      color: "var(--error-color)",
+                      borderRadius: "4px",
+                    }}
+                  >
+                    {revokeError}
+                  </div>
+                )}
+                <div className="exceptions-list">
+                  {riskExceptions.data.data.map((exception: any) => (
+                    <div
+                      key={exception.id}
+                      className="exception-item"
+                      style={{
+                        padding: "1rem",
+                        border: "1px solid var(--border-color)",
+                        borderRadius: "4px",
+                        marginBottom: "0.5rem",
+                      }}
+                    >
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "start" }}>
+                        <div style={{ flex: 1 }}>
+                          <h4 style={{ margin: "0 0 0.25rem 0" }}>{exception.exception_reason}</h4>
+                          <p style={{ margin: "0 0 0.5rem 0", fontSize: "0.875rem", color: "var(--text-secondary)" }}>
+                            CVE {exception.cve_id} on {exception.resource_name}
+                          </p>
+                          <p style={{ margin: "0", fontSize: "0.875rem" }}>
+                            <strong>Expires:</strong> {new Date(exception.expiration_date).toLocaleDateString()}
+                          </p>
+                        </div>
+                        <div>
+                          <input
+                            type="checkbox"
+                            checked={selectedExceptions.has(exception.id)}
+                            onChange={(e) => {
+                              const next = new Set(selectedExceptions);
+                              if (e.target.checked) {
+                                next.add(exception.id);
+                              } else {
+                                next.delete(exception.id);
+                              }
+                              setSelectedExceptions(next);
+                            }}
+                            style={{ cursor: "pointer" }}
+                          />
+                        </div>
+                      </div>
+                      {exception.notes && (
+                        <p style={{ margin: "0.5rem 0 0 0", fontSize: "0.875rem" }}>
+                          <strong>Notes:</strong> {exception.notes}
+                        </p>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </section>
+          )}
+        </>
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,123 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { render, screen } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import { ScopeProvider } from "@/lib/scope-context";
+
+const mocks = vi.hoisted(() => ({
+  snapshot: vi.fn(),
+  buildResourceHealthCopilotContext: vi.fn(),
+}));
+
+vi.mock("@/lib/services", () => ({
+  resourceHealthApi: { snapshot: mocks.snapshot },
+}));
+
+vi.mock("@/lib/copilot/page-adapters", () => ({
+  buildResourceHealthCopilotContext: mocks.buildResourceHealthCopilotContext,
+}));
+
+vi.mock("@/components/ui/CopilotDrawer", () => ({
+  CopilotDrawer: () => null,
+}));
+
+vi.mock("@/components/ui/CopilotDrawerButton", () => ({
+  CopilotDrawerButton: () => null,
+}));
+
+import ResourceHealthPage from "./page";
+
+const longError =
+  "Monitor Metrics query failed: BadRequest Percentage CPU is not supported for this resource type ".repeat(
+    12,
+  );
+
+describe("Resource Health page", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.buildResourceHealthCopilotContext.mockReturnValue({
+      requestedScope: {},
+      snapshot: {},
+      starterQuestions: [],
+    });
+    mocks.snapshot.mockResolvedValue({
+      data: {
+        resources: [
+          {
+            resource_id:
+              "/subscriptions/sub-1/resourceGroups/rg/providers/Microsoft.App/containerApps/api",
+            resource_name: "api",
+            resource_type: "microsoft.app/containerapps",
+            subscription_id: "sub-1",
+            resource_group: "rg",
+            connection_id: "conn-1",
+            cpu_percent: null,
+            network_in_bytes: null,
+            network_out_bytes: null,
+            disk_read_bytes: null,
+            disk_write_bytes: null,
+            os_disk_queue_depth: null,
+            memory_percent: null,
+            disk_free_percent: null,
+            status: "unknown",
+            observed_at: "2026-09-12T12:00:00Z",
+            error: longError,
+            unavailable_metrics: [],
+            cpu_series: [],
+          },
+        ],
+        summary: {
+          total: 1,
+          critical: 0,
+          warning: 0,
+          healthy: 0,
+          unknown: 1,
+        },
+        observed_at: "2026-09-12T12:00:00Z",
+        warnings: [],
+        unavailable_metrics: [],
+        cached: false,
+        cache_ttl_seconds: 120,
+      },
+      evidence: [],
+      scope: {},
+      warnings: [],
+    });
+  });
+
+  it("names the supported resource types and keeps raw errors in a scoped wrapping card", async () => {
+    render(
+      <ScopeProvider>
+        <ResourceHealthPage />
+      </ScopeProvider>,
+    );
+
+    expect(
+      await screen.findByRole("heading", {
+        name: "Compute resource health and utilization",
+      }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Azure Monitor utilization metrics for Virtual Machines and Container Apps in scope, cached briefly to avoid throttling.",
+      ),
+    ).toBeInTheDocument();
+
+    const error = screen.getByText(/Monitor Metrics query failed/);
+    expect(error).toHaveClass("cell-subtext", "resource-health-error");
+    expect(error.closest("article")).toHaveClass("resource-health-card");
+  });
+
+  it("scopes long-text wrapping styles to Resource Health cards", () => {
+    const css = readFileSync(resolve(process.cwd(), "src/app/globals.css"), "utf8");
+    const compactCss = css.replace(/\s+/g, " ");
+
+    expect(compactCss).toContain(
+      ".resource-health-card { min-width: 0; overflow-wrap: anywhere; word-break: break-word; }",
+    );
+    expect(compactCss).toContain(
+      ".resource-health-error { max-width: 100%; overflow-wrap: anywhere; white-space: normal; }",
+    );
+  });
+});

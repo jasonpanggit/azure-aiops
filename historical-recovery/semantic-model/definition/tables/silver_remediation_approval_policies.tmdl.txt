@@ -1,0 +1,100 @@
+table silver_remediation_approval_policies
+	lineageTag: 4fd003c1-3bcd-4782-8b13-35da78586973
+	sourceLineageTag: [dbo].[silver_remediation_approval_policies]
+
+	column tenant_id
+		dataType: string
+		lineageTag: 18310c3f-c8a3-4716-a0de-947a297b1517
+		sourceLineageTag: tenant_id
+		summarizeBy: none
+		sourceColumn: tenant_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column subscription_id
+		dataType: string
+		lineageTag: a0b00d23-ad26-4b65-91d3-948d394c034b
+		sourceLineageTag: subscription_id
+		summarizeBy: none
+		sourceColumn: subscription_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column resource_id
+		dataType: string
+		lineageTag: f6f9ea7b-86ad-4644-a1d9-695bd9d1408f
+		sourceLineageTag: resource_id
+		summarizeBy: none
+		sourceColumn: resource_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column timestamp
+		dataType: string
+		lineageTag: 3d960b75-7a2b-423d-ab0e-b56a3e8a7d04
+		sourceLineageTag: timestamp
+		summarizeBy: none
+		sourceColumn: timestamp
+
+		annotation SummarizationSetBy = Automatic
+
+	column change_version
+		dataType: string
+		lineageTag: 94415e27-7869-4863-9179-66cbf45cf83a
+		sourceLineageTag: change_version
+		summarizeBy: none
+		sourceColumn: change_version
+
+		annotation SummarizationSetBy = Automatic
+
+	column ingestion_run_id
+		dataType: string
+		lineageTag: e388b17e-829d-4fe8-8d36-746d75cd8f1f
+		sourceLineageTag: ingestion_run_id
+		summarizeBy: none
+		sourceColumn: ingestion_run_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column policy_id
+		dataType: string
+		lineageTag: ac338418-bf30-43f7-abcc-e2c3965fcefa
+		sourceLineageTag: policy_id
+		summarizeBy: none
+		sourceColumn: policy_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column conditions_json
+		dataType: string
+		lineageTag: 3e777394-45ea-4faa-90b7-e9f8df8c21de
+		sourceLineageTag: conditions_json
+		summarizeBy: none
+		sourceColumn: conditions_json
+
+		annotation SummarizationSetBy = Automatic
+
+	column roles_json
+		dataType: string
+		lineageTag: a6daff9c-26d6-43c4-b299-6b19ce535b62
+		sourceLineageTag: roles_json
+		summarizeBy: none
+		sourceColumn: roles_json
+
+		annotation SummarizationSetBy = Automatic
+
+	column role_ids_json
+		dataType: string
+		lineageTag: 85a502ed-2a23-48d1-8aba-624c99c732fa
+		sourceLineageTag: role_ids_json
+		summarizeBy: none
+		sourceColumn: role_ids_json
+
+		annotation SummarizationSetBy = Automatic
+
+	partition silver_remediation_approval_policies = entity
+		mode: directLake
+		source
+			entityName: silver_remediation_approval_policies
+			expressionSource: 'DirectLake - operational_context_graph_v2'
+

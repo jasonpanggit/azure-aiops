@@ -1,0 +1,8 @@
+expression 'DirectLake - operational_context_graph_v2' =
+		let
+		    Source = AzureStorage.DataLake("https://onelake.dfs.fabric.microsoft.com/{{ .WorkspaceId }}/{{ .LakehouseId }}", [HierarchicalNavigation=true])
+		in
+		    Source
+	lineageTag: 44cbad8d-6cec-4005-b0b6-850433c081fc
+
+	annotation PBI_IncludeFutureArtifacts = False

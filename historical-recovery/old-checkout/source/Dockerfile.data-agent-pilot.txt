@@ -1,0 +1,19 @@
+FROM python:3.12-slim AS builder
+
+COPY --from=ghcr.io/astral-sh/uv:0.9.7 /uv /usr/local/bin/uv
+ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never
+WORKDIR /app
+COPY pyproject.toml uv.lock ./
+RUN uv venv /app/.venv \
+    && uv sync --frozen --no-install-project --extra api
+
+FROM python:3.12-slim AS runtime
+ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 \
+    PATH="/app/.venv/bin:${PATH}" PYTHONPATH=/app/src
+WORKDIR /app
+COPY --from=builder /app/.venv /app/.venv
+COPY src/ /app/src/
+RUN useradd --uid 10001 --no-create-home aiops
+USER aiops
+EXPOSE 8080
+CMD ["uvicorn", "api.data_agent_pilot:create_app", "--factory", "--workers", "1", "--host", "0.0.0.0", "--port", "8080", "--no-access-log"]

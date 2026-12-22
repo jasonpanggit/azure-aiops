@@ -1,0 +1,101 @@
+"use client";
+
+import Link from "next/link";
+import { useApi } from "@/hooks/useApi";
+import { useScope } from "@/lib/scope-context";
+import { vulnerabilityApi } from "@/lib/services";
+import { PageHeader } from "@/components/ui/PageHeader";
+import { StatePanel } from "@/components/ui/StatePanel";
+import { MetricCard } from "@/components/ui/MetricCard";
+
+/** Landing page for Exposure: navigate to Defender Posture or Patch Priorities focused views. */
+export default function ExposurePage() {
+  const { scope } = useScope();
+  const summary = useApi(() => vulnerabilityApi.summary(scope), [scope]);
+
+  return (
+    <div className="page-container">
+      <PageHeader
+        heading="Exposure overview"
+        hint="Monitor detection, threat intelligence, and remediation priorities across your scope."
+      />
+
+      {summary.loading && (
+        <StatePanel state="loading" label="Loading exposure summary…" />
+      )}
+      {summary.error && (
+        <StatePanel state="error" label="Failed to load exposure summary" detail={summary.error} />
+      )}
+
+      {!summary.loading && !summary.error && summary.data?.data && (
+        <>
+          <section className="card">
+            <div className="card-header">
+              <div>
+                <h2>Quick stats</h2>
+                <p>Current snapshot of exposure across your subscribed resources.</p>
+              </div>
+            </div>
+            <div className="card-body">
+              <div className="metric-grid exposure-metrics">
+                <MetricCard
+                  label="Exposed assets"
+                  value={summary.data.data.exposed_server_count}
+                  detail={`${summary.data.data.total_vulnerability_count} open vulnerabilities`}
+                  tone={summary.data.data.exposed_server_count > 0 ? "warning" : "success"}
+                />
+                <MetricCard
+                  label="Critical vulnerabilities"
+                  value={summary.data.data.critical_vulnerability_count}
+                  detail={`${summary.data.data.remediation_sla_days} day SLA`}
+                  tone={summary.data.data.critical_vulnerability_count > 0 ? "critical" : "success"}
+                />
+                <MetricCard
+                  label="Defender alerts"
+                  value={summary.data.data.defender_alert_count}
+                  detail={`${summary.data.data.defender_recommendation_count} recommendations`}
+                  tone={summary.data.data.defender_alert_count > 0 ? "warning" : "neutral"}
+                />
+              </div>
+            </div>
+          </section>
+
+          <section className="card">
+            <div className="card-header">
+              <div>
+                <h2>Views</h2>
+                <p>Choose a focused view for detection/monitoring or remediation priorities.</p>
+              </div>
+            </div>
+            <div className="card-body">
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "1rem" }}>
+                <Link href="/exposure/defender-posture" className="navigation-card">
+                  <div style={{ marginBottom: "0.5rem" }}>
+                    <h3 style={{ margin: "0 0 0.25rem 0" }}>Defender Posture</h3>
+                    <p style={{ margin: "0", fontSize: "0.875rem", color: "var(--text-secondary)" }}>
+                      Security alerts, attack paths, and threat intelligence
+                    </p>
+                  </div>
+                  <div style={{ fontSize: "0.875rem", color: "var(--link-color)" }}>
+                    View monitoring →
+                  </div>
+                </Link>
+                <Link href="/exposure/patch-priorities" className="navigation-card">
+                  <div style={{ marginBottom: "0.5rem" }}>
+                    <h3 style={{ margin: "0 0 0.25rem 0" }}>Patch Priorities</h3>
+                    <p style={{ margin: "0", fontSize: "0.875rem", color: "var(--text-secondary)" }}>
+                      CVE inventory, remediation queue, and SLA compliance
+                    </p>
+                  </div>
+                  <div style={{ fontSize: "0.875rem", color: "var(--link-color)" }}>
+                    View remediation →
+                  </div>
+                </Link>
+              </div>
+            </div>
+          </section>
+        </>
+      )}
+    </div>
+  );
+}

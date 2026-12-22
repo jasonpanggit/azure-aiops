@@ -1,0 +1,113 @@
+# Baked into the API container image (see Dockerfile) as
+# /app/fabric.config.yaml, used by POST /api/v1/inventory/refresh (the Fabric
+# Data Pipeline's scheduled Web activity trigger). Uses managed_identity auth
+# because the Container App authenticates via its user-assigned identity
+# (AZURE_CLIENT_ID) rather than a stored client secret -- unlike the local
+# dev fabric.config.yaml, which uses a service-principal secret for
+# non-Azure-hosted local runs.
+fabric:
+  # Terraform supplies a complete per-deployment runtime configuration.
+  require_runtime_bindings: true
+  medallion_health:
+    freshness_slo:
+      tables:
+        # Daily inventory publication at 14:30 UTC, plus two hours of delay
+        # allowance: 1440 minutes * (26 / 24) = 26 hours. Scope only to
+        # declared inventory-publication products; other producers keep
+        # their existing policy. This is not consumer-readiness evidence.
+        bronze_resources:
+          cadence_minutes: 1440
+          slo_multiplier: 1.0833333333333333
+        silver_vm_inventory:
+          cadence_minutes: 1440
+          slo_multiplier: 1.0833333333333333
+  semantic:
+    max_results: 50
+    max_traversal_nodes: 500
+    max_traversal_depth: 32
+    max_source_rows: 50000
+    max_entity_rows: 100000
+    max_relationship_rows: 250000
+    max_serialized_bytes: 1000000
+  operations_agent:
+    max_output_items: 100
+    max_serialized_bytes: 1000000
+  patch_intelligence:
+    enabled: true
+    max_resources: 5000
+    max_evidence_rows: 50000
+    max_output_items: 100
+    max_serialized_bytes: 1000000
+  auth:
+    mode: managed_identity
+    tenant_id: ""
+    managed_identity_client_id: ""
+
+  workspace_id: ""
+  workspace_name: ""
+  lakehouse_id: ""
+  lakehouse_name: ""
+  # Endpoint metadata is populated from the deployed Lakehouse.
+  sql_endpoint:
+    server: ""
+    database: ""
+    schema: "dbo"
+  capacity:
+    subscription_id: ""
+    resource_group: ""
+    capacity_name: ""
+  create_lakehouse_if_missing: false
+  table_schema: ""
+  ontology:
+    enabled: true
+    ontology_id: ""
+    ontology_name: "Operational_Context_Ontology_v2"
+  exposure:
+    enabled: true
+    adapter: fabric_sql
+    rollback_mode: false
+
+  source_data_root: ""
+  registration_attempts: 20
+  # Serialize Arrow/Delta buffers within the 8 GiB publication Job. Four
+  # workers still exited 137 while the 83k-entity/235k-relationship graph and
+  # temporal history remained resident; one prioritizes completion over speed.
+  write_workers: 1
+  patch_policies:
+    - name: "Production baseline"
+      environment: "Production"
+      max_patch_age_days: 30
+      minimum_compliance_score: 90
+    - name: "Development baseline"
+      environment: "Development"
+      max_patch_age_days: 60
+      minimum_compliance_score: 80
+  lifecycle:
+    enabled: true
+    catalog_path: ""
+    approaching_months: 24
+    near_months: 12
+    critical_months: 6
+    max_output_items: 100
+    max_serialized_bytes: 1000000
+  incident_causality:
+    enabled: true
+    lookback_hours: 168
+    max_incidents: 10000
+    max_evidence_rows: 50000
+  change_intelligence:
+    enabled: true
+    max_changes: 50000
+    max_output_items: 100
+  predictive:
+    enabled: true
+    max_history_rows: 50000
+    max_output_items: 100
+  remediation:
+    enabled: true
+    max_resources: 5000
+    max_plans: 1000
+    max_output_items: 100
+    max_dependencies: 100
+
+  shortcuts: []

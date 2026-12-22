@@ -1,0 +1,48 @@
+{
+  "description": "Historical snapshots; inactive, incomplete and not approved for use.",
+  "main_commit": "9d37bc8a38901c560e5b7b5c4bb5f6e7d79f927d",
+  "source_checkout_head": "bb4b1bf47d6b91b9c097e3005cc55fad0818ec65",
+  "source_state": "Original checkout working-tree bytes; originating revision and author are otherwise unknown.",
+  "entries": [
+    {
+      "source_path": "docs/fabric-semantic-model/EXPORTED-ARCHITECTURE.md",
+      "original_sha256": "b0f00828725c3ce641569db9165f042e4976e4ad44ba88d1c9968c6bc972427c",
+      "snapshot_sha256": "b0f00828725c3ce641569db9165f042e4976e4ad44ba88d1c9968c6bc972427c",
+      "disposition": "preserved inactive snapshot",
+      "reason": "Inert narrative documentation; no masking required",
+      "snapshot": "docs/fabric-semantic-model/EXPORTED-ARCHITECTURE.md.txt"
+    },
+    {
+      "source_path": "docs/fabric-semantic-model/exported-resources.json",
+      "disposition": "excluded",
+      "reason": "Generated resource dump; content not inspected"
+    },
+    {
+      "source_path": "docs/semantic-model-validation.md",
+      "original_sha256": "9eee22536030e1bfaf60f937809534ebf7a3174c40d5b79b80573383412b72dd",
+      "snapshot_sha256": "9eee22536030e1bfaf60f937809534ebf7a3174c40d5b79b80573383412b72dd",
+      "disposition": "preserved inactive snapshot",
+      "reason": "Inert narrative documentation; no masking required",
+      "snapshot": "docs/semantic-model-validation.md.txt"
+    },
+    {
+      "source_path": "src/fabric/semantic_model_manager.py",
+      "original_sha256": "29cd1192c6043e5f41a7844d9f0799049f0485b52ffeb18547cf28defb36ac89",
+      "snapshot_sha256": "c699625fbd540c3abe892e84f92c28e276afd5f1d469f3dbb18d9eafc361b547",
+      "disposition": "preserved inactive snapshot",
+      "reason": "Inert snapshot; unclassified dotted literals masked",
+      "snapshot": "src/fabric/semantic_model_manager.py.txt"
+    },
+    {
+      "source_path": "tests/test_semantic_model_manager.py",
+      "original_sha256": "3215ef38a896b4f5badfa4a849ed39c349c0ddd8cca169c21bbcded3bb2a94d1",
+      "disposition": "already recovered",
+      "reason": "Working-tree bytes match residual; prior redacted snapshot already exists"
+    },
+    {
+      "source_path": "tests/test_semantic_v2_hardening.py",
+      "disposition": "excluded",
+      "reason": "Prior automated credential indicator; content not inspected"
+    }
+  ]
+}

@@ -1,0 +1,91 @@
+table bronze_resource_changes
+	lineageTag: ec3badf8-8fe7-470f-8efe-b98479a6c1a2
+	sourceLineageTag: [dbo].[bronze_resource_changes]
+
+	column tenant_id
+		dataType: string
+		lineageTag: f3564a7a-1ec5-4133-8e24-30e06bc720f0
+		sourceLineageTag: tenant_id
+		summarizeBy: none
+		sourceColumn: tenant_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column subscription_id
+		dataType: string
+		lineageTag: 20ce7453-d0be-4493-8977-4b9046284522
+		sourceLineageTag: subscription_id
+		summarizeBy: none
+		sourceColumn: subscription_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column resource_id
+		dataType: string
+		lineageTag: 33c307e1-217f-4089-82c6-c5641159069a
+		sourceLineageTag: resource_id
+		summarizeBy: none
+		sourceColumn: resource_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column timestamp
+		dataType: string
+		lineageTag: c65e31a9-0a79-4353-8df6-4d64dd7ca8a4
+		sourceLineageTag: timestamp
+		summarizeBy: none
+		sourceColumn: timestamp
+
+		annotation SummarizationSetBy = Automatic
+
+	column change_version
+		dataType: string
+		lineageTag: 7ba7c40a-e216-4ee3-a80f-48d48a0b1755
+		sourceLineageTag: change_version
+		summarizeBy: none
+		sourceColumn: change_version
+
+		annotation SummarizationSetBy = Automatic
+
+	column ingestion_run_id
+		dataType: string
+		lineageTag: 1ad1966d-9aae-4842-804a-c4b4f3001cdf
+		sourceLineageTag: ingestion_run_id
+		summarizeBy: none
+		sourceColumn: ingestion_run_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column target_resource_id
+		dataType: string
+		lineageTag: 1aa1fcaa-f0ab-4937-8c04-c1b8834678c0
+		sourceLineageTag: target_resource_id
+		summarizeBy: none
+		sourceColumn: target_resource_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column change_type
+		dataType: string
+		lineageTag: a50c664c-abbf-40e7-bb21-eac5e397dc6f
+		sourceLineageTag: change_type
+		summarizeBy: none
+		sourceColumn: change_type
+
+		annotation SummarizationSetBy = Automatic
+
+	column payload_json
+		dataType: string
+		lineageTag: 7997969c-e595-4784-a2de-c6b6d5705316
+		sourceLineageTag: payload_json
+		summarizeBy: none
+		sourceColumn: payload_json
+
+		annotation SummarizationSetBy = Automatic
+
+	partition bronze_resource_changes = entity
+		mode: directLake
+		source
+			entityName: bronze_resource_changes
+			expressionSource: 'DirectLake - operational_context_graph_v2'
+

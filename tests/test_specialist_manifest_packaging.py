@@ -139,6 +139,17 @@ def test_wheel_packaging_declares_the_manifest_at_the_loader_path():
     )
 
 
+def test_historical_recovery_is_excluded_from_packaging_and_root_build_context():
+    settings = _pyproject()["tool"]
+    assert "/historical-recovery" in settings["hatch"]["build"]["exclude"]
+    assert settings["pytest"]["ini_options"]["testpaths"] == ["tests"]
+    assert "/historical-recovery" in _read(".dockerignore").splitlines()
+    assert (
+        'archive HEAD -- . \':(exclude)historical-recovery\''
+        in _read("infra/scripts/build-and-push.sh")
+    )
+
+
 @pytest.mark.skipif(
     importlib.util.find_spec("build") is None,
     reason="python -m build is not installed in this environment",

@@ -268,7 +268,8 @@ prepare_acr_context() {
   acr_context="${repo_root}/.acr-build-context.$$"
   rm -rf "${acr_context}"
   mkdir -p "${acr_context}"
-  git -C "${repo_root}" archive HEAD | tar -x -C "${acr_context}"
+  git -C "${repo_root}" archive HEAD -- . ':(exclude)historical-recovery' |
+    tar -x -C "${acr_context}"
   trap 'for pid in ${build_pids[@]+"${build_pids[@]}"}; do wait "${pid}" || :; done; [[ -z "${acr_context}" ]] || rm -rf "${acr_context}"' EXIT
 }
 

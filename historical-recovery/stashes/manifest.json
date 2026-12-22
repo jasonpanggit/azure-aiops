@@ -1,0 +1,1539 @@
+{
+  "description": "Unfinished historical snapshots for manual review only. Never activate without reconciliation and independent review.",
+  "baseline_origin_main": "9d37bc8a38901c560e5b7b5c4bb5f6e7d79f927d",
+  "inventory_source": "private-stash-blob-inventory.csv; candidate blob IDs independently checked against current origin/main",
+  "scope": "source and tests only; alternate authorization stash withheld in full",
+  "known_delivered_behavior": "Integration report: selected cases in stashes 3, 4, 7 and 11 verified on main; this does not establish full-file equivalence. Exposure variants require semantic reconciliation.",
+  "scan": "Offline gitleaks dir --ignore-gitleaks-allow --redact 100 on each complete candidate; conservative sensitive identifier, host, path and credential-pattern checks; findings stored privately. A stricter follow-up rechecked retained contents and withheld additional questionable patterns.",
+  "stashes": [
+    {
+      "index_at_review": 0,
+      "sha": "d370dd6922d3087d5e9a62f93674f8768773724b",
+      "entries": 3
+    },
+    {
+      "index_at_review": 1,
+      "sha": "58db00cca0572413c1deeb4813028524984dcd89",
+      "entries": 20
+    },
+    {
+      "index_at_review": 2,
+      "sha": "46fecff7ecd5ad320054d9a2789a4ffb521db8ff",
+      "entries": 3
+    },
+    {
+      "index_at_review": 3,
+      "sha": "4758d8e393b6e2b1580c50f14dee7d57d63ebe4b",
+      "entries": 5
+    },
+    {
+      "index_at_review": 4,
+      "sha": "4ad41d2e0fe0efcac2ae52f7d77afa806653aee8",
+      "entries": 44
+    },
+    {
+      "index_at_review": 5,
+      "sha": "fa66a05f24bc48f071decf7461c44aaba8932039",
+      "entries": 2
+    },
+    {
+      "index_at_review": 6,
+      "sha": "03404e4eda01e40f6494231e9daf1009417564ed",
+      "entries": 1
+    },
+    {
+      "index_at_review": 7,
+      "sha": "609e760a2e657565e231cd6cdeb271f7e02936ae",
+      "entries": 2
+    },
+    {
+      "index_at_review": 8,
+      "sha": "795b15314fd3292cee2c77d2c5e49d9a6eace007",
+      "entries": 4
+    },
+    {
+      "index_at_review": 9,
+      "sha": "a9b6c0386838122c37e4803b94c64633120901e9",
+      "entries": 2
+    },
+    {
+      "index_at_review": 10,
+      "sha": "38570a9dc7ec7439dfb44363e4d7648a0161d894",
+      "entries": 12
+    },
+    {
+      "index_at_review": 11,
+      "sha": "c525e0811309f4989852525c7ccefa8681fab911",
+      "entries": 7
+    }
+  ],
+  "entries": [
+    {
+      "stash_sha": "d370dd6922d3087d5e9a62f93674f8768773724b",
+      "stash_index_at_review": 0,
+      "original_path": ".azure/deployment-plan.md",
+      "disposition": "omitted: deployment evidence outside requested source/test scope",
+      "entry_id": "0-001",
+      "semantic_reconciliation": {
+        "status": "not applicable: excluded artifact category"
+      }
+    },
+    {
+      "stash_sha": "d370dd6922d3087d5e9a62f93674f8768773724b",
+      "stash_index_at_review": 0,
+      "original_path": "infra/scripts/setup-entra-app.sh",
+      "disposition": "withheld: unclassified potential environment identifiers",
+      "entry_id": "0-002",
+      "stash_layer": "untracked",
+      "classification": "Untracked identity setup source contains unclassified identifier and address patterns. Withheld; live identity operations are not authorized.",
+      "content_sha256": "8c2f613637dceba06603aaf6502817019a1d841c36931fd12b1c69985d0ba3e3",
+      "semantic_reconciliation": {
+        "status": "untracked snapshot: no common stash base; full semantic comparison remains open",
+        "candidate_hunks": null,
+        "main_path_present": false
+      }
+    },
+    {
+      "stash_sha": "d370dd6922d3087d5e9a62f93674f8768773724b",
+      "stash_index_at_review": 0,
+      "original_path": "infra/terraform/tfplan",
+      "disposition": "omitted: binary, screenshot or generated plan",
+      "entry_id": "0-003",
+      "semantic_reconciliation": {
+        "status": "not applicable: excluded artifact category"
+      }
+    },
+    {
+      "stash_sha": "58db00cca0572413c1deeb4813028524984dcd89",
+      "stash_index_at_review": 1,
+      "disposition": "withheld: alternate authorization stash is review-only",
+      "entry_id": "1-001",
+      "scope_category": "other",
+      "semantic_reconciliation": {
+        "status": "not assessed: alternate authorization stash is review-only; contents not opened"
+      }
+    },
+    {
+      "stash_sha": "58db00cca0572413c1deeb4813028524984dcd89",
+      "stash_index_at_review": 1,
+      "disposition": "withheld: alternate authorization stash is review-only",
+      "entry_id": "1-002",
+      "scope_category": "other",
+      "semantic_reconciliation": {
+        "status": "not assessed: alternate authorization stash is review-only; contents not opened"
+      }
+    },
+    {
+      "stash_sha": "58db00cca0572413c1deeb4813028524984dcd89",
+      "stash_index_at_review": 1,
+      "disposition": "withheld: alternate authorization stash is review-only",
+      "entry_id": "1-003",
+      "scope_category": "infrastructure",
+      "semantic_reconciliation": {
+        "status": "not assessed: alternate authorization stash is review-only; contents not opened"
+      }
+    },
+    {
+      "stash_sha": "58db00cca0572413c1deeb4813028524984dcd89",
+      "stash_index_at_review": 1,
+      "disposition": "withheld: alternate authorization stash is review-only",
+      "entry_id": "1-004",
+      "scope_category": "infrastructure",
+      "semantic_reconciliation": {
+        "status": "not assessed: alternate authorization stash is review-only; contents not opened"
+      }
+    },
+    {
+      "stash_sha": "58db00cca0572413c1deeb4813028524984dcd89",
+      "stash_index_at_review": 1,
+      "disposition": "withheld: alternate authorization stash is review-only",
+      "entry_id": "1-005",
+      "scope_category": "infrastructure",
+      "semantic_reconciliation": {
+        "status": "not assessed: alternate authorization stash is review-only; contents not opened"
+      }
+    },
+    {
+      "stash_sha": "58db00cca0572413c1deeb4813028524984dcd89",
+      "stash_index_at_review": 1,
+      "disposition": "withheld: alternate authorization stash is review-only",
+      "entry_id": "1-006",
+      "scope_category": "infrastructure",
+      "semantic_reconciliation": {
+        "status": "not assessed: alternate authorization stash is review-only; contents not opened"
+      }
+    },
+    {
+      "stash_sha": "58db00cca0572413c1deeb4813028524984dcd89",
+      "stash_index_at_review": 1,
+      "disposition": "withheld: alternate authorization stash is review-only",
+      "entry_id": "1-007",
+      "scope_category": "other",
+      "semantic_reconciliation": {
+        "status": "not assessed: alternate authorization stash is review-only; contents not opened"
+      }
+    },
+    {
+      "stash_sha": "58db00cca0572413c1deeb4813028524984dcd89",
+      "stash_index_at_review": 1,
+      "disposition": "withheld: alternate authorization stash is review-only",
+      "entry_id": "1-008",
+      "scope_category": "other",
+      "semantic_reconciliation": {
+        "status": "not assessed: alternate authorization stash is review-only; contents not opened"
+      }
+    },
+    {
+      "stash_sha": "58db00cca0572413c1deeb4813028524984dcd89",
+      "stash_index_at_review": 1,
+      "disposition": "withheld: alternate authorization stash is review-only",
+      "entry_id": "1-009",
+      "scope_category": "source",
+      "semantic_reconciliation": {
+        "status": "not assessed: alternate authorization stash is review-only; contents not opened"
+      }
+    },
+    {
+      "stash_sha": "58db00cca0572413c1deeb4813028524984dcd89",
+      "stash_index_at_review": 1,
+      "disposition": "withheld: alternate authorization stash is review-only",
+      "entry_id": "1-010",
+      "scope_category": "source",
+      "semantic_reconciliation": {
+        "status": "not assessed: alternate authorization stash is review-only; contents not opened"
+      }
+    },
+    {
+      "stash_sha": "58db00cca0572413c1deeb4813028524984dcd89",
+      "stash_index_at_review": 1,
+      "disposition": "withheld: alternate authorization stash is review-only",
+      "entry_id": "1-011",
+      "scope_category": "source",
+      "semantic_reconciliation": {
+        "status": "not assessed: alternate authorization stash is review-only; contents not opened"
+      }
+    },
+    {
+      "stash_sha": "58db00cca0572413c1deeb4813028524984dcd89",
+      "stash_index_at_review": 1,
+      "disposition": "withheld: alternate authorization stash is review-only",
+      "entry_id": "1-012",
+      "scope_category": "source",
+      "semantic_reconciliation": {
+        "status": "not assessed: alternate authorization stash is review-only; contents not opened"
+      }
+    },
+    {
+      "stash_sha": "58db00cca0572413c1deeb4813028524984dcd89",
+      "stash_index_at_review": 1,
+      "disposition": "withheld: alternate authorization stash is review-only",
+      "entry_id": "1-013",
+      "scope_category": "source",
+      "semantic_reconciliation": {
+        "status": "not assessed: alternate authorization stash is review-only; contents not opened"
+      }
+    },
+    {
+      "stash_sha": "58db00cca0572413c1deeb4813028524984dcd89",
+      "stash_index_at_review": 1,
+      "disposition": "withheld: alternate authorization stash is review-only",
+      "entry_id": "1-014",
+      "scope_category": "source",
+      "semantic_reconciliation": {
+        "status": "not assessed: alternate authorization stash is review-only; contents not opened"
+      }
+    },
+    {
+      "stash_sha": "58db00cca0572413c1deeb4813028524984dcd89",
+      "stash_index_at_review": 1,
+      "disposition": "withheld: alternate authorization stash is review-only",
+      "entry_id": "1-015",
+      "scope_category": "source",
+      "semantic_reconciliation": {
+        "status": "not assessed: alternate authorization stash is review-only; contents not opened"
+      }
+    },
+    {
+      "stash_sha": "58db00cca0572413c1deeb4813028524984dcd89",
+      "stash_index_at_review": 1,
+      "disposition": "withheld: alternate authorization stash is review-only",
+      "entry_id": "1-016",
+      "scope_category": "test",
+      "semantic_reconciliation": {
+        "status": "not assessed: alternate authorization stash is review-only; contents not opened"
+      }
+    },
+    {
+      "stash_sha": "58db00cca0572413c1deeb4813028524984dcd89",
+      "stash_index_at_review": 1,
+      "disposition": "withheld: alternate authorization stash is review-only",
+      "entry_id": "1-017",
+      "scope_category": "test",
+      "semantic_reconciliation": {
+        "status": "not assessed: alternate authorization stash is review-only; contents not opened"
+      }
+    },
+    {
+      "stash_sha": "58db00cca0572413c1deeb4813028524984dcd89",
+      "stash_index_at_review": 1,
+      "disposition": "withheld: alternate authorization stash is review-only",
+      "entry_id": "1-018",
+      "scope_category": "test",
+      "semantic_reconciliation": {
+        "status": "not assessed: alternate authorization stash is review-only; contents not opened"
+      }
+    },
+    {
+      "stash_sha": "58db00cca0572413c1deeb4813028524984dcd89",
+      "stash_index_at_review": 1,
+      "disposition": "withheld: alternate authorization stash is review-only",
+      "entry_id": "1-019",
+      "scope_category": "test",
+      "semantic_reconciliation": {
+        "status": "not assessed: alternate authorization stash is review-only; contents not opened"
+      }
+    },
+    {
+      "stash_sha": "58db00cca0572413c1deeb4813028524984dcd89",
+      "stash_index_at_review": 1,
+      "disposition": "withheld: alternate authorization stash is review-only",
+      "entry_id": "1-020",
+      "scope_category": "test",
+      "semantic_reconciliation": {
+        "status": "not assessed: alternate authorization stash is review-only; contents not opened"
+      }
+    },
+    {
+      "stash_sha": "46fecff7ecd5ad320054d9a2789a4ffb521db8ff",
+      "stash_index_at_review": 2,
+      "original_path": "src/intelligence/remediation/execution_service.py",
+      "content_sha256": "e7f53e1683e6bb0957bd233479b533dc0a4d84ad5a6cd63a6921ff5c59d4a28d",
+      "disposition": "omitted: byte-identical to another existing recovery snapshot",
+      "entry_id": "2-001",
+      "stash_layer": "tracked worktree",
+      "classification": "No previously identified sensitive pattern; conservative checks are not a guarantee of safety.",
+      "semantic_reconciliation": {
+        "status": "some changed hunks lack exact baseline context; semantic reconciliation remains open",
+        "candidate_hunks": 3,
+        "hunks_with_unique_baseline_context": 0,
+        "added_blocks_occurring_in_baseline": 0,
+        "limitation": "Textual comparison does not independently prove equivalent runtime behavior."
+      },
+      "duplicate_of": "branch-residuals/source/e7f53e1683e6bb0957bd233479b533dc0a4d84ad5a6cd63a6921ff5c59d4a28d.txt"
+    },
+    {
+      "stash_sha": "46fecff7ecd5ad320054d9a2789a4ffb521db8ff",
+      "stash_index_at_review": 2,
+      "original_path": "src/operations/patching/service.py",
+      "content_sha256": "fd12238e3325ed7538ccb267a3be44f0b85d961865b26a539f7f0a487fc3c882",
+      "disposition": "retained: unfinished inert historical snapshot",
+      "archive_path": "46fecff7ecd5ad320054d9a2789a4ffb521db8ff/source/src/operations/patching/service.py.txt",
+      "entry_id": "2-002",
+      "stash_layer": "tracked worktree",
+      "classification": "No previously identified sensitive pattern; conservative checks are not a guarantee of safety.",
+      "semantic_reconciliation": {
+        "status": "some changed hunks lack exact baseline context; semantic reconciliation remains open",
+        "candidate_hunks": 3,
+        "hunks_with_unique_baseline_context": 1,
+        "added_blocks_occurring_in_baseline": 3,
+        "limitation": "Textual comparison does not independently prove equivalent runtime behavior."
+      }
+    },
+    {
+      "stash_sha": "46fecff7ecd5ad320054d9a2789a4ffb521db8ff",
+      "stash_index_at_review": 2,
+      "original_path": "tests/test_remediation_execution_service.py",
+      "content_sha256": "916f944683fe218715b49861162cf41013b8c01ac51ca0ddb77f1d74b0cbf085",
+      "disposition": "withheld: unclassified potential environment identifiers",
+      "entry_id": "2-003",
+      "stash_layer": "tracked worktree",
+      "classification": "Public or synthetic endpoint and subscription fixtures; one resource-group identifier remains unclassified.",
+      "semantic_reconciliation": {
+        "status": "some changed hunks lack exact baseline context; semantic reconciliation remains open",
+        "candidate_hunks": 2,
+        "hunks_with_unique_baseline_context": 0,
+        "added_blocks_occurring_in_baseline": 0,
+        "limitation": "Textual comparison does not independently prove equivalent runtime behavior."
+      }
+    },
+    {
+      "stash_sha": "4758d8e393b6e2b1580c50f14dee7d57d63ebe4b",
+      "stash_index_at_review": 3,
+      "original_path": "src/operations/orchestration_service.py",
+      "content_sha256": "4d45b2feb306d66a24fd31e8beb24dd0c505eefbd18048ad9b66318007365578",
+      "disposition": "omitted: byte-identical to another existing recovery snapshot",
+      "entry_id": "3-001",
+      "stash_layer": "tracked worktree",
+      "classification": "No previously identified sensitive pattern; conservative checks are not a guarantee of safety.",
+      "semantic_reconciliation": {
+        "status": "some changed hunks lack exact baseline context; semantic reconciliation remains open",
+        "candidate_hunks": 3,
+        "hunks_with_unique_baseline_context": 1,
+        "added_blocks_occurring_in_baseline": 2,
+        "limitation": "Textual comparison does not independently prove equivalent runtime behavior."
+      },
+      "duplicate_of": "branch-residuals/source/4d45b2feb306d66a24fd31e8beb24dd0c505eefbd18048ad9b66318007365578.txt"
+    },
+    {
+      "stash_sha": "4758d8e393b6e2b1580c50f14dee7d57d63ebe4b",
+      "stash_index_at_review": 3,
+      "original_path": "src/operations/specialist_manifest.py",
+      "content_sha256": "37b8931db7149f82b2f642ebe13a9f56851c349c6fb0e9c915df716599ff77ea",
+      "disposition": "omitted: byte-identical to another existing recovery snapshot",
+      "entry_id": "3-002",
+      "stash_layer": "tracked worktree",
+      "classification": "No previously identified sensitive pattern; conservative checks are not a guarantee of safety.",
+      "semantic_reconciliation": {
+        "status": "some changed hunks lack exact baseline context; semantic reconciliation remains open",
+        "candidate_hunks": 1,
+        "hunks_with_unique_baseline_context": 0,
+        "added_blocks_occurring_in_baseline": 0,
+        "limitation": "Textual comparison does not independently prove equivalent runtime behavior."
+      },
+      "duplicate_of": "branch-residuals/source/37b8931db7149f82b2f642ebe13a9f56851c349c6fb0e9c915df716599ff77ea.txt"
+    },
+    {
+      "stash_sha": "4758d8e393b6e2b1580c50f14dee7d57d63ebe4b",
+      "stash_index_at_review": 3,
+      "original_path": "src/operations/specialists.v1.json",
+      "content_sha256": "8691fb8583bf0350508dccbdeacdc1d4ce948c5bd3b15e50ae5cdd7247add449",
+      "disposition": "omitted: stash edits present on baseline with unique exact surrounding context",
+      "entry_id": "3-003",
+      "stash_layer": "tracked worktree",
+      "classification": "No previously identified sensitive pattern; conservative checks are not a guarantee of safety.",
+      "semantic_reconciliation": {
+        "status": "all changed hunks present with unique exact surrounding context on baseline",
+        "candidate_hunks": 3,
+        "hunks_with_unique_baseline_context": 3,
+        "added_blocks_occurring_in_baseline": 3,
+        "limitation": "Textual comparison does not independently prove equivalent runtime behavior."
+      }
+    },
+    {
+      "stash_sha": "4758d8e393b6e2b1580c50f14dee7d57d63ebe4b",
+      "stash_index_at_review": 3,
+      "original_path": "tests/test_api_copilot_unified.py",
+      "content_sha256": "cf5e3a0fcaef833a9f90458b781c7a5c029c78972664b0af426b972dbc670f92",
+      "disposition": "withheld: unclassified potential environment identifiers",
+      "entry_id": "3-004",
+      "stash_layer": "tracked worktree",
+      "classification": "Several synthetic subscription fixtures; a named service host and resource-group identifiers remain unclassified.",
+      "semantic_reconciliation": {
+        "status": "some changed hunks lack exact baseline context; semantic reconciliation remains open",
+        "candidate_hunks": 1,
+        "hunks_with_unique_baseline_context": 0,
+        "added_blocks_occurring_in_baseline": 0,
+        "limitation": "Textual comparison does not independently prove equivalent runtime behavior."
+      }
+    },
+    {
+      "stash_sha": "4758d8e393b6e2b1580c50f14dee7d57d63ebe4b",
+      "stash_index_at_review": 3,
+      "original_path": "web/src/lib/copilot/page-adapters.manifest-parity.test.ts",
+      "content_sha256": "29d5ffe07ce8c85b758ec23a24ae6f634a661b9bf63bbf83b5b876827932e5de",
+      "disposition": "omitted: byte-identical to current origin/main",
+      "entry_id": "3-005",
+      "stash_layer": "tracked worktree",
+      "classification": "No previously identified sensitive pattern; conservative checks are not a guarantee of safety.",
+      "semantic_reconciliation": {
+        "status": "identical to comparison baseline",
+        "candidate_hunks": 0
+      }
+    },
+    {
+      "stash_sha": "4ad41d2e0fe0efcac2ae52f7d77afa806653aee8",
+      "stash_index_at_review": 4,
+      "original_path": ".planning/ROADMAP.md",
+      "disposition": "omitted: planning, state or phase evidence outside requested source/test scope",
+      "entry_id": "4-001",
+      "semantic_reconciliation": {
+        "status": "not applicable: excluded artifact category"
+      }
+    },
+    {
+      "stash_sha": "4ad41d2e0fe0efcac2ae52f7d77afa806653aee8",
+      "stash_index_at_review": 4,
+      "original_path": ".planning/STATE.md",
+      "disposition": "omitted: planning, state or phase evidence outside requested source/test scope",
+      "entry_id": "4-002",
+      "semantic_reconciliation": {
+        "status": "not applicable: excluded artifact category"
+      }
+    },
+    {
+      "stash_sha": "4ad41d2e0fe0efcac2ae52f7d77afa806653aee8",
+      "stash_index_at_review": 4,
+      "original_path": ".planning/debug/compliance-provider-deferred.md",
+      "disposition": "omitted: planning, state or phase evidence outside requested source/test scope",
+      "entry_id": "4-003",
+      "semantic_reconciliation": {
+        "status": "not applicable: excluded artifact category"
+      }
+    },
+    {
+      "stash_sha": "4ad41d2e0fe0efcac2ae52f7d77afa806653aee8",
+      "stash_index_at_review": 4,
+      "original_path": ".planning/debug/inventory-log-analytics-partial.md",
+      "disposition": "omitted: planning, state or phase evidence outside requested source/test scope",
+      "entry_id": "4-004",
+      "semantic_reconciliation": {
+        "status": "not applicable: excluded artifact category"
+      }
+    },
+    {
+      "stash_sha": "4ad41d2e0fe0efcac2ae52f7d77afa806653aee8",
+      "stash_index_at_review": 4,
+      "original_path": ".planning/debug/resolved/inventory-page-not-loading.md",
+      "disposition": "omitted: planning, state or phase evidence outside requested source/test scope",
+      "entry_id": "4-005",
+      "semantic_reconciliation": {
+        "status": "not applicable: excluded artifact category"
+      }
+    },
+    {
+      "stash_sha": "4ad41d2e0fe0efcac2ae52f7d77afa806653aee8",
+      "stash_index_at_review": 4,
+      "original_path": ".planning/debug/resolved/inventory-source-status-ui.md",
+      "disposition": "omitted: planning, state or phase evidence outside requested source/test scope",
+      "entry_id": "4-006",
+      "semantic_reconciliation": {
+        "status": "not applicable: excluded artifact category"
+      }
+    },
+    {
+      "stash_sha": "4ad41d2e0fe0efcac2ae52f7d77afa806653aee8",
+      "stash_index_at_review": 4,
+      "original_path": ".planning/phases/03.1-exposure-reliability-and-scale/03.1-19-LIVE-EVIDENCE.json",
+      "disposition": "omitted: planning, state or phase evidence outside requested source/test scope",
+      "entry_id": "4-007",
+      "semantic_reconciliation": {
+        "status": "not applicable: excluded artifact category"
+      }
+    },
+    {
+      "stash_sha": "4ad41d2e0fe0efcac2ae52f7d77afa806653aee8",
+      "stash_index_at_review": 4,
+      "original_path": ".planning/phases/03.1-exposure-reliability-and-scale/03.1-19-SUMMARY.md",
+      "disposition": "omitted: planning, state or phase evidence outside requested source/test scope",
+      "entry_id": "4-008",
+      "semantic_reconciliation": {
+        "status": "not applicable: excluded artifact category"
+      }
+    },
+    {
+      "stash_sha": "4ad41d2e0fe0efcac2ae52f7d77afa806653aee8",
+      "stash_index_at_review": 4,
+      "original_path": ".planning/phases/03.1-exposure-reliability-and-scale/03.1-20-SUMMARY.md",
+      "disposition": "omitted: planning, state or phase evidence outside requested source/test scope",
+      "entry_id": "4-009",
+      "semantic_reconciliation": {
+        "status": "not applicable: excluded artifact category"
+      }
+    },
+    {
+      "stash_sha": "4ad41d2e0fe0efcac2ae52f7d77afa806653aee8",
+      "stash_index_at_review": 4,
+      "original_path": ".planning/phases/03.1-exposure-reliability-and-scale/03.1-VALIDATION.md",
+      "disposition": "omitted: planning, state or phase evidence outside requested source/test scope",
+      "entry_id": "4-010",
+      "semantic_reconciliation": {
+        "status": "not applicable: excluded artifact category"
+      }
+    },
+    {
+      "stash_sha": "4ad41d2e0fe0efcac2ae52f7d77afa806653aee8",
+      "stash_index_at_review": 4,
+      "original_path": ".planning/phases/03.1-exposure-reliability-and-scale/deferred-items.md",
+      "disposition": "omitted: planning, state or phase evidence outside requested source/test scope",
+      "entry_id": "4-011",
+      "semantic_reconciliation": {
+        "status": "not applicable: excluded artifact category"
+      }
+    },
+    {
+      "stash_sha": "4ad41d2e0fe0efcac2ae52f7d77afa806653aee8",
+      "stash_index_at_review": 4,
+      "original_path": "docs/phase-4-exposure-evidence-gate.md",
+      "disposition": "omitted: documentation outside requested source/test scope",
+      "entry_id": "4-012",
+      "semantic_reconciliation": {
+        "status": "not applicable: excluded artifact category"
+      }
+    },
+    {
+      "stash_sha": "4ad41d2e0fe0efcac2ae52f7d77afa806653aee8",
+      "stash_index_at_review": 4,
+      "original_path": "infra/scripts/push_inventory_refresh_pipeline.py",
+      "disposition": "withheld: unclassified potential environment identifiers",
+      "entry_id": "4-013",
+      "stash_layer": "tracked worktree",
+      "classification": "Source has unclassified endpoint hostnames; two of six baseline-relative changed hunks lack exact baseline context.",
+      "content_sha256": "4472de5cf1ad4634769c3a71a3502baa2b3abc10451c0ea9bbe66a443e49378b",
+      "semantic_reconciliation": {
+        "status": "some changed hunks lack exact baseline context; semantic reconciliation remains open",
+        "candidate_hunks": 6,
+        "hunks_with_unique_baseline_context": 4,
+        "added_blocks_occurring_in_baseline": 4,
+        "limitation": "Textual comparison does not independently prove equivalent runtime behavior."
+      }
+    },
+    {
+      "stash_sha": "4ad41d2e0fe0efcac2ae52f7d77afa806653aee8",
+      "stash_index_at_review": 4,
+      "original_path": "inventory-not-loading.png",
+      "disposition": "omitted: binary, screenshot or generated plan",
+      "entry_id": "4-014",
+      "semantic_reconciliation": {
+        "status": "not applicable: excluded artifact category"
+      }
+    },
+    {
+      "stash_sha": "4ad41d2e0fe0efcac2ae52f7d77afa806653aee8",
+      "stash_index_at_review": 4,
+      "original_path": "inventory-recovered.png",
+      "disposition": "omitted: binary, screenshot or generated plan",
+      "entry_id": "4-015",
+      "semantic_reconciliation": {
+        "status": "not applicable: excluded artifact category"
+      }
+    },
+    {
+      "stash_sha": "4ad41d2e0fe0efcac2ae52f7d77afa806653aee8",
+      "stash_index_at_review": 4,
+      "original_path": "inventory-source-status-fixed.png",
+      "disposition": "omitted: binary, screenshot or generated plan",
+      "entry_id": "4-016",
+      "semantic_reconciliation": {
+        "status": "not applicable: excluded artifact category"
+      }
+    },
+    {
+      "stash_sha": "4ad41d2e0fe0efcac2ae52f7d77afa806653aee8",
+      "stash_index_at_review": 4,
+      "original_path": "remediation-handoff-acceptance.png",
+      "disposition": "omitted: binary, screenshot or generated plan",
+      "entry_id": "4-017",
+      "semantic_reconciliation": {
+        "status": "not applicable: excluded artifact category"
+      }
+    },
+    {
+      "stash_sha": "4ad41d2e0fe0efcac2ae52f7d77afa806653aee8",
+      "stash_index_at_review": 4,
+      "original_path": "resource-health-after-load.yml",
+      "disposition": "omitted: private or generated live evidence",
+      "entry_id": "4-018",
+      "semantic_reconciliation": {
+        "status": "not applicable: excluded artifact category"
+      }
+    },
+    {
+      "stash_sha": "4ad41d2e0fe0efcac2ae52f7d77afa806653aee8",
+      "stash_index_at_review": 4,
+      "original_path": "resource-health-deployed.png",
+      "disposition": "omitted: binary, screenshot or generated plan",
+      "entry_id": "4-019",
+      "semantic_reconciliation": {
+        "status": "not applicable: excluded artifact category"
+      }
+    },
+    {
+      "stash_sha": "4ad41d2e0fe0efcac2ae52f7d77afa806653aee8",
+      "stash_index_at_review": 4,
+      "original_path": "resource-health-deployed.yml",
+      "disposition": "omitted: private or generated live evidence",
+      "entry_id": "4-020",
+      "semantic_reconciliation": {
+        "status": "not applicable: excluded artifact category"
+      }
+    },
+    {
+      "stash_sha": "4ad41d2e0fe0efcac2ae52f7d77afa806653aee8",
+      "stash_index_at_review": 4,
+      "original_path": "resource-health-dom-diagnostics.json",
+      "disposition": "omitted: private or generated live evidence",
+      "entry_id": "4-021",
+      "semantic_reconciliation": {
+        "status": "not applicable: excluded artifact category"
+      }
+    },
+    {
+      "stash_sha": "4ad41d2e0fe0efcac2ae52f7d77afa806653aee8",
+      "stash_index_at_review": 4,
+      "original_path": "resource-health-final-dom.json",
+      "disposition": "omitted: private or generated live evidence",
+      "entry_id": "4-022",
+      "semantic_reconciliation": {
+        "status": "not applicable: excluded artifact category"
+      }
+    },
+    {
+      "stash_sha": "4ad41d2e0fe0efcac2ae52f7d77afa806653aee8",
+      "stash_index_at_review": 4,
+      "original_path": "resource-health-live-final.json",
+      "disposition": "omitted: private or generated live evidence",
+      "entry_id": "4-023",
+      "semantic_reconciliation": {
+        "status": "not applicable: excluded artifact category"
+      }
+    },
+    {
+      "stash_sha": "4ad41d2e0fe0efcac2ae52f7d77afa806653aee8",
+      "stash_index_at_review": 4,
+      "original_path": "resource-health-mobile-dom.json",
+      "disposition": "omitted: private or generated live evidence",
+      "entry_id": "4-024",
+      "semantic_reconciliation": {
+        "status": "not applicable: excluded artifact category"
+      }
+    },
+    {
+      "stash_sha": "4ad41d2e0fe0efcac2ae52f7d77afa806653aee8",
+      "stash_index_at_review": 4,
+      "original_path": "src/api/governance_snapshot.py",
+      "content_sha256": "9a3588c8b8308a8db82fc2daf21c5fe0a846f051eb2d5eb2a03b55cfe1ac396a",
+      "disposition": "omitted: stash edits present on baseline with unique exact surrounding context",
+      "entry_id": "4-025",
+      "stash_layer": "tracked worktree",
+      "classification": "No previously identified sensitive pattern; conservative checks are not a guarantee of safety.",
+      "semantic_reconciliation": {
+        "status": "all changed hunks present with unique exact surrounding context on baseline",
+        "candidate_hunks": 1,
+        "hunks_with_unique_baseline_context": 1,
+        "added_blocks_occurring_in_baseline": 1,
+        "limitation": "Textual comparison does not independently prove equivalent runtime behavior."
+      }
+    },
+    {
+      "stash_sha": "4ad41d2e0fe0efcac2ae52f7d77afa806653aee8",
+      "stash_index_at_review": 4,
+      "original_path": "src/api/providers.py",
+      "content_sha256": "7f1d710b109dd848b4d1b9fc181873c41be472c96efb8d4d585f2f67e440339d",
+      "disposition": "omitted: byte-identical to another existing recovery snapshot",
+      "entry_id": "4-026",
+      "stash_layer": "tracked worktree",
+      "classification": "No previously identified sensitive pattern; conservative checks are not a guarantee of safety.",
+      "semantic_reconciliation": {
+        "status": "some changed hunks lack exact baseline context; semantic reconciliation remains open",
+        "candidate_hunks": 6,
+        "hunks_with_unique_baseline_context": 4,
+        "added_blocks_occurring_in_baseline": 5,
+        "limitation": "Textual comparison does not independently prove equivalent runtime behavior."
+      },
+      "duplicate_of": "branch-residuals/source/7f1d710b109dd848b4d1b9fc181873c41be472c96efb8d4d585f2f67e440339d.txt"
+    },
+    {
+      "stash_sha": "4ad41d2e0fe0efcac2ae52f7d77afa806653aee8",
+      "stash_index_at_review": 4,
+      "original_path": "src/api/routers/network.py",
+      "content_sha256": "edc302718e28c9a3c92b5b3ee7649fd4f4025fc39309b263b8ecd420d2dabac3",
+      "disposition": "omitted: byte-identical to another existing recovery snapshot",
+      "entry_id": "4-027",
+      "stash_layer": "tracked worktree",
+      "classification": "No previously identified sensitive pattern; conservative checks are not a guarantee of safety.",
+      "semantic_reconciliation": {
+        "status": "some changed hunks lack exact baseline context; semantic reconciliation remains open",
+        "candidate_hunks": 3,
+        "hunks_with_unique_baseline_context": 0,
+        "added_blocks_occurring_in_baseline": 1,
+        "limitation": "Textual comparison does not independently prove equivalent runtime behavior."
+      },
+      "duplicate_of": "branch-residuals/source/edc302718e28c9a3c92b5b3ee7649fd4f4025fc39309b263b8ecd420d2dabac3.txt"
+    },
+    {
+      "stash_sha": "4ad41d2e0fe0efcac2ae52f7d77afa806653aee8",
+      "stash_index_at_review": 4,
+      "original_path": "src/api/routers/vulnerability.py",
+      "content_sha256": "b28370e4ae45dd42e24113b30cca64462d5d2d18b46f1f69d6d975c9f3631972",
+      "disposition": "omitted: byte-identical to another existing recovery snapshot",
+      "entry_id": "4-028",
+      "stash_layer": "tracked worktree",
+      "classification": "No previously identified sensitive pattern; conservative checks are not a guarantee of safety.",
+      "semantic_reconciliation": {
+        "status": "some changed hunks lack exact baseline context; semantic reconciliation remains open",
+        "candidate_hunks": 2,
+        "hunks_with_unique_baseline_context": 0,
+        "added_blocks_occurring_in_baseline": 0,
+        "limitation": "Textual comparison does not independently prove equivalent runtime behavior."
+      },
+      "duplicate_of": "branch-residuals/source/b28370e4ae45dd42e24113b30cca64462d5d2d18b46f1f69d6d975c9f3631972.txt"
+    },
+    {
+      "stash_sha": "4ad41d2e0fe0efcac2ae52f7d77afa806653aee8",
+      "stash_index_at_review": 4,
+      "original_path": "src/api/runtime.py",
+      "content_sha256": "7bd67dc1d092e81914f80f957b8f8cd09aa30ffda31f007043cd5f4cb18e96a6",
+      "disposition": "retained: unfinished inert historical snapshot",
+      "entry_id": "4-029",
+      "stash_layer": "tracked worktree",
+      "classification": "The flagged hostname is a shared public service endpoint, not an instance-specific hostname.",
+      "semantic_reconciliation": {
+        "status": "some changed hunks lack exact baseline context; semantic reconciliation remains open",
+        "candidate_hunks": 28,
+        "hunks_with_unique_baseline_context": 9,
+        "added_blocks_occurring_in_baseline": 16,
+        "limitation": "Textual comparison does not independently prove equivalent runtime behavior."
+      },
+      "archive_path": "4ad41d2e0fe0efcac2ae52f7d77afa806653aee8/source/src/api/runtime.py.txt"
+    },
+    {
+      "stash_sha": "4ad41d2e0fe0efcac2ae52f7d77afa806653aee8",
+      "stash_index_at_review": 4,
+      "original_path": "src/intelligence/inventory/sources/arg.py",
+      "content_sha256": "8374d75fd018716245ec6dd70d08546c242f08a826c3478aa418b3ec930d9c53",
+      "disposition": "omitted: byte-identical to current origin/main",
+      "entry_id": "4-030",
+      "stash_layer": "tracked worktree",
+      "classification": "No previously identified sensitive pattern; conservative checks are not a guarantee of safety.",
+      "semantic_reconciliation": {
+        "status": "identical to comparison baseline",
+        "candidate_hunks": 0
+      }
+    },
+    {
+      "stash_sha": "4ad41d2e0fe0efcac2ae52f7d77afa806653aee8",
+      "stash_index_at_review": 4,
+      "original_path": "tests/test_api_network.py",
+      "content_sha256": "878a64c8712ca13fafda116c5cd9bf746df2e1d97f883b09e634941faa6c0eee",
+      "disposition": "withheld: unclassified potential environment identifiers",
+      "entry_id": "4-031",
+      "stash_layer": "tracked worktree",
+      "classification": "Synthetic repeated-digit UUID fixtures; private network addresses and resource-group identifiers are not established synthetic.",
+      "semantic_reconciliation": {
+        "status": "some changed hunks lack exact baseline context; semantic reconciliation remains open",
+        "candidate_hunks": 1,
+        "hunks_with_unique_baseline_context": 0,
+        "added_blocks_occurring_in_baseline": 0,
+        "limitation": "Textual comparison does not independently prove equivalent runtime behavior."
+      }
+    },
+    {
+      "stash_sha": "4ad41d2e0fe0efcac2ae52f7d77afa806653aee8",
+      "stash_index_at_review": 4,
+      "original_path": "tests/test_api_providers.py",
+      "content_sha256": "18c748d254bf02e4547d466115dc8fdb0afeef4c6e0fcf84e4531619ac640ce8",
+      "disposition": "omitted: byte-identical to another existing recovery snapshot",
+      "entry_id": "4-032",
+      "stash_layer": "tracked worktree",
+      "classification": "No previously identified sensitive pattern; conservative checks are not a guarantee of safety.",
+      "semantic_reconciliation": {
+        "status": "some changed hunks lack exact baseline context; semantic reconciliation remains open",
+        "candidate_hunks": 2,
+        "hunks_with_unique_baseline_context": 0,
+        "added_blocks_occurring_in_baseline": 0,
+        "limitation": "Textual comparison does not independently prove equivalent runtime behavior."
+      },
+      "duplicate_of": "branch-residuals/tests/18c748d254bf02e4547d466115dc8fdb0afeef4c6e0fcf84e4531619ac640ce8.txt"
+    },
+    {
+      "stash_sha": "4ad41d2e0fe0efcac2ae52f7d77afa806653aee8",
+      "stash_index_at_review": 4,
+      "original_path": "tests/test_api_runtime.py",
+      "content_sha256": "b0435aa25bc5368866d6fe60f5692f300d0a2d344561aaf4852422c68c973b95",
+      "disposition": "withheld: unclassified potential environment identifiers",
+      "entry_id": "4-033",
+      "stash_layer": "tracked worktree",
+      "classification": "Resource and email-shaped identifiers remain unclassified; they may be test syntax or environment-specific.",
+      "semantic_reconciliation": {
+        "status": "some changed hunks lack exact baseline context; semantic reconciliation remains open",
+        "candidate_hunks": 13,
+        "hunks_with_unique_baseline_context": 4,
+        "added_blocks_occurring_in_baseline": 5,
+        "limitation": "Textual comparison does not independently prove equivalent runtime behavior."
+      }
+    },
+    {
+      "stash_sha": "4ad41d2e0fe0efcac2ae52f7d77afa806653aee8",
+      "stash_index_at_review": 4,
+      "original_path": "tests/test_api_vulnerability_router.py",
+      "content_sha256": "776d0bd1aec88a0e414a751fcd99f32568560e0fde5264edae650af0b8f6c513",
+      "disposition": "omitted: stash edits present on baseline with unique exact surrounding context",
+      "entry_id": "4-034",
+      "stash_layer": "tracked worktree",
+      "classification": "Synthetic repeated-digit UUID fixtures; resource identifiers are unclassified. Stash edits are textually represented on baseline.",
+      "semantic_reconciliation": {
+        "status": "all changed hunks present with unique exact surrounding context on baseline",
+        "candidate_hunks": 1,
+        "hunks_with_unique_baseline_context": 1,
+        "added_blocks_occurring_in_baseline": 1,
+        "limitation": "Textual comparison does not independently prove equivalent runtime behavior."
+      }
+    },
+    {
+      "stash_sha": "4ad41d2e0fe0efcac2ae52f7d77afa806653aee8",
+      "stash_index_at_review": 4,
+      "original_path": "tests/test_governance.py",
+      "content_sha256": "e8a9f8e6b76c72ccd0464c6b17e9f7c9cea8f028fee7b159a36487f525405c4e",
+      "disposition": "omitted: stash edits present on baseline with unique exact surrounding context",
+      "entry_id": "4-035",
+      "stash_layer": "tracked worktree",
+      "classification": "Synthetic resource identifiers and a public or synthetic endpoint; stash edits are textually represented on baseline.",
+      "semantic_reconciliation": {
+        "status": "all changed hunks present with unique exact surrounding context on baseline",
+        "candidate_hunks": 1,
+        "hunks_with_unique_baseline_context": 1,
+        "added_blocks_occurring_in_baseline": 1,
+        "limitation": "Textual comparison does not independently prove equivalent runtime behavior."
+      }
+    },
+    {
+      "stash_sha": "4ad41d2e0fe0efcac2ae52f7d77afa806653aee8",
+      "stash_index_at_review": 4,
+      "original_path": "tests/test_inventory_provider.py",
+      "content_sha256": "a512c3fcdb3bf462128ad7618c90225b0859aaca7b35974802d873035b7929b7",
+      "disposition": "omitted: stash edits present on baseline with unique exact surrounding context",
+      "entry_id": "4-036",
+      "stash_layer": "tracked worktree",
+      "classification": "Some synthetic resource identifiers; remaining resource names unclassified. Stash edits are textually represented on baseline.",
+      "semantic_reconciliation": {
+        "status": "all changed hunks present with unique exact surrounding context on baseline",
+        "candidate_hunks": 2,
+        "hunks_with_unique_baseline_context": 2,
+        "added_blocks_occurring_in_baseline": 2,
+        "limitation": "Textual comparison does not independently prove equivalent runtime behavior."
+      }
+    },
+    {
+      "stash_sha": "4ad41d2e0fe0efcac2ae52f7d77afa806653aee8",
+      "stash_index_at_review": 4,
+      "original_path": "tests/test_inventory_refresh_pipeline_script.py",
+      "content_sha256": "ffbc4f0384f084dae7bef21e2253cf1de5ff3feec1308e53d8192d54a85b45a6",
+      "disposition": "withheld: unclassified potential environment identifiers",
+      "entry_id": "4-037",
+      "stash_layer": "untracked",
+      "classification": "Endpoint hostnames remain unclassified; file was untracked and has no captured common base.",
+      "semantic_reconciliation": {
+        "status": "untracked snapshot: no common stash base; full semantic comparison remains open",
+        "candidate_hunks": null,
+        "main_path_present": true
+      }
+    },
+    {
+      "stash_sha": "4ad41d2e0fe0efcac2ae52f7d77afa806653aee8",
+      "stash_index_at_review": 4,
+      "original_path": "web/src/app/finops/page.tsx",
+      "content_sha256": "42aa9c80ef6c3884036dd537d9341f00411d22a7eb3a8c578719c60aab8ba1de",
+      "disposition": "omitted: byte-identical to another existing recovery snapshot",
+      "entry_id": "4-038",
+      "stash_layer": "tracked worktree",
+      "classification": "No previously identified sensitive pattern; conservative checks are not a guarantee of safety.",
+      "semantic_reconciliation": {
+        "status": "some changed hunks lack exact baseline context; semantic reconciliation remains open",
+        "candidate_hunks": 2,
+        "hunks_with_unique_baseline_context": 1,
+        "added_blocks_occurring_in_baseline": 1,
+        "limitation": "Textual comparison does not independently prove equivalent runtime behavior."
+      },
+      "duplicate_of": "branch-residuals/source/42aa9c80ef6c3884036dd537d9341f00411d22a7eb3a8c578719c60aab8ba1de.txt"
+    },
+    {
+      "stash_sha": "4ad41d2e0fe0efcac2ae52f7d77afa806653aee8",
+      "stash_index_at_review": 4,
+      "original_path": "web/src/app/globals.css",
+      "content_sha256": "42f406bca4d94b3a0b1a4fa0b98f0d81f67edad537769c3fdad809ee978a62dc",
+      "disposition": "omitted: byte-identical to another existing recovery snapshot",
+      "entry_id": "4-039",
+      "stash_layer": "tracked worktree",
+      "classification": "No previously identified sensitive pattern; conservative checks are not a guarantee of safety.",
+      "semantic_reconciliation": {
+        "status": "some changed hunks lack exact baseline context; semantic reconciliation remains open",
+        "candidate_hunks": 4,
+        "hunks_with_unique_baseline_context": 3,
+        "added_blocks_occurring_in_baseline": 3,
+        "limitation": "Textual comparison does not independently prove equivalent runtime behavior."
+      },
+      "duplicate_of": "branch-residuals/source/42f406bca4d94b3a0b1a4fa0b98f0d81f67edad537769c3fdad809ee978a62dc.txt"
+    },
+    {
+      "stash_sha": "4ad41d2e0fe0efcac2ae52f7d77afa806653aee8",
+      "stash_index_at_review": 4,
+      "original_path": "web/src/app/identity/page.tsx",
+      "content_sha256": "8f526f2116f5b1753bd127b605aa14e0cb69a1ebbe79965e371e422a94af7b97",
+      "disposition": "omitted: byte-identical to another existing recovery snapshot",
+      "entry_id": "4-040",
+      "stash_layer": "tracked worktree",
+      "classification": "No previously identified sensitive pattern; conservative checks are not a guarantee of safety.",
+      "semantic_reconciliation": {
+        "status": "some changed hunks lack exact baseline context; semantic reconciliation remains open",
+        "candidate_hunks": 4,
+        "hunks_with_unique_baseline_context": 0,
+        "added_blocks_occurring_in_baseline": 0,
+        "limitation": "Textual comparison does not independently prove equivalent runtime behavior."
+      },
+      "duplicate_of": "branch-residuals/source/8f526f2116f5b1753bd127b605aa14e0cb69a1ebbe79965e371e422a94af7b97.txt"
+    },
+    {
+      "stash_sha": "4ad41d2e0fe0efcac2ae52f7d77afa806653aee8",
+      "stash_index_at_review": 4,
+      "original_path": "web/src/app/inventory/page.test.tsx",
+      "content_sha256": "ec0e9b603684048cb71f8db7d18ea6272c028d03b6638b5c97e4209626d492c9",
+      "disposition": "retained: unfinished inert historical snapshot",
+      "entry_id": "4-041",
+      "stash_layer": "tracked worktree",
+      "classification": "Resource identifiers and endpoint match synthetic examples; no instance-specific identifier was identified by these checks.",
+      "semantic_reconciliation": {
+        "status": "some changed hunks lack exact baseline context; semantic reconciliation remains open",
+        "candidate_hunks": 1,
+        "hunks_with_unique_baseline_context": 0,
+        "added_blocks_occurring_in_baseline": 0,
+        "limitation": "Textual comparison does not independently prove equivalent runtime behavior."
+      },
+      "archive_path": "4ad41d2e0fe0efcac2ae52f7d77afa806653aee8/tests/web/src/app/inventory/page.test.tsx.txt"
+    },
+    {
+      "stash_sha": "4ad41d2e0fe0efcac2ae52f7d77afa806653aee8",
+      "stash_index_at_review": 4,
+      "original_path": "web/src/app/inventory/page.tsx",
+      "content_sha256": "5ea73f19105ed7a751ded88311ade7f3bc6d016930c5b69b8fda84e17e750f2b",
+      "disposition": "omitted: byte-identical to another existing recovery snapshot",
+      "entry_id": "4-042",
+      "stash_layer": "tracked worktree",
+      "classification": "No previously identified sensitive pattern; conservative checks are not a guarantee of safety.",
+      "semantic_reconciliation": {
+        "status": "some changed hunks lack exact baseline context; semantic reconciliation remains open",
+        "candidate_hunks": 5,
+        "hunks_with_unique_baseline_context": 3,
+        "added_blocks_occurring_in_baseline": 5,
+        "limitation": "Textual comparison does not independently prove equivalent runtime behavior."
+      },
+      "duplicate_of": "branch-residuals/source/5ea73f19105ed7a751ded88311ade7f3bc6d016930c5b69b8fda84e17e750f2b.txt"
+    },
+    {
+      "stash_sha": "4ad41d2e0fe0efcac2ae52f7d77afa806653aee8",
+      "stash_index_at_review": 4,
+      "original_path": "web/src/components/ui/EvidenceBar.test.tsx",
+      "content_sha256": "f1ecae520a4c1d24a4b5e46fc84982a020ffea5bfb7eeac0a3f5fb6e0a22c478",
+      "disposition": "retained: unfinished inert historical snapshot",
+      "archive_path": "4ad41d2e0fe0efcac2ae52f7d77afa806653aee8/tests/web/src/components/ui/EvidenceBar.test.tsx.txt",
+      "entry_id": "4-043",
+      "stash_layer": "tracked worktree",
+      "classification": "No previously identified sensitive pattern; conservative checks are not a guarantee of safety.",
+      "semantic_reconciliation": {
+        "status": "some changed hunks lack exact baseline context; semantic reconciliation remains open",
+        "candidate_hunks": 1,
+        "hunks_with_unique_baseline_context": 0,
+        "added_blocks_occurring_in_baseline": 1,
+        "limitation": "Textual comparison does not independently prove equivalent runtime behavior."
+      }
+    },
+    {
+      "stash_sha": "4ad41d2e0fe0efcac2ae52f7d77afa806653aee8",
+      "stash_index_at_review": 4,
+      "original_path": "web/src/components/ui/EvidenceBar.tsx",
+      "content_sha256": "cd4e309539d82d09ba2a09cc23f3ab9f1816139ff24debeab1e7bf05e7e9d36f",
+      "disposition": "retained: unfinished inert historical snapshot",
+      "archive_path": "4ad41d2e0fe0efcac2ae52f7d77afa806653aee8/source/web/src/components/ui/EvidenceBar.tsx.txt",
+      "entry_id": "4-044",
+      "stash_layer": "tracked worktree",
+      "classification": "No previously identified sensitive pattern; conservative checks are not a guarantee of safety.",
+      "semantic_reconciliation": {
+        "status": "some changed hunks lack exact baseline context; semantic reconciliation remains open",
+        "candidate_hunks": 3,
+        "hunks_with_unique_baseline_context": 2,
+        "added_blocks_occurring_in_baseline": 3,
+        "limitation": "Textual comparison does not independently prove equivalent runtime behavior."
+      }
+    },
+    {
+      "stash_sha": "fa66a05f24bc48f071decf7461c44aaba8932039",
+      "stash_index_at_review": 5,
+      "original_path": "web/src/app/exposure/layout.tsx",
+      "content_sha256": "ad623a44269e06668dd0d3b0ec84e0957896e403e70e435680da151d85871ade",
+      "disposition": "omitted: byte-identical to another existing recovery snapshot",
+      "entry_id": "5-001",
+      "stash_layer": "untracked",
+      "classification": "No previously identified sensitive pattern; conservative checks are not a guarantee of safety.",
+      "semantic_reconciliation": {
+        "status": "untracked snapshot: no common stash base; full semantic comparison remains open",
+        "candidate_hunks": null,
+        "main_path_present": true
+      },
+      "duplicate_of": "branch-residuals/source/ad623a44269e06668dd0d3b0ec84e0957896e403e70e435680da151d85871ade.txt"
+    },
+    {
+      "stash_sha": "fa66a05f24bc48f071decf7461c44aaba8932039",
+      "stash_index_at_review": 5,
+      "original_path": "web/src/app/exposure/patch-priorities/page.tsx",
+      "content_sha256": "a2eed727a75920d9a0d34083c7c9b10553d330fc00b21748aeaf0eac080bf4f3",
+      "disposition": "retained: unfinished inert historical snapshot",
+      "archive_path": "fa66a05f24bc48f071decf7461c44aaba8932039/source/web/src/app/exposure/patch-priorities/page.tsx.txt",
+      "entry_id": "5-002",
+      "stash_layer": "untracked",
+      "classification": "No previously identified sensitive pattern; conservative checks are not a guarantee of safety.",
+      "semantic_reconciliation": {
+        "status": "untracked snapshot: no common stash base; full semantic comparison remains open",
+        "candidate_hunks": null,
+        "main_path_present": true
+      }
+    },
+    {
+      "stash_sha": "03404e4eda01e40f6494231e9daf1009417564ed",
+      "stash_index_at_review": 6,
+      "original_path": "web/src/app/exposure/defender-posture/page.tsx",
+      "content_sha256": "da860b6645c6c4965feb45a733eadff4b3945162b30482da1bf41b384a74cbfa",
+      "disposition": "retained: unfinished inert historical snapshot",
+      "archive_path": "03404e4eda01e40f6494231e9daf1009417564ed/source/web/src/app/exposure/defender-posture/page.tsx.txt",
+      "entry_id": "6-001",
+      "stash_layer": "untracked",
+      "classification": "No previously identified sensitive pattern; conservative checks are not a guarantee of safety.",
+      "semantic_reconciliation": {
+        "status": "untracked snapshot: no common stash base; full semantic comparison remains open",
+        "candidate_hunks": null,
+        "main_path_present": true
+      }
+    },
+    {
+      "stash_sha": "609e760a2e657565e231cd6cdeb271f7e02936ae",
+      "stash_index_at_review": 7,
+      "original_path": "src/api/routers/fabric_medallion.py",
+      "content_sha256": "6e88f56c5787c6965b7e42d652c42d1fdf882f03dfcae8ee45a9cf4b42f43bfc",
+      "disposition": "omitted: byte-identical to another existing recovery snapshot",
+      "entry_id": "7-001",
+      "stash_layer": "tracked worktree",
+      "classification": "No previously identified sensitive pattern; conservative checks are not a guarantee of safety.",
+      "semantic_reconciliation": {
+        "status": "some changed hunks lack exact baseline context; semantic reconciliation remains open",
+        "candidate_hunks": 11,
+        "hunks_with_unique_baseline_context": 6,
+        "added_blocks_occurring_in_baseline": 5,
+        "limitation": "Textual comparison does not independently prove equivalent runtime behavior."
+      },
+      "duplicate_of": "branch-residuals/source/6e88f56c5787c6965b7e42d652c42d1fdf882f03dfcae8ee45a9cf4b42f43bfc.txt"
+    },
+    {
+      "stash_sha": "609e760a2e657565e231cd6cdeb271f7e02936ae",
+      "stash_index_at_review": 7,
+      "original_path": "tests/test_api_http.py",
+      "content_sha256": "2a7b304f6cb19438a6c97a7735d5fd81982ae3eeaff15ea683a793fd61fcfb50",
+      "disposition": "retained: unfinished inert historical snapshot",
+      "entry_id": "7-002",
+      "stash_layer": "tracked worktree",
+      "classification": "Repeated-digit UUID fixtures and public or synthetic endpoint; no instance-specific identifier was identified by these checks.",
+      "semantic_reconciliation": {
+        "status": "some changed hunks lack exact baseline context; semantic reconciliation remains open",
+        "candidate_hunks": 5,
+        "hunks_with_unique_baseline_context": 3,
+        "added_blocks_occurring_in_baseline": 4,
+        "limitation": "Textual comparison does not independently prove equivalent runtime behavior."
+      },
+      "archive_path": "609e760a2e657565e231cd6cdeb271f7e02936ae/tests/tests/test_api_http.py.txt"
+    },
+    {
+      "stash_sha": "795b15314fd3292cee2c77d2c5e49d9a6eace007",
+      "stash_index_at_review": 8,
+      "original_path": "web/src/app/exposure/defender-posture/page.tsx",
+      "content_sha256": "5c648e7d751b2a4aa219717e1bb7ebdec39600dae72f7b4d20be5194eb66e72f",
+      "disposition": "retained: unfinished inert historical snapshot",
+      "archive_path": "795b15314fd3292cee2c77d2c5e49d9a6eace007/source/web/src/app/exposure/defender-posture/page.tsx.txt",
+      "entry_id": "8-001",
+      "stash_layer": "untracked",
+      "classification": "No previously identified sensitive pattern; conservative checks are not a guarantee of safety.",
+      "semantic_reconciliation": {
+        "status": "untracked snapshot: no common stash base; full semantic comparison remains open",
+        "candidate_hunks": null,
+        "main_path_present": true
+      }
+    },
+    {
+      "stash_sha": "795b15314fd3292cee2c77d2c5e49d9a6eace007",
+      "stash_index_at_review": 8,
+      "original_path": "web/src/app/exposure/layout.tsx",
+      "content_sha256": "4b5780c7afe86994c7644cd3132415439b7ef64ae9c6ecd91cf4438b3fecc735",
+      "disposition": "omitted: byte-identical to another existing recovery snapshot",
+      "entry_id": "8-002",
+      "stash_layer": "untracked",
+      "classification": "No previously identified sensitive pattern; conservative checks are not a guarantee of safety.",
+      "semantic_reconciliation": {
+        "status": "untracked snapshot: no common stash base; full semantic comparison remains open",
+        "candidate_hunks": null,
+        "main_path_present": true
+      },
+      "duplicate_of": "branch-residuals/source/4b5780c7afe86994c7644cd3132415439b7ef64ae9c6ecd91cf4438b3fecc735.txt"
+    },
+    {
+      "stash_sha": "795b15314fd3292cee2c77d2c5e49d9a6eace007",
+      "stash_index_at_review": 8,
+      "original_path": "web/src/app/exposure/page.tsx",
+      "content_sha256": "77675add384460cd55a7e53e445e5f98075828762b50bf29415d482d22bae1c3",
+      "disposition": "omitted: byte-identical to another existing recovery snapshot",
+      "entry_id": "8-003",
+      "stash_layer": "tracked worktree",
+      "classification": "No previously identified sensitive pattern; conservative checks are not a guarantee of safety.",
+      "semantic_reconciliation": {
+        "status": "some changed hunks lack exact baseline context; semantic reconciliation remains open",
+        "candidate_hunks": 17,
+        "hunks_with_unique_baseline_context": 0,
+        "added_blocks_occurring_in_baseline": 1,
+        "limitation": "Textual comparison does not independently prove equivalent runtime behavior."
+      },
+      "duplicate_of": "branch-residuals/source/77675add384460cd55a7e53e445e5f98075828762b50bf29415d482d22bae1c3.txt"
+    },
+    {
+      "stash_sha": "795b15314fd3292cee2c77d2c5e49d9a6eace007",
+      "stash_index_at_review": 8,
+      "original_path": "web/src/app/exposure/patch-priorities/page.tsx",
+      "content_sha256": "7795f1d0b4c67ace093a23f707eadd9e6d2cd8f4c4b16b28238025b5ae18bb7f",
+      "disposition": "retained: unfinished inert historical snapshot",
+      "archive_path": "795b15314fd3292cee2c77d2c5e49d9a6eace007/source/web/src/app/exposure/patch-priorities/page.tsx.txt",
+      "entry_id": "8-004",
+      "stash_layer": "untracked",
+      "classification": "No previously identified sensitive pattern; conservative checks are not a guarantee of safety.",
+      "semantic_reconciliation": {
+        "status": "untracked snapshot: no common stash base; full semantic comparison remains open",
+        "candidate_hunks": null,
+        "main_path_present": true
+      }
+    },
+    {
+      "stash_sha": "a9b6c0386838122c37e4803b94c64633120901e9",
+      "stash_index_at_review": 9,
+      "original_path": "web/src/app/exposure/defender-posture/page.tsx",
+      "content_sha256": "f0046d7585805feb20bcefaffdc56d84d00c2ec1c07280afc645c41b1fe72a28",
+      "disposition": "retained: unfinished inert historical snapshot",
+      "archive_path": "a9b6c0386838122c37e4803b94c64633120901e9/source/web/src/app/exposure/defender-posture/page.tsx.txt",
+      "entry_id": "9-001",
+      "stash_layer": "untracked",
+      "classification": "No previously identified sensitive pattern; conservative checks are not a guarantee of safety.",
+      "semantic_reconciliation": {
+        "status": "untracked snapshot: no common stash base; full semantic comparison remains open",
+        "candidate_hunks": null,
+        "main_path_present": true
+      }
+    },
+    {
+      "stash_sha": "a9b6c0386838122c37e4803b94c64633120901e9",
+      "stash_index_at_review": 9,
+      "original_path": "web/src/app/exposure/patch-priorities/page.tsx",
+      "content_sha256": "13659ef65530ee9e939aab21160f01fb896e04e03918918e45a1d61a2db34369",
+      "disposition": "retained: unfinished inert historical snapshot",
+      "archive_path": "a9b6c0386838122c37e4803b94c64633120901e9/source/web/src/app/exposure/patch-priorities/page.tsx.txt",
+      "entry_id": "9-002",
+      "stash_layer": "untracked",
+      "classification": "No previously identified sensitive pattern; conservative checks are not a guarantee of safety.",
+      "semantic_reconciliation": {
+        "status": "untracked snapshot: no common stash base; full semantic comparison remains open",
+        "candidate_hunks": null,
+        "main_path_present": true
+      }
+    },
+    {
+      "stash_sha": "38570a9dc7ec7439dfb44363e4d7648a0161d894",
+      "stash_index_at_review": 10,
+      "original_path": ".planning/phases/10-fabric-medallion-capability-expansion/10-UAT.md",
+      "disposition": "omitted: planning, state or phase evidence outside requested source/test scope",
+      "entry_id": "10-001",
+      "semantic_reconciliation": {
+        "status": "not applicable: excluded artifact category"
+      }
+    },
+    {
+      "stash_sha": "38570a9dc7ec7439dfb44363e4d7648a0161d894",
+      "stash_index_at_review": 10,
+      "original_path": "src/api/routers/fabric_medallion.py",
+      "content_sha256": "c9eb2c6560d2c4818480cc3f24a4bdfb7c1ba8c41ac605f305d0ffe081b02016",
+      "disposition": "omitted: byte-identical to another existing recovery snapshot",
+      "entry_id": "10-002",
+      "stash_layer": "tracked worktree",
+      "classification": "No previously identified sensitive pattern; conservative checks are not a guarantee of safety.",
+      "semantic_reconciliation": {
+        "status": "some changed hunks lack exact baseline context; semantic reconciliation remains open",
+        "candidate_hunks": 2,
+        "hunks_with_unique_baseline_context": 0,
+        "added_blocks_occurring_in_baseline": 0,
+        "limitation": "Textual comparison does not independently prove equivalent runtime behavior."
+      },
+      "duplicate_of": "branch-residuals/source/c9eb2c6560d2c4818480cc3f24a4bdfb7c1ba8c41ac605f305d0ffe081b02016.txt"
+    },
+    {
+      "stash_sha": "38570a9dc7ec7439dfb44363e4d7648a0161d894",
+      "stash_index_at_review": 10,
+      "original_path": "tests/test_api_http.py",
+      "content_sha256": "32d8155ab117126ae95bb7ed41140f4973e760a0bc1c3c029db52dce2e5ff28d",
+      "disposition": "retained: unfinished inert historical snapshot",
+      "entry_id": "10-003",
+      "stash_layer": "tracked worktree",
+      "classification": "Repeated-digit UUID fixtures and public or synthetic endpoint; no instance-specific identifier was identified by these checks.",
+      "semantic_reconciliation": {
+        "status": "some changed hunks lack exact baseline context; semantic reconciliation remains open",
+        "candidate_hunks": 5,
+        "hunks_with_unique_baseline_context": 3,
+        "added_blocks_occurring_in_baseline": 5,
+        "limitation": "Textual comparison does not independently prove equivalent runtime behavior."
+      },
+      "archive_path": "38570a9dc7ec7439dfb44363e4d7648a0161d894/tests/tests/test_api_http.py.txt"
+    },
+    {
+      "stash_sha": "38570a9dc7ec7439dfb44363e4d7648a0161d894",
+      "stash_index_at_review": 10,
+      "original_path": "web/src/app/connections/page.test.tsx",
+      "content_sha256": "4511b4ad3c5d1f83c23b37dbed89ee0c0a190d3a885bf06600679f9bf94c8ea1",
+      "disposition": "withheld: possible credential-like literal, not inspected",
+      "entry_id": "10-004",
+      "stash_layer": "tracked worktree",
+      "classification": "Possible credential-like literal: content not inspected during reconciliation; private review required.",
+      "semantic_reconciliation": {
+        "status": "not assessed: possible credential-like literal; content not inspected"
+      }
+    },
+    {
+      "stash_sha": "38570a9dc7ec7439dfb44363e4d7648a0161d894",
+      "stash_index_at_review": 10,
+      "original_path": "web/src/app/connections/page.tsx",
+      "content_sha256": "36dc60790e07448e8bb403b7a1750e20868492a92d52841e9883fa11d2b652af",
+      "disposition": "omitted: byte-identical to another existing recovery snapshot",
+      "entry_id": "10-005",
+      "stash_layer": "tracked worktree",
+      "classification": "No previously identified sensitive pattern; conservative checks are not a guarantee of safety.",
+      "semantic_reconciliation": {
+        "status": "some changed hunks lack exact baseline context; semantic reconciliation remains open",
+        "candidate_hunks": 13,
+        "hunks_with_unique_baseline_context": 0,
+        "added_blocks_occurring_in_baseline": 1,
+        "limitation": "Textual comparison does not independently prove equivalent runtime behavior."
+      },
+      "duplicate_of": "branch-residuals/source/36dc60790e07448e8bb403b7a1750e20868492a92d52841e9883fa11d2b652af.txt"
+    },
+    {
+      "stash_sha": "38570a9dc7ec7439dfb44363e4d7648a0161d894",
+      "stash_index_at_review": 10,
+      "original_path": "web/src/app/exposure/defender-posture/page.tsx",
+      "content_sha256": "ae37998374d1eb4d2b893084d29706589a407b9c88182f88d34c7188730fee60",
+      "disposition": "retained: unfinished inert historical snapshot",
+      "archive_path": "38570a9dc7ec7439dfb44363e4d7648a0161d894/source/web/src/app/exposure/defender-posture/page.tsx.txt",
+      "entry_id": "10-006",
+      "stash_layer": "untracked",
+      "classification": "No previously identified sensitive pattern; conservative checks are not a guarantee of safety.",
+      "semantic_reconciliation": {
+        "status": "untracked snapshot: no common stash base; full semantic comparison remains open",
+        "candidate_hunks": null,
+        "main_path_present": true
+      }
+    },
+    {
+      "stash_sha": "38570a9dc7ec7439dfb44363e4d7648a0161d894",
+      "stash_index_at_review": 10,
+      "original_path": "web/src/app/exposure/page.tsx",
+      "content_sha256": "7af52a37fe62192c433752de0f8c3bfbf9aab2fcb5e5df4204e971535229dfd5",
+      "disposition": "omitted: byte-identical to another existing recovery snapshot",
+      "entry_id": "10-007",
+      "stash_layer": "tracked worktree",
+      "classification": "No previously identified sensitive pattern; conservative checks are not a guarantee of safety.",
+      "semantic_reconciliation": {
+        "status": "some changed hunks lack exact baseline context; semantic reconciliation remains open",
+        "candidate_hunks": 18,
+        "hunks_with_unique_baseline_context": 0,
+        "added_blocks_occurring_in_baseline": 2,
+        "limitation": "Textual comparison does not independently prove equivalent runtime behavior."
+      },
+      "duplicate_of": "branch-residuals/source/7af52a37fe62192c433752de0f8c3bfbf9aab2fcb5e5df4204e971535229dfd5.txt"
+    },
+    {
+      "stash_sha": "38570a9dc7ec7439dfb44363e4d7648a0161d894",
+      "stash_index_at_review": 10,
+      "original_path": "web/src/app/exposure/patch-priorities/page.tsx",
+      "content_sha256": "b1e2c6748f9911669a0c1120707628353e5bf0dfa5942c59f19950d32f5fc6b2",
+      "disposition": "retained: unfinished inert historical snapshot",
+      "archive_path": "38570a9dc7ec7439dfb44363e4d7648a0161d894/source/web/src/app/exposure/patch-priorities/page.tsx.txt",
+      "entry_id": "10-008",
+      "stash_layer": "untracked",
+      "classification": "No previously identified sensitive pattern; conservative checks are not a guarantee of safety.",
+      "semantic_reconciliation": {
+        "status": "untracked snapshot: no common stash base; full semantic comparison remains open",
+        "candidate_hunks": null,
+        "main_path_present": true
+      }
+    },
+    {
+      "stash_sha": "38570a9dc7ec7439dfb44363e4d7648a0161d894",
+      "stash_index_at_review": 10,
+      "original_path": "web/src/app/globals.css",
+      "content_sha256": "4b802cf8a153a83ef4a4cf1fb3c7194d48688399f69191e50e7ee4e2b5cd8353",
+      "disposition": "omitted: byte-identical to another existing recovery snapshot",
+      "entry_id": "10-009",
+      "stash_layer": "tracked worktree",
+      "classification": "No previously identified sensitive pattern; conservative checks are not a guarantee of safety.",
+      "semantic_reconciliation": {
+        "status": "some changed hunks lack exact baseline context; semantic reconciliation remains open",
+        "candidate_hunks": 1,
+        "hunks_with_unique_baseline_context": 0,
+        "added_blocks_occurring_in_baseline": 0,
+        "limitation": "Textual comparison does not independently prove equivalent runtime behavior."
+      },
+      "duplicate_of": "branch-residuals/source/4b802cf8a153a83ef4a4cf1fb3c7194d48688399f69191e50e7ee4e2b5cd8353.txt"
+    },
+    {
+      "stash_sha": "38570a9dc7ec7439dfb44363e4d7648a0161d894",
+      "stash_index_at_review": 10,
+      "original_path": "web/src/lib/scope-context.tsx",
+      "content_sha256": "41e759adafbae7a7dfe54d69ae368b5b1852b9f75c57cbf2f95ff104e5b7ae1b",
+      "disposition": "omitted: stash edits present on baseline with unique exact surrounding context",
+      "entry_id": "10-010",
+      "stash_layer": "tracked worktree",
+      "classification": "No previously identified sensitive pattern; conservative checks are not a guarantee of safety.",
+      "semantic_reconciliation": {
+        "status": "all changed hunks present with unique exact surrounding context on baseline",
+        "candidate_hunks": 1,
+        "hunks_with_unique_baseline_context": 1,
+        "added_blocks_occurring_in_baseline": 1,
+        "limitation": "Textual comparison does not independently prove equivalent runtime behavior."
+      }
+    },
+    {
+      "stash_sha": "38570a9dc7ec7439dfb44363e4d7648a0161d894",
+      "stash_index_at_review": 10,
+      "original_path": "web/src/lib/services.ts",
+      "content_sha256": "edae8423fb7584604822556b8d94fe1e3be75345d5348fe6d590593999b43a16",
+      "disposition": "omitted: byte-identical to another existing recovery snapshot",
+      "entry_id": "10-011",
+      "stash_layer": "tracked worktree",
+      "classification": "No previously identified sensitive pattern; conservative checks are not a guarantee of safety.",
+      "semantic_reconciliation": {
+        "status": "some changed hunks lack exact baseline context; semantic reconciliation remains open",
+        "candidate_hunks": 6,
+        "hunks_with_unique_baseline_context": 3,
+        "added_blocks_occurring_in_baseline": 4,
+        "limitation": "Textual comparison does not independently prove equivalent runtime behavior."
+      },
+      "duplicate_of": "branch-residuals/source/edae8423fb7584604822556b8d94fe1e3be75345d5348fe6d590593999b43a16.txt"
+    },
+    {
+      "stash_sha": "38570a9dc7ec7439dfb44363e4d7648a0161d894",
+      "stash_index_at_review": 10,
+      "original_path": "web/src/lib/types.ts",
+      "content_sha256": "0e321c138e1a99e51621709b612b7105c504479a4ddcbdfb87e636bd0a1a4bd5",
+      "disposition": "omitted: stash edits present on baseline with unique exact surrounding context",
+      "entry_id": "10-012",
+      "stash_layer": "tracked worktree",
+      "classification": "No previously identified sensitive pattern; conservative checks are not a guarantee of safety.",
+      "semantic_reconciliation": {
+        "status": "all changed hunks present with unique exact surrounding context on baseline",
+        "candidate_hunks": 1,
+        "hunks_with_unique_baseline_context": 1,
+        "added_blocks_occurring_in_baseline": 1,
+        "limitation": "Textual comparison does not independently prove equivalent runtime behavior."
+      }
+    },
+    {
+      "stash_sha": "c525e0811309f4989852525c7ccefa8681fab911",
+      "stash_index_at_review": 11,
+      "original_path": "src/fabric/config.py",
+      "content_sha256": "35e72ac0d2d174c4f80dd18bc85d5be60e1c4c20b483af2f92c5b06a04075cc9",
+      "disposition": "omitted: byte-identical to another existing recovery snapshot",
+      "entry_id": "11-001",
+      "stash_layer": "tracked worktree",
+      "classification": "No previously identified sensitive pattern; conservative checks are not a guarantee of safety.",
+      "semantic_reconciliation": {
+        "status": "some changed hunks lack exact baseline context; semantic reconciliation remains open",
+        "candidate_hunks": 4,
+        "hunks_with_unique_baseline_context": 0,
+        "added_blocks_occurring_in_baseline": 4,
+        "limitation": "Textual comparison does not independently prove equivalent runtime behavior."
+      },
+      "duplicate_of": "branch-residuals/source/35e72ac0d2d174c4f80dd18bc85d5be60e1c4c20b483af2f92c5b06a04075cc9.txt"
+    },
+    {
+      "stash_sha": "c525e0811309f4989852525c7ccefa8681fab911",
+      "stash_index_at_review": 11,
+      "original_path": "src/fabric/runtime.py",
+      "content_sha256": "698aa9faadaac75276ee98da2176197b5fd42d5f04483b93887181ce7caaacd4",
+      "disposition": "omitted: stash edits present on baseline with unique exact surrounding context",
+      "entry_id": "11-002",
+      "stash_layer": "tracked worktree",
+      "classification": "No previously identified sensitive pattern; conservative checks are not a guarantee of safety.",
+      "semantic_reconciliation": {
+        "status": "all changed hunks present with unique exact surrounding context on baseline",
+        "candidate_hunks": 2,
+        "hunks_with_unique_baseline_context": 2,
+        "added_blocks_occurring_in_baseline": 2,
+        "limitation": "Textual comparison does not independently prove equivalent runtime behavior."
+      }
+    },
+    {
+      "stash_sha": "c525e0811309f4989852525c7ccefa8681fab911",
+      "stash_index_at_review": 11,
+      "original_path": "src/fabric/schema_registry.py",
+      "content_sha256": "7ff075798d8b7a2cf4f749a8628d9b8452ef6d0b20aade330aa16f7c3c13bbc1",
+      "disposition": "omitted: byte-identical to another existing recovery snapshot",
+      "entry_id": "11-003",
+      "stash_layer": "tracked worktree",
+      "classification": "No previously identified sensitive pattern; conservative checks are not a guarantee of safety.",
+      "semantic_reconciliation": {
+        "status": "some changed hunks lack exact baseline context; semantic reconciliation remains open",
+        "candidate_hunks": 3,
+        "hunks_with_unique_baseline_context": 2,
+        "added_blocks_occurring_in_baseline": 3,
+        "limitation": "Textual comparison does not independently prove equivalent runtime behavior."
+      },
+      "duplicate_of": "branch-residuals/source/7ff075798d8b7a2cf4f749a8628d9b8452ef6d0b20aade330aa16f7c3c13bbc1.txt"
+    },
+    {
+      "stash_sha": "c525e0811309f4989852525c7ccefa8681fab911",
+      "stash_index_at_review": 11,
+      "original_path": "src/fabric/sync_service.py",
+      "content_sha256": "ec7d2e44c0bbab773762345bd313347015ae2c8f744800d6317592bed8768793",
+      "disposition": "omitted: byte-identical to another existing recovery snapshot",
+      "entry_id": "11-004",
+      "stash_layer": "tracked worktree",
+      "classification": "No previously identified sensitive pattern; conservative checks are not a guarantee of safety.",
+      "semantic_reconciliation": {
+        "status": "some changed hunks lack exact baseline context; semantic reconciliation remains open",
+        "candidate_hunks": 9,
+        "hunks_with_unique_baseline_context": 2,
+        "added_blocks_occurring_in_baseline": 6,
+        "limitation": "Textual comparison does not independently prove equivalent runtime behavior."
+      },
+      "duplicate_of": "branch-residuals/source/ec7d2e44c0bbab773762345bd313347015ae2c8f744800d6317592bed8768793.txt"
+    },
+    {
+      "stash_sha": "c525e0811309f4989852525c7ccefa8681fab911",
+      "stash_index_at_review": 11,
+      "original_path": "tests/test_fabric_client.py",
+      "content_sha256": "ffdaef1cbafc29fc7557b0319d614324fac2476a356e3ded7816f3e76c5ccbbe",
+      "disposition": "omitted: stash edits present on baseline with unique exact surrounding context",
+      "entry_id": "11-005",
+      "stash_layer": "tracked worktree",
+      "classification": "Named cloud-service hosts remain unclassified. Stash edits are textually represented on baseline.",
+      "semantic_reconciliation": {
+        "status": "all changed hunks present with unique exact surrounding context on baseline",
+        "candidate_hunks": 2,
+        "hunks_with_unique_baseline_context": 2,
+        "added_blocks_occurring_in_baseline": 2,
+        "limitation": "Textual comparison does not independently prove equivalent runtime behavior."
+      }
+    },
+    {
+      "stash_sha": "c525e0811309f4989852525c7ccefa8681fab911",
+      "stash_index_at_review": 11,
+      "original_path": "tests/test_incremental_sync.py",
+      "content_sha256": "6cf9d565bd9da490a563ec513f87120f374bdf9bd81e1752f7800a226067a914",
+      "disposition": "withheld: unclassified potential environment identifiers",
+      "entry_id": "11-006",
+      "stash_layer": "tracked worktree",
+      "classification": "A UUID, resource names and non-example endpoint hosts remain unclassified; live-environment attribution is not established.",
+      "semantic_reconciliation": {
+        "status": "some changed hunks lack exact baseline context; semantic reconciliation remains open",
+        "candidate_hunks": 3,
+        "hunks_with_unique_baseline_context": 1,
+        "added_blocks_occurring_in_baseline": 3,
+        "limitation": "Textual comparison does not independently prove equivalent runtime behavior."
+      }
+    },
+    {
+      "stash_sha": "c525e0811309f4989852525c7ccefa8681fab911",
+      "stash_index_at_review": 11,
+      "original_path": "tests/test_topology_pipeline.py",
+      "content_sha256": "2b54630e3886532e65190d6d5897b0c449b1ee7a4839bfa2f47c3d081d79fb2e",
+      "disposition": "omitted: byte-identical to current origin/main",
+      "entry_id": "11-007",
+      "stash_layer": "tracked worktree",
+      "classification": "No previously identified sensitive pattern; conservative checks are not a guarantee of safety.",
+      "semantic_reconciliation": {
+        "status": "identical to comparison baseline",
+        "candidate_hunks": 0
+      }
+    }
+  ],
+  "semantic_comparison": "Each eligible non-credential candidate was compared bytewise and, when a tracked stash base exists, by changed hunks and unique exact surrounding context against the local origin/main baseline. Remaining non-identical or untracked candidates have unresolved semantic equivalence; no source or tests were executed.",
+  "stash_layer_audit": "All 12 stash index-parent trees were compared to their base trees; no staged-only differences exist. Alternate authorization content remains unopened.",
+  "sensitivity_reconciliation": "Flagged patterns were categorized without printing values. Confirmed synthetic fixtures and a shared public service endpoint were distinguished from unclassified possible environment identifiers; credential-like content was not inspected. No unclassified identifier was confirmed as live."
+}

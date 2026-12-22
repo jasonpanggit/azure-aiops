@@ -1,0 +1,321 @@
+table metadata_source_status
+	lineageTag: d1ee9b90-1567-4be2-ba3b-3893d7cb51ee
+	sourceLineageTag: [dbo].[metadata_source_status]
+
+	column tenant_id
+		dataType: string
+		lineageTag: 1403c403-d04c-4c49-8f7f-bc9f71758a2b
+		sourceLineageTag: tenant_id
+		summarizeBy: none
+		sourceColumn: tenant_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column subscription_id
+		dataType: string
+		lineageTag: f2ab9c55-209f-4af4-81a3-5289bc20a405
+		sourceLineageTag: subscription_id
+		summarizeBy: none
+		sourceColumn: subscription_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column resource_id
+		dataType: string
+		lineageTag: d6f201fd-2b55-4698-96a8-a284f67ce79d
+		sourceLineageTag: resource_id
+		summarizeBy: none
+		sourceColumn: resource_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column timestamp
+		dataType: string
+		lineageTag: a1369c56-52a6-4394-a86d-dd29ac4182fc
+		sourceLineageTag: timestamp
+		summarizeBy: none
+		sourceColumn: timestamp
+
+		annotation SummarizationSetBy = Automatic
+
+	column change_version
+		dataType: string
+		lineageTag: 82c8a634-8aa1-4f80-a1ec-e0ac10a3d2a9
+		sourceLineageTag: change_version
+		summarizeBy: none
+		sourceColumn: change_version
+
+		annotation SummarizationSetBy = Automatic
+
+	column ingestion_run_id
+		dataType: string
+		lineageTag: baa91480-6ce7-49da-a8bc-8a90e7054c9f
+		sourceLineageTag: ingestion_run_id
+		summarizeBy: none
+		sourceColumn: ingestion_run_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column source_family
+		dataType: string
+		lineageTag: 491fe70a-3c07-420b-8b96-2e4e1480fde7
+		sourceLineageTag: source_family
+		summarizeBy: none
+		sourceColumn: source_family
+
+		annotation SummarizationSetBy = Automatic
+
+	column status
+		dataType: string
+		lineageTag: ff2c0508-5128-44f0-bfdb-625450913da8
+		sourceLineageTag: status
+		summarizeBy: none
+		sourceColumn: status
+
+		annotation SummarizationSetBy = Automatic
+
+	column observed_at
+		dataType: string
+		lineageTag: fdb7278a-9300-4af9-8653-4652480c6dbf
+		sourceLineageTag: observed_at
+		summarizeBy: none
+		sourceColumn: observed_at
+
+		annotation SummarizationSetBy = Automatic
+
+	column ingested_at
+		dataType: string
+		lineageTag: ad047a6b-7314-467e-ba13-9186f551d5ee
+		sourceLineageTag: ingested_at
+		summarizeBy: none
+		sourceColumn: ingested_at
+
+		annotation SummarizationSetBy = Automatic
+
+	column watermark
+		dataType: string
+		lineageTag: 3ff330e7-e785-4803-a704-e67a6db7c3c5
+		sourceLineageTag: watermark
+		summarizeBy: none
+		sourceColumn: watermark
+
+		annotation SummarizationSetBy = Automatic
+
+	column query_version
+		dataType: string
+		lineageTag: 4392b40a-d222-494c-9c12-7f872a01aa32
+		sourceLineageTag: query_version
+		summarizeBy: none
+		sourceColumn: query_version
+
+		annotation SummarizationSetBy = Automatic
+
+	column requested_scope_json
+		dataType: string
+		lineageTag: ff659026-4829-427a-b853-5cfadbd01935
+		sourceLineageTag: requested_scope_json
+		summarizeBy: none
+		sourceColumn: requested_scope_json
+
+		annotation SummarizationSetBy = Automatic
+
+	column provider_status
+		dataType: string
+		lineageTag: 177c09a8-22bc-4bca-b8a3-d4d6975d50bb
+		sourceLineageTag: provider_status
+		summarizeBy: none
+		sourceColumn: provider_status
+
+		annotation SummarizationSetBy = Automatic
+
+	column freshness
+		dataType: string
+		lineageTag: 731ec598-bb14-44ec-9159-98726bcb5133
+		sourceLineageTag: freshness
+		summarizeBy: none
+		sourceColumn: freshness
+
+		annotation SummarizationSetBy = Automatic
+
+	column availability
+		dataType: string
+		lineageTag: fc40029a-2fc2-4521-bdaa-7f803cec2740
+		sourceLineageTag: availability
+		summarizeBy: none
+		sourceColumn: availability
+
+		annotation SummarizationSetBy = Automatic
+
+	column quality
+		dataType: string
+		lineageTag: e3ff8fed-3ecf-433e-a673-a9fb60f1526f
+		sourceLineageTag: quality
+		summarizeBy: none
+		sourceColumn: quality
+
+		annotation SummarizationSetBy = Automatic
+
+	column error
+		dataType: string
+		lineageTag: 5bc45c9a-eb1c-4049-946d-cb66b2af1359
+		sourceLineageTag: error
+		summarizeBy: none
+		sourceColumn: error
+
+		annotation SummarizationSetBy = Automatic
+
+	column row_count
+		dataType: int64
+		formatString: 0
+		lineageTag: 26443f4c-9e27-4b59-a92e-c5cdf41d5c27
+		sourceLineageTag: row_count
+		summarizeBy: sum
+		sourceColumn: row_count
+
+		annotation SummarizationSetBy = Automatic
+
+	column lineage_ref
+		dataType: string
+		lineageTag: 69e7b312-356c-485f-bb41-d9f3dcc7a7a3
+		sourceLineageTag: lineage_ref
+		summarizeBy: none
+		sourceColumn: lineage_ref
+
+		annotation SummarizationSetBy = Automatic
+
+	column attempted_at
+		dataType: string
+		lineageTag: a57bb5ac-cfb3-4590-8d42-561d474aaa52
+		sourceLineageTag: attempted_at
+		summarizeBy: none
+		sourceColumn: attempted_at
+
+		annotation SummarizationSetBy = Automatic
+
+	column partition_key
+		dataType: string
+		lineageTag: 8ca01102-49a8-4808-a8d5-d397db6f71ca
+		sourceLineageTag: partition_key
+		summarizeBy: none
+		sourceColumn: partition_key
+
+		annotation SummarizationSetBy = Automatic
+
+	column attempted_generation
+		dataType: string
+		lineageTag: 1ccfbae8-8a5c-4495-9bdc-600e27f50c99
+		sourceLineageTag: attempted_generation
+		summarizeBy: none
+		sourceColumn: attempted_generation
+
+		annotation SummarizationSetBy = Automatic
+
+	column freshness_source_family
+		dataType: string
+		lineageTag: 257f5bf6-2ae9-427a-8014-6ee9052b4285
+		sourceLineageTag: freshness_source_family
+		summarizeBy: none
+		sourceColumn: freshness_source_family
+
+		annotation SummarizationSetBy = Automatic
+
+	column connection_id
+		dataType: string
+		lineageTag: 3e347c02-5875-4622-a351-3faf3422702f
+		sourceLineageTag: connection_id
+		summarizeBy: none
+		sourceColumn: connection_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column expected_count
+		dataType: int64
+		formatString: 0
+		lineageTag: d1b7e734-1d1c-4932-ae00-3afa897ce3ef
+		sourceLineageTag: expected_count
+		summarizeBy: sum
+		sourceColumn: expected_count
+
+		annotation SummarizationSetBy = Automatic
+
+	column carried_forward_age_seconds
+		dataType: int64
+		formatString: 0
+		lineageTag: 36fcf102-5920-4c63-b7a2-c360f0584ba0
+		sourceLineageTag: carried_forward_age_seconds
+		summarizeBy: sum
+		sourceColumn: carried_forward_age_seconds
+
+		annotation SummarizationSetBy = Automatic
+
+	column safe_error_summary
+		dataType: string
+		lineageTag: a8211029-957e-415b-8c9d-7099af779be2
+		sourceLineageTag: safe_error_summary
+		summarizeBy: none
+		sourceColumn: safe_error_summary
+
+		annotation SummarizationSetBy = Automatic
+
+	column completeness
+		dataType: string
+		lineageTag: 53626532-793d-4faa-bef8-32d0c4e9884f
+		sourceLineageTag: completeness
+		summarizeBy: none
+		sourceColumn: completeness
+
+		annotation SummarizationSetBy = Automatic
+
+	column safe_error_code
+		dataType: string
+		lineageTag: a55414eb-98fc-42b8-ae0b-03f93b26e916
+		sourceLineageTag: safe_error_code
+		summarizeBy: none
+		sourceColumn: safe_error_code
+
+		annotation SummarizationSetBy = Automatic
+
+	column last_success_at
+		dataType: string
+		lineageTag: 1dd4eb80-6081-4034-b00a-7473be51b0f8
+		sourceLineageTag: last_success_at
+		summarizeBy: none
+		sourceColumn: last_success_at
+
+		annotation SummarizationSetBy = Automatic
+
+	column freshness_threshold_seconds
+		dataType: int64
+		formatString: 0
+		lineageTag: 048d9a6f-96be-4df3-b288-9dad48d10476
+		sourceLineageTag: freshness_threshold_seconds
+		summarizeBy: sum
+		sourceColumn: freshness_threshold_seconds
+
+		annotation SummarizationSetBy = Automatic
+
+	column effective_generation
+		dataType: string
+		lineageTag: 5214cfc2-48d6-4c6e-995f-71974f8f9c79
+		sourceLineageTag: effective_generation
+		summarizeBy: none
+		sourceColumn: effective_generation
+
+		annotation SummarizationSetBy = Automatic
+
+	column represented_count
+		dataType: int64
+		formatString: 0
+		lineageTag: 6dca91cf-5d77-4ca4-9d84-525528dcd091
+		sourceLineageTag: represented_count
+		summarizeBy: sum
+		sourceColumn: represented_count
+
+		annotation SummarizationSetBy = Automatic
+
+	partition metadata_source_status = entity
+		mode: directLake
+		source
+			entityName: metadata_source_status
+			expressionSource: 'DirectLake - operational_context_graph_v2'
+

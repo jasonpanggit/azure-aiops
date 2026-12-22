@@ -1,0 +1,4 @@
+.next/
+.test-cache/
+next-env.d.ts
+tsconfig.tsbuildinfo

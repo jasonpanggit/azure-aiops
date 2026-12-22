@@ -1,0 +1,121 @@
+table gold_container_exposure_coverage
+	lineageTag: 74313b24-5711-455d-8335-98f8bc32a8da
+	sourceLineageTag: [dbo].[gold_container_exposure_coverage]
+
+	column tenant_id
+		dataType: string
+		lineageTag: be5077ff-4502-4bb3-b27c-bece2bcd85eb
+		sourceLineageTag: tenant_id
+		summarizeBy: none
+		sourceColumn: tenant_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column subscription_id
+		dataType: string
+		lineageTag: bbde83ee-4950-4441-b853-1c5e4a0a7481
+		sourceLineageTag: subscription_id
+		summarizeBy: none
+		sourceColumn: subscription_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column resource_id
+		dataType: string
+		lineageTag: 50ae01bc-485b-4bfa-acb5-24b86266ddf6
+		sourceLineageTag: resource_id
+		summarizeBy: none
+		sourceColumn: resource_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column timestamp
+		dataType: string
+		lineageTag: ecfcb0c3-d33d-4ed5-a25d-1e104299c95e
+		sourceLineageTag: timestamp
+		summarizeBy: none
+		sourceColumn: timestamp
+
+		annotation SummarizationSetBy = Automatic
+
+	column change_version
+		dataType: string
+		lineageTag: 8d834ae7-1521-4c9f-b7f6-7875089f124e
+		sourceLineageTag: change_version
+		summarizeBy: none
+		sourceColumn: change_version
+
+		annotation SummarizationSetBy = Automatic
+
+	column ingestion_run_id
+		dataType: string
+		lineageTag: fa2c4c6d-4280-40f8-9658-b06cdc45850f
+		sourceLineageTag: ingestion_run_id
+		summarizeBy: none
+		sourceColumn: ingestion_run_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column coverage_id
+		dataType: string
+		lineageTag: 1b4d03f6-d314-4aa9-835e-436da1d30313
+		sourceLineageTag: coverage_id
+		summarizeBy: none
+		sourceColumn: coverage_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column contract_version
+		dataType: string
+		lineageTag: 882c5572-58d6-4222-9658-7e17250f103f
+		sourceLineageTag: contract_version
+		summarizeBy: none
+		sourceColumn: contract_version
+
+		annotation SummarizationSetBy = Automatic
+
+	column represented_workload_count
+		dataType: int64
+		formatString: 0
+		lineageTag: e2bec5ac-ddca-4b18-a012-febd2027bcaa
+		sourceLineageTag: represented_workload_count
+		summarizeBy: sum
+		sourceColumn: represented_workload_count
+
+		annotation SummarizationSetBy = Automatic
+
+	column total_workload_count
+		dataType: int64
+		formatString: 0
+		lineageTag: b7985001-dc8d-4959-abc5-28cc1c45b540
+		sourceLineageTag: total_workload_count
+		summarizeBy: sum
+		sourceColumn: total_workload_count
+
+		annotation SummarizationSetBy = Automatic
+
+	column unknown_workload_count
+		dataType: int64
+		formatString: 0
+		lineageTag: a0705e58-1e9b-47c6-ba0b-eacbd5b17e69
+		sourceLineageTag: unknown_workload_count
+		summarizeBy: sum
+		sourceColumn: unknown_workload_count
+
+		annotation SummarizationSetBy = Automatic
+
+	column unknown_reason_counts_json
+		dataType: string
+		lineageTag: be3816e8-363c-471d-b4c4-d47a57acfee8
+		sourceLineageTag: unknown_reason_counts_json
+		summarizeBy: none
+		sourceColumn: unknown_reason_counts_json
+
+		annotation SummarizationSetBy = Automatic
+
+	partition gold_container_exposure_coverage = entity
+		mode: directLake
+		source
+			entityName: gold_container_exposure_coverage
+			expressionSource: 'DirectLake - operational_context_graph_v2'
+

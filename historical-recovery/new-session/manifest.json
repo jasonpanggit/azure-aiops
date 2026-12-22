@@ -1,0 +1,355 @@
+{
+  "description": "Individual disposition ledger; no activation, no executable source or tests copied. Historical provenance only, not production readiness.",
+  "source_head": "017aeb88b3526eef897c3277549a7e501fa59ba3",
+  "related_commit": "8ede1c525ee7957b8d4d96156c734ffd5dc36af9",
+  "main_ref": "locally available origin/main; no fetch",
+  "main_commit": "9d37bc8a38901c560e5b7b5c4bb5f6e7d79f927d",
+  "source_status_sha256": "afbf37fb324ceee1eb0c5ac260cb666ef6d2799cf5d829bdda2d407f19114040",
+  "source_index": "no staged entries in observed status",
+  "working_tree_entries": [
+    {
+      "path": "web/e2e/incident-scenario-drawer.spec.ts",
+      "status_xy": " M",
+      "source_sha256": "033d4c0585eeae9693eb39617e2746d7e6580d59896a1eb2dbf7d509f49665a3",
+      "main_path": "web/e2e/incident-scenario-drawer.spec.ts",
+      "disposition": "excluded: byte-identical to latest locally available origin/main",
+      "gitleaks": "clean, full-content offline scan",
+      "security_screen": "two resource paths contain explicitly test-labelled non-UUID subscription placeholders in test fixtures; classified synthetic; bytes identical to main"
+    },
+    {
+      "path": "web/playwright.snapshot-correction.config.ts",
+      "status_xy": " M",
+      "source_sha256": "16ad75e4b8eaff508e5efa986c1b235cb01c94c532c2c091699a294497d52e62",
+      "main_path": "web/playwright.snapshot-correction.config.ts",
+      "disposition": "excluded: byte-identical to latest locally available origin/main",
+      "gitleaks": "clean, full-content offline scan",
+      "security_screen": "no credential patterns identified; not a guarantee"
+    },
+    {
+      "path": "web/src/components/IncidentScenarioInvestigation.tsx",
+      "status_xy": " M",
+      "source_sha256": "7653ab738009c47f5577202b8f08121087b5ed3129840a8375ffb8aaede6e3e1",
+      "main_path": "web/src/components/IncidentScenarioInvestigation.tsx",
+      "disposition": "excluded: byte-identical to latest locally available origin/main",
+      "gitleaks": "clean, full-content offline scan",
+      "security_screen": "no credential patterns identified; not a guarantee"
+    },
+    {
+      "path": "web/src/components/network/TopologyInsights.tsx",
+      "status_xy": " M",
+      "source_sha256": "0784223cc30cf9415e5f5d6762bd2eb9bdc4e9a4df06d6d1d72c49665bb027f9",
+      "main_path": "web/src/components/network/TopologyInsights.tsx",
+      "disposition": "excluded: byte-identical to latest locally available origin/main",
+      "gitleaks": "clean, full-content offline scan",
+      "security_screen": "no credential patterns identified; not a guarantee"
+    },
+    {
+      "path": "web/src/components/ui/CopilotDrawer.test.tsx",
+      "status_xy": " M",
+      "source_sha256": "1c26bcc23ccdef0d2a9a087e1ff8cf2393f4f6add29d9437b989b709135a2242",
+      "main_path": "web/src/components/ui/CopilotDrawer.test.tsx",
+      "disposition": "excluded: superseded; main retains NEW focus behavior and adds later functionality or test coverage",
+      "gitleaks": "clean, full-content offline scan",
+      "security_screen": "no credential patterns identified; not a guarantee"
+    },
+    {
+      "path": "web/src/components/ui/CopilotDrawer.tsx",
+      "status_xy": " M",
+      "source_sha256": "b8270d0432fa37840d7b05868ed30a491120380e52e8f4eb8f1c8f68dc0c6429",
+      "main_path": "web/src/components/ui/CopilotDrawer.tsx",
+      "disposition": "excluded: byte-identical to latest locally available origin/main",
+      "gitleaks": "clean, full-content offline scan",
+      "security_screen": "no credential patterns identified; not a guarantee"
+    },
+    {
+      "path": "web/src/components/ui/CopilotDrawerButton.test.tsx",
+      "status_xy": " M",
+      "source_sha256": "af8ddbe7e1dcdd9d7c6fcfe7f020717e95ec8bc3d9a7512fafbc89e09bcc7da9",
+      "main_path": "web/src/components/ui/CopilotDrawerButton.test.tsx",
+      "disposition": "excluded: superseded; main retains NEW focus behavior and adds later functionality or test coverage",
+      "gitleaks": "clean, full-content offline scan",
+      "security_screen": "no credential patterns identified; not a guarantee"
+    },
+    {
+      "path": "web/src/components/ui/CopilotDrawerButton.tsx",
+      "status_xy": " M",
+      "source_sha256": "ed7e4744b5ae410dd2bb905f8b90c5a82741b3486a98627905ed7ea2f4b3640b",
+      "main_path": "web/src/components/ui/CopilotDrawerButton.tsx",
+      "disposition": "excluded: superseded; main retains NEW focus behavior and adds later functionality or test coverage",
+      "gitleaks": "clean, full-content offline scan",
+      "security_screen": "no credential patterns identified; not a guarantee"
+    },
+    {
+      "path": "web/src/components/ui/CopilotInsights.tsx",
+      "status_xy": " M",
+      "source_sha256": "b856ac68dd9338fe0d3a269cfacd898e9d74198de24fb9d41cb41e7087c9b3a6",
+      "main_path": "web/src/components/ui/CopilotInsights.tsx",
+      "disposition": "excluded: byte-identical to latest locally available origin/main",
+      "gitleaks": "clean, full-content offline scan",
+      "security_screen": "no credential patterns identified; not a guarantee"
+    },
+    {
+      "path": ".planning/phases/09-consumer-pivot/09-12-PLAN.md",
+      "status_xy": "??",
+      "source_sha256": "b5b9f16573176227a829bdc94977f8ca5c5c923d806f566a79d083b8a454e2f4",
+      "main_path": "docs/recovery-proposals/phase-09/snapshot-replay-draft.md",
+      "disposition": "preserved as path-redacted inert snapshot; original privately retained outside worktree",
+      "gitleaks": "clean, full-content offline scan",
+      "security_screen": "no credential patterns identified; not a guarantee",
+      "sensitive_match_count": 14,
+      "snapshot": "proposals/09-12-PLAN.md.txt",
+      "sanitized_sha256": "9019d0744a99ec2e67b56f676be6ae61106deafc3b5e4e09d00ca9400befb88f",
+      "redaction": {
+        "absolute_local_user_paths": 14,
+        "home_relative_paths": 0
+      }
+    },
+    {
+      "path": ".planning/phases/09-consumer-pivot/09-13-PLAN.md",
+      "status_xy": "??",
+      "source_sha256": "07bafbd024e10310eae75466790e6fdbd96f001978a4d1aa585f5df157098dd0",
+      "main_path": "docs/recovery-proposals/phase-09/drawer-focus-draft.md",
+      "disposition": "preserved as path-redacted inert snapshot; original privately retained outside worktree",
+      "gitleaks": "clean, full-content offline scan",
+      "security_screen": "no credential patterns identified; not a guarantee",
+      "sensitive_match_count": 12,
+      "snapshot": "proposals/09-13-PLAN.md.txt",
+      "sanitized_sha256": "847344bd691483c8ec7e0d776a99c1e747c398b9ddf49056a47f77c632e00ece",
+      "redaction": {
+        "absolute_local_user_paths": 12,
+        "home_relative_paths": 2
+      }
+    },
+    {
+      "path": ".planning/phases/09-consumer-pivot/09-PATTERNS.md",
+      "status_xy": "??",
+      "source_sha256": "2f393bf100a0b27aaccf27fba147bef00aae36c385387418f27f438669d22d24",
+      "main_path": "docs/recovery-proposals/phase-09/pattern-map-draft.md",
+      "disposition": "preserved as inert original snapshot; later reconciled proposal does not establish exact equivalence",
+      "gitleaks": "clean, full-content offline scan",
+      "security_screen": "no credential patterns identified; not a guarantee",
+      "snapshot": "proposals/09-PATTERNS.md.txt"
+    },
+    {
+      "path": ".planning/phases/09-consumer-pivot/09-UI-SPEC.md",
+      "status_xy": "??",
+      "source_sha256": "1404c01086bf6f3b91e90a5832196a094c05dd6758d14070c48ad48eb90f2182",
+      "main_path": "docs/recovery-proposals/phase-09/ui-contract-draft.md",
+      "disposition": "preserved as path-redacted inert snapshot; original privately retained outside worktree",
+      "gitleaks": "clean, full-content offline scan",
+      "security_screen": "no credential patterns identified; not a guarantee",
+      "sensitive_match_count": 1,
+      "snapshot": "proposals/09-UI-SPEC.md.txt",
+      "sanitized_sha256": "d281f187b03413b687a0fc77e32927f10fab2efead5fbfd2c4d0ea3d79945e7e",
+      "redaction": {
+        "absolute_local_user_paths": 1,
+        "home_relative_paths": 0
+      }
+    }
+  ],
+  "historical_commit_entries": [
+    {
+      "source_commit": "8ede1c525ee7957b8d4d96156c734ffd5dc36af9",
+      "path": ".github/skills/aiops-autoloop/SKILL.md",
+      "source_sha256": "8c23ad9e574868e7f035559210ffedaf4388eee8f8a2f6832def1e7a81ac45a5",
+      "main_sha256": "3be3bcdde17c5c0b99ea9e06fdddf4c1094b65e523bad6f7e6cb84b6e85e9de2",
+      "disposition": "preserved as inert original snapshot; #563 reconciled behavior with a safety hold",
+      "state": "committed historical bytes; snapshot incomplete, inactive, not approved for use",
+      "snapshot": "source/.github/skills/aiops-autoloop/SKILL.md.txt"
+    },
+    {
+      "source_commit": "8ede1c525ee7957b8d4d96156c734ffd5dc36af9",
+      "path": "scripts/gsd_autoloop.py",
+      "source_sha256": "d525d0f38fc7c11ca40ba9fcc0f97b60728bef5510177262b25054cada280807",
+      "main_sha256": "9bc12a7b459f6fb3d134d5d2524371057ed45005e5111621f39ebbb16be44f18",
+      "disposition": "preserved as inert original snapshot; #563 reconciled behavior with a safety hold",
+      "state": "committed historical bytes; snapshot incomplete, inactive, not approved for use",
+      "snapshot": "source/scripts/gsd_autoloop.py.txt"
+    },
+    {
+      "source_commit": "8ede1c525ee7957b8d4d96156c734ffd5dc36af9",
+      "path": "tests/test_gsd_autoloop.py",
+      "source_sha256": "2bd9435e4acb3badabe062d95040cb0dd9a34f86e10cdd99ecce59ca312b2ef4",
+      "main_sha256": "641a0529e6b0ac82fb7ddf4856cfe3d0fccdffd1fc779d2f71e06a09b3f82f6a",
+      "disposition": "preserved as inert original snapshot; #563 reconciled behavior with a safety hold",
+      "state": "committed historical bytes; snapshot incomplete, inactive, not approved for use",
+      "snapshot": "tests/tests/test_gsd_autoloop.py.txt"
+    },
+    {
+      "source_commit": "017aeb88b3526eef897c3277549a7e501fa59ba3",
+      "path": "web/e2e/snapshot-correction.spec.ts",
+      "source_sha256": "b69fa52326bed109a1ca6ee7dab7a8771ef0914e54ea8c4a97480b9e2dfbb08d",
+      "main_sha256": "b69fa52326bed109a1ca6ee7dab7a8771ef0914e54ea8c4a97480b9e2dfbb08d",
+      "disposition": "byte-identical to main",
+      "state": "committed historical bytes; not copied"
+    },
+    {
+      "source_commit": "017aeb88b3526eef897c3277549a7e501fa59ba3",
+      "path": "web/playwright.snapshot-correction.config.ts",
+      "source_sha256": "bb25f3668eeb36f2a071339c12b0dd33b770f9d66f62bb49b8c79ce833fed9cf",
+      "main_sha256": "16ad75e4b8eaff508e5efa986c1b235cb01c94c532c2c091699a294497d52e62",
+      "disposition": "reconciled by #566 and/or superseded by subsequent scope and coverage changes",
+      "state": "committed historical bytes; not copied"
+    },
+    {
+      "source_commit": "017aeb88b3526eef897c3277549a7e501fa59ba3",
+      "path": "web/src/app/compliance/page.test.tsx",
+      "source_sha256": "108a4aa7d7d0c9cd34341a503bda74987bc075fef0a7106944bdf516430778cb",
+      "main_sha256": "6b9b7e95b500833b6d0bc5535d9d95f59fbecd73410b75b8ea746cd584a27d4f",
+      "disposition": "reconciled by #566 and/or superseded by subsequent scope and coverage changes",
+      "state": "committed historical bytes; not copied"
+    },
+    {
+      "source_commit": "017aeb88b3526eef897c3277549a7e501fa59ba3",
+      "path": "web/src/app/compliance/page.tsx",
+      "source_sha256": "7312e5ee295113a0e445e9524947cb31bd98df009d80176f214f1704e5a022bc",
+      "main_sha256": "5d7275f370267d70ca12f3f525e83d9fe14688aba36881e97ea64e403061b625",
+      "disposition": "reconciled by #566 and/or superseded by subsequent scope and coverage changes",
+      "state": "committed historical bytes; not copied"
+    },
+    {
+      "source_commit": "017aeb88b3526eef897c3277549a7e501fa59ba3",
+      "path": "web/src/app/page.test.tsx",
+      "source_sha256": "dba8c6c3880df3f39b987579a8c86bf34723c69368caa7bcbdec7dc8b45c24a8",
+      "main_sha256": "dba8c6c3880df3f39b987579a8c86bf34723c69368caa7bcbdec7dc8b45c24a8",
+      "disposition": "byte-identical to main",
+      "state": "committed historical bytes; not copied"
+    },
+    {
+      "source_commit": "017aeb88b3526eef897c3277549a7e501fa59ba3",
+      "path": "web/src/app/page.tsx",
+      "source_sha256": "a6383071e7a5e8c50529ef334e892307dd2b24fbf9468ce3acb8776c4c75325e",
+      "main_sha256": "a6383071e7a5e8c50529ef334e892307dd2b24fbf9468ce3acb8776c4c75325e",
+      "disposition": "byte-identical to main",
+      "state": "committed historical bytes; not copied"
+    },
+    {
+      "source_commit": "017aeb88b3526eef897c3277549a7e501fa59ba3",
+      "path": "web/src/lib/copilot/page-adapters.test.ts",
+      "source_sha256": "08849dbb4ef9ea17675d545c61eb50d20b90c8ee32e3d5314da874a7a4fc3d05",
+      "main_sha256": "112ae0325e9ff4baabdd78818f83cab851614b03d961774dbd1d88a7be11fece",
+      "disposition": "reconciled by #566 and/or superseded by subsequent scope and coverage changes",
+      "state": "committed historical bytes; not copied"
+    },
+    {
+      "source_commit": "017aeb88b3526eef897c3277549a7e501fa59ba3",
+      "path": "web/src/lib/copilot/page-adapters.ts",
+      "source_sha256": "4630caff3ef3cec9d3ad1ede9854149e45c038db7afea6ab3fc14d86923fa10c",
+      "main_sha256": "c02d11375fab39633f0d7527bd8b554b3e397f73bd3fe5b9239c85c4cd420410",
+      "disposition": "reconciled by #566 and/or superseded by subsequent scope and coverage changes",
+      "state": "committed historical bytes; not copied"
+    }
+  ],
+  "security": {
+    "gitleaks_version": "8.30.1",
+    "method": "individual full-content offline dir scan, --ignore-gitleaks-allow --redact 100, empty ignore directory, default rules",
+    "initial_working_tree_scan": "13 files clean; private initial reports not retained",
+    "candidate_rescan": "7 original candidates clean; 3 path-redacted candidates rescanned clean; redacted private reports stored outside the worktree",
+    "manual": "supplemental local-user paths, URLs, hostnames, IDs, key assignment and long-token screening; 27 absolute paths and 2 home-relative paths redacted in 3 proposals; two earlier test resource paths classified as synthetic placeholders",
+    "limitations": "no scan establishes absence of secrets; unchanged or superseded historical blobs were not selected for copying"
+  },
+  "unresolved": [
+    "Historical branch was assessed partially; later semantic changes and intentionally omitted behavior retain provenance in the prior ledger and original checkout.",
+    "Four original Phase 09 artifacts are preserved as inactive historical proposals; three have local paths redacted, and their later unapproved counterparts do not establish exact equivalence.",
+    "Seven snapshots are inactive and incomplete; accessibility, real snapshot replay and live-provider acceptance remain unverified.",
+    "The autoloop seeding and dispatch safety hold remains in force.",
+    "Original checkout, original staged state, and historical commits remain untouched."
+  ],
+  "snapshots": [
+    {
+      "original": ".planning/phases/09-consumer-pivot/09-PATTERNS.md",
+      "snapshot": "proposals/09-PATTERNS.md.txt",
+      "sha256": "2f393bf100a0b27aaccf27fba147bef00aae36c385387418f27f438669d22d24",
+      "snapshot_sha256": "2f393bf100a0b27aaccf27fba147bef00aae36c385387418f27f438669d22d24",
+      "source_head": "017aeb88b3526eef897c3277549a7e501fa59ba3",
+      "source_commit": null,
+      "state": "untracked working-tree bytes",
+      "status": "incomplete inactive historical snapshot; not approved for use or execution",
+      "reason": "distinct original pattern map retained despite later proposal"
+    },
+    {
+      "original": ".github/skills/aiops-autoloop/SKILL.md",
+      "snapshot": "source/.github/skills/aiops-autoloop/SKILL.md.txt",
+      "sha256": "8c23ad9e574868e7f035559210ffedaf4388eee8f8a2f6832def1e7a81ac45a5",
+      "snapshot_sha256": "8c23ad9e574868e7f035559210ffedaf4388eee8f8a2f6832def1e7a81ac45a5",
+      "source_head": "017aeb88b3526eef897c3277549a7e501fa59ba3",
+      "source_commit": "8ede1c525ee7957b8d4d96156c734ffd5dc36af9",
+      "state": "committed source bytes; working tree unchanged for this path",
+      "status": "incomplete inactive historical snapshot; not approved for use or execution",
+      "reason": "historical autonomous seeding/dispatch variant deliberately restricted in #563; retained as inert evidence, not authority to bypass the hold"
+    },
+    {
+      "original": "scripts/gsd_autoloop.py",
+      "snapshot": "source/scripts/gsd_autoloop.py.txt",
+      "sha256": "d525d0f38fc7c11ca40ba9fcc0f97b60728bef5510177262b25054cada280807",
+      "snapshot_sha256": "d525d0f38fc7c11ca40ba9fcc0f97b60728bef5510177262b25054cada280807",
+      "source_head": "017aeb88b3526eef897c3277549a7e501fa59ba3",
+      "source_commit": "8ede1c525ee7957b8d4d96156c734ffd5dc36af9",
+      "state": "committed source bytes; working tree unchanged for this path",
+      "status": "incomplete inactive historical snapshot; not approved for use or execution",
+      "reason": "historical autonomous seeding/dispatch variant deliberately restricted in #563; retained as inert evidence, not authority to bypass the hold"
+    },
+    {
+      "original": "tests/test_gsd_autoloop.py",
+      "snapshot": "tests/tests/test_gsd_autoloop.py.txt",
+      "sha256": "2bd9435e4acb3badabe062d95040cb0dd9a34f86e10cdd99ecce59ca312b2ef4",
+      "snapshot_sha256": "2bd9435e4acb3badabe062d95040cb0dd9a34f86e10cdd99ecce59ca312b2ef4",
+      "source_head": "017aeb88b3526eef897c3277549a7e501fa59ba3",
+      "source_commit": "8ede1c525ee7957b8d4d96156c734ffd5dc36af9",
+      "state": "committed source bytes; working tree unchanged for this path",
+      "status": "incomplete inactive historical snapshot; not approved for use or execution",
+      "reason": "historical autonomous seeding/dispatch variant deliberately restricted in #563; retained as inert evidence, not authority to bypass the hold"
+    },
+    {
+      "original": ".planning/phases/09-consumer-pivot/09-12-PLAN.md",
+      "snapshot": "proposals/09-12-PLAN.md.txt",
+      "source_head": "017aeb88b3526eef897c3277549a7e501fa59ba3",
+      "state": "untracked working-tree bytes",
+      "original_sha256": "b5b9f16573176227a829bdc94977f8ca5c5c923d806f566a79d083b8a454e2f4",
+      "sanitized_sha256": "9019d0744a99ec2e67b56f676be6ae61106deafc3b5e4e09d00ca9400befb88f",
+      "sha256": "9019d0744a99ec2e67b56f676be6ae61106deafc3b5e4e09d00ca9400befb88f",
+      "redaction": {
+        "replacement": "<LOCAL_PATH_REDACTED>",
+        "absolute_local_user_paths": 14,
+        "home_relative_paths": 0
+      },
+      "private_original": "restricted private session storage outside worktree",
+      "status": "incomplete inactive redacted historical proposal; not approved for use or execution",
+      "reason": "original unfinished proposal differs from its later unapproved reconciliation; exact equivalence unverified"
+    },
+    {
+      "original": ".planning/phases/09-consumer-pivot/09-13-PLAN.md",
+      "snapshot": "proposals/09-13-PLAN.md.txt",
+      "source_head": "017aeb88b3526eef897c3277549a7e501fa59ba3",
+      "state": "untracked working-tree bytes",
+      "original_sha256": "07bafbd024e10310eae75466790e6fdbd96f001978a4d1aa585f5df157098dd0",
+      "sanitized_sha256": "847344bd691483c8ec7e0d776a99c1e747c398b9ddf49056a47f77c632e00ece",
+      "sha256": "847344bd691483c8ec7e0d776a99c1e747c398b9ddf49056a47f77c632e00ece",
+      "redaction": {
+        "replacement": "<LOCAL_PATH_REDACTED>",
+        "absolute_local_user_paths": 12,
+        "home_relative_paths": 2
+      },
+      "private_original": "restricted private session storage outside worktree",
+      "status": "incomplete inactive redacted historical proposal; not approved for use or execution",
+      "reason": "original unfinished proposal differs from its later unapproved reconciliation; exact equivalence unverified"
+    },
+    {
+      "original": ".planning/phases/09-consumer-pivot/09-UI-SPEC.md",
+      "snapshot": "proposals/09-UI-SPEC.md.txt",
+      "source_head": "017aeb88b3526eef897c3277549a7e501fa59ba3",
+      "state": "untracked working-tree bytes",
+      "original_sha256": "1404c01086bf6f3b91e90a5832196a094c05dd6758d14070c48ad48eb90f2182",
+      "sanitized_sha256": "d281f187b03413b687a0fc77e32927f10fab2efead5fbfd2c4d0ea3d79945e7e",
+      "sha256": "d281f187b03413b687a0fc77e32927f10fab2efead5fbfd2c4d0ea3d79945e7e",
+      "redaction": {
+        "replacement": "<LOCAL_PATH_REDACTED>",
+        "absolute_local_user_paths": 1,
+        "home_relative_paths": 0
+      },
+      "private_original": "restricted private session storage outside worktree",
+      "status": "incomplete inactive redacted historical proposal; not approved for use or execution",
+      "reason": "original unfinished proposal differs from its later unapproved reconciliation; exact equivalence unverified"
+    }
+  ]
+}

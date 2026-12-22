@@ -1,0 +1,353 @@
+"use client";
+
+import { useCallback, useMemo, useState } from "react";
+import { useApi } from "@/hooks/useApi";
+import { useScope } from "@/lib/scope-context";
+import { vulnerabilityApi } from "@/lib/services";
+import { PageHeader } from "@/components/ui/PageHeader";
+import { StatePanel } from "@/components/ui/StatePanel";
+import { MetricCard } from "@/components/ui/MetricCard";
+import { StatusBadge } from "@/components/ui/StatusBadge";
+
+interface PatchPriority {
+  id: string;
+  patch_id: string;
+  resource_name: string;
+  severity: string;
+  cve_count: number;
+  resource_count: number;
+}
+
+interface SLAMetric {
+  critical: number;
+  high: number;
+  total: number;
+}
+
+interface CVEExposure {
+  cve_id: string;
+  description: string;
+  severity: string;
+  affected_resources: number;
+  patch_available: boolean;
+}
+
+interface RiskException {
+  id: string;
+  resource_name: string;
+  cve_id: string;
+  reason: string;
+  expires_at: string;
+}
+
+/** Focused page for patch remediation: SLA compliance, patch inventory, exceptions. */
+export default function PatchPrioritiesPage() {
+  const { scope } = useScope();
+  const [searchQuery, setSearchQuery] = useState("");
+  const [selectedExceptions, setSelectedExceptions] = useState<Set<string>>(new Set());
+  const [bulkRevoking, setBulkRevoking] = useState(false);
+  const [revokeError, setRevokeError] = useState<string | null>(null);
+
+  const patchPriorities = useApi(() => vulnerabilityApi.patchPriorities(scope), [scope]);
+  const slaCompliance = useApi(() => vulnerabilityApi.slaCompliance(scope), [scope]);
+  const riskExceptions = useApi(() => vulnerabilityApi.riskExceptions(scope), [scope]);
+  const exposures = useApi(() => vulnerabilityApi.exposures(scope), [scope]);
+
+  const allLoading = useMemo(
+    () =>
+      patchPriorities.loading ||
+      slaCompliance.loading ||
+      riskExceptions.loading ||
+      exposures.loading,
+    [patchPriorities.loading, slaCompliance.loading, riskExceptions.loading, exposures.loading]
+  );
+
+  const anyError = useMemo(
+    () =>
+      patchPriorities.error ||
+      slaCompliance.error ||
+      riskExceptions.error ||
+      exposures.error,
+    [patchPriorities.error, slaCompliance.error, riskExceptions.error, exposures.error]
+  );
+
+  const filteredPatches = useMemo(() => {
+    if (!patchPriorities.data?.data || !searchQuery) return patchPriorities.data?.data || [];
+    const lowerQuery = searchQuery.toLowerCase();
+    return (patchPriorities.data.data as PatchPriority[]).filter(
+      (p) =>
+        p.patch_id.toLowerCase().includes(lowerQuery) ||
+        p.resource_name.toLowerCase().includes(lowerQuery)
+    );
+  }, [patchPriorities.data, searchQuery]);
+
+  const handleToggleException = (exceptionId: string) => {
+    setSelectedExceptions((prev) => {
+      const next = new Set(prev);
+      if (next.has(exceptionId)) {
+        next.delete(exceptionId);
+      } else {
+        next.add(exceptionId);
+      }
+      return next;
+    });
+  };
+
+  const handleBulkRevoke = useCallback(async () => {
+    if (selectedExceptions.size === 0) return;
+    setBulkRevoking(true);
+    setRevokeError(null);
+    const failures: string[] = [];
+    for (const id of selectedExceptions) {
+      try {
+        await vulnerabilityApi.revokeRiskException(id);
+      } catch {
+        failures.push(id);
+      }
+    }
+    setSelectedExceptions(new Set());
+    setBulkRevoking(false);
+    if (failures.length > 0) {
+      setRevokeError(
+        `Failed to revoke ${failures.length} of ${selectedExceptions.size} selected exceptions.`
+      );
+    }
+  }, [selectedExceptions]);
+
+  return (
+    <div className="page-container">
+      <PageHeader
+        title="Patch priorities"
+        description="Manage patch remediation queue, track SLA compliance, and review CVE exposure."
+      />
+
+      {allLoading && <StatePanel title="Loading" message="Loading patch data…" tone="loading" />}
+      {anyError && <StatePanel title="Error" message="Failed to load patch data" tone="error" />}
+
+      {!allLoading && !anyError && (
+        <>
+          {/* SLA Compliance metrics */}
+          {slaCompliance.data?.data && (
+            <section className="card">
+              <div className="card-header">
+                <h2>SLA compliance</h2>
+              </div>
+              <div className="card-body">
+                <div className="metric-grid">
+                  <MetricCard
+                    label="Critical patches"
+                    value={(slaCompliance.data.data as SLAMetric).critical}
+                    detail="due within 14 days"
+                    tone="critical"
+                  />
+                  <MetricCard
+                    label="High-severity patches"
+                    value={(slaCompliance.data.data as SLAMetric).high}
+                    detail="due within 30 days"
+                    tone="warning"
+                  />
+                  <MetricCard
+                    label="Total patches"
+                    value={(slaCompliance.data.data as SLAMetric).total}
+                    detail="pending review"
+                    tone="default"
+                  />
+                </div>
+              </div>
+            </section>
+          )}
+
+          {/* Patch inventory with search */}
+          {patchPriorities.data?.data && patchPriorities.data.data.length > 0 && (
+            <section className="card">
+              <div className="card-header">
+                <h2>Patch inventory</h2>
+                <p>{patchPriorities.data.data.length} patches</p>
+              </div>
+              <div className="card-body">
+                <div style={{ marginBottom: "1rem" }}>
+                  <input
+                    type="text"
+                    placeholder="Search patches by ID or resource name…"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    style={{
+                      width: "100%",
+                      padding: "0.5rem",
+                      border: "1px solid var(--border-color)",
+                      borderRadius: "4px",
+                    }}
+                  />
+                </div>
+                <div style={{ overflowX: "auto" }}>
+                  <table style={{ width: "100%", borderCollapse: "collapse" }}>
+                    <thead>
+                      <tr style={{ borderBottom: "1px solid var(--border-color)" }}>
+                        <th style={{ padding: "0.5rem", textAlign: "left" }}>Patch</th>
+                        <th style={{ padding: "0.5rem", textAlign: "left" }}>Severity</th>
+                        <th style={{ padding: "0.5rem", textAlign: "left" }}>Resources</th>
+                        <th style={{ padding: "0.5rem", textAlign: "left" }}>CVEs</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(filteredPatches as PatchPriority[]).map((patch) => (
+                        <tr key={patch.id} style={{ borderBottom: "1px solid var(--border-color)" }}>
+                          <td style={{ padding: "0.5rem" }}>{patch.patch_id}</td>
+                          <td style={{ padding: "0.5rem" }}>
+                            <StatusBadge status={patch.severity} label={patch.severity} />
+                          </td>
+                          <td style={{ padding: "0.5rem" }}>{patch.resource_count}</td>
+                          <td style={{ padding: "0.5rem" }}>{patch.cve_count}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </section>
+          )}
+
+          {/* CVE exposure */}
+          {exposures.data?.data && exposures.data.data.length > 0 && (
+            <section className="card">
+              <div className="card-header">
+                <h2>CVE exposure</h2>
+                <p>{exposures.data.data.length} CVEs affecting inventory</p>
+              </div>
+              <div className="card-body">
+                <div style={{ overflowX: "auto" }}>
+                  <table style={{ width: "100%", borderCollapse: "collapse" }}>
+                    <thead>
+                      <tr style={{ borderBottom: "1px solid var(--border-color)" }}>
+                        <th style={{ padding: "0.5rem", textAlign: "left" }}>CVE</th>
+                        <th style={{ padding: "0.5rem", textAlign: "left" }}>Severity</th>
+                        <th style={{ padding: "0.5rem", textAlign: "left" }}>Resources</th>
+                        <th style={{ padding: "0.5rem", textAlign: "left" }}>Patch available</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(exposures.data.data as CVEExposure[]).map((cve) => (
+                        <tr key={cve.cve_id} style={{ borderBottom: "1px solid var(--border-color)" }}>
+                          <td style={{ padding: "0.5rem" }}>{cve.cve_id}</td>
+                          <td style={{ padding: "0.5rem" }}>
+                            <StatusBadge status={cve.severity} label={cve.severity} />
+                          </td>
+                          <td style={{ padding: "0.5rem" }}>{cve.affected_resources}</td>
+                          <td style={{ padding: "0.5rem" }}>
+                            {cve.patch_available ? "✓" : "—"}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </section>
+          )}
+
+          {/* Risk exceptions */}
+          {riskExceptions.data?.data && riskExceptions.data.data.length > 0 && (
+            <section className="card">
+              <div className="card-header">
+                <h2>Risk exceptions</h2>
+                <p>
+                  {selectedExceptions.size > 0
+                    ? `${selectedExceptions.size} selected`
+                    : `${riskExceptions.data.data.length} active exceptions`}
+                </p>
+              </div>
+              <div className="card-body">
+                {revokeError && (
+                  <div
+                    style={{
+                      marginBottom: "1rem",
+                      padding: "0.5rem",
+                      backgroundColor: "var(--tone-critical-background)",
+                      color: "var(--tone-critical-text)",
+                      borderRadius: "4px",
+                    }}
+                  >
+                    {revokeError}
+                  </div>
+                )}
+                {selectedExceptions.size > 0 && (
+                  <button
+                    onClick={handleBulkRevoke}
+                    disabled={bulkRevoking}
+                    style={{
+                      marginBottom: "1rem",
+                      padding: "0.5rem 1rem",
+                      backgroundColor: "var(--tone-critical-background)",
+                      color: "var(--tone-critical-text)",
+                      border: "none",
+                      borderRadius: "4px",
+                      cursor: bulkRevoking ? "not-allowed" : "pointer",
+                    }}
+                  >
+                    {bulkRevoking
+                      ? "Revoking..."
+                      : `Revoke ${selectedExceptions.size} exception${selectedExceptions.size > 1 ? "s" : ""}`}
+                  </button>
+                )}
+                <div style={{ overflowX: "auto" }}>
+                  <table style={{ width: "100%", borderCollapse: "collapse" }}>
+                    <thead>
+                      <tr style={{ borderBottom: "1px solid var(--border-color)" }}>
+                        <th style={{ padding: "0.5rem", textAlign: "center" }}>
+                          <input
+                            type="checkbox"
+                            checked={
+                              selectedExceptions.size > 0 &&
+                              selectedExceptions.size ===
+                                (riskExceptions.data.data as RiskException[]).length
+                            }
+                            onChange={(e) => {
+                              if (e.target.checked) {
+                                setSelectedExceptions(
+                                  new Set((riskExceptions.data.data as RiskException[]).map((r) => r.id))
+                                );
+                              } else {
+                                setSelectedExceptions(new Set());
+                              }
+                            }}
+                            style={{ cursor: "pointer" }}
+                          />
+                        </th>
+                        <th style={{ padding: "0.5rem", textAlign: "left" }}>Resource</th>
+                        <th style={{ padding: "0.5rem", textAlign: "left" }}>CVE</th>
+                        <th style={{ padding: "0.5rem", textAlign: "left" }}>Reason</th>
+                        <th style={{ padding: "0.5rem", textAlign: "left" }}>Expires</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(riskExceptions.data.data as RiskException[]).map((exc) => (
+                        <tr key={exc.id} style={{ borderBottom: "1px solid var(--border-color)" }}>
+                          <td style={{ padding: "0.5rem", textAlign: "center" }}>
+                            <input
+                              type="checkbox"
+                              checked={selectedExceptions.has(exc.id)}
+                              onChange={() => handleToggleException(exc.id)}
+                              style={{ cursor: "pointer" }}
+                            />
+                          </td>
+                          <td style={{ padding: "0.5rem" }}>{exc.resource_name}</td>
+                          <td style={{ padding: "0.5rem" }}>{exc.cve_id}</td>
+                          <td style={{ padding: "0.5rem", fontSize: "0.875rem" }}>
+                            {exc.reason}
+                          </td>
+                          <td style={{ padding: "0.5rem", fontSize: "0.875rem" }}>
+                            {new Date(exc.expires_at).toLocaleDateString()}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </section>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
