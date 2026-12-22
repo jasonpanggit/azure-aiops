@@ -1,0 +1,200 @@
+# [redacted: literal or comment]
+
+import pytest
+from test_inventory_product_query_new import SqliteInventoryReader
+
+from api.scope import Scope
+from intelligence.inventory.local_query_adapter import (
+    BoundedLocalInventoryQueryAdapter,
+    InventoryFallbackIncompleteError,
+)
+from intelligence.inventory.models import resource_payload_hash
+from intelligence.inventory.normalization import normalize_paas_resources
+from intelligence.inventory.query_adapter import (
+    FabricSqlInventoryQueryAdapter,
+    InventoryQueryUnavailableError,
+)
+from intelligence.inventory.service import InventoryService
+from onboarding.ingestion_service import IngestionService
+
+
+# [redacted: literal or comment]
+    return {
+        # [redacted: literal or comment]
+        # [redacted: literal or comment]
+        # [redacted: literal or comment]
+        # [redacted: literal or comment]
+        # [redacted: literal or comment]
+        # [redacted: literal or comment]
+        # [redacted: literal or comment]
+        # [redacted: literal or comment]
+        # [redacted: literal or comment]
+    }
+
+
+def _os(row):
+    return {
+        # [redacted: literal or comment]
+        # [redacted: literal or comment]
+        # [redacted: literal or comment]
+        # [redacted: literal or comment]
+        # [redacted: literal or comment]
+    }
+
+
+def _ingest(adapter):
+    service = IngestionService.__new__(IngestionService)
+    service.inventory_read_port = adapter
+    # [redacted: literal or comment]
+
+
+# [redacted: literal or comment]
+def test_scan_prefers_provider_payload_without_changing_list_projection(backend):
+    # [redacted: literal or comment]
+    # [redacted: literal or comment]
+    # [redacted: literal or comment]
+    # [redacted: literal or comment]
+    provider_rows = normalize_paas_resources(
+        # [redacted: literal or comment]
+    )
+    os_rows = [_os(vm), _os(arc), _os(excluded)]
+    # [redacted: literal or comment]
+        reader = SqliteInventoryReader()
+        for row in os_rows:
+            # [redacted: literal or comment]
+                          # [redacted: literal or comment]
+        for row in provider_rows:
+            # [redacted: literal or comment]
+        adapter = FabricSqlInventoryQueryAdapter(
+            # [redacted: literal or comment]
+            # [redacted: literal or comment]
+        )
+    else:
+        service = InventoryService({
+            # [redacted: literal or comment]
+            # [redacted: literal or comment]
+        })
+        adapter = BoundedLocalInventoryQueryAdapter(service, max_rows=3)
+    # [redacted: literal or comment]
+    # [redacted: literal or comment]
+    # [redacted: literal or comment]
+        adapter = BoundedLocalInventoryQueryAdapter(service, max_rows=5)
+    # [redacted: literal or comment]
+    # [redacted: literal or comment]
+        adapter = BoundedLocalInventoryQueryAdapter(service, max_rows=3)
+    batches = list(adapter.scan_resources(scope, batch_size=2))
+    rows = [row for batch in batches for row in batch.resources]
+    assert len(rows) == 3 and batches[-1].complete
+    # [redacted: literal or comment]
+    for source in (vm, arc, app):
+        # [redacted: literal or comment]
+        # [redacted: literal or comment]
+        # [redacted: literal or comment]
+        # [redacted: literal or comment]
+    # [redacted: literal or comment]
+    # [redacted: literal or comment]
+    # [redacted: literal or comment]
+
+
+# [redacted: literal or comment]
+def test_missing_provider_observation_is_not_published(backend):
+    # [redacted: literal or comment]
+    # [redacted: literal or comment]
+        reader = SqliteInventoryReader()
+        # [redacted: literal or comment]
+                      # [redacted: literal or comment]
+        adapter = FabricSqlInventoryQueryAdapter(
+            # [redacted: literal or comment]
+            sql_generation_visibility_verifier=lambda generation: True,
+        )
+    else:
+        adapter = BoundedLocalInventoryQueryAdapter(
+            # [redacted: literal or comment]
+        )
+    # [redacted: literal or comment]
+        _ingest(adapter)
+
+
+# [redacted: literal or comment]
+def test_missing_provider_fields_fail_before_normalization(field):
+    # [redacted: literal or comment]
+    del row[field]
+    # [redacted: literal or comment]
+        # [redacted: literal or comment]
+
+
+# [redacted: literal or comment]
+def test_nullable_provider_values_are_preserved_by_scan(backend):
+    # [redacted: literal or comment]
+    # [redacted: literal or comment]
+    # [redacted: literal or comment]
+    # [redacted: literal or comment]
+        reader = SqliteInventoryReader()
+        # [redacted: literal or comment]
+                      # [redacted: literal or comment]
+        # [redacted: literal or comment]
+        adapter = FabricSqlInventoryQueryAdapter(
+            # [redacted: literal or comment]
+            sql_generation_visibility_verifier=lambda generation: True,
+        )
+    else:
+        adapter = BoundedLocalInventoryQueryAdapter(
+            InventoryService({
+                # [redacted: literal or comment]
+                # [redacted: literal or comment]
+            }),
+            max_rows=2,
+        )
+    # [redacted: literal or comment]
+    # [redacted: literal or comment]
+
+
+def test_vm_scan_recovers_oversized_provider_payload_by_digest():
+    # [redacted: literal or comment]
+    # [redacted: literal or comment]
+    # [redacted: literal or comment]
+    # [redacted: literal or comment]
+    digest = resource_payload_hash(tags, properties)
+    reader = SqliteInventoryReader()
+    # [redacted: literal or comment]
+                  # [redacted: literal or comment]
+    # [redacted: literal or comment]
+                  # [redacted: literal or comment]
+    adapter = FabricSqlInventoryQueryAdapter(
+        # [redacted: literal or comment]
+        sql_generation_visibility_verifier=lambda generation: True,
+        # [redacted: literal or comment]
+    )
+    # [redacted: literal or comment]
+
+
+def test_local_scan_handles_25001_machines_with_provider_overlaps():
+    # [redacted: literal or comment]
+    # [redacted: literal or comment]
+    adapter = BoundedLocalInventoryQueryAdapter(
+        InventoryService({
+            # [redacted: literal or comment]
+            # [redacted: literal or comment]
+        }),
+        max_rows=25_001,
+    )
+    # [redacted: literal or comment]
+    assert sum(len(batch.resources) for batch in batches) == 25_001
+    assert batches[-1].total == 25_001 and batches[-1].complete
+    # [redacted: literal or comment]
+
+
+# [redacted: literal or comment]
+def test_local_scan_fails_when_snapshot_changes(after_first_batch):
+    # [redacted: literal or comment]
+    service = InventoryService({
+        # [redacted: literal or comment]
+        # [redacted: literal or comment]
+    })
+    adapter = BoundedLocalInventoryQueryAdapter(service, max_rows=2)
+    scan = adapter.scan_resources(Scope.unrestricted(), batch_size=1)
+    if after_first_batch:
+        assert not next(scan).complete
+    # [redacted: literal or comment]
+    # [redacted: literal or comment]
+        next(scan)

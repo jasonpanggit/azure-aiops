@@ -1,0 +1,383 @@
+{
+  "description": "Private inactive source recovery; no execution, staging, commits, worktree mutation, or cloud access. Screening is not proof of safety. Originals remain in their candidate worktrees.",
+  "comparison_reference": "a8984d3a4ed9e66ec13b67c5ae4c6940cb921fe1",
+  "state_scope": "Active planning state is Phase 03.7; this user-directed offline recovery is separate and does not change phase status or approvals.",
+  "scanner": "gitleaks 8.30.1 stdin per candidate; default rules; allow comments ignored; diagnostics captured privately in memory; no recursive scan. Prior scans are not current-byte scans.",
+  "prior_flag_policy": "Previously credential-flagged paths withheld without reading contents.",
+  "worktrees": [
+    {
+      "name": "wt-gold-strict-evidence",
+      "head": "0462e772b4fa0d34aac7c1f8b32330bfc0161029",
+      "changed_paths": 7,
+      "staged_count": 0,
+      "untracked_count": 0
+    },
+    {
+      "name": "wt-snapshot-declared-scope",
+      "head": "734435745ad8d5d7ff804d68e088e8a231a194ba",
+      "changed_paths": 5,
+      "staged_count": 0,
+      "untracked_count": 0
+    },
+    {
+      "name": "wt-maintenance-batch-replay",
+      "head": "f1f91bf6f1a757526a19301bfa9dc339545e8db9",
+      "changed_paths": 1,
+      "staged_count": 0,
+      "untracked_count": 0
+    }
+  ],
+  "entries": [
+    {
+      "worktree": "wt-gold-strict-evidence",
+      "head": "0462e772b4fa0d34aac7c1f8b32330bfc0161029",
+      "path": "src/api/runtime.py",
+      "status_xy": " M",
+      "old_path": null,
+      "index_state": " ",
+      "worktree_state": "M",
+      "variants": [],
+      "disposition": "withheld; previously credential-flagged path; no contents read or scanned"
+    },
+    {
+      "worktree": "wt-gold-strict-evidence",
+      "head": "0462e772b4fa0d34aac7c1f8b32330bfc0161029",
+      "path": "src/fabric/gold_grounding_client.py",
+      "status_xy": " M",
+      "old_path": null,
+      "index_state": " ",
+      "worktree_state": "M",
+      "variants": [
+        {
+          "origin": "working-tree bytes; index unchanged from source HEAD",
+          "original_sha256": "94ecab782f837c631e6bc65e393d08ca98d783dbe45188241dd827a5302aae77",
+          "index_blob": "7504faee40cece3e747d2b3c98f91295d695129d",
+          "main_sha256": "2ddea36252c060ab44cc6f5da4f56f8bc2935da7d2da93a78edb81887927a1ff",
+          "current_bytes_gitleaks": "clean",
+          "exact_archive_matches": [],
+          "redaction_counts": {
+            "uuid": 0,
+            "url_authority": 1,
+            "email": 0,
+            "ip": 0,
+            "hostname": 1
+          },
+          "sanitized_sha256": "98d591dc0e6c370ccc9bcc06bbdba70c814c1ab972e6ec9843ac9606f8067280",
+          "sanitized_gitleaks": "clean",
+          "snapshot": "wt-gold-strict-evidence/src/fabric/gold_grounding_client.py.txt",
+          "persisted_snapshot_gitleaks": "clean",
+          "sanitized_exact_archive_matches": []
+        }
+      ],
+      "disposition": "copied as inactive text"
+    },
+    {
+      "worktree": "wt-gold-strict-evidence",
+      "head": "0462e772b4fa0d34aac7c1f8b32330bfc0161029",
+      "path": "src/fabric_pipelines/gold_grounding_contract.py",
+      "status_xy": " M",
+      "old_path": null,
+      "index_state": " ",
+      "worktree_state": "M",
+      "variants": [
+        {
+          "origin": "working-tree bytes; index unchanged from source HEAD",
+          "original_sha256": "7165b11929f704fa6b3693634958ab90db5d69f23203ac13e8eb4f017cebf588",
+          "index_blob": "af03774a99b7f6b3891f8abd529a1ffc75d38af7",
+          "main_sha256": "ab20952a494beb3a4b77352604c9447f66776ee05229016f4e38edcdab2cf09a",
+          "current_bytes_gitleaks": "clean",
+          "exact_archive_matches": [],
+          "redaction_counts": {
+            "uuid": 0,
+            "url_authority": 0,
+            "email": 0,
+            "ip": 0,
+            "hostname": 0
+          },
+          "sanitized_sha256": "7165b11929f704fa6b3693634958ab90db5d69f23203ac13e8eb4f017cebf588",
+          "sanitized_gitleaks": "clean",
+          "snapshot": "wt-gold-strict-evidence/src/fabric_pipelines/gold_grounding_contract.py.txt",
+          "persisted_snapshot_gitleaks": "clean",
+          "sanitized_exact_archive_matches": []
+        }
+      ],
+      "disposition": "copied as inactive text"
+    },
+    {
+      "worktree": "wt-gold-strict-evidence",
+      "head": "0462e772b4fa0d34aac7c1f8b32330bfc0161029",
+      "path": "src/operations/gold_grounding_specialist.py",
+      "status_xy": " M",
+      "old_path": null,
+      "index_state": " ",
+      "worktree_state": "M",
+      "variants": [
+        {
+          "origin": "working-tree bytes; index unchanged from source HEAD",
+          "original_sha256": "6170d60eb43a8c601f42b781f47ee71ab9b9a9ce75d5af82460aef90d350ca2e",
+          "index_blob": "5619f1b8a7092372c9c7acb2600de26059c11179",
+          "main_sha256": "632c960a5ac69bb1b22abf8e1a780d2aafcfe00fcaf044c468c70025e252322e",
+          "current_bytes_gitleaks": "clean",
+          "exact_archive_matches": [],
+          "redaction_counts": {
+            "uuid": 0,
+            "url_authority": 0,
+            "email": 0,
+            "ip": 0,
+            "hostname": 0
+          },
+          "sanitized_sha256": "6170d60eb43a8c601f42b781f47ee71ab9b9a9ce75d5af82460aef90d350ca2e",
+          "sanitized_gitleaks": "clean",
+          "snapshot": "wt-gold-strict-evidence/src/operations/gold_grounding_specialist.py.txt",
+          "persisted_snapshot_gitleaks": "clean",
+          "sanitized_exact_archive_matches": []
+        }
+      ],
+      "disposition": "copied as inactive text"
+    },
+    {
+      "worktree": "wt-gold-strict-evidence",
+      "head": "0462e772b4fa0d34aac7c1f8b32330bfc0161029",
+      "path": "tests/test_gold_grounded_finding.py",
+      "status_xy": " M",
+      "old_path": null,
+      "index_state": " ",
+      "worktree_state": "M",
+      "variants": [
+        {
+          "origin": "working-tree bytes; index unchanged from source HEAD",
+          "original_sha256": "90d11b04e55dcc38f5b67a834939ba22444523627f1ef7e338fd31089f9415ad",
+          "index_blob": "147d40220749352261cc409a8d2c11fdd5e6db19",
+          "main_sha256": "9411b2c3902f71284fa160242edccc1bab0279da9fdf5983dc09f51b362ae169",
+          "current_bytes_gitleaks": "clean",
+          "exact_archive_matches": [],
+          "redaction_counts": {
+            "uuid": 0,
+            "url_authority": 1,
+            "email": 0,
+            "ip": 0,
+            "hostname": 1
+          },
+          "sanitized_sha256": "72c6d2e04600ba52e6f0f3adc146f41467ef798e07d2a04943c42290e0fda612",
+          "sanitized_gitleaks": "clean",
+          "snapshot": "wt-gold-strict-evidence/tests/test_gold_grounded_finding.py.txt",
+          "persisted_snapshot_gitleaks": "clean",
+          "sanitized_exact_archive_matches": []
+        }
+      ],
+      "disposition": "copied as inactive text"
+    },
+    {
+      "worktree": "wt-gold-strict-evidence",
+      "head": "0462e772b4fa0d34aac7c1f8b32330bfc0161029",
+      "path": "tests/test_gold_grounding_client.py",
+      "status_xy": " M",
+      "old_path": null,
+      "index_state": " ",
+      "worktree_state": "M",
+      "variants": [],
+      "disposition": "withheld; previously credential-flagged path; no contents read or scanned"
+    },
+    {
+      "worktree": "wt-gold-strict-evidence",
+      "head": "0462e772b4fa0d34aac7c1f8b32330bfc0161029",
+      "path": "tests/test_gold_grounding_specialist.py",
+      "status_xy": " M",
+      "old_path": null,
+      "index_state": " ",
+      "worktree_state": "M",
+      "variants": [],
+      "disposition": "withheld; previously credential-flagged path; no contents read or scanned"
+    },
+    {
+      "worktree": "wt-snapshot-declared-scope",
+      "head": "734435745ad8d5d7ff804d68e088e8a231a194ba",
+      "path": "src/api/routers/copilot.py",
+      "status_xy": " M",
+      "old_path": null,
+      "index_state": " ",
+      "worktree_state": "M",
+      "variants": [
+        {
+          "origin": "working-tree bytes; index unchanged from source HEAD",
+          "original_sha256": "ad9306f9ee6b98e885827002ca4c5aaf92b6a378d9ad6f4eb5fdb7e6e195d7d2",
+          "index_blob": "ef2737d9e4b109a3f421f2801eb1797b78548662",
+          "main_sha256": "77aece507f4260ce92a2ef29f94062ad9c10543e36b1a9bd960c69a12ed76346",
+          "current_bytes_gitleaks": "clean",
+          "exact_archive_matches": [],
+          "redaction_counts": {
+            "uuid": 0,
+            "url_authority": 0,
+            "email": 0,
+            "ip": 0,
+            "hostname": 0
+          },
+          "sanitized_sha256": "ad9306f9ee6b98e885827002ca4c5aaf92b6a378d9ad6f4eb5fdb7e6e195d7d2",
+          "sanitized_gitleaks": "clean",
+          "snapshot": "wt-snapshot-declared-scope/src/api/routers/copilot.py.txt",
+          "persisted_snapshot_gitleaks": "clean",
+          "sanitized_exact_archive_matches": []
+        }
+      ],
+      "disposition": "copied as inactive text"
+    },
+    {
+      "worktree": "wt-snapshot-declared-scope",
+      "head": "734435745ad8d5d7ff804d68e088e8a231a194ba",
+      "path": "src/api/routers/mcp.py",
+      "status_xy": " M",
+      "old_path": null,
+      "index_state": " ",
+      "worktree_state": "M",
+      "variants": [
+        {
+          "origin": "working-tree bytes; index unchanged from source HEAD",
+          "original_sha256": "a186ba7bf04de665b36966ab6e436008831dd2458c345f72a88378b14c78a70f",
+          "index_blob": "c8dee01156dbd4590aac39a3b0e2120e286eb9f8",
+          "main_sha256": "c61112a7bfe954471eba871a078ce781648646e9dde98fd553902183adea6dfa",
+          "current_bytes_gitleaks": "clean",
+          "exact_archive_matches": [],
+          "redaction_counts": {
+            "uuid": 0,
+            "url_authority": 0,
+            "email": 0,
+            "ip": 0,
+            "hostname": 0
+          },
+          "sanitized_sha256": "a186ba7bf04de665b36966ab6e436008831dd2458c345f72a88378b14c78a70f",
+          "sanitized_gitleaks": "clean",
+          "snapshot": "wt-snapshot-declared-scope/src/api/routers/mcp.py.txt",
+          "persisted_snapshot_gitleaks": "clean",
+          "sanitized_exact_archive_matches": []
+        }
+      ],
+      "disposition": "copied as inactive text"
+    },
+    {
+      "worktree": "wt-snapshot-declared-scope",
+      "head": "734435745ad8d5d7ff804d68e088e8a231a194ba",
+      "path": "src/operations/page_context.py",
+      "status_xy": " M",
+      "old_path": null,
+      "index_state": " ",
+      "worktree_state": "M",
+      "variants": [
+        {
+          "origin": "working-tree bytes; index unchanged from source HEAD",
+          "original_sha256": "34f382140420336721df4ffeed881fcbb82afd11d6c1f8e4d7ccd29ff758e0da",
+          "index_blob": "992bbe8a0f4367e1709897cb4003e14ba8ab53ad",
+          "main_sha256": "814fc49da0b387532b97257528e83e3e772ba5dfe1c8c3f110a3d56dfcc2f8ef",
+          "current_bytes_gitleaks": "clean",
+          "exact_archive_matches": [],
+          "redaction_counts": {
+            "uuid": 0,
+            "url_authority": 0,
+            "email": 0,
+            "ip": 0,
+            "hostname": 0
+          },
+          "sanitized_sha256": "34f382140420336721df4ffeed881fcbb82afd11d6c1f8e4d7ccd29ff758e0da",
+          "sanitized_gitleaks": "clean",
+          "snapshot": "wt-snapshot-declared-scope/src/operations/page_context.py.txt",
+          "persisted_snapshot_gitleaks": "clean",
+          "sanitized_exact_archive_matches": []
+        }
+      ],
+      "disposition": "copied as inactive text"
+    },
+    {
+      "worktree": "wt-snapshot-declared-scope",
+      "head": "734435745ad8d5d7ff804d68e088e8a231a194ba",
+      "path": "tests/test_api_copilot_snapshot.py",
+      "status_xy": " M",
+      "old_path": null,
+      "index_state": " ",
+      "worktree_state": "M",
+      "variants": [
+        {
+          "origin": "working-tree bytes; index unchanged from source HEAD",
+          "original_sha256": "1e3900af5522282458e333d4b240b1cb8dc07df895be7653bbbeb35e650f43fd",
+          "index_blob": "b4ca54c55201d5d8f5dd7f1e281b524acb4cbbeb",
+          "main_sha256": "00044582d4a5166ede79de18c5ccf6af939bb9d8acf37fffeeaf657f606e835d",
+          "current_bytes_gitleaks": "clean",
+          "exact_archive_matches": [],
+          "redaction_counts": {
+            "uuid": 0,
+            "url_authority": 0,
+            "email": 1,
+            "ip": 0,
+            "hostname": 1
+          },
+          "sanitized_sha256": "a4c011490ca261755107a2fa6c3280622af3ed8610576faf5540dae6c1b2e1fb",
+          "sanitized_gitleaks": "clean",
+          "snapshot": "wt-snapshot-declared-scope/tests/test_api_copilot_snapshot.py.txt",
+          "persisted_snapshot_gitleaks": "clean",
+          "sanitized_exact_archive_matches": []
+        }
+      ],
+      "disposition": "copied as inactive text"
+    },
+    {
+      "worktree": "wt-snapshot-declared-scope",
+      "head": "734435745ad8d5d7ff804d68e088e8a231a194ba",
+      "path": "tests/test_page_context.py",
+      "status_xy": " M",
+      "old_path": null,
+      "index_state": " ",
+      "worktree_state": "M",
+      "variants": [
+        {
+          "origin": "working-tree bytes; index unchanged from source HEAD",
+          "original_sha256": "ca11c3c2663464b800f30e18b30f96b0ea1300f1c12a170f974a8da541c26206",
+          "index_blob": "24490af9f76df4220d6531fa4b08a2ca0114d50c",
+          "main_sha256": "fade2d58cda3b8a958c00549468d5cfaf87e1aeee8aafda724da70aaa020f587",
+          "current_bytes_gitleaks": "clean",
+          "exact_archive_matches": [],
+          "redaction_counts": {
+            "uuid": 0,
+            "url_authority": 0,
+            "email": 0,
+            "ip": 0,
+            "hostname": 0
+          },
+          "sanitized_sha256": "ca11c3c2663464b800f30e18b30f96b0ea1300f1c12a170f974a8da541c26206",
+          "sanitized_gitleaks": "clean",
+          "snapshot": "wt-snapshot-declared-scope/tests/test_page_context.py.txt",
+          "persisted_snapshot_gitleaks": "clean",
+          "sanitized_exact_archive_matches": []
+        }
+      ],
+      "disposition": "copied as inactive text"
+    },
+    {
+      "worktree": "wt-maintenance-batch-replay",
+      "head": "f1f91bf6f1a757526a19301bfa9dc339545e8db9",
+      "path": "tests/test_ontology_agent_maintenance.py",
+      "status_xy": " M",
+      "old_path": null,
+      "index_state": " ",
+      "worktree_state": "M",
+      "variants": [],
+      "disposition": "withheld; previously credential-flagged path; no contents read or scanned"
+    }
+  ],
+  "verification": {
+    "copy_hash_verification": "passed",
+    "persisted_snapshot_gitleaks": "each copied snapshot rescanned individually via stdin",
+    "metadata_recheck": "HEAD and porcelain status checked; clean index blobs verified against HEAD; unchanged current file SHA-256 verified for processed files",
+    "archive_comparison": "Exact-byte comparison of archive files with same source basename; all candidate original hashes also checked against recorded hashes in listed prior JSON/CSV manifests. Cross-name archive content not read and cannot be excluded. Sanitized output bytes were also compared to same-basename archive files.",
+    "archive_manifests_checked": [
+      "manifest.json",
+      "preserved-review/manifest.json",
+      "extra-ledger/manifest.json",
+      "new-session/manifest.json",
+      "stashes/manifest.json",
+      "semantic-reconciliation/manifest.json",
+      "branch-residuals/withheld-reconciliation/manifest.csv",
+      "branch-nontest-reconciled/manifest.csv",
+      "old-checkout/manifest.csv"
+    ],
+    "errors": [],
+    "notes": "Previously flagged paths were not read; therefore no hashes or main/archive comparisons are claimed for them. No staged variants or untracked files existed. No tests or historical code executed."
+  }
+}

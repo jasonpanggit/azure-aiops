@@ -1,0 +1,204 @@
+{
+  "scope": "Four explicitly named candidate worktrees; inactive historical source only. No source or tests executed; no cloud contact or worktree mutation.",
+  "reference": {
+    "requested_current_main": "a8984d3a4ed9e66ec13b67c5ae4c6940cb921fe1",
+    "origin_main_at_review": "a8984d3a4ed9e66ec13b67c5ae4c6940cb921fe1",
+    "local_main_at_review": "1e1b751b160f33cb16481cf6c43653beb5801f8b",
+    "note": "origin/main matches requested baseline; local main ref differs; comparisons use requested origin/main commit."
+  },
+  "scanner": {
+    "version": "8.30.1",
+    "method": "individual complete candidate bytes via stdin, offline, ignore inline allows, 100% redaction, default rules, isolated HOME and ignore path",
+    "prior_scans": "historical manifests describe earlier scans, not current worktree bytes",
+    "limitation": "screening is conservative and does not guarantee absence of secrets"
+  },
+  "entries": [
+    {
+      "worktree": "wt-incremental-freshness",
+      "source_head": "232cf4ea523e42928332af9d81a1db8f87f44d99",
+      "source_path": "src/ontology_discovery/incremental.py",
+      "git_status": " M",
+      "index_state": "unchanged from HEAD; no staged changes",
+      "index_blob": "6012899d01ca237787a3677a571da7a43bcc1ba0",
+      "worktree_state": "tracked unstaged modification",
+      "prior_scan": "not evidence for current bytes",
+      "current_scan_original": "clean",
+      "original_sha256": "e4b4da31b3ab3097426972d22ccc4a4a0adcb260071fda35adae9f081cd19c64",
+      "redacted_lines": 0,
+      "sanitized_sha256": "e4b4da31b3ab3097426972d22ccc4a4a0adcb260071fda35adae9f081cd19c64",
+      "current_scan_sanitized": "clean",
+      "main_comparison": "exact bytes differ",
+      "archive_comparison": {
+        "method": "byte comparison of path-associated archive snapshots selected by manifest hashes, including content-addressed snapshots",
+        "matches": []
+      },
+      "disposition": "preserved-inactive",
+      "preserved_as": "wt-incremental-freshness/src/ontology_discovery/incremental.py.txt",
+      "saved_bytes_verified": true
+    },
+    {
+      "worktree": "wt-incremental-freshness",
+      "source_head": "232cf4ea523e42928332af9d81a1db8f87f44d99",
+      "source_path": "tests/test_ontology_discovery_incremental.py",
+      "git_status": " M",
+      "index_state": "unchanged from HEAD; no staged changes",
+      "index_blob": "e8fac2919b827686aa3f113eb043928484c6a666",
+      "worktree_state": "tracked unstaged modification",
+      "prior_scan": "not evidence for current bytes",
+      "current_scan_original": "clean",
+      "original_sha256": "57f9b0da6190c0d2346a8f7d495693e50a2c503d52af249ea70ded4a25eb66f9",
+      "redacted_lines": 3,
+      "sanitized_sha256": "08b3d52dd8a5477abab5fe0ee68e775c4df27c49ba1e12e9336a0a971980c4eb",
+      "current_scan_sanitized": "clean",
+      "main_comparison": "exact bytes differ",
+      "archive_comparison": {
+        "method": "byte comparison of path-associated archive snapshots selected by manifest hashes, including content-addressed snapshots",
+        "matches": []
+      },
+      "disposition": "preserved-inactive",
+      "preserved_as": "wt-incremental-freshness/tests/test_ontology_discovery_incremental.py.txt",
+      "saved_bytes_verified": true
+    },
+    {
+      "worktree": "wt-platform-scope",
+      "source_head": "e30d64d4b2c5031afb046f0e1b9c7962420f69f8",
+      "source_path": "src/api/routers/fabric_medallion.py",
+      "git_status": " M",
+      "index_state": "unchanged from HEAD; no staged changes",
+      "index_blob": "797f760d88b09f48f8ab7d428b50f21e1a8b324a",
+      "worktree_state": "tracked unstaged modification",
+      "prior_scan": "not evidence for current bytes",
+      "current_scan_original": "clean",
+      "original_sha256": "8ede2786bb1e35db1d8d86b4d49165fad476c508f61de18048b15ab1486fe423",
+      "redacted_lines": 0,
+      "sanitized_sha256": "8ede2786bb1e35db1d8d86b4d49165fad476c508f61de18048b15ab1486fe423",
+      "current_scan_sanitized": "clean",
+      "main_comparison": "exact bytes differ",
+      "archive_comparison": {
+        "method": "byte comparison of path-associated archive snapshots selected by manifest hashes, including content-addressed snapshots",
+        "matches": []
+      },
+      "disposition": "preserved-inactive",
+      "preserved_as": "wt-platform-scope/src/api/routers/fabric_medallion.py.txt",
+      "saved_bytes_verified": true
+    },
+    {
+      "worktree": "wt-platform-scope",
+      "source_head": "e30d64d4b2c5031afb046f0e1b9c7962420f69f8",
+      "source_path": "tests/test_api_http.py",
+      "git_status": " M",
+      "index_state": "unchanged from HEAD; no staged changes",
+      "index_blob": "2c48810862d65076828e13c58dc1fdb0894661a1",
+      "worktree_state": "tracked unstaged modification",
+      "prior_scan": "not evidence for current bytes",
+      "disposition": "omitted-prior-credential-or-opaque-flag",
+      "reason": "Prior archive metadata flags this source path; current bytes, baseline and index were not opened.",
+      "current_scan": "not performed",
+      "original_sha256": null,
+      "sanitized_sha256": null
+    },
+    {
+      "worktree": "wt-ontology-freshness",
+      "source_head": "6d37c0442ceeb5d2b8bf843c91fb438803295d39",
+      "source_path": "src/ontology_discovery/incremental.py",
+      "git_status": " M",
+      "index_state": "unchanged from HEAD; no staged changes",
+      "index_blob": "6012899d01ca237787a3677a571da7a43bcc1ba0",
+      "worktree_state": "tracked unstaged modification",
+      "prior_scan": "not evidence for current bytes",
+      "current_scan_original": "clean",
+      "original_sha256": "1a4f45a08406d6a954842d46dd097afa51f227d5809b847ee2561cebe92d4a16",
+      "redacted_lines": 0,
+      "sanitized_sha256": "1a4f45a08406d6a954842d46dd097afa51f227d5809b847ee2561cebe92d4a16",
+      "current_scan_sanitized": "clean",
+      "main_comparison": "exact bytes differ",
+      "archive_comparison": {
+        "method": "byte comparison of path-associated archive snapshots selected by manifest hashes, including content-addressed snapshots",
+        "matches": []
+      },
+      "disposition": "preserved-inactive",
+      "preserved_as": "wt-ontology-freshness/src/ontology_discovery/incremental.py.txt",
+      "saved_bytes_verified": true
+    },
+    {
+      "worktree": "wt-ontology-freshness",
+      "source_head": "6d37c0442ceeb5d2b8bf843c91fb438803295d39",
+      "source_path": "tests/test_ontology_discovery_incremental.py",
+      "git_status": " M",
+      "index_state": "unchanged from HEAD; no staged changes",
+      "index_blob": "e8fac2919b827686aa3f113eb043928484c6a666",
+      "worktree_state": "tracked unstaged modification",
+      "prior_scan": "not evidence for current bytes",
+      "current_scan_original": "clean",
+      "original_sha256": "3f2603b928a515733bbf90246881179b9eae27498533bdf15eb9444c708022ec",
+      "redacted_lines": 3,
+      "sanitized_sha256": "d435d6110b9e9d2d1485928bf461f00bf718295fbf17ad48373f0f0b8dddcae6",
+      "current_scan_sanitized": "clean",
+      "main_comparison": "exact bytes differ",
+      "archive_comparison": {
+        "method": "byte comparison of path-associated archive snapshots selected by manifest hashes, including content-addressed snapshots",
+        "matches": []
+      },
+      "disposition": "preserved-inactive",
+      "preserved_as": "wt-ontology-freshness/tests/test_ontology_discovery_incremental.py.txt",
+      "saved_bytes_verified": true
+    },
+    {
+      "worktree": "wt-pytest-failure-gate",
+      "source_head": "6d37c0442ceeb5d2b8bf843c91fb438803295d39",
+      "source_path": "scripts/assert_expected_pytest_failures.py",
+      "git_status": "??",
+      "index_state": "untracked",
+      "index_blob": null,
+      "worktree_state": "untracked",
+      "prior_scan": "not evidence for current bytes",
+      "current_scan_original": "clean",
+      "original_sha256": "0451332b0027721c89805b8b13b8cea8f95e20a44c95136f9ab1bf024e077627",
+      "redacted_lines": 0,
+      "sanitized_sha256": "0451332b0027721c89805b8b13b8cea8f95e20a44c95136f9ab1bf024e077627",
+      "current_scan_sanitized": "clean",
+      "main_comparison": "path absent at requested baseline",
+      "archive_comparison": {
+        "method": "byte comparison of path-associated archive snapshots selected by manifest hashes, including content-addressed snapshots",
+        "matches": [
+          {
+            "representation": "exact original bytes",
+            "path": "old-checkout/source/scripts/assert_expected_pytest_failures.py.txt"
+          }
+        ]
+      },
+      "disposition": "omitted-exact-existing-archive"
+    },
+    {
+      "worktree": "wt-pytest-failure-gate",
+      "source_head": "6d37c0442ceeb5d2b8bf843c91fb438803295d39",
+      "source_path": "tests/test_expected_pytest_failures.py",
+      "git_status": "??",
+      "index_state": "untracked",
+      "index_blob": null,
+      "worktree_state": "untracked",
+      "prior_scan": "not evidence for current bytes",
+      "current_scan_original": "clean",
+      "original_sha256": "fdc5e4d9fad0d883325ccf8ba92fd6b3c791164c9e55c7000dbc2e8176151fcc",
+      "redacted_lines": 1,
+      "sanitized_sha256": "23c44c0b197490e8ae8a490cd62a70ffeb7b18b0c8c1599d1d144ab414631333",
+      "current_scan_sanitized": "clean",
+      "main_comparison": "path absent at requested baseline",
+      "archive_comparison": {
+        "method": "byte comparison of path-associated archive snapshots selected by manifest hashes, including content-addressed snapshots",
+        "matches": []
+      },
+      "disposition": "preserved-inactive",
+      "preserved_as": "wt-pytest-failure-gate/tests/test_expected_pytest_failures.py.txt",
+      "saved_bytes_verified": true
+    }
+  ],
+  "verification": {
+    "result": "pass",
+    "issues": [],
+    "checked": "Original source HEADs, index blobs, status inventories and readable candidate hashes unchanged since processing; retained snapshot bytes and SHA-256, inert suffix, private modes, and exact output inventory checked. Previously flagged path not opened or hashed.",
+    "archive_metadata_crosscheck": "All archive manifest.json, manifest.csv and snapshots.csv records checked for candidate SHA-256; matching safe path-associated snapshots compared byte-for-byte. Comparisons rely on archive manifest coverage; no unrelated archive content was scanned.",
+    "tests": "Historical code and tests were not run.",
+    "constraints": "No credentials tested, cloud contacted, worktrees mutated, or changes staged or committed."
+  }
+}

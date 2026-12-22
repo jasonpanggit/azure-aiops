@@ -1,0 +1,576 @@
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from scripts.collect_ontology_evidence import (
+    EvidenceCollectionError,
+    _list_fixed_paths,
+    _probe_maintenance_denial,
+    build_closed_record,
+    decode_identity_claims,
+    sanitize_closed_record,
+    summarize_arg_observation,
+    summarize_lifecycle_documents,
+)
+
+
+def _jwt(payload: dict[str, object]) -> str:
+    import base64
+
+    encoded = base64.urlsafe_b64encode(
+        # [redacted: literal or comment]
+    # [redacted: literal or comment]
+    # [redacted: literal or comment]
+
+
+def test_managed_identity_claims_are_hashed_and_token_is_never_retained() -> None:
+    token = _jwt(
+        {
+            # [redacted: literal or comment]
+            # [redacted: literal or comment]
+            # [redacted: literal or comment]
+            # [redacted: literal or comment]
+        }
+    )
+
+    claims = decode_identity_claims(token)
+
+    assert set(claims) == {
+        # [redacted: literal or comment]
+        # [redacted: literal or comment]
+        # [redacted: literal or comment]
+        # [redacted: literal or comment]
+    }
+    # [redacted: literal or comment]
+    assert token not in json.dumps(claims)
+
+
+def test_missing_optional_onelake_prefix_is_an_empty_observation() -> None:
+    class MissingPath(Exception):
+        status_code = 404
+
+    class Client:
+        def get_paths(self, **_: object) -> object:
+            raise MissingPath
+
+    # [redacted: literal or comment]
+
+
+def test_onelake_authorization_failure_remains_blocking() -> None:
+    class Forbidden(Exception):
+        status_code = 403
+
+    class Client:
+        def get_paths(self, **_: object) -> object:
+            raise Forbidden
+
+    # [redacted: literal or comment]
+        # [redacted: literal or comment]
+
+
+def test_maintenance_probe_accepts_only_authenticated_forbidden(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class Response:
+        status_code = 403
+
+        @staticmethod
+        def json() -> dict[str, object]:
+            # [redacted: literal or comment]
+
+    observed: dict[str, object] = {}
+
+    def post(url: str, **kwargs: object) -> Response:
+        observed.update(url=url, **kwargs)
+        return Response()
+
+    monkeypatch.setattr(
+        # [redacted: literal or comment]
+        post,
+    )
+    result = _probe_maintenance_denial(
+        {
+            # [redacted: literal or comment]
+        },
+        # [redacted: literal or comment]
+        # [redacted: literal or comment]
+    )
+
+    # [redacted: literal or comment]
+    # [redacted: literal or comment]
+        # [redacted: literal or comment]
+    )
+
+    Response.status_code = 401
+    # [redacted: literal or comment]
+        _probe_maintenance_denial(
+            # [redacted: literal or comment]
+            # [redacted: literal or comment]
+            # [redacted: literal or comment]
+        )
+
+
+def test_closed_record_rejects_raw_sensitive_values_and_write_capabilities() -> None:
+    safe = build_closed_record(
+        identity={
+            # [redacted: literal or comment]
+            # [redacted: literal or comment]
+            # [redacted: literal or comment]
+            # [redacted: literal or comment]
+        },
+        observations={
+            # [redacted: literal or comment]
+            # [redacted: literal or comment]
+            # [redacted: literal or comment]
+        },
+        capabilities={
+            # [redacted: literal or comment]
+            # [redacted: literal or comment]
+            # [redacted: literal or comment]
+            # [redacted: literal or comment]
+        },
+    )
+
+    # [redacted: literal or comment]
+    # [redacted: literal or comment]
+    # [redacted: literal or comment]
+    # [redacted: literal or comment]
+    assert sanitize_closed_record(safe) == safe
+
+    for key, value in (
+        # [redacted: literal or comment]
+        # [redacted: literal or comment]
+        # [redacted: literal or comment]
+        # [redacted: literal or comment]
+        # [redacted: literal or comment]
+        # [redacted: literal or comment]
+    ):
+        # [redacted: literal or comment]
+            sanitize_closed_record({key: value})
+
+    for capabilities in (
+        # [redacted: literal or comment]
+        # [redacted: literal or comment]
+        # [redacted: literal or comment]
+        # [redacted: literal or comment]
+        # [redacted: literal or comment]
+    ):
+        # [redacted: literal or comment]
+            build_closed_record(
+                identity={
+                    # [redacted: literal or comment]
+                    # [redacted: literal or comment]
+                    # [redacted: literal or comment]
+                    # [redacted: literal or comment]
+                },
+                observations={},
+                capabilities=capabilities,
+            )
+
+
+def test_closed_record_requires_exact_managed_identity_hashes() -> None:
+    # [redacted: literal or comment]
+        build_closed_record(
+            # [redacted: literal or comment]
+            observations={},
+            capabilities={
+                # [redacted: literal or comment]
+                # [redacted: literal or comment]
+                # [redacted: literal or comment]
+                # [redacted: literal or comment]
+            },
+        )
+
+
+def test_lifecycle_documents_reduce_to_closed_hashes_counts_and_states() -> None:
+    fixture = {
+        # [redacted: literal or comment]
+        # [redacted: literal or comment]
+            {
+                # [redacted: literal or comment]
+                # [redacted: literal or comment]
+                # [redacted: literal or comment]
+                # [redacted: literal or comment]
+                # [redacted: literal or comment]
+                # [redacted: literal or comment]
+                    # [redacted: literal or comment]
+                    # [redacted: literal or comment]
+                    # [redacted: literal or comment]
+                ],
+                # [redacted: literal or comment]
+                # [redacted: literal or comment]
+                # [redacted: literal or comment]
+                # [redacted: literal or comment]
+            }
+        ],
+    }
+    registry = {
+        # [redacted: literal or comment]
+        # [redacted: literal or comment]
+            {
+                # [redacted: literal or comment]
+                # [redacted: literal or comment]
+            }
+            # [redacted: literal or comment]
+        ],
+    }
+    state = {
+        # [redacted: literal or comment]
+        # [redacted: literal or comment]
+            {
+                # [redacted: literal or comment]
+                # [redacted: literal or comment]
+                # [redacted: literal or comment]
+                # [redacted: literal or comment]
+                    # [redacted: literal or comment]
+                    # [redacted: literal or comment]
+                    # [redacted: literal or comment]
+                ],
+                # [redacted: literal or comment]
+                    # [redacted: literal or comment]
+                        # [redacted: literal or comment]
+                        # [redacted: literal or comment]
+                        # [redacted: literal or comment]
+                        # [redacted: literal or comment]
+                    },
+                    # [redacted: literal or comment]
+                        # [redacted: literal or comment]
+                        # [redacted: literal or comment]
+                        # [redacted: literal or comment]
+                        # [redacted: literal or comment]
+                    },
+                    # [redacted: literal or comment]
+                        # [redacted: literal or comment]
+                        # [redacted: literal or comment]
+                        # [redacted: literal or comment]
+                        # [redacted: literal or comment]
+                    },
+                },
+            }
+        ],
+    }
+
+    facts = summarize_lifecycle_documents(
+        fixture=fixture,
+        registry=registry,
+        state=state,
+    )
+
+    # [redacted: literal or comment]
+    # [redacted: literal or comment]
+    # [redacted: literal or comment]
+    # [redacted: literal or comment]
+    # [redacted: literal or comment]
+    # [redacted: literal or comment]
+    # [redacted: literal or comment]
+        # [redacted: literal or comment]
+        # [redacted: literal or comment]
+        # [redacted: literal or comment]
+    ]
+    rendered = json.dumps(facts, sort_keys=True)
+    for raw in (
+        # [redacted: literal or comment]
+        # [redacted: literal or comment]
+        # [redacted: literal or comment]
+        # [redacted: literal or comment]
+        # [redacted: literal or comment]
+        # [redacted: literal or comment]
+    ):
+        assert raw not in rendered
+
+
+def test_closed_record_accepts_only_sanitized_lifecycle_facts() -> None:
+    identity = {
+        # [redacted: literal or comment]
+        # [redacted: literal or comment]
+        # [redacted: literal or comment]
+        # [redacted: literal or comment]
+    }
+    observations = {
+        # [redacted: literal or comment]
+        for name, char in zip(
+            # [redacted: literal or comment]
+            # [redacted: literal or comment]
+            strict=True,
+        )
+    }
+    facts = {
+        # [redacted: literal or comment]
+            # [redacted: literal or comment]
+            # [redacted: literal or comment]
+            # [redacted: literal or comment]
+        }
+    }
+    record = build_closed_record(
+        identity=identity,
+        observations=observations,
+        capabilities={
+            # [redacted: literal or comment]
+            # [redacted: literal or comment]
+            # [redacted: literal or comment]
+            # [redacted: literal or comment]
+        },
+        facts=facts,
+    )
+    # [redacted: literal or comment]
+
+    # [redacted: literal or comment]
+        build_closed_record(
+            identity=identity,
+            observations=observations,
+            capabilities={
+                # [redacted: literal or comment]
+                # [redacted: literal or comment]
+                # [redacted: literal or comment]
+                # [redacted: literal or comment]
+            },
+            # [redacted: literal or comment]
+        )
+
+
+def test_lifecycle_summary_derives_durable_run_batch_reconciliation_and_dispatch() -> None:
+    # [redacted: literal or comment]
+    tagged_resource_id = (
+        # [redacted: literal or comment]
+        # [redacted: literal or comment]
+    )
+    marker = (
+        # [redacted: literal or comment]
+        # [redacted: literal or comment]
+    )
+    fixture = {
+        # [redacted: literal or comment]
+        # [redacted: literal or comment]
+        # [redacted: literal or comment]
+            {
+                # [redacted: literal or comment]
+                # [redacted: literal or comment]
+                # [redacted: literal or comment]
+                # [redacted: literal or comment]
+                # [redacted: literal or comment]
+                # [redacted: literal or comment]
+                # [redacted: literal or comment]
+                # [redacted: literal or comment]
+                # [redacted: literal or comment]
+                # [redacted: literal or comment]
+            }
+        ],
+    }
+    registry = {
+        # [redacted: literal or comment]
+        # [redacted: literal or comment]
+            {
+                # [redacted: literal or comment]
+                # [redacted: literal or comment]
+                # [redacted: literal or comment]
+                # [redacted: literal or comment]
+                # [redacted: literal or comment]
+                    # [redacted: literal or comment]
+                    # [redacted: literal or comment]
+                    # [redacted: literal or comment]
+                    # [redacted: literal or comment]
+                },
+            }
+        ],
+    }
+    state = {
+        # [redacted: literal or comment]
+        # [redacted: literal or comment]
+            {
+                # [redacted: literal or comment]
+                # [redacted: literal or comment]
+                # [redacted: literal or comment]
+                # [redacted: literal or comment]
+                # [redacted: literal or comment]
+                # [redacted: literal or comment]
+                # [redacted: literal or comment]
+                # [redacted: literal or comment]
+                # [redacted: literal or comment]
+                    # [redacted: literal or comment]
+                    # [redacted: literal or comment]
+                },
+                # [redacted: literal or comment]
+                    {
+                        # [redacted: literal or comment]
+                        # [redacted: literal or comment]
+                    },
+                    {
+                        # [redacted: literal or comment]
+                        # [redacted: literal or comment]
+                    },
+                ],
+            }
+        ],
+        # [redacted: literal or comment]
+            {
+                # [redacted: literal or comment]
+                # [redacted: literal or comment]
+                # [redacted: literal or comment]
+                # [redacted: literal or comment]
+                # [redacted: literal or comment]
+                # [redacted: literal or comment]
+                    # [redacted: literal or comment]
+                        {
+                            # [redacted: literal or comment]
+                            # [redacted: literal or comment]
+                                # [redacted: literal or comment]
+                            ),
+                        }
+                    ],
+                    # [redacted: literal or comment]
+                    # [redacted: literal or comment]
+                },
+                # [redacted: literal or comment]
+                    # [redacted: literal or comment]
+                    # [redacted: literal or comment]
+                    # [redacted: literal or comment]
+                },
+            }
+        ],
+        # [redacted: literal or comment]
+        # [redacted: literal or comment]
+            {
+                # [redacted: literal or comment]
+                # [redacted: literal or comment]
+                # [redacted: literal or comment]
+                # [redacted: literal or comment]
+                # [redacted: literal or comment]
+                # [redacted: literal or comment]
+                # [redacted: literal or comment]
+                # [redacted: literal or comment]
+                    fixture_id: {
+                        # [redacted: literal or comment]
+                        # [redacted: literal or comment]
+                        # [redacted: literal or comment]
+                        # [redacted: literal or comment]
+                    }
+                },
+            }
+        ],
+        # [redacted: literal or comment]
+            {
+                # [redacted: literal or comment]
+                # [redacted: literal or comment]
+                # [redacted: literal or comment]
+                # [redacted: literal or comment]
+                # [redacted: literal or comment]
+                # [redacted: literal or comment]
+                # [redacted: literal or comment]
+            }
+        ],
+        # [redacted: literal or comment]
+            {
+                # [redacted: literal or comment]
+                # [redacted: literal or comment]
+                # [redacted: literal or comment]
+                # [redacted: literal or comment]
+                # [redacted: literal or comment]
+                # [redacted: literal or comment]
+                # [redacted: literal or comment]
+                # [redacted: literal or comment]
+                # [redacted: literal or comment]
+                # [redacted: literal or comment]
+                # [redacted: literal or comment]
+            }
+        ],
+        # [redacted: literal or comment]
+    }
+    dispatch = {
+        # [redacted: literal or comment]
+            {
+                # [redacted: literal or comment]
+                # [redacted: literal or comment]
+                # [redacted: literal or comment]
+                # [redacted: literal or comment]
+                # [redacted: literal or comment]
+                # [redacted: literal or comment]
+                # [redacted: literal or comment]
+                # [redacted: literal or comment]
+                # [redacted: literal or comment]
+                    # [redacted: literal or comment]
+                    # [redacted: literal or comment]
+                    # [redacted: literal or comment]
+                },
+            }
+        ]
+    }
+
+    facts = summarize_lifecycle_documents(
+        fixture=fixture,
+        registry=registry,
+        state=state,
+        dispatch=dispatch,
+    )
+
+    # [redacted: literal or comment]
+    # [redacted: literal or comment]
+    # [redacted: literal or comment]
+    # [redacted: literal or comment]
+    # [redacted: literal or comment]
+    # [redacted: literal or comment]
+        # [redacted: literal or comment]
+        # [redacted: literal or comment]
+        # [redacted: literal or comment]
+        # [redacted: literal or comment]
+    }
+    # [redacted: literal or comment]
+    # [redacted: literal or comment]
+        # [redacted: literal or comment]
+    )
+    rendered = json.dumps(facts, sort_keys=True)
+    for raw in (
+        fixture_id,
+        tagged_resource_id,
+        marker,
+        # [redacted: literal or comment]
+        # [redacted: literal or comment]
+        # [redacted: literal or comment]
+        # [redacted: literal or comment]
+        # [redacted: literal or comment]
+        # [redacted: literal or comment]
+        # [redacted: literal or comment]
+    ):
+        assert raw not in rendered
+
+
+def test_arg_summary_requires_one_exact_coordinator_marker_without_raw_values() -> None:
+    marker = (
+        # [redacted: literal or comment]
+        # [redacted: literal or comment]
+    )
+    resource_id = (
+        # [redacted: literal or comment]
+        # [redacted: literal or comment]
+    )
+    summary = summarize_arg_observation(
+        [
+            {
+                # [redacted: literal or comment]
+                # [redacted: literal or comment]
+                # [redacted: literal or comment]
+            }
+        ],
+        # [redacted: literal or comment]
+    )
+
+    # [redacted: literal or comment]
+    # [redacted: literal or comment]
+    # [redacted: literal or comment]
+    assert resource_id not in json.dumps(summary)
+    assert marker not in json.dumps(summary)
+
+    ambiguous = summarize_arg_observation(
+        [
+            {
+                # [redacted: literal or comment]
+                # [redacted: literal or comment]
+                # [redacted: literal or comment]
+            }
+            # [redacted: literal or comment]
+        ],
+        # [redacted: literal or comment]
+    )
+    # [redacted: literal or comment]
+    # [redacted: literal or comment]

@@ -19,6 +19,12 @@ Snapshots retain their historical whitespace, including trailing blank lines,
 where needed to preserve the recorded content hashes. These are intentional
 archive-only exceptions to whitespace checks.
 
+The `candidate-worktree-recovery-*` directories retain distinct candidate
+worktree variants; `candidate-old-paths-recovery` records the subsequent OLD
+checkout reconciliation. Its two test snapshots are heavily redacted and
+intentionally incomplete: lines containing literals or comments were removed.
+The manifests record duplicates and withheld candidates as well as snapshots.
+
 Future work is to reconcile the retained implementations and tests against
 current code, resolve the documented scope, concurrency, provenance and
 semantic-model compatibility questions, and independently review any proposed
