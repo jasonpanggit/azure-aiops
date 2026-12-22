@@ -1,8 +1,155 @@
 from __future__ import annotations
 
+import math
+import re
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from threading import Lock
+from time import monotonic
 
 from onboarding.query_contract import QuerySpec
+
+MONITOR_LINEAGE_NAME = "monitor_alert_lineage"
+MONITOR_LINEAGE_VERSION = "arg-monitor-alert-lineage-v1"
+MONITOR_LINEAGE_PAGE_SIZE = 21
+_SUBSCRIPTION_ID = r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}"
+_ARM_COMPONENT = r"[a-z0-9_][a-z0-9_.-]*"
+_ARM_RESOURCE = re.compile(
+    rf"/subscriptions/({_SUBSCRIPTION_ID})(?:/resourcegroups/{_ARM_COMPONENT})?"
+    rf"/providers/{_ARM_COMPONENT}(?:/{_ARM_COMPONENT}/{_ARM_COMPONENT})+",
+    re.ASCII | re.IGNORECASE,
+)
+
+
+@dataclass(frozen=True, kw_only=True)
+class MonitorAlertLineageSpec(QuerySpec):
+    """Fixed query and the exact source binding from which it was built."""
+
+    resource_id: str
+    since: datetime
+    until: datetime
+
+    @property
+    def subscription_id(self) -> str:
+        return self.resource_id.split("/")[2]
+
+
+@dataclass(frozen=True, kw_only=True)
+class MonitorLineageSourceBinding:
+    """Fixed scope of the configured connection publisher, not permission to send."""
+
+    root: Path
+    connection_id: str
+    tenant_id: str
+    subscription_id: str
+
+
+@dataclass(frozen=True)
+class MonitorLineageSendPermit:
+    """One exact private request, issued inside the admitted publisher run."""
+
+    binding: MonitorLineageSourceBinding
+    spec: MonitorAlertLineageSpec
+    run_id: str
+    deadline: float
+    assert_lease_held: Callable[[], None] = field(repr=False)
+    _lock: Lock = field(default_factory=Lock, init=False, repr=False, compare=False)
+    _used: bool = field(default=False, init=False, compare=False)
+    _revoked: bool = field(default=False, init=False, compare=False)
+
+    def assert_available(self) -> None:
+        with self._lock:
+            self._assert_unused()
+            self._remaining()
+
+    def authorize_send(self) -> float:
+        """Commit the one-shot handoff; revocation cannot cancel a started request."""
+        with self._lock:
+            self._assert_unused()
+            self._remaining()
+            self.assert_lease_held()
+            remaining = self._remaining()
+            object.__setattr__(self, "_used", True)
+            return remaining
+
+    def remaining_time(self) -> float:
+        with self._lock:
+            return self._remaining()
+
+    def assert_response_current(self) -> None:
+        with self._lock:
+            self._remaining()
+            if not self._used:
+                raise PermissionError("Monitor request was not authorized")
+            self.assert_lease_held()
+            self._remaining()
+
+    def revoke(self) -> None:
+        with self._lock:
+            object.__setattr__(self, "_revoked", True)
+
+    def _assert_unused(self) -> None:
+        if self._used or not self.run_id:
+            raise PermissionError("Monitor request is not authorized")
+
+    def _remaining(self) -> float:
+        remaining = self.deadline - monotonic()
+        if self._revoked or not math.isfinite(remaining) or remaining <= 0:
+            raise TimeoutError("Monitor request is no longer current")
+        return remaining
+
+
+def is_monitor_lineage_spec(spec: QuerySpec) -> bool:
+    """Reserve each contract discriminator independently of scope routing."""
+    return (
+        isinstance(spec, MonitorAlertLineageSpec)
+        or getattr(spec, "name", None) == MONITOR_LINEAGE_NAME
+        or getattr(spec, "source_family", None) == MONITOR_LINEAGE_NAME
+        or getattr(spec, "version", None) == MONITOR_LINEAGE_VERSION
+    )
+
+
+def monitor_alert_lineage_query(
+    resource_id: str, since: datetime, until: datetime,
+) -> MonitorAlertLineageSpec:
+    """Build the only allowed one-page query from an exact ARM resource."""
+    if not isinstance(resource_id, str) or not _ARM_RESOURCE.fullmatch(resource_id):
+        raise ValueError("Monitor lineage requires an exact ARM resource.")
+    if any(not isinstance(value, datetime) or value.utcoffset() is None for value in (since, until)):
+        raise ValueError("Monitor lineage requires zoned bounds.")
+    since, until = since.astimezone(UTC), until.astimezone(UTC)
+    if not timedelta(0) <= until - since <= timedelta(hours=24):
+        raise ValueError("Monitor lineage interval is invalid.")
+    target = resource_id.casefold()
+    start, end = (dt.isoformat().replace("+00:00", "Z") for dt in (since, until))
+    return MonitorAlertLineageSpec(
+        name=MONITOR_LINEAGE_NAME,
+        table="AlertsManagementResources",
+        query=(
+            "AlertsManagementResources "
+            "| where type =~ 'microsoft.alertsmanagement/alerts' "
+            "| extend essentials=properties.essentials "
+            f"| where tostring(essentials.targetResource) =~ '{target}' "
+            f"| where todatetime(essentials.startDateTime) >= datetime({start}) "
+            f"and todatetime(essentials.startDateTime) <= datetime({end}) "
+            "| project id, type, tenantId, subscriptionId, properties=bag_pack('essentials', "
+            "bag_pack('targetResource', tostring(essentials.targetResource), "
+            "'targetResourceId', tostring(essentials.targetResourceId), "
+            "'startDateTime', tostring(essentials.startDateTime), "
+            "'alertState', iff(tostring(essentials.alertState) in~ ('New','Acknowledged','Closed'), "
+            "tostring(essentials.alertState), ''), "
+            "'severity', iff(tostring(essentials.severity) in~ ('Sev0','Sev1','Sev2','Sev3','Sev4'), "
+            f"tostring(essentials.severity), ''))) | order by id asc | take {MONITOR_LINEAGE_PAGE_SIZE}"
+        ),
+        incremental=False,
+        version=MONITOR_LINEAGE_VERSION,
+        source_family=MONITOR_LINEAGE_NAME,
+        resource_id=target,
+        since=since,
+        until=until,
+    )
 
 
 def inventory_workspace_query() -> QuerySpec:

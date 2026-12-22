@@ -6,8 +6,10 @@ import math
 import re
 import subprocess  # nosec B404
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Protocol
@@ -16,7 +18,11 @@ from urllib.parse import parse_qs, quote, urlparse
 import httpx
 from azure.core.exceptions import AzureError
 
-from intelligence.vulnerability.acquisition import QueryExecutionReceipt
+from intelligence.vulnerability.acquisition import (
+    AcquisitionFailureCode,
+    ProviderQueryError,
+    QueryExecutionReceipt,
+)
 
 from .arg_partitioning import (
     HASH_PARTITION_COUNTS,
@@ -28,6 +34,15 @@ from .arg_query_execution import (
     ARG_ENDPOINT,
     MAX_ARG_QUERY_REQUESTS,
     sent_query_digest,
+)
+from .query_catalog import (
+    MONITOR_LINEAGE_NAME,
+    MONITOR_LINEAGE_PAGE_SIZE,
+    MonitorAlertLineageSpec,
+    MonitorLineageSendPermit,
+    MonitorLineageSourceBinding,
+    is_monitor_lineage_spec,
+    monitor_alert_lineage_query,
 )
 from .query_contract import QuerySpec
 
@@ -434,6 +449,42 @@ class AzureMonitorDiagnosticSettingsClient:
         )
 
 
+def _unique_arg_members(items: list[tuple[str, Any]]) -> dict[str, Any]:
+    members = dict(items)
+    if len(members) != len(items):
+        raise ValueError("ARG response contains duplicate members")
+    return members
+
+
+_PRIVATE_MONITOR_REQUEST = ContextVar("private_monitor_request", default=False)
+_PRIVATE_MONITOR_LOGGERS = (
+    "httpx", "httpcore.connection", "httpcore.http11", "httpcore.http2", "httpcore.proxy", "httpcore.socks",
+    "azure.core.pipeline.policies.http_logging_policy",
+    "azure.core.pipeline.transport._requests_basic",
+    "azure.identity._internal.aad_client_base",
+    "azure.identity._internal.get_token_mixin",
+    "msal.application", "msal.authority", "msal.oauth2cli.oauth2", "msal.token_cache",
+    "urllib3.connectionpool", "urllib3.util.retry",
+)
+
+
+def _allow_transport_log(_record: logging.LogRecord) -> bool:
+    return not _PRIVATE_MONITOR_REQUEST.get()
+
+
+@contextmanager
+def _private_monitor_transport() -> Iterator[None]:
+    # The same client libraries serve ordinary queries. Suppress only the
+    # records emitted on this request's synchronous credential/transport path.
+    for name in _PRIVATE_MONITOR_LOGGERS:
+        logging.getLogger(name).addFilter(_allow_transport_log)
+    token = _PRIVATE_MONITOR_REQUEST.set(True)
+    try:
+        yield
+    finally:
+        _PRIVATE_MONITOR_REQUEST.reset(token)
+
+
 class AzureResourceGraphClient:
     """Query scoped ARG pages with at most three retries per page by default."""
 
@@ -469,11 +520,117 @@ class AzureResourceGraphClient:
     def query(self, spec: QuerySpec, scope_ids: list[str]) -> list[dict]:
         return list(self.query_with_metadata(spec, scope_ids).rows)
 
+    @_private_monitor_transport()
+    def query_monitor_lineage_one_page(
+        self,
+        spec: QuerySpec,
+        scope_ids: list[str],
+        *,
+        permit: MonitorLineageSendPermit,
+    ) -> PagedArgQueryResult | AcquisitionFailureCode:
+        """One direct REST request; all negative outcomes are rowless and safe."""
+        failure = AcquisitionFailureCode
+        if type(permit) is not MonitorLineageSendPermit or permit.spec != spec:
+            return failure.AUTHORIZATION_FAILED
+        binding = permit.binding
+        try:
+            if (
+                type(spec) is not MonitorAlertLineageSpec
+                or type(binding) is not MonitorLineageSourceBinding
+                or not binding.root.is_absolute()
+                or not binding.tenant_id
+                or not binding.connection_id
+                or scope_ids != [binding.subscription_id]
+                or spec != monitor_alert_lineage_query(spec.resource_id, spec.since, spec.until)
+                or spec.since.tzinfo is not UTC
+                or spec.until.tzinfo is not UTC
+                or spec.subscription_id != binding.subscription_id.casefold()
+                or self.endpoint != ARG_ENDPOINT
+                or self.api_version != ARG_API_VERSION
+            ):
+                return failure.MALFORMED_RESPONSE
+        except (AttributeError, TypeError, ValueError, OverflowError):
+            return failure.MALFORMED_RESPONSE
+
+        try:
+            permit.assert_available()
+            access_token = self._access_token(spec, scope_ids)
+        except (TimeoutError, httpx.TimeoutException):
+            return failure.PROVIDER_TIMEOUT
+        except (AzureError, PermissionError, RuntimeError):
+            return failure.AUTHORIZATION_FAILED
+        if not isinstance(access_token, str):
+            return failure.AUTHORIZATION_FAILED
+        headers = {"Authorization": f"Bearer {access_token}", "Content-Type": "application/json"}
+        payload = {
+            "subscriptions": list(scope_ids), "query": spec.query, "options": {"$top": MONITOR_LINEAGE_PAGE_SIZE},
+        }
+        try:
+            remaining = permit.authorize_send()
+        except TimeoutError:
+            return failure.PROVIDER_TIMEOUT
+        except (PermissionError, RuntimeError):
+            return failure.AUTHORIZATION_FAILED
+        try:
+            response = self.requester(
+                "POST",
+                self.endpoint,
+                params={"api-version": self.api_version},
+                headers=headers,
+                json=payload,
+                timeout=min(self.timeout, remaining),
+            )
+        except (TimeoutError, httpx.TimeoutException):
+            return failure.PROVIDER_TIMEOUT
+        except (OSError, httpx.TransportError):
+            return failure.PROVIDER_UNAVAILABLE
+        try:
+            permit.assert_response_current()
+        except TimeoutError:
+            return failure.PROVIDER_TIMEOUT
+        except (PermissionError, RuntimeError):
+            return failure.AUTHORIZATION_FAILED
+        if response.status_code in {401, 403}:
+            return failure.AUTHORIZATION_FAILED
+        if response.status_code in {408, 504}:
+            return failure.PROVIDER_TIMEOUT
+        if response.status_code != 200:
+            return failure.PROVIDER_UNAVAILABLE
+        try:
+            payload = response.json(object_pairs_hook=_unique_arg_members)
+            page = payload.get("data") if isinstance(payload, dict) else None
+            if not isinstance(page, list) or any(not isinstance(row, dict) for row in page):
+                return failure.MALFORMED_RESPONSE
+            if _arg_continuation_token(payload, MONITOR_LINEAGE_NAME) or any(
+                alias in payload for alias in ("skip_token", "skipToken", "$skipToken")
+            ):
+                return failure.PAGING_INCOMPLETE
+            if _arg_page_total(payload, page, MONITOR_LINEAGE_NAME) != len(page):
+                return failure.MALFORMED_RESPONSE
+        except (TypeError, ValueError):
+            return failure.MALFORMED_RESPONSE
+        except RuntimeError:
+            return failure.PAGING_INCOMPLETE
+        if len(page) >= MONITOR_LINEAGE_PAGE_SIZE:
+            return failure.PAGING_INCOMPLETE
+        try:
+            permit.assert_response_current()
+        except TimeoutError:
+            return failure.PROVIDER_TIMEOUT
+        except (PermissionError, RuntimeError):
+            return failure.AUTHORIZATION_FAILED
+        return PagedArgQueryResult(
+            rows=tuple(page), pages_fetched=1, page_size=MONITOR_LINEAGE_PAGE_SIZE,
+            max_pages=1, complete=True, provider_verified=True,
+        )
+
     def query_with_metadata(
         self,
         spec: QuerySpec,
         scope_ids: list[str],
     ) -> PagedArgQueryResult:
+        if is_monitor_lineage_spec(spec):
+            raise ProviderQueryError(AcquisitionFailureCode.MALFORMED_RESPONSE)
         access_token = self._access_token(spec, scope_ids)
         rows: list[dict] = []
         skip_token: str | None = None
@@ -556,6 +713,8 @@ class AzureResourceGraphClient:
         self, spec: QuerySpec, scope_ids: list[str]
     ) -> PagedArgQueryResult:
         """Read a replacement inventory without paginating across changing rows."""
+        if is_monitor_lineage_spec(spec):
+            raise ProviderQueryError(AcquisitionFailureCode.MALFORMED_RESPONSE)
         access_token = self._access_token(spec, scope_ids)
         trace = _ArgQueryTrace() if spec.name == "resources" else None
         result = self._query_page(spec, scope_ids, access_token)

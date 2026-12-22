@@ -2,16 +2,22 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
+import re
 import shutil
+import stat
 import sys
+import unicodedata
 import uuid
+from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
-from typing import Any
+from types import MappingProxyType
+from typing import Any, BinaryIO
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -49,6 +55,600 @@ SOURCE_PROVENANCE_CONTRACT = "combined-source-provenance/v1"
 _MANIFEST_DERIVED_FIELDS = frozenset(
     {"changedDatasets", "contentHash", "datasets", "integrityHash"}
 )
+_MONITOR_FILE = "._aiops_monitor_lineage.json"
+_MONITOR_SCHEMA = "monitor-lineage/v1"
+_MONITOR_LIMITS = {"activation_input": 512 * 1024, "situation_current": 8 * 1024 * 1024}
+_MONITOR_FACT_DATASETS = frozenset({
+    "entities/Resource", "entities/ResourceGroup", "changes/resource_changes", "relationships/relationships",
+})
+_MONITOR_DECLARATION_FIELDS = {
+    "schema_version", "kind", "owner_run_id", "owner_root", "consumer_role",
+    "ordinary_manifest_digest", "integrity_digest",
+}
+_MONITOR_BODY_FIELDS = {"source_bindings", "coverage", "bundles", "fact_membership"}
+_MONITOR_QUERY = "monitor_alert_lineage"
+_MONITOR_QUERY_VERSION = "arg-monitor-alert-lineage-v1"
+MONITOR_CHANGE_ATTESTATION = "publisher_attested_complete"
+_MONITOR_INVENTORY_TYPES = {"Resource", "VirtualMachine", "ArcServer"}
+_MONITOR_OWNERSHIP = {"owner_key", "scope"}
+_MONITOR_PROVENANCE = {"source_family", "query_version", "observed_at", "ingested_at"}
+_MONITOR_COVERAGE_FIELDS = {
+    "state", "query", "version", "scope", "resource_id", "resource_membership",
+    "window_start", "window_end", "acquisition_attempted_at", "acquisition_completed_at", "expires_at",
+    "pages_fetched", "max_pages", "page_size", "row_count", "provider_verified", "bundle_membership",
+}
+_MONITOR_CHILD_FIELDS = {
+    "incident": {"id", "entity_type", "source_id", "alert_state", "severity"},
+    "situation": {"id", "entity_type", "title", "incident_id", "resource_id", "priority"},
+    "evidence": {"id", "entity_type", "situation_id", "source_id", "resource_id", "alert_state", "severity"},
+    "audit": {"id", "situation_id", "event_type", "evidence_id"},
+    "source_status": {"id", "situation_id", "status", "availability"},
+}
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True, kw_only=True)
+class MonitorLineagePublication:
+    """Private, local-only input to the existing fenced generation transaction."""
+
+    owner_root: Path
+    consumer_role: str
+    body: dict[str, Any]
+
+
+def unavailable_monitor_lineage() -> dict[str, Any]:
+    return {
+        "source_bindings": {},
+        "coverage": {"state": "unavailable"},
+        "bundles": [],
+        "fact_membership": {
+            "change_state": "unavailable", "edge_state": "unavailable",
+            "changes": [], "edges": [], "endpoints": [],
+        },
+    }
+
+
+def _monitor_timestamp(text: Any) -> datetime:
+    if not isinstance(text, str) or not text.endswith("Z"):
+        raise ValueError("Monitor proof timestamp must be UTC")
+    time = datetime.fromisoformat(text)
+    if time.astimezone(UTC).isoformat().replace("+00:00", "Z") != text:
+        raise ValueError("Monitor proof timestamp must be canonical")
+    return time
+
+
+def _monitor_fact(member: Any, types: set[str]) -> bool:
+    return (
+        isinstance(member, dict) and set(member) == {"type", "key", "digest"}
+        and isinstance(member["type"], str) and member["type"] in types
+        and isinstance(member["key"], str) and bool(member["key"])
+        and isinstance(member["digest"], str) and re.fullmatch(r"[a-f0-9]{64}", member["digest"]) is not None
+    )
+
+
+def _monitor_change_partition_proved(paging: Mapping[str, Any], change_keys: Iterable[str]) -> bool:
+    from onboarding.arg_partitioning import (
+        HASH_PARTITION_ALGORITHM,
+        HASH_PARTITION_COUNTS,
+        hash_partition_index,
+    )
+
+    partitioning = paging.get("hash_partitioning")
+    pages = paging["pages_fetched"]
+    if pages == 1:
+        return partitioning is None
+    if pages not in HASH_PARTITION_COUNTS or not isinstance(partitioning, Mapping):
+        return False
+    counts = partitioning.get("row_counts")
+    if (
+        partitioning.get("algorithm") != HASH_PARTITION_ALGORITHM
+        or not isinstance(counts, list) or len(counts) != pages
+        or any(type(count) is not int or not 0 <= count <= paging["page_size"] for count in counts)
+        or sum(counts) != paging["row_count"]
+        or any(type(partitioning.get(field)) is not int or partitioning[field] != paging["row_count"]
+               for field in ("initial_total", "final_total"))
+    ):
+        return False
+    claimed = Counter(hash_partition_index(key, pages) for key in change_keys)
+    return all(count <= counts[bucket] for bucket, count in claimed.items())
+
+
+def _monitor_receipt_matches(
+    receipt: Any, query: str, inventory: Mapping[str, Any], until: datetime, *,
+    change_keys: Iterable[str] = (),
+) -> bool:
+    if (
+        not isinstance(receipt, dict)
+        or set(receipt) != {"query", "version", "subscription", "attempted_at", "completed_at", "row_count"}
+        or receipt["query"] != query or receipt["version"] != "1.0.0"
+        or receipt["subscription"] != inventory["subscriptions"]
+        or type(receipt["row_count"]) is not int or receipt["row_count"] <= 0
+    ):
+        return False
+    outcomes = inventory.get("queries")
+    if not isinstance(outcomes, list):
+        return False
+    matches = [
+        item for item in outcomes if isinstance(item, Mapping) and item.get("query_name") == query
+    ]
+    if len(matches) != 1:
+        return False
+    item = matches[0]
+    paging = item.get("paging")
+    if not isinstance(paging, Mapping) or not all(
+        type(paging.get(field)) is int for field in ("pages_fetched", "max_pages", "page_size", "row_count")
+    ):
+        return False
+    pages = paging["pages_fetched"]
+    attempted = _monitor_timestamp(receipt["attempted_at"])
+    completed = _monitor_timestamp(receipt["completed_at"])
+    return (
+        item.get("outcome_name") == item.get("source_family") == query
+        and item.get("connection_id") == inventory["connection_id"]
+        and item.get("scope") == receipt["subscription"] and item.get("status") == "complete"
+        and paging.get("complete") is True and paging.get("provider_verified") is True
+        and 1 <= pages <= paging["max_pages"]
+        and receipt["row_count"] == paging["row_count"] <= pages * paging["page_size"]
+        and item.get("sequence") == f"{receipt['version']}:{pages}:{receipt['row_count']}"
+        and (query != "resource_changes" or _monitor_change_partition_proved(paging, change_keys))
+        and until <= attempted <= completed < until + timedelta(hours=24)
+        and isinstance(item.get("attempted_at"), str) and datetime.fromisoformat(item["attempted_at"]) == attempted
+        and isinstance(item.get("completed_at"), str) and datetime.fromisoformat(item["completed_at"]) == completed
+    )
+
+
+def _monitor_source_binding_shape(body: dict[str, Any], manifest: Mapping[str, Any]) -> bool:
+    binding, coverage = body["source_bindings"], body["coverage"]
+    scope = coverage.get("scope")
+    inventory = manifest.get("ontologyInventory")
+    if (
+        set(binding) != {"run_id", "scope", "inventory", "changes", "containers"}
+        or binding["run_id"] != manifest.get("runId") or binding["scope"] != scope
+        or set(coverage) != _MONITOR_COVERAGE_FIELDS
+        or not isinstance(scope, dict) or set(scope) != {"connection_id", "tenant_id", "subscription_id", "region"}
+        or not all(isinstance(value, str) and value and value == value.strip() for value in scope.values())
+        or not isinstance(inventory, Mapping)
+        or inventory.get("generation_id") != binding["run_id"]
+        or inventory.get("connection_id") != scope["connection_id"]
+        or inventory.get("tenant_id") != scope["tenant_id"]
+        or inventory.get("subscriptions") != [scope["subscription_id"]]
+        or coverage["query"] != _MONITOR_QUERY or coverage["version"] != _MONITOR_QUERY_VERSION
+    ):
+        return False
+    subscription = scope["subscription_id"]
+    resource = coverage["resource_id"]
+    root = coverage["resource_membership"]
+    since, until, attempted, completed, expires = (
+        _monitor_timestamp(coverage[key]) for key in
+        ("window_start", "window_end", "acquisition_attempted_at", "acquisition_completed_at", "expires_at")
+    )
+    if (
+        not isinstance(resource, str) or resource != resource.casefold()
+        or not resource.startswith(f"/subscriptions/{subscription.casefold()}/")
+        or not _monitor_fact(root, _MONITOR_INVENTORY_TYPES) or root["key"] != resource
+        or since != until - timedelta(hours=24) or not until <= attempted <= completed < expires
+        or coverage["window_end"] != manifest.get("startedAt")
+        or expires != until + timedelta(hours=24)
+        or not _monitor_receipt_matches(
+            binding["changes"], "resource_changes", inventory, until,
+            change_keys=(member["key"] for member in body["fact_membership"]["changes"]),
+        )
+    ):
+        return False
+    if binding["containers"] is not None and not _monitor_receipt_matches(
+        binding["containers"], "resource_containers", inventory, until,
+    ):
+        return False
+    if inventory.get("identity_source") == "inventory":
+        scan = binding["inventory"]
+        return (
+            isinstance(scan, dict) and scan == inventory.get("identity_scan")
+            and scan.get("complete") is True and scan.get("scope") == {"subscription": [subscription]}
+            and bool(scan.get("generation_id")) and type(scan.get("row_count")) is int and scan["row_count"] > 0
+        )
+    return _monitor_receipt_matches(binding["inventory"], "resources", inventory, until)
+
+
+def _monitor_owned_bundle(bundle: dict[str, Any], coverage: dict[str, Any]) -> bool:
+    from situations.materializer import monitor_bundle_ids, monitor_time_in_window
+    from situations.models import stable_id
+
+    scope, owner = coverage["scope"], bundle["owner_key"]
+    for kind, fields in _MONITOR_CHILD_FIELDS.items():
+        child = bundle[kind]
+        if (
+            not isinstance(child, dict) or set(child) != fields | _MONITOR_OWNERSHIP | _MONITOR_PROVENANCE
+            or child["scope"] != scope or child["owner_key"] != owner
+            or any(not isinstance(child[key], str) or not child[key] for key in fields | _MONITOR_PROVENANCE)
+            or child["source_family"] != _MONITOR_QUERY or child["query_version"] != _MONITOR_QUERY_VERSION
+        ):
+            return False
+    incident, situation, evidence = bundle["incident"], bundle["situation"], bundle["evidence"]
+    audit, source = bundle["audit"], bundle["source_status"]
+    ids = {incident["id"], situation["id"], evidence["id"], audit["id"], source["id"]}
+    if (
+        len(ids) != 5 or (incident["entity_type"], situation["entity_type"], evidence["entity_type"])
+        != ("Incident", "Situation", "MonitorAlert")
+        or situation["incident_id"] != incident["id"] or audit["evidence_id"] != evidence["id"]
+        or any(child["situation_id"] != situation["id"] for child in (evidence, audit, source))
+        or incident["source_id"] != evidence["source_id"]
+        or re.fullmatch(
+            rf"/subscriptions/{re.escape(scope['subscription_id'])}/providers/microsoft\.alertsmanagement"
+            r"/alerts/[a-z0-9_][a-z0-9_.-]{0,255}", incident["source_id"], re.IGNORECASE | re.ASCII,
+        ) is None
+        or incident["alert_state"] not in {"New", "Acknowledged", "Closed", "unknown"}
+        or incident["severity"] not in {"Sev0", "Sev1", "Sev2", "Sev3", "Sev4", "unknown"}
+        or any(incident[key] != evidence[key] for key in ("alert_state", "severity"))
+        or situation["title"] != "Azure Monitor alert" or situation["priority"] not in {"P1", "P2", "P3"}
+        or situation["resource_id"] != coverage["resource_id"] or evidence["resource_id"] != coverage["resource_id"]
+        or audit["event_type"] != "materialized" or (source["status"], source["availability"]) != ("succeeded", "available")
+        or any(any(child[field] != incident[field] for field in _MONITOR_PROVENANCE)
+               for child in (situation, evidence, audit, source))
+        or _monitor_timestamp(incident["ingested_at"]) < _monitor_timestamp(coverage["acquisition_completed_at"])
+    ):
+        return False
+    expected_ids = monitor_bundle_ids(scope, incident["source_id"])
+    if (
+        owner != expected_ids["owner_key"]
+        or any(bundle[kind]["id"] != expected_ids[kind] for kind in _MONITOR_CHILD_FIELDS)
+        or not monitor_time_in_window(
+            incident["observed_at"], _monitor_timestamp(coverage["window_start"]),
+            _monitor_timestamp(coverage["window_end"]),
+        )
+    ):
+        return False
+    links = bundle["links"]
+    if not isinstance(links, list) or len(links) != 2:
+        return False
+    expected = [("Incident", incident["id"]), (coverage["resource_membership"]["type"], coverage["resource_id"])]
+    for link, (entity_type, entity_id) in zip(links, expected, strict=True):
+        if (
+            not isinstance(link, dict) or set(link) != _MONITOR_OWNERSHIP | {
+                "id", "situation_id", "entity_type", "entity_id", "evidence_id", "quality",
+            }
+            or link["scope"] != scope or link["owner_key"] != owner or link["quality"] != "resolved"
+            or (link["entity_type"], link["entity_id"]) != (entity_type, entity_id)
+            or link["situation_id"] != situation["id"] or link["evidence_id"] != evidence["id"]
+            or link["id"] != stable_id("link", situation["id"], entity_type, entity_id) or link["id"] in ids
+        ):
+            return False
+        ids.add(link["id"])
+    return True
+
+
+def _monitor_body_shape(body: object, role: str, manifest: Mapping[str, Any]) -> bool:
+    if not isinstance(body, dict) or set(body) != _MONITOR_BODY_FIELDS:
+        return False
+    coverage, bundles = body["coverage"], body["bundles"]
+    if not (
+        isinstance(coverage, dict) and isinstance(bundles, list)
+        and isinstance(body["source_bindings"], dict) and isinstance(body["fact_membership"], dict)
+    ):
+        return False
+    state = coverage.get("state")
+    if state == "unavailable":
+        return body == unavailable_monitor_lineage()
+    if role == "activation_input":
+        facts = body["fact_membership"]
+        if (
+            state not in {"covered_zero", "positive"} or len(bundles) > 20
+            or bool(bundles) != (state == "positive")
+            or any(type(coverage.get(key)) is not int for key in ("row_count", "pages_fetched", "max_pages", "page_size"))
+            or coverage.get("row_count") != len(bundles)
+            or coverage.get("provider_verified") is not True
+            or (coverage.get("pages_fetched"), coverage.get("max_pages"), coverage.get("page_size")) != (1, 1, 21)
+            or set(facts) != {"changes", "edges", "endpoints", "change_state", "edge_state"}
+            or facts["change_state"] != MONITOR_CHANGE_ATTESTATION
+            or facts["edge_state"] not in {"complete", "partial"}
+            or any(not isinstance(facts[key], list) or not minimum <= len(facts[key]) <= maximum
+                   for key, minimum, maximum in (("changes", 1, 20), ("edges", 0, 10), ("endpoints", 1, 11)))
+        ):
+            return False
+        for key, kinds in (
+            ("changes", {"Change"}), ("edges", {"Relationship"}),
+            ("endpoints", _MONITOR_INVENTORY_TYPES | {"ResourceGroup"}),
+        ):
+            if not all(_monitor_fact(member, kinds) for member in facts[key]):
+                return False
+            keys = [member["key"] for member in facts[key]]
+            if keys != sorted(set(keys)):
+                return False
+        if (
+            not _monitor_source_binding_shape(body, manifest)
+            or coverage["resource_membership"] not in facts["endpoints"]
+            or len(facts["changes"]) > body["source_bindings"]["changes"]["row_count"]
+        ):
+            return False
+        bundle_membership = []
+        seen: set[str] = set()
+        child_ids: set[str] = set()
+        for bundle in bundles:
+            if not isinstance(bundle, dict) or set(bundle) != {
+                "owner_key", "incident", "situation", "evidence", "links", "audit", "source_status",
+            }:
+                return False
+            owner = bundle["owner_key"]
+            if not isinstance(owner, str) or not owner or owner in seen or not _monitor_owned_bundle(bundle, coverage):
+                return False
+            owned_ids = {bundle[kind]["id"] for kind in _MONITOR_CHILD_FIELDS} | {link["id"] for link in bundle["links"]}
+            if not child_ids.isdisjoint(owned_ids):
+                return False
+            child_ids.update(owned_ids)
+            seen.add(owner)
+            bundle_membership.append({"key": owner, "digest": _canonical_hash(bundle)})
+        return (
+            coverage.get("bundle_membership") == bundle_membership
+            and [entry["key"] for entry in bundle_membership] == sorted(seen)
+        )
+    if state == "covered_zero":
+        return not bundles and coverage.get("bundle_membership") == []
+    return state == "positive" and bool(bundles) and all(isinstance(item, dict) for item in bundles)
+
+
+@dataclass(frozen=True)
+class _MonitorStoredFact:
+    digest: str
+    subject: str = ""
+    target: str = ""
+    region: str = ""
+
+
+@dataclass(frozen=True)
+class _MonitorFactIndex:
+    members: Mapping[tuple[str, str], _MonitorStoredFact | None]
+    edge_counts: Mapping[str, int]
+
+
+def _monitor_fact_index(
+    rows_by_dataset: Mapping[str, list[dict[str, Any]]],
+    manifest: Mapping[str, Any],
+    wanted: set[tuple[str, str]] | None = None,
+) -> _MonitorFactIndex:
+    """Project committed facts; only the publisher's typed outcome proves exact fresh acquisition."""
+    from onboarding.inventory_coverage import _foreign_arm_subscription
+    from situations.materializer import monitor_time_in_window
+
+    members: dict[tuple[str, str], _MonitorStoredFact | None] = {}
+    edge_counts: dict[str, int] = {}
+    result = _MonitorFactIndex(MappingProxyType(members), MappingProxyType(edge_counts))
+    inventory = manifest.get("ontologyInventory")
+    if not isinstance(inventory, Mapping):
+        return result
+    subscriptions = inventory.get("subscriptions")
+    tenant, connection = inventory.get("tenant_id"), inventory.get("connection_id")
+    if (
+        not isinstance(subscriptions, list) or len(subscriptions) != 1
+        or not all(isinstance(value, str) and value for value in (subscriptions[0], tenant, connection))
+    ):
+        return result
+    subscription = subscriptions[0].casefold()
+    prefix = f"/subscriptions/{subscription}/"
+    stamp = manifest.get("startedAt")
+    try:
+        until = _monitor_timestamp(stamp)
+        since = until - timedelta(hours=24)
+    except (ValueError, OverflowError):
+        return result  # An ordinary generation need not carry a private proof window.
+
+    def remember(
+        kind: str, identity: Any, row: Mapping[str, Any], eligible: bool, *,
+        subject: str = "", target: str = "", region: str = "",
+    ) -> None:
+        if not isinstance(identity, str) or not identity:
+            return
+        key = (kind, identity)
+        if wanted is None or key in wanted:
+            members[key] = (
+                _MonitorStoredFact(_canonical_hash(row), subject, target, region)
+                if eligible and key not in members else None
+            )
+
+    possible_roots: set[str] = set()
+    for row in rows_by_dataset.get("changes/resource_changes", ()):
+        identity, target = row.get("id"), row.get("targetResourceId")
+        props = row.get("properties")
+        raw_target = props.get("targetResourceId") if isinstance(props, Mapping) else None
+        attributes = props.get("changeAttributes") if isinstance(props, Mapping) else None
+        eligible = (
+            isinstance(target, str) and target.startswith(prefix)
+            and not _foreign_arm_subscription(identity, subscription)
+            and row.get("connection_id") == connection and row.get("sourceSystem") == "arg:ResourceChanges"
+            and row.get("lastObservedTimestamp") == stamp
+            and isinstance(raw_target, str) and raw_target.casefold() == target
+            and props.get("changeType") == row.get("changeType")
+            and row.get("changeType") in ("Create", "Update", "Delete")
+            and isinstance(attributes, Mapping) and attributes.get("timestamp") == row.get("changedAt")
+            and monitor_time_in_window(row.get("changedAt"), since, until)
+        )
+        if eligible:
+            possible_roots.add(target)
+        remember("Change", identity, row, eligible, subject=target if eligible else "")
+
+    possible_groups: set[str] = set()
+    for row in rows_by_dataset.get("relationships/relationships", ()):
+        subject, target = row.get("subjectId"), row.get("objectId")
+        candidate = (
+            isinstance(subject, str) and subject in possible_roots
+            and row.get("predicate") == "belongsTo" and row.get("source") == "arg:Resources"
+        )
+        if candidate:
+            edge_counts[subject] = edge_counts.get(subject, 0) + 1
+        eligible = (
+            candidate and isinstance(target, str) and target.startswith(prefix)
+            and row.get("schemaVersion") == "1.0.0" and row.get("assertionState") == "accepted"
+            and row.get("lastObservedTimestamp") == stamp
+        )
+        if eligible:
+            possible_groups.add(target)
+        remember(
+            "Relationship", row.get("relationshipId"), row, eligible,
+            subject=subject if eligible else "", target=target if eligible else "",
+        )
+
+    for kind in sorted(_MONITOR_INVENTORY_TYPES | {"ResourceGroup"}):
+        group = kind == "ResourceGroup"
+        keys = possible_groups if group else possible_roots
+        source = "arg:ResourceContainers" if group else "arg:Resources"
+        for row in rows_by_dataset.get(f"entities/{kind}", ()):
+            identity, source_id = row.get("id"), row.get("sourceId")
+            if not isinstance(identity, str) or identity not in keys:
+                continue
+            region = row.get("location")
+            row_tenant, row_subscription = row.get("tenantId"), row.get("subscriptionId")
+            eligible = (
+                isinstance(source_id, str) and source_id.casefold() == identity
+                and row.get("connection_id") == connection
+                and isinstance(row_tenant, str) and row_tenant.casefold() == tenant.casefold()
+                and isinstance(row_subscription, str) and row_subscription.casefold() == subscription
+                and row.get("sourceSystem") == source and row.get("lastObservedTimestamp") == stamp
+                and isinstance(region, str) and re.fullmatch(r"[a-z][a-z0-9-]{1,39}", region, re.ASCII | re.IGNORECASE)
+                and region.casefold() not in {"unknown", "global", "unavailable", "none"}
+            )
+            remember(kind, identity, row, bool(eligible), region=region.casefold() if eligible else "")
+    return result
+
+
+def _monitor_claimed_facts(body: dict[str, Any]) -> list[dict[str, Any]]:
+    return [member for key in ("changes", "edges", "endpoints") for member in body["fact_membership"][key]]
+
+
+def _monitor_facts_match(body: dict[str, Any], index: _MonitorFactIndex | None) -> bool:
+    coverage, facts = body["coverage"], body["fact_membership"]
+    if coverage["state"] == "unavailable":
+        return True
+    if index is None:
+        return False
+
+    def verified(member: Mapping[str, str]) -> _MonitorStoredFact | None:
+        stored = index.members.get((member["type"], member["key"]))
+        return stored if stored is not None and stored.digest == member["digest"] else None
+
+    root = coverage["resource_id"]
+    root_member = verified(coverage["resource_membership"])
+    if root_member is None or root_member.region != coverage["scope"]["region"]:
+        return False
+    for member in facts["changes"]:
+        change = verified(member)
+        if change is None or change.subject != root:
+            return False
+    targets: set[str] = set()
+    if facts["edges"] and body["source_bindings"]["containers"] is None:
+        return False
+    for member in facts["edges"]:
+        edge = verified(member)
+        if edge is None or edge.subject != root:
+            return False
+        targets.add(edge.target)
+    if facts["edge_state"] == "complete" and (
+        not targets or len(facts["edges"]) != index.edge_counts.get(root)
+    ):
+        return False
+    groups = [member for member in facts["endpoints"] if member != coverage["resource_membership"]]
+    return {member["key"] for member in groups} == targets and all(
+        member["type"] == "ResourceGroup" and verified(member) is not None for member in groups
+    )
+
+
+def _monitor_wire(
+    publication: MonitorLineagePublication, manifest: dict[str, Any], datasets: Mapping[str, list[dict[str, Any]]],
+) -> str:
+    declaration = {
+        "schema_version": _MONITOR_SCHEMA,
+        "kind": "monitor_lineage",
+        "owner_run_id": manifest["runId"],
+        "owner_root": str(publication.owner_root),
+        "consumer_role": publication.consumer_role,
+        "ordinary_manifest_digest": manifest["integrityHash"],
+    }
+    limit = _MONITOR_LIMITS[publication.consumer_role]
+    encoder = json.JSONEncoder(sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+
+    def bounded(body: dict[str, Any]) -> str:
+        envelope = {"declaration": {**declaration, "integrity_digest": "0" * 64}, "body": body}
+        size = 1  # newline
+        for chunk in encoder.iterencode(envelope):
+            size += len(chunk.encode("utf-8"))
+            if size > limit:
+                raise ValueError("Monitor proof exceeds its byte limit")
+        digest = _canonical_hash({"declaration": declaration, "body": body})
+        envelope["declaration"]["integrity_digest"] = digest
+        return encoder.encode(envelope) + "\n"
+
+    try:
+        body = publication.body
+        if _monitor_body_shape(body, publication.consumer_role, manifest):
+            if publication.consumer_role != "activation_input" or body["coverage"]["state"] == "unavailable":
+                return bounded(body)
+            wanted = {(member["type"], member["key"]) for member in _monitor_claimed_facts(body)}
+            if _monitor_facts_match(body, _monitor_fact_index(datasets, manifest, wanted)):
+                return bounded(body)
+    except (TypeError, ValueError, OverflowError, RecursionError):
+        logger.warning("Private Monitor proof unavailable: invalid_or_oversized_source_proof")
+    else:
+        logger.warning("Private Monitor proof unavailable: invalid_source_proof")
+    return bounded(unavailable_monitor_lineage())
+
+
+def _unique_monitor_members(items: list[tuple[str, Any]]) -> dict[str, Any]:
+    result = dict(items)
+    if len(result) != len(items):
+        raise ValueError("Monitor proof contains duplicate members")
+    return result
+
+
+def _monitor_component(name: str) -> str:
+    # Case/normalization-insensitive local filesystems and Win32 trim/stream aliases.
+    folded = unicodedata.normalize("NFKC", name).casefold()
+    visible = "".join(
+        char for char in folded
+        if unicodedata.category(char) != "Cf" and char not in "\u034f\ufe0e\ufe0f"
+    )
+    return visible.split(":", 1)[0].rstrip(" .")
+
+
+def _reject_monitor_path(generation: Path | None, relative: Path) -> None:
+    def reserved(path: Path) -> bool:
+        return bool(path.parts) and _monitor_component(path.parts[0]) == _MONITOR_FILE
+
+    if reserved(relative):
+        raise ValueError("Ordinary path conflicts with the reserved Monitor artifact")
+    if generation is not None:
+        root = generation.resolve()
+        resolved = (generation / relative).resolve()
+        try:
+            mapped = resolved.relative_to(root)
+        except ValueError:
+            if any(_monitor_component(part) == _MONITOR_FILE for part in resolved.parts):
+                raise ValueError("Ordinary path aliases the reserved Monitor artifact") from None
+            return
+        if reserved(mapped):
+            raise ValueError("Ordinary path aliases the reserved Monitor artifact")
+
+
+@contextmanager
+def _open_ordinary_artifact(generation: Path, relative: Path) -> Iterator[BinaryIO]:
+    generation = generation.resolve()
+    _reject_monitor_path(generation, relative)
+    path = generation / relative
+    if not path.is_file():
+        raise FileNotFoundError(f"Dataset generation artifact is not a regular file: {relative}")
+    with path.open("rb") as handle:
+        try:
+            reserved = (generation / _MONITOR_FILE).lstat()
+        except FileNotFoundError:
+            reserved = None
+        if reserved is not None and stat.S_ISREG(reserved.st_mode) and os.path.samestat(
+            os.fstat(handle.fileno()), reserved,
+        ):
+            raise ValueError("Ordinary path aliases the reserved Monitor artifact")
+        yield handle
+
+
+def _guard_local_monitor_dataset(name: str) -> None:
+    # Staging and legacy reads replace a suffix; verified reads append it.
+    for suffix in (".jsonl", ".parquet"):
+        _reject_monitor_path(None, Path(name).with_suffix(suffix))
+        _reject_monitor_path(None, Path(f"{name}{suffix}"))
 
 
 def _is_remote_root(root: object) -> bool:
@@ -527,6 +1127,16 @@ class _SourceReadBudget:
     remaining: int
 
 
+@dataclass(frozen=True)
+class _VerifiedMonitorOrdinaryPin:
+    generation: Path
+    directory_identity: tuple[int, int]
+    manifest_digest: str
+    full_manifest_digest: str
+    consumer_role: str
+    fact_index: _MonitorFactIndex | None
+
+
 class DatasetStore:
     """Publishes complete immutable generations and atomically switches `current`.
 
@@ -599,6 +1209,7 @@ class DatasetStore:
         *,
         ontology: dict[str, Any] | None = None,
         assert_lock_held: Callable[[], None] | None = None,
+        monitor_lineage: MonitorLineagePublication | None = None,
     ) -> dict[str, Any]:
         """Publish a generation, checking any caller lease before active writes."""
         guarded = self._guarded_publication
@@ -627,6 +1238,7 @@ class DatasetStore:
         return self._publish(
             datasets, query_results, run_metadata,
             ontology=ontology, assert_lock_held=assert_lock_held,
+            monitor_lineage=monitor_lineage if assert_lock_held is not None and not self.is_remote else None,
         )
 
     @contextmanager
@@ -695,6 +1307,7 @@ class DatasetStore:
         guarded_documents: OneLakeDocumentStore | None = None,
         guarded_snapshots: dict[str, DocumentSnapshot] | None = None,
         guarded_leases: dict[str, RunLock] | None = None,
+        monitor_lineage: MonitorLineagePublication | None = None,
     ) -> dict[str, Any]:
         if assert_lock_held is not None:
             assert_lock_held()
@@ -708,6 +1321,9 @@ class DatasetStore:
                 {f"queries/{name}": _sorted_rows(rows) for name, rows in sorted(query_results.items())}
             )
         _validate_dataset_names(datasets)
+        if not self.is_remote:
+            for name in datasets:
+                _guard_local_monitor_dataset(name)
         _validate_source_partitions(datasets)
         if "sourceProvenance" in run_metadata:
             _validate_source_provenance(
@@ -723,6 +1339,9 @@ class DatasetStore:
         prepared: dict[str, list[dict]] = self._current_datasets(
             name for name in old_hashes if name != "ontology/ontology"
         )
+        if not self.is_remote:
+            for name in prepared:
+                _guard_local_monitor_dataset(name)
 
         for name, rows in sorted(datasets.items()):
             stable_rows = _sorted_rows(rows)
@@ -768,7 +1387,10 @@ class DatasetStore:
         }
         manifest["integrityHash"] = _manifest_integrity_hash(manifest)
 
-        generation = self._write_generation(prepared, ontology, manifest, str(run_metadata.get("runId") or uuid.uuid4()))
+        generation = self._write_generation(
+            prepared, ontology, manifest, str(run_metadata.get("runId") or uuid.uuid4()),
+            **({"monitor_lineage": monitor_lineage} if monitor_lineage is not None else {}),
+        )
         if assert_lock_held is not None:
             assert_lock_held()
         if guarded_documents is not None:
@@ -849,11 +1471,12 @@ class DatasetStore:
                 return None
             return payload if isinstance(payload, dict) else None
 
-        path = self.current / "ontology" / "ontology.json"
-        if not path.exists():
+        generation = self.current_generation()
+        if generation is None:
             return None
         try:
-            payload = json.loads(path.read_text())
+            with _open_ordinary_artifact(Path(generation), Path("ontology/ontology.json")) as handle:
+                payload = json.loads(handle.read().decode("utf-8"))
         except (OSError, json.JSONDecodeError):
             return None
         return payload if isinstance(payload, dict) else None
@@ -886,6 +1509,8 @@ class DatasetStore:
         name: str,
         generation: Path | str | None,
     ) -> list[dict]:
+        if not self.is_remote:
+            _guard_local_monitor_dataset(name)
         if generation is None:
             return []
         if self.is_remote:
@@ -895,10 +1520,12 @@ class DatasetStore:
             with self.fs.open(path, "rt") as handle:
                 return [json.loads(line) for line in handle.read().splitlines() if line.strip()]
 
-        path = (Path(generation) / name).with_suffix(".jsonl")
-        if not path.exists():
+        mapped = Path(name).with_suffix(".jsonl")
+        try:
+            with _open_ordinary_artifact(Path(generation), mapped) as handle:
+                return [json.loads(line) for line in handle.read().decode("utf-8").splitlines() if line.strip()]
+        except FileNotFoundError:
             return []
-        return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
 
     def generation_path(self, generation_id: str) -> Path | str | None:
         """Resolve an immutable generation ID without consulting `current`."""
@@ -926,7 +1553,8 @@ class DatasetStore:
             if not manifest_path.is_file():
                 continue
             try:
-                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                with _open_ordinary_artifact(path, Path("manifest.json")) as handle:
+                    manifest = json.loads(handle.read().decode("utf-8"))
             except (OSError, json.JSONDecodeError):
                 continue
             if isinstance(manifest, dict) and str(manifest.get("runId") or "") == name:
@@ -1050,6 +1678,140 @@ class DatasetStore:
                 )
             rows_by_dataset[dataset_name] = rows
         return manifest, rows_by_dataset
+
+    @property
+    def supports_local_monitor_lineage(self) -> bool:
+        return (
+            not self.is_remote and sys.platform != "win32"
+            and all(hasattr(os, flag) for flag in ("O_NOFOLLOW", "O_DIRECTORY", "O_NONBLOCK"))
+            and os.open in os.supports_dir_fd and os.listdir in os.supports_fd
+        )
+
+    def verify_monitor_ordinary_pin(
+        self,
+        generation_id: str,
+        *,
+        owner_root: Path,
+        consumer_role: str = "activation_input",
+        required_datasets: Iterable[str] | None = None,
+        max_total_bytes: int = 128 * 1024 * 1024,
+    ) -> tuple[_VerifiedMonitorOrdinaryPin, dict[str, Any], dict[str, list[dict[str, Any]]]]:
+        """Verify ordinary artifacts, reserving room for the separate private read."""
+        if not self.supports_local_monitor_lineage:
+            raise ValueError("Monitor proof requires a supported local pinned opener")
+        limit = _MONITOR_LIMITS.get(consumer_role)
+        name = _safe_generation_id(generation_id)
+        generation = self._monitor_location(owner_root, name)
+        if generation is None or not generation.is_dir() or limit is None:
+            raise ValueError("Monitor proof requires an exact local generation")
+        selected = None if required_datasets is None else _MONITOR_FACT_DATASETS.union(required_datasets)
+        before = generation.stat()
+        manifest, rows = self.read_verified_generation(
+            name, required_datasets=selected, optional_datasets=("entities/VirtualMachine", "entities/ArcServer"),
+            max_total_bytes=max_total_bytes - limit,
+        )
+        if not os.path.samestat(before, generation.stat()):
+            raise ValueError("Monitor proof generation changed during ordinary verification")
+        pin = _VerifiedMonitorOrdinaryPin(
+            generation, (before.st_dev, before.st_ino), manifest["integrityHash"],
+            _canonical_hash(manifest), consumer_role,
+            _monitor_fact_index(rows, manifest) if consumer_role == "activation_input" else None,
+        )
+        return pin, manifest, rows
+
+    def read_monitor_lineage(
+        self,
+        generation_id: str,
+        *,
+        owner_root: Path,
+        ordinary_manifest: Mapping[str, Any],
+        consumer_role: str = "activation_input",
+        verified_pin: _VerifiedMonitorOrdinaryPin | None = None,
+    ) -> dict[str, Any] | None:
+        """Read a separate bounded proof only from a verified exact local cut."""
+        limit = _MONITOR_LIMITS.get(consumer_role)
+        if not self.supports_local_monitor_lineage or limit is None or not isinstance(owner_root, Path):
+            return None
+        try:
+            name = _safe_generation_id(generation_id)
+            generation = self._monitor_location(owner_root, name)
+            if (
+                generation is None or not generation.is_dir()
+                or ordinary_manifest.get("runId") != name
+            ):
+                return None
+            if verified_pin is None:
+                # A manifest mapping alone is not evidence that the ordinary
+                # cut was verified. Non-integrated local readers verify it here.
+                verified_pin, manifest, _ = self.verify_monitor_ordinary_pin(
+                    name, owner_root=owner_root, consumer_role=consumer_role,
+                )
+                if manifest != ordinary_manifest:
+                    return None
+            if (
+                type(verified_pin) is not _VerifiedMonitorOrdinaryPin
+                or verified_pin.generation != generation or verified_pin.consumer_role != consumer_role
+                or verified_pin.manifest_digest != ordinary_manifest.get("integrityHash")
+                or verified_pin.full_manifest_digest != _canonical_hash(dict(ordinary_manifest))
+            ):
+                return None
+            expected = {
+                "schema_version": _MONITOR_SCHEMA,
+                "kind": "monitor_lineage",
+                "owner_run_id": name,
+                "owner_root": str(owner_root),
+                "consumer_role": consumer_role,
+                "ordinary_manifest_digest": verified_pin.manifest_digest,
+            }
+            # Open relative to the pinned directory, never via current or a supplied filename.
+            parent_fd = os.open(generation, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                parent = os.fstat(parent_fd)
+                if (parent.st_dev, parent.st_ino) != verified_pin.directory_identity:
+                    return None
+                if _MONITOR_FILE not in os.listdir(parent_fd):
+                    return None  # Case-insensitive aliases are not the reserved declaration.
+                fd = os.open(_MONITOR_FILE, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent_fd)
+                with os.fdopen(fd, "rb") as handle:
+                    info = os.fstat(handle.fileno())
+                    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > limit:
+                        return None
+                    wire = handle.read(limit + 1)
+            finally:
+                os.close(parent_fd)
+            if len(wire) > limit:
+                return None
+            envelope = json.loads(wire.decode("utf-8"), object_pairs_hook=_unique_monitor_members)
+            if not isinstance(envelope, dict) or set(envelope) != {"declaration", "body"}:
+                return None
+            declaration, body = envelope["declaration"], envelope["body"]
+            if not isinstance(declaration, dict) or set(declaration) != _MONITOR_DECLARATION_FIELDS:
+                return None
+            if (
+                any(declaration[key] != value for key, value in expected.items())
+                or not _monitor_body_shape(body, consumer_role, ordinary_manifest)
+                or (consumer_role == "activation_input" and not _monitor_facts_match(body, verified_pin.fact_index))
+            ):
+                return None
+            if declaration["integrity_digest"] != _canonical_hash({"declaration": expected, "body": body}):
+                return None
+            return envelope
+        except (AttributeError, OSError, TypeError, ValueError, RuntimeError, OverflowError):
+            return None
+
+    def _monitor_location(self, owner_root: Path, name: str) -> Path | None:
+        if self.is_remote or not isinstance(owner_root, Path) or not owner_root.is_absolute():
+            return None
+        directory = owner_root / "generations"
+        generation = directory / name
+        if (
+            Path(self.root).resolve(strict=True) != owner_root
+            or directory.resolve(strict=True) != directory
+            or generation.resolve() != generation
+            or (generation.exists() and name not in os.listdir(directory))
+        ):
+            return None
+        return generation
 
     def verify_combined_activation_generation(
         self,
@@ -1179,9 +1941,8 @@ class DatasetStore:
                         f"Dataset generation artifact is missing: {relative_path}"
                     ) from exc
             else:
-                path = Path(generation) / relative_path
                 try:
-                    with path.open("rb") as handle:
+                    with _open_ordinary_artifact(Path(generation), Path(relative_path)) as handle:
                         body = handle.read(budget.remaining + 1)
                 except FileNotFoundError as exc:
                     raise FileNotFoundError(
@@ -1203,12 +1964,13 @@ class DatasetStore:
             with self.fs.open(path, "rt") as handle:
                 return handle.read()
 
-        path = Path(generation) / relative_path
-        if not path.is_file():
+        try:
+            with _open_ordinary_artifact(Path(generation), Path(relative_path)) as handle:
+                return handle.read().decode("utf-8")
+        except FileNotFoundError as exc:
             raise FileNotFoundError(
                 f"Dataset generation artifact is missing: {relative_path}"
-            )
-        return path.read_text(encoding="utf-8")
+            ) from exc
 
     def _read_required_json_object(
         self,
@@ -1316,6 +2078,8 @@ class DatasetStore:
         ontology: dict[str, Any],
         manifest: dict[str, Any],
         run_id: str,
+        *,
+        monitor_lineage: MonitorLineagePublication | None = None,
     ) -> Path | str:
         safe_run_id = "".join(character for character in run_id if character.isalnum() or character in "-_")
         final_name = safe_run_id or uuid.uuid4().hex
@@ -1341,6 +2105,16 @@ class DatasetStore:
         final = self.generations / final_name
         if final.exists():
             final = self.generations / f"{final.name}-{uuid.uuid4().hex[:8]}"
+        private_wire = None
+        if (
+            type(monitor_lineage) is MonitorLineagePublication
+            and self.supports_local_monitor_lineage
+            and monitor_lineage.consumer_role in _MONITOR_LIMITS
+            and manifest.get("status") == "completed"
+            and final.name == manifest.get("runId")
+            and self._monitor_location(monitor_lineage.owner_root, final.name) == final.absolute().resolve()
+        ):
+            private_wire = _monitor_wire(monitor_lineage, manifest, datasets)
         stage = self.generations / f".{final.name}.staging-{uuid.uuid4().hex}"
         _secure_mkdir(stage)
         try:
@@ -1350,6 +2124,8 @@ class DatasetStore:
             _secure_mkdir(ontology_path.parent)
             _secure_text(ontology_path, json.dumps(ontology, indent=2, sort_keys=True) + "\n")
             _secure_text(stage / "manifest.json", json.dumps(manifest, indent=2, sort_keys=True) + "\n")
+            if private_wire is not None:
+                _secure_text(stage / _MONITOR_FILE, private_wire)
             stage.replace(final)
         except Exception:
             shutil.rmtree(stage, ignore_errors=True)
@@ -1396,10 +2172,17 @@ class DatasetStore:
             return
 
         if sys.platform == "win32":
-            name = Path(generation).name
+            source = Path(generation)
+            name = source.name
             temporary = self.root / f".current-{uuid.uuid4().hex}"
             backup = self.root / f".current-backup-{uuid.uuid4().hex}"
-            shutil.copytree(generation, temporary)
+
+            def ignore_private(directory: str, names: list[str]) -> set[str]:
+                if Path(directory) != source:
+                    return set()
+                return {entry for entry in names if _monitor_component(entry) == _MONITOR_FILE}
+
+            shutil.copytree(source, temporary, ignore=ignore_private)
             previous_current_moved = False
             try:
                 if self.current.exists():

@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import re
 import uuid
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -10,7 +11,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from itertools import chain
 from pathlib import Path
-from typing import Any
+from time import monotonic
+from typing import Any, TypeGuard
 
 from fabric.config import SourceFreshnessThresholds, freshness_source_family
 from intelligence.vulnerability.acquisition import (
@@ -18,6 +20,7 @@ from intelligence.vulnerability.acquisition import (
     AcquisitionFailureCode,
     AcquisitionOutcome,
     AcquisitionSuccess,
+    PagingProof,
     safe_error_summary,
 )
 from intelligence.vulnerability.workload_inventory import (
@@ -31,8 +34,15 @@ from intelligence.vulnerability.workload_inventory import (
     workload_workspace_identity,
 )
 from operations.exposure_metrics import ExposureMetrics
+from situations.materializer import materialize_monitor_bundle, monitor_time_in_window
+from storage.datasets import (
+    MONITOR_CHANGE_ATTESTATION,
+    MonitorLineagePublication,
+    _canonical_hash,
+    _validate_source_partitions,
+    unavailable_monitor_lineage,
+)
 from storage.datasets import DatasetStore as GenerationDatasetStore
-from storage.datasets import _validate_source_partitions
 from storage.locking import RunLock
 from storage.renewing_run import renewing_run_lock
 
@@ -45,7 +55,7 @@ from .azure_clients import (
 from .config import ConnectorConfig
 from .defender_normalize import is_container_image_assessment
 from .discovery_source import AzureResourceGraphSource, CostActualsSource
-from .graph_normalize import Normalizer
+from .graph_normalize import NormalizedGraph, Normalizer, _change
 from .ingestion_state import StateStore
 from .ingestion_storage import DatasetStore
 from .inventory_coverage import (
@@ -60,7 +70,15 @@ from .inventory_coverage import (
 from .inventory_read_adapter import InventoryReadAdapter
 from .monitor_logs import AzureMonitorLogsClient, validate_workspace_id
 from .ontology_metadata import generate_ontology_metadata
-from .query_catalog import QueryCatalog, inventory_workspace_query
+from .query_catalog import (
+    MONITOR_LINEAGE_PAGE_SIZE,
+    MonitorLineageSendPermit,
+    MonitorLineageSourceBinding,
+    QueryCatalog,
+    inventory_workspace_query,
+    monitor_alert_lineage_query,
+)
+from .query_contract import QuerySpec
 
 logger = logging.getLogger(__name__)
 
@@ -1010,6 +1028,8 @@ class IngestionService:
                 for name, outcome in query_results.items()
             }
         change_outcome = query_results.get("resource_changes")
+        resources_outcome = query_results.get("resources")
+        containers_outcome = query_results.get("resource_containers")
         if (
             self.config.identity_source == "inventory"
             and self.config.connection_context.get("connection_id")
@@ -1076,6 +1096,12 @@ class IngestionService:
                     raise InventoryCoverageError("combined_bootstrap_overlap_unproved")
         completed_dt = self.clock()
         completed_at = _iso(completed_dt)
+        monitor_binding = self._monitor_source_binding(subscriptions)
+        change_spec = next(spec for spec in specs if spec.name == "resource_changes")
+        monitor_fresh_changes = (
+            _monitor_fresh_changes(change_outcome, change_spec, monitor_binding, started, completed_dt)
+            if monitor_binding is not None else ()
+        )
         run_id = str(uuid.uuid4())
         cost_coverage["generation_id"] = run_id
         inventory_coverage = build_inventory_coverage_proof(
@@ -1482,6 +1508,23 @@ class IngestionService:
                 )
                 change_watermark = previous_watermark
         assert_lock_held()
+        monitor_lineage = (
+            self._monitor_lineage_for_generation(
+                binding=monitor_binding,
+                graph=graph,
+                specs=specs,
+                run_id=run_id,
+                started=started,
+                subscriptions=subscriptions,
+                change_outcome=change_outcome,
+                fresh_changes=monitor_fresh_changes,
+                resources_outcome=resources_outcome,
+                containers_outcome=containers_outcome,
+                inventory_rows=normalization_payload.get("resources", []),
+                identity_scan=identity_scan,
+                assert_lock_held=assert_lock_held,
+            ) if monitor_binding is not None else None
+        )
         manifest = self._publish_generation(
             graph,
             query_results,
@@ -1508,6 +1551,7 @@ class IngestionService:
                 )
             ),
             assert_lock_held=assert_lock_held,
+            monitor_lineage=monitor_lineage,
         )
         assert_lock_held()
         self.state.save(
@@ -1522,6 +1566,159 @@ class IngestionService:
         )
         return manifest
 
+    def _monitor_source_binding(self, subscriptions: list[str]) -> MonitorLineageSourceBinding | None:
+        source = self.source
+        if type(source) is not AzureResourceGraphSource or not self.store.supports_local_monitor_lineage:
+            return None
+        binding = source.monitor_lineage_binding
+        if (
+            type(binding) is not MonitorLineageSourceBinding
+            or Path(self.config.output_dir).resolve() != binding.root
+            or Path(self.store.generations).resolve() != binding.root / "generations"
+            or source.retirement_safe_partitioning
+            or source.connection_id != binding.connection_id or source.tenant_id != binding.tenant_id
+            or self.config.connection_context.get("connection_id") != binding.connection_id
+            or self.config.tenant_id != binding.tenant_id
+            or list(self.config.subscriptions) != [binding.subscription_id]
+            or subscriptions != [binding.subscription_id]
+            or not binding.tenant_id or not binding.connection_id
+        ):
+            return None
+        return binding
+
+    def _monitor_lineage_for_generation(
+        self,
+        *,
+        binding: MonitorLineageSourceBinding,
+        graph: NormalizedGraph,
+        specs: list[QuerySpec],
+        run_id: str,
+        started: datetime,
+        subscriptions: list[str],
+        change_outcome: object,
+        fresh_changes: Sequence[Mapping[str, Any]],
+        resources_outcome: object,
+        containers_outcome: object,
+        inventory_rows: Sequence[Mapping[str, Any]],
+        identity_scan: Mapping[str, Any] | None,
+        assert_lock_held: Callable[[], None],
+    ) -> MonitorLineagePublication:
+        def publication(body: dict[str, Any]) -> MonitorLineagePublication:
+            return MonitorLineagePublication(owner_root=binding.root, consumer_role="activation_input", body=body)
+
+        unavailable = publication(unavailable_monitor_lineage())
+        if not fresh_changes or type(change_outcome) is not AcquisitionSuccess:
+            return unavailable
+        by_name = {spec.name: spec for spec in specs}
+        start = started - timedelta(hours=24)
+        try:
+            specs_for_roots = {
+                monitor_alert_lineage_query(row["properties"]["targetResourceId"], start, started)
+                for row in fresh_changes
+            }
+        except (KeyError, TypeError, ValueError, OverflowError):
+            return unavailable
+        if len(specs_for_roots) != 1:
+            return unavailable
+        spec = specs_for_roots.pop()
+        resource_id = spec.resource_id
+        if self.config.identity_source == "inventory":
+            if (
+                not identity_scan or identity_scan.get("complete") is not True
+                or not identity_scan.get("generation_id")
+                or identity_scan.get("scope") != {"subscription": subscriptions}
+                or identity_scan.get("row_count") != len(inventory_rows)
+            ):
+                return unavailable
+            admitted_resources = inventory_rows
+            inventory_receipt = dict(identity_scan)
+        else:
+            if not _monitor_same_run(resources_outcome, by_name["resources"], binding, started):
+                return unavailable
+            admitted_resources = resources_outcome.rows
+            inventory_receipt = _monitor_receipt(resources_outcome, by_name["resources"])
+        root = _monitor_inventory_member(
+            graph, admitted_resources, resource_id, binding, started, source_system="arg:Resources",
+        )
+        if root is None:
+            return unavailable
+        root_type, root_row = root
+        committed_changes = _monitor_committed_changes(fresh_changes, graph.changes, binding, started)
+        if committed_changes is None:
+            return unavailable
+
+        # Acquire exactly once through the configured adapter, outside the
+        # ordinary acquisition and metrics paths, while owning the publisher lease.
+        assert_lock_held()
+        source = self.source
+        if type(source) is not AzureResourceGraphSource:
+            return unavailable
+        permit = MonitorLineageSendPermit(
+            binding=binding, spec=spec, run_id=run_id,
+            deadline=monotonic() + source.discovery_timeout_seconds,
+            assert_lease_held=assert_lock_held,
+        )
+        try:
+            outcome = source.fetch([spec], subscriptions, monitor_permit=permit).get(spec.name)
+        except (OSError, RuntimeError, TypeError, ValueError):
+            # The adapter normally classifies failure. No private exception
+            # may reach the ordinary coordinator's diagnostics or retry path.
+            outcome = None
+        assert_lock_held()
+        if (
+            not _monitor_same_run(outcome, spec, binding, started)
+            or len(outcome.rows) >= MONITOR_LINEAGE_PAGE_SIZE
+            or outcome.paging != PagingProof(1, MONITOR_LINEAGE_PAGE_SIZE, 1, len(outcome.rows), True, True)
+        ):
+            return unavailable
+
+        scope = {
+            "connection_id": binding.connection_id, "tenant_id": binding.tenant_id,
+            "subscription_id": binding.subscription_id, "region": root_row["location"].casefold(),
+        }
+        ingested_at = max(self.clock().astimezone(UTC), outcome.completed_at)
+        bundles: dict[str, dict[str, Any]] = {}
+        for row in outcome.rows:
+            bundle = materialize_monitor_bundle(
+                row, scope=scope, resource_id=resource_id, resource_type=root_type, since=spec.since, until=spec.until,
+                ingested_at=ingested_at, query_version=spec.version,
+            )
+            if bundle is None or bundle["owner_key"] in bundles:
+                return unavailable
+            bundles[bundle["owner_key"]] = bundle
+
+        container_spec = by_name["resource_containers"]
+        containers = (
+            containers_outcome.rows
+            if _monitor_same_run(containers_outcome, container_spec, binding, started) else ()
+        )
+        root_member = _monitor_member(root_type, resource_id, root_row)
+        facts = _monitor_edge_membership(graph, root_member, containers, binding, started)
+        ordered = [bundles[key] for key in sorted(bundles)]
+        return publication({
+            "source_bindings": {
+                "run_id": run_id, "scope": scope, "inventory": inventory_receipt,
+                "changes": _monitor_receipt(change_outcome, by_name["resource_changes"]),
+                "containers": _monitor_receipt(containers_outcome, container_spec) if containers else None,
+            },
+            "coverage": {
+                "state": "positive" if ordered else "covered_zero",
+                "query": spec.name, "version": spec.version, "scope": scope,
+                "resource_id": resource_id, "resource_membership": root_member,
+                "window_start": _iso(spec.since), "window_end": _iso(spec.until),
+                "acquisition_attempted_at": _monitor_clock(outcome.attempted_at),
+                "acquisition_completed_at": _monitor_clock(outcome.completed_at),
+                "expires_at": _monitor_clock(min(outcome.completed_at, spec.until) + timedelta(hours=24)),
+                "pages_fetched": 1, "max_pages": 1, "page_size": MONITOR_LINEAGE_PAGE_SIZE,
+                "row_count": len(outcome.rows), "provider_verified": True,
+                "bundle_membership": [
+                    {"key": bundle["owner_key"], "digest": _canonical_hash(bundle)} for bundle in ordered
+                ],
+            },
+            "bundles": ordered,
+            "fact_membership": {**facts, "changes": committed_changes, "change_state": MONITOR_CHANGE_ATTESTATION},
+        })
+
     def _publish_generation(
         self,
         graph: Any,
@@ -1531,6 +1728,7 @@ class IngestionService:
         workload: WorkloadProjection,
         source_partition_rows: tuple[dict[str, Any], ...] = (),
         assert_lock_held: Callable[[], None] | None = None,
+        monitor_lineage: MonitorLineagePublication | None = None,
     ) -> dict[str, Any]:
         """Publish graph and workload products behind one generation pointer."""
 
@@ -1563,6 +1761,7 @@ class IngestionService:
             run_metadata,
             ontology=generate_ontology_metadata(graph.entities),
             assert_lock_held=assert_lock_held,
+            monitor_lineage=monitor_lineage,
         )
 
     def _identity_rows_from_inventory(
@@ -1692,6 +1891,193 @@ class IngestionService:
                 exc_info=True,
             )
             return [], proof
+
+
+def _monitor_same_run(
+    outcome: object, spec: QuerySpec, binding: MonitorLineageSourceBinding, started: datetime,
+) -> TypeGuard[AcquisitionSuccess]:
+    if type(outcome) is not AcquisitionSuccess:
+        return False
+    paging = outcome.paging
+    return (
+        outcome.query_name == spec.name
+        and outcome.source_family == (spec.source_family or spec.name)
+        and outcome.connection_id == binding.connection_id
+        and outcome.scope == (binding.subscription_id,)
+        and outcome.attempted_at.utcoffset() is not None
+        and outcome.completed_at.utcoffset() is not None
+        and started <= outcome.attempted_at <= outcome.completed_at < started + timedelta(hours=24)
+        and paging.complete and paging.provider_verified and not paging.provider_count_conflict
+        and paging.pages_fetched <= paging.max_pages
+        and paging.row_count == len(outcome.rows) <= paging.pages_fetched * paging.page_size
+        and outcome.sequence == f"{spec.version}:{paging.pages_fetched}:{paging.row_count}"
+    )
+
+
+def _monitor_fresh_changes(
+    outcome: object,
+    spec: QuerySpec,
+    binding: MonitorLineageSourceBinding,
+    started: datetime,
+    completed: datetime,
+) -> tuple[Mapping[str, Any], ...]:
+    """Validate the actual typed outcome before history or source partitions can carry rows."""
+    if not _monitor_same_run(outcome, spec, binding, started):
+        return ()
+    try:
+        validate_resource_change_acquisition(
+            outcome, spec=spec, connection_id=binding.connection_id, tenant_id=binding.tenant_id,
+            subscription_id=binding.subscription_id, now=completed,
+        )
+    except (InventoryCoverageError, OverflowError, TypeError, ValueError):
+        return ()
+    fresh: list[Mapping[str, Any]] = []
+    start = started - timedelta(hours=24)
+    for row in outcome.rows:
+        provider_time = row["properties"]["changeAttributes"]["timestamp"]
+        if not monitor_time_in_window(provider_time, datetime.min.replace(tzinfo=UTC), started):
+            return ()
+        if monitor_time_in_window(provider_time, start, started):
+            fresh.append(row)
+            if len(fresh) > 20:
+                return ()
+    return tuple(fresh)
+
+
+def _monitor_clock(value: datetime) -> str:
+    return value.astimezone(UTC).isoformat().replace("+00:00", "Z")
+
+
+def _monitor_receipt(outcome: AcquisitionSuccess, spec: QuerySpec) -> dict[str, Any]:
+    return {
+        "query": spec.name, "version": spec.version, "subscription": list(outcome.scope),
+        "attempted_at": _monitor_clock(outcome.attempted_at),
+        "completed_at": _monitor_clock(outcome.completed_at), "row_count": outcome.paging.row_count,
+    }
+
+
+def _monitor_inventory_member(
+    graph: NormalizedGraph,
+    rows: Sequence[Mapping[str, Any]],
+    key: str,
+    binding: MonitorLineageSourceBinding,
+    started: datetime,
+    *,
+    source_system: str,
+) -> tuple[str, dict[str, Any]] | None:
+    def matches(value: object, expected: str) -> bool:
+        return isinstance(value, str) and value.casefold() == expected.casefold()
+
+    raw_matches = [row for row in rows if matches(row.get("id"), key)]
+    candidates = [
+        (kind, row)
+        for kind in (("ResourceGroup",) if source_system == "arg:ResourceContainers"
+                     else ("Resource", "VirtualMachine", "ArcServer"))
+        for row in graph.entities[kind] if row.get("id") == key
+    ]
+    if len(raw_matches) != 1 or len(candidates) != 1:
+        return None
+    raw, (kind, entity) = raw_matches[0], candidates[0]
+    region = entity.get("location")
+    if (
+        not key.startswith(f"/subscriptions/{binding.subscription_id.casefold()}/")
+        or not isinstance(region, str)
+        or not re.fullmatch(r"[a-z][a-z0-9-]{1,39}", region, re.ASCII | re.IGNORECASE)
+        or region.casefold() in {"unknown", "global", "unavailable", "none"}
+        or not matches(raw.get("location"), region)
+        or entity.get("sourceSystem") != source_system
+        or entity.get("sourceId") != raw["id"]
+        or entity.get("connection_id") != binding.connection_id
+        or raw.get("connection_id", binding.connection_id) != binding.connection_id
+        or entity.get("lastObservedTimestamp") != _iso(started)
+        or any(
+            not matches(row.get("tenantId"), binding.tenant_id)
+            or not matches(row.get("subscriptionId"), binding.subscription_id)
+            for row in (raw, entity)
+        )
+    ):
+        return None
+    return kind, entity
+
+
+def _monitor_member(kind: str, key: str, row: Mapping[str, Any]) -> dict[str, Any]:
+    return {"type": kind, "key": key, "digest": _canonical_hash(row)}
+
+
+def _monitor_committed_changes(
+    fresh: Sequence[Mapping[str, Any]],
+    committed: Sequence[dict[str, Any]],
+    binding: MonitorLineageSourceBinding,
+    started: datetime,
+) -> list[dict[str, Any]] | None:
+    expected: dict[str, dict[str, Any]] = {}
+    for raw in fresh:
+        identity = raw["id"]
+        properties = raw.get("properties")
+        change_type = properties.get("changeType") if isinstance(properties, Mapping) else None
+        if (
+            not isinstance(identity, str) or not identity or identity.strip() != identity
+            or raw.get("connection_id", binding.connection_id) != binding.connection_id
+            or not isinstance(change_type, str) or change_type not in {"Create", "Update", "Delete"}
+        ):
+            return None
+        candidate = _change(dict(raw), _iso(started))
+        if candidate["id"] in expected:
+            return None
+        expected[candidate["id"]] = candidate
+    matches: dict[str, dict[str, Any]] = {}
+    for row in committed:
+        key = row.get("id")
+        if key not in expected:
+            continue
+        candidate = expected[key]
+        if (
+            key in matches or row.get("connection_id") != binding.connection_id
+            or any(row.get(field) != candidate[field] for field in (
+                "id", "targetResourceId", "changedAt", "changeType", "sourceSystem", "lastObservedTimestamp",
+            ))
+        ):
+            return None
+        matches[key] = _monitor_member("Change", key, row)
+    if matches.keys() != expected.keys():
+        return None
+    return [matches[key] for key in sorted(matches)]
+
+
+def _monitor_edge_membership(
+    graph: NormalizedGraph,
+    root: dict[str, Any],
+    containers: Sequence[Mapping[str, Any]],
+    binding: MonitorLineageSourceBinding,
+    started: datetime,
+) -> dict[str, Any]:
+    candidates = [
+        row for row in graph.relationships
+        if row.get("subjectId") == root["key"] and row.get("predicate") == "belongsTo"
+        and row.get("source") == "arg:Resources"
+    ]
+    endpoints = {root["key"]: root}
+    edges: dict[str, dict[str, Any]] = {}
+    complete = bool(candidates) and len(candidates) <= 10
+    for row in candidates if complete else ():
+        key, target = row.get("relationshipId"), row.get("objectId")
+        member = _monitor_inventory_member(
+            graph, containers, target, binding, started, source_system="arg:ResourceContainers",
+        ) if isinstance(target, str) else None
+        if (
+            not isinstance(key, str) or not key or key in edges or member is None
+            or row.get("schemaVersion") != "1.0.0" or row.get("assertionState") != "accepted"
+            or row.get("lastObservedTimestamp") != _iso(started)
+        ):
+            complete = False
+            continue
+        edges[key] = _monitor_member("Relationship", key, row)
+        endpoints[target] = _monitor_member(member[0], target, member[1])
+    return {
+        "edge_state": "complete" if complete else "partial",
+        "edges": [edges[key] for key in sorted(edges)],
+        "endpoints": [endpoints[key] for key in sorted(endpoints)],
+    }
 
 
 def _merge_changes(previous: list[dict], current: list[dict]) -> list[dict]:
