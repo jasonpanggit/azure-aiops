@@ -1,0 +1,553 @@
+{
+  "description": "Bounded reconciliation of seven exact paths and one prohibited patch; original and integration worktrees unchanged.",
+  "baseline_commit": "a8984d3a4ed9e66ec13b67c5ae4c6940cb921fe1",
+  "original_checkout_head": "bb4b1bf47d6b91b9c097e3005cc55fad0818ec65",
+  "scanner": "gitleaks v8.30.1: stdin only, individual distinct candidates, default rules, allow comments ignored; results captured without printing findings",
+  "limits": [
+    "Previously blocked patch not opened.",
+    "Candidate content with gitleaks or opaque-secret indicator excluded; subsequent layers for that path stopped.",
+    "No cloud, source execution, or worktree mutation.",
+    "Snapshots conservatively remove every line containing a string literal, formatted/template string, or comment; resulting text is inactive and not executable source.",
+    "Original SHA-256 of archived redacted snapshots is taken from prior manifest; sanitized archived bytes were independently checked where recorded."
+  ],
+  "paths": [
+    {
+      "path": "tests/test_ontology_source_bound_fixture.py",
+      "baseline": {
+        "git_blob": null,
+        "disposition": "missing from baseline",
+        "original_sha256": null
+      },
+      "original_checkout": {
+        "index": [],
+        "index_disposition": "missing from index",
+        "worktree_presence": "present regular file",
+        "worktree_disposition": "duplicate of prior archive original SHA-256"
+      },
+      "integration_checkout": {
+        "index": [],
+        "index_disposition": "missing from index",
+        "worktree_presence": "missing",
+        "worktree_disposition": "missing"
+      },
+      "prior_archive_manifest_records": [
+        {
+          "disposition": "preserved",
+          "historical_incomplete": true,
+          "original_sha256": "56ad48a9e27ed7932eed299ee2d8e901edb9c2665536bde9357db2ea1134f7b2",
+          "snapshot_sha256": "47f3ae262a53e0ee198ab508c5fbc8c9486e4ccf5d8d9f6bf1033664cccbec97",
+          "source_head_commit": "bb4b1bf47d6b91b9c097e3005cc55fad0818ec65",
+          "source_index_blob": null,
+          "baseline_main_blob": null,
+          "representation": "line-redacted snapshot"
+        }
+      ],
+      "archive_disposition": "verified archive snapshot SHA-256",
+      "new_snapshots": [],
+      "reconciliation_layers": [
+        {
+          "source": "original_checkout",
+          "layer": "worktree",
+          "git_blob": null,
+          "original_sha256": "56ad48a9e27ed7932eed299ee2d8e901edb9c2665536bde9357db2ea1134f7b2",
+          "scanner_result": "clear",
+          "disposition": "duplicate of prior archive original SHA-256"
+        },
+        {
+          "source": "integration_checkout",
+          "layer": "worktree",
+          "git_blob": null,
+          "disposition": "missing"
+        },
+        {
+          "source": "baseline",
+          "layer": "commit",
+          "disposition": "missing from baseline"
+        }
+      ],
+      "path_stopped": false,
+      "archive_snapshot_verification": [
+        {
+          "representation": "line-redacted snapshot",
+          "original_sha256_recorded": "56ad48a9e27ed7932eed299ee2d8e901edb9c2665536bde9357db2ea1134f7b2",
+          "sanitized_sha256_recorded": "47f3ae262a53e0ee198ab508c5fbc8c9486e4ccf5d8d9f6bf1033664cccbec97",
+          "scanner_result": "clear",
+          "sanitized_sha256_actual": "47f3ae262a53e0ee198ab508c5fbc8c9486e4ccf5d8d9f6bf1033664cccbec97",
+          "disposition": "verified archive snapshot SHA-256"
+        }
+      ]
+    },
+    {
+      "path": "web/src/lib/copilot/overview-recovery.ts",
+      "baseline": {
+        "git_blob": null,
+        "disposition": "missing from baseline",
+        "original_sha256": null
+      },
+      "original_checkout": {
+        "index": [],
+        "index_disposition": "missing from index",
+        "worktree_presence": "present regular file",
+        "worktree_disposition": "duplicate of prior archive original SHA-256"
+      },
+      "integration_checkout": {
+        "index": [],
+        "index_disposition": "missing from index",
+        "worktree_presence": "missing",
+        "worktree_disposition": "missing"
+      },
+      "prior_archive_manifest_records": [
+        {
+          "disposition": "preserved",
+          "historical_incomplete": true,
+          "original_sha256": "fb122002f70e396f6ba2f57b592a93b1bd3e6ab4c202bf0a4dfeffff955896a5",
+          "snapshot_sha256": "fb122002f70e396f6ba2f57b592a93b1bd3e6ab4c202bf0a4dfeffff955896a5",
+          "source_head_commit": "bb4b1bf47d6b91b9c097e3005cc55fad0818ec65",
+          "source_index_blob": null,
+          "baseline_main_blob": null,
+          "representation": "exact original bytes"
+        }
+      ],
+      "archive_disposition": "verified archive snapshot SHA-256",
+      "new_snapshots": [],
+      "reconciliation_layers": [
+        {
+          "source": "original_checkout",
+          "layer": "worktree",
+          "git_blob": null,
+          "original_sha256": "fb122002f70e396f6ba2f57b592a93b1bd3e6ab4c202bf0a4dfeffff955896a5",
+          "scanner_result": "clear",
+          "disposition": "duplicate of prior archive original SHA-256"
+        },
+        {
+          "source": "integration_checkout",
+          "layer": "worktree",
+          "git_blob": null,
+          "disposition": "missing"
+        },
+        {
+          "source": "baseline",
+          "layer": "commit",
+          "disposition": "missing from baseline"
+        }
+      ],
+      "path_stopped": false,
+      "archive_snapshot_verification": [
+        {
+          "representation": "exact original bytes",
+          "original_sha256_recorded": "fb122002f70e396f6ba2f57b592a93b1bd3e6ab4c202bf0a4dfeffff955896a5",
+          "sanitized_sha256_recorded": "fb122002f70e396f6ba2f57b592a93b1bd3e6ab4c202bf0a4dfeffff955896a5",
+          "scanner_result": "clear",
+          "sanitized_sha256_actual": "fb122002f70e396f6ba2f57b592a93b1bd3e6ab4c202bf0a4dfeffff955896a5",
+          "disposition": "verified archive snapshot SHA-256"
+        }
+      ]
+    },
+    {
+      "path": "web/src/lib/copilot/overview-recovery.test.ts",
+      "baseline": {
+        "git_blob": null,
+        "disposition": "missing from baseline",
+        "original_sha256": null
+      },
+      "original_checkout": {
+        "index": [],
+        "index_disposition": "missing from index",
+        "worktree_presence": "present regular file",
+        "worktree_disposition": "duplicate of prior archive original SHA-256"
+      },
+      "integration_checkout": {
+        "index": [],
+        "index_disposition": "missing from index",
+        "worktree_presence": "missing",
+        "worktree_disposition": "missing"
+      },
+      "prior_archive_manifest_records": [
+        {
+          "disposition": "preserved",
+          "historical_incomplete": true,
+          "original_sha256": "e6354a140d3e8b76fd5c7f20fa2bd9be0bb72bcafc7847f756e6298053f0f96f",
+          "snapshot_sha256": "e6354a140d3e8b76fd5c7f20fa2bd9be0bb72bcafc7847f756e6298053f0f96f",
+          "source_head_commit": "bb4b1bf47d6b91b9c097e3005cc55fad0818ec65",
+          "source_index_blob": null,
+          "baseline_main_blob": null,
+          "representation": "exact original bytes"
+        }
+      ],
+      "archive_disposition": "verified archive snapshot SHA-256",
+      "new_snapshots": [],
+      "reconciliation_layers": [
+        {
+          "source": "original_checkout",
+          "layer": "worktree",
+          "git_blob": null,
+          "original_sha256": "e6354a140d3e8b76fd5c7f20fa2bd9be0bb72bcafc7847f756e6298053f0f96f",
+          "scanner_result": "clear",
+          "disposition": "duplicate of prior archive original SHA-256"
+        },
+        {
+          "source": "integration_checkout",
+          "layer": "worktree",
+          "git_blob": null,
+          "disposition": "missing"
+        },
+        {
+          "source": "baseline",
+          "layer": "commit",
+          "disposition": "missing from baseline"
+        }
+      ],
+      "path_stopped": false,
+      "archive_snapshot_verification": [
+        {
+          "representation": "exact original bytes",
+          "original_sha256_recorded": "e6354a140d3e8b76fd5c7f20fa2bd9be0bb72bcafc7847f756e6298053f0f96f",
+          "sanitized_sha256_recorded": "e6354a140d3e8b76fd5c7f20fa2bd9be0bb72bcafc7847f756e6298053f0f96f",
+          "scanner_result": "clear",
+          "sanitized_sha256_actual": "e6354a140d3e8b76fd5c7f20fa2bd9be0bb72bcafc7847f756e6298053f0f96f",
+          "disposition": "verified archive snapshot SHA-256"
+        }
+      ]
+    },
+    {
+      "path": "tests/test_inventory_identity_payload_scan.py",
+      "baseline": {
+        "git_blob": null,
+        "disposition": "missing from baseline",
+        "original_sha256": null
+      },
+      "original_checkout": {
+        "index": [],
+        "index_disposition": "missing from index",
+        "worktree_presence": "present regular file",
+        "worktree_disposition": "preserved as inactive heavily redacted snapshot"
+      },
+      "integration_checkout": {
+        "index": [],
+        "index_disposition": "missing from index",
+        "worktree_presence": "missing",
+        "worktree_disposition": "missing"
+      },
+      "prior_archive_manifest_records": [],
+      "archive_disposition": "no matching prior archive manifest record found",
+      "new_snapshots": [
+        {
+          "name": "test_inventory_identity_payload_scan.py.txt",
+          "source": "original_checkout",
+          "layer": "worktree",
+          "original_sha256": "51e35b6456e2bec8d938e72595358569c4ce0767d305d4a8a98820e5556fc3d2",
+          "sanitized_sha256": "73ccc55567297cccb416776cb346bd5901587349155ba997784bc6dd77cf75ef",
+          "redacted_line_count": 92,
+          "redaction": "all lines containing any string literal, f-string, template string or comment; inactive, intentionally incomplete snapshot",
+          "sanitized_gitleaks": "clear"
+        }
+      ],
+      "reconciliation_layers": [
+        {
+          "source": "original_checkout",
+          "layer": "worktree",
+          "git_blob": null,
+          "original_sha256": "51e35b6456e2bec8d938e72595358569c4ce0767d305d4a8a98820e5556fc3d2",
+          "scanner_result": "clear",
+          "disposition": "preserved as inactive heavily redacted snapshot",
+          "sanitized_sha256": "73ccc55567297cccb416776cb346bd5901587349155ba997784bc6dd77cf75ef"
+        },
+        {
+          "source": "integration_checkout",
+          "layer": "worktree",
+          "git_blob": null,
+          "disposition": "missing"
+        },
+        {
+          "source": "baseline",
+          "layer": "commit",
+          "disposition": "missing from baseline"
+        }
+      ],
+      "path_stopped": false,
+      "archive_snapshot_verification": []
+    },
+    {
+      "path": "tests/test_ontology_evidence_collector.py",
+      "baseline": {
+        "git_blob": "e44c420df42745bf631067f4f156e8cb138c87ce",
+        "disposition": "baseline reference",
+        "original_sha256": "311b7345d6560eb90a963188a6ec4fb11c29d57e2a9070087076023fc06b3d71"
+      },
+      "original_checkout": {
+        "index": [
+          {
+            "stage": 0,
+            "git_blob": "e3b13579a4c62778894c6462335f619f2a2dcc9f",
+            "mode": "100644",
+            "comparison_to_baseline": "different git blob"
+          }
+        ],
+        "index_disposition": "index-stage-0: preserved as inactive heavily redacted snapshot",
+        "worktree_presence": "present regular file",
+        "worktree_disposition": "duplicate of prior archive original SHA-256"
+      },
+      "integration_checkout": {
+        "index": [
+          {
+            "stage": 0,
+            "git_blob": "e44c420df42745bf631067f4f156e8cb138c87ce",
+            "mode": "100644",
+            "comparison_to_baseline": "same git blob"
+          }
+        ],
+        "index_disposition": "index-stage-0: duplicate of baseline SHA-256",
+        "worktree_presence": "present regular file",
+        "worktree_disposition": "duplicate of baseline SHA-256"
+      },
+      "prior_archive_manifest_records": [
+        {
+          "disposition": "preserved",
+          "historical_incomplete": true,
+          "original_sha256": "fed886a737af35903cef6f7a7a8638e745a3afd5a253d91904b5168d0ef86f15",
+          "snapshot_sha256": "c7fb07d8b974d6cb16dfeca8a6f19df1027edccf4263f7031bb7808e1989c457",
+          "source_head_commit": "bb4b1bf47d6b91b9c097e3005cc55fad0818ec65",
+          "source_index_blob": "e3b13579a4c62778894c6462335f619f2a2dcc9f",
+          "baseline_main_blob": "e44c420df42745bf631067f4f156e8cb138c87ce",
+          "representation": "line-redacted snapshot"
+        }
+      ],
+      "archive_disposition": "verified archive snapshot SHA-256",
+      "new_snapshots": [
+        {
+          "name": "test_ontology_evidence_collector.index.py.txt",
+          "source": "original_checkout",
+          "layer": "index-stage-0",
+          "original_sha256": "25dfec751dc4ed7064aae9136267bc7acb84e70fa2c9c0879a82e8caec096420",
+          "sanitized_sha256": "2ae9e9b68b32ef06f0fa2ddbb7758c2c7fe77e83b99a02fad5220463da9c598d",
+          "redacted_line_count": 298,
+          "redaction": "all lines containing any string literal, f-string, template string or comment; inactive, intentionally incomplete snapshot",
+          "sanitized_gitleaks": "clear"
+        }
+      ],
+      "reconciliation_layers": [
+        {
+          "source": "original_checkout",
+          "layer": "worktree",
+          "git_blob": null,
+          "original_sha256": "fed886a737af35903cef6f7a7a8638e745a3afd5a253d91904b5168d0ef86f15",
+          "scanner_result": "clear",
+          "disposition": "duplicate of prior archive original SHA-256"
+        },
+        {
+          "source": "original_checkout",
+          "layer": "index-stage-0",
+          "git_blob": "e3b13579a4c62778894c6462335f619f2a2dcc9f",
+          "original_sha256": "25dfec751dc4ed7064aae9136267bc7acb84e70fa2c9c0879a82e8caec096420",
+          "scanner_result": "clear",
+          "disposition": "preserved as inactive heavily redacted snapshot",
+          "sanitized_sha256": "2ae9e9b68b32ef06f0fa2ddbb7758c2c7fe77e83b99a02fad5220463da9c598d"
+        },
+        {
+          "source": "integration_checkout",
+          "layer": "worktree",
+          "git_blob": null,
+          "original_sha256": "311b7345d6560eb90a963188a6ec4fb11c29d57e2a9070087076023fc06b3d71",
+          "scanner_result": "clear",
+          "disposition": "duplicate of baseline SHA-256"
+        },
+        {
+          "source": "integration_checkout",
+          "layer": "index-stage-0",
+          "git_blob": "e44c420df42745bf631067f4f156e8cb138c87ce",
+          "original_sha256": "311b7345d6560eb90a963188a6ec4fb11c29d57e2a9070087076023fc06b3d71",
+          "scanner_result": "clear",
+          "disposition": "duplicate of baseline SHA-256"
+        },
+        {
+          "source": "baseline",
+          "layer": "commit",
+          "git_blob": "e44c420df42745bf631067f4f156e8cb138c87ce",
+          "original_sha256": "311b7345d6560eb90a963188a6ec4fb11c29d57e2a9070087076023fc06b3d71",
+          "scanner_result": "clear",
+          "disposition": "baseline reference"
+        }
+      ],
+      "path_stopped": false,
+      "archive_snapshot_verification": [
+        {
+          "representation": "line-redacted snapshot",
+          "original_sha256_recorded": "fed886a737af35903cef6f7a7a8638e745a3afd5a253d91904b5168d0ef86f15",
+          "sanitized_sha256_recorded": "c7fb07d8b974d6cb16dfeca8a6f19df1027edccf4263f7031bb7808e1989c457",
+          "scanner_result": "clear",
+          "sanitized_sha256_actual": "c7fb07d8b974d6cb16dfeca8a6f19df1027edccf4263f7031bb7808e1989c457",
+          "disposition": "verified archive snapshot SHA-256"
+        }
+      ]
+    },
+    {
+      "path": "tests/test_inventory_sql_availability.py",
+      "baseline": {
+        "git_blob": null,
+        "disposition": "missing from baseline",
+        "original_sha256": null
+      },
+      "original_checkout": {
+        "index": [],
+        "index_disposition": "missing from index",
+        "worktree_presence": "present regular file",
+        "worktree_disposition": "duplicate of prior archive original SHA-256"
+      },
+      "integration_checkout": {
+        "index": [],
+        "index_disposition": "missing from index",
+        "worktree_presence": "missing",
+        "worktree_disposition": "missing"
+      },
+      "prior_archive_manifest_records": [
+        {
+          "disposition": "preserved",
+          "historical_incomplete": true,
+          "original_sha256": "411f2c3a09c05ffa2af19f949b34d401112d4badb8c1c25d8a7b9f38346e97fd",
+          "snapshot_sha256": "c2813b8c1ccdddbc9db783e442320df9e721b04b975f801730f4e10d8b49ee63",
+          "source_head_commit": "bb4b1bf47d6b91b9c097e3005cc55fad0818ec65",
+          "source_index_blob": null,
+          "baseline_main_blob": null,
+          "representation": "line-redacted snapshot"
+        },
+        {
+          "source_commit": "d4bfc8698ea452bb1ec0bac458933bb2b06fe225",
+          "git_blob": "35f7afe68608efb0238567fdec0080ea32d042e3",
+          "disposition": "preserved-redacted-unknown",
+          "original_sha256": "411f2c3a09c05ffa2af19f949b34d401112d4badb8c1c25d8a7b9f38346e97fd",
+          "sanitized_sha256": "d18cdb91e8530c89df73eb196b05f2805e676a38886ec494f1268684e8054b3a"
+        }
+      ],
+      "archive_disposition": "verified archive snapshot SHA-256",
+      "new_snapshots": [],
+      "reconciliation_layers": [
+        {
+          "source": "original_checkout",
+          "layer": "worktree",
+          "git_blob": null,
+          "original_sha256": "411f2c3a09c05ffa2af19f949b34d401112d4badb8c1c25d8a7b9f38346e97fd",
+          "scanner_result": "clear",
+          "disposition": "duplicate of prior archive original SHA-256"
+        },
+        {
+          "source": "integration_checkout",
+          "layer": "worktree",
+          "git_blob": null,
+          "disposition": "missing"
+        },
+        {
+          "source": "baseline",
+          "layer": "commit",
+          "disposition": "missing from baseline"
+        }
+      ],
+      "path_stopped": false,
+      "archive_snapshot_verification": [
+        {
+          "representation": "line-redacted snapshot",
+          "original_sha256_recorded": "411f2c3a09c05ffa2af19f949b34d401112d4badb8c1c25d8a7b9f38346e97fd",
+          "sanitized_sha256_recorded": "c2813b8c1ccdddbc9db783e442320df9e721b04b975f801730f4e10d8b49ee63",
+          "scanner_result": "clear",
+          "sanitized_sha256_actual": "c2813b8c1ccdddbc9db783e442320df9e721b04b975f801730f4e10d8b49ee63",
+          "disposition": "verified archive snapshot SHA-256"
+        }
+      ]
+    },
+    {
+      "path": "src/intelligence/inventory/sql_generation.py",
+      "baseline": {
+        "git_blob": "0117ba94315d1105c285e6399b271cc13b6f4eea",
+        "disposition": "baseline reference",
+        "original_sha256": "22f2c40793016eb7468ba1aef7c1ed3b558da0d824c8d0cb86e3f277d9e06b59"
+      },
+      "original_checkout": {
+        "index": [],
+        "index_disposition": "missing from index",
+        "worktree_presence": "present regular file",
+        "worktree_disposition": "duplicate of prior archive original SHA-256"
+      },
+      "integration_checkout": {
+        "index": [
+          {
+            "stage": 0,
+            "git_blob": "0117ba94315d1105c285e6399b271cc13b6f4eea",
+            "mode": "100644",
+            "comparison_to_baseline": "same git blob"
+          }
+        ],
+        "index_disposition": "index-stage-0: duplicate of baseline SHA-256",
+        "worktree_presence": "present regular file",
+        "worktree_disposition": "duplicate of baseline SHA-256"
+      },
+      "prior_archive_manifest_records": [
+        {
+          "disposition": "preserved",
+          "historical_incomplete": true,
+          "original_sha256": "726e683b3658a86a106a07c7f677229f22308ace8112003cccf9883a4a2a9c86",
+          "snapshot_sha256": "726e683b3658a86a106a07c7f677229f22308ace8112003cccf9883a4a2a9c86",
+          "source_head_commit": "bb4b1bf47d6b91b9c097e3005cc55fad0818ec65",
+          "source_index_blob": null,
+          "baseline_main_blob": "0117ba94315d1105c285e6399b271cc13b6f4eea",
+          "representation": "exact original bytes"
+        }
+      ],
+      "archive_disposition": "verified archive snapshot SHA-256",
+      "new_snapshots": [],
+      "reconciliation_layers": [
+        {
+          "source": "original_checkout",
+          "layer": "worktree",
+          "git_blob": null,
+          "original_sha256": "726e683b3658a86a106a07c7f677229f22308ace8112003cccf9883a4a2a9c86",
+          "scanner_result": "clear",
+          "disposition": "duplicate of prior archive original SHA-256"
+        },
+        {
+          "source": "integration_checkout",
+          "layer": "worktree",
+          "git_blob": null,
+          "original_sha256": "22f2c40793016eb7468ba1aef7c1ed3b558da0d824c8d0cb86e3f277d9e06b59",
+          "scanner_result": "clear",
+          "disposition": "duplicate of baseline SHA-256"
+        },
+        {
+          "source": "integration_checkout",
+          "layer": "index-stage-0",
+          "git_blob": "0117ba94315d1105c285e6399b271cc13b6f4eea",
+          "original_sha256": "22f2c40793016eb7468ba1aef7c1ed3b558da0d824c8d0cb86e3f277d9e06b59",
+          "scanner_result": "clear",
+          "disposition": "duplicate of baseline SHA-256"
+        },
+        {
+          "source": "baseline",
+          "layer": "commit",
+          "git_blob": "0117ba94315d1105c285e6399b271cc13b6f4eea",
+          "original_sha256": "22f2c40793016eb7468ba1aef7c1ed3b558da0d824c8d0cb86e3f277d9e06b59",
+          "scanner_result": "clear",
+          "disposition": "baseline reference"
+        }
+      ],
+      "path_stopped": false,
+      "archive_snapshot_verification": [
+        {
+          "representation": "exact original bytes",
+          "original_sha256_recorded": "726e683b3658a86a106a07c7f677229f22308ace8112003cccf9883a4a2a9c86",
+          "sanitized_sha256_recorded": "726e683b3658a86a106a07c7f677229f22308ace8112003cccf9883a4a2a9c86",
+          "scanner_result": "clear",
+          "sanitized_sha256_actual": "726e683b3658a86a106a07c7f677229f22308ace8112003cccf9883a4a2a9c86",
+          "disposition": "verified archive snapshot SHA-256"
+        }
+      ]
+    }
+  ],
+  "patch": {
+    "name": "apim-unstaged-candidate-20261222.patch",
+    "presence": "present regular file",
+    "prior_ledger_matches": 1,
+    "prior_ledger_status": "blocked",
+    "disposition": "excluded: prior blocked ledger record; explicitly prohibited from reading",
+    "original_sha256": null,
+    "sanitized_sha256": null,
+    "snapshots": []
+  }
+}
