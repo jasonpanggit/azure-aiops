@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import runpy
 import subprocess
 import sys
 from pathlib import Path
@@ -11,6 +12,13 @@ from pathlib import Path
 import pytest
 
 HELPER = Path(__file__).resolve().parents[1] / "infra/scripts/build_source_context.py"
+
+
+def test_historical_recovery_cannot_be_selected_as_an_image_overlay():
+    helper = runpy.run_path(str(HELPER))
+    with pytest.raises(helper["ContextError"], match="outside the image source trees"):
+        helper["_path"]("historical-recovery/unfinished.py.txt")
+    assert helper["_path"]("src/app.py") == "src/app.py"
 
 
 def _git(root: Path, *args: str) -> subprocess.CompletedProcess[str]:

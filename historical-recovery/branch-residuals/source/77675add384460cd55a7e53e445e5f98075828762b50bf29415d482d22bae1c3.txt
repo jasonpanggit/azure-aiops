@@ -1,0 +1,211 @@
+"use client";
+
+import Link from "next/link";
+import { useMemo } from "react";
+import { useApi } from "@/hooks/useApi";
+import { useScope } from "@/lib/scope-context";
+import { vulnerabilityApi } from "@/lib/services";
+import { PageHeader } from "@/components/ui/PageHeader";
+import { StatePanel } from "@/components/ui/StatePanel";
+import { MetricCard } from "@/components/ui/MetricCard";
+
+/** Landing page for exposure domain: summary metrics and navigation to focused pages. */
+export default function ExposurePage() {
+  const { scope } = useScope();
+
+  const summary = useApi(() => vulnerabilityApi.summary(scope), [scope]);
+  const slaCompliance = useApi(() => vulnerabilityApi.slaCompliance(scope), [scope]);
+  const defenderOverview = useApi(() => vulnerabilityApi.defenderOverview(scope), [scope]);
+
+  const allLoading = useMemo(
+    () => summary.loading || slaCompliance.loading || defenderOverview.loading,
+    [summary.loading, slaCompliance.loading, defenderOverview.loading]
+  );
+
+  const anyError = useMemo(
+    () => summary.error || slaCompliance.error || defenderOverview.error,
+    [summary.error, slaCompliance.error, defenderOverview.error]
+  );
+
+  return (
+    <div className="page-container">
+      <PageHeader
+        title="Exposure"
+        description="Monitor security exposure across Defender posture and patch remediation priorities."
+      />
+
+      {allLoading && <StatePanel title="Loading" message="Loading exposure summary…" tone="loading" />}
+      {anyError && (
+        <StatePanel title="Error" message="Failed to load exposure summary" tone="error" />
+      )}
+
+      {!allLoading && !anyError && (
+        <>
+          {/* Summary metrics */}
+          {summary.data?.data && (
+            <section className="card">
+              <div className="card-header">
+                <h2>Exposure summary</h2>
+              </div>
+              <div className="card-body">
+                <div className="metric-grid">
+                  <MetricCard
+                    label="Exposed assets"
+                    value={summary.data.data.exposed_asset_count || 0}
+                    detail="Assets with active vulnerabilities"
+                    tone={
+                      (summary.data.data.exposed_asset_count || 0) > 0 ? "warning" : "success"
+                    }
+                  />
+                  <MetricCard
+                    label="Critical CVEs"
+                    value={summary.data.data.critical_cve_count || 0}
+                    detail="Unpatched critical CVEs"
+                    tone="critical"
+                  />
+                  <MetricCard
+                    label="Defender alerts"
+                    value={defenderOverview.data?.data?.active_alert_count || 0}
+                    detail="Active security alerts"
+                    tone={
+                      (defenderOverview.data?.data?.active_alert_count || 0) > 0
+                        ? "warning"
+                        : "success"
+                    }
+                  />
+                </div>
+              </div>
+            </section>
+          )}
+
+          {/* SLA metrics */}
+          {slaCompliance.data?.data && (
+            <section className="card">
+              <div className="card-header">
+                <h2>Patch SLA status</h2>
+              </div>
+              <div className="card-body">
+                <div className="metric-grid">
+                  <MetricCard
+                    label="Critical patches due"
+                    value={slaCompliance.data.data.critical || 0}
+                    detail="14-day SLA"
+                    tone="critical"
+                  />
+                  <MetricCard
+                    label="High-severity patches due"
+                    value={slaCompliance.data.data.high || 0}
+                    detail="30-day SLA"
+                    tone="warning"
+                  />
+                  <MetricCard
+                    label="Total patches pending"
+                    value={slaCompliance.data.data.total || 0}
+                    detail="In remediation queue"
+                    tone="default"
+                  />
+                </div>
+              </div>
+            </section>
+          )}
+
+          {/* Navigation to focused pages */}
+          <section className="card">
+            <div className="card-header">
+              <h2>Focus areas</h2>
+            </div>
+            <div className="card-body">
+              <div
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "repeat(auto-fit, minmax(300px, 1fr))",
+                  gap: "1rem",
+                }}
+              >
+                <Link
+                  href="/exposure/defender-posture"
+                  style={{ textDecoration: "none", color: "inherit" }}
+                >
+                  <div
+                    style={{
+                      padding: "1rem",
+                      border: "1px solid var(--border-color)",
+                      borderRadius: "8px",
+                      backgroundColor: "var(--background-secondary)",
+                      cursor: "pointer",
+                      transition: "all 200ms ease",
+                    }}
+                    onMouseEnter={(e) => {
+                      (e.currentTarget as HTMLDivElement).style.borderColor =
+                        "var(--primary-color)";
+                      (e.currentTarget as HTMLDivElement).style.boxShadow =
+                        "0 2px 8px rgba(0,0,0,0.1)";
+                    }}
+                    onMouseLeave={(e) => {
+                      (e.currentTarget as HTMLDivElement).style.borderColor =
+                        "var(--border-color)";
+                      (e.currentTarget as HTMLDivElement).style.boxShadow = "none";
+                    }}
+                  >
+                    <h3 style={{ margin: "0 0 0.5rem 0", fontSize: "1.125rem" }}>
+                      Defender posture
+                    </h3>
+                    <p
+                      style={{
+                        margin: "0",
+                        fontSize: "0.875rem",
+                        color: "var(--text-secondary)",
+                      }}
+                    >
+                      Monitor security alerts, attack paths, secure score, and recommendations.
+                    </p>
+                  </div>
+                </Link>
+
+                <Link
+                  href="/exposure/patch-priorities"
+                  style={{ textDecoration: "none", color: "inherit" }}
+                >
+                  <div
+                    style={{
+                      padding: "1rem",
+                      border: "1px solid var(--border-color)",
+                      borderRadius: "8px",
+                      backgroundColor: "var(--background-secondary)",
+                      cursor: "pointer",
+                      transition: "all 200ms ease",
+                    }}
+                    onMouseEnter={(e) => {
+                      (e.currentTarget as HTMLDivElement).style.borderColor =
+                        "var(--primary-color)";
+                      (e.currentTarget as HTMLDivElement).style.boxShadow =
+                        "0 2px 8px rgba(0,0,0,0.1)";
+                    }}
+                    onMouseLeave={(e) => {
+                      (e.currentTarget as HTMLDivElement).style.borderColor =
+                        "var(--border-color)";
+                      (e.currentTarget as HTMLDivElement).style.boxShadow = "none";
+                    }}
+                  >
+                    <h3 style={{ margin: "0 0 0.5rem 0", fontSize: "1.125rem" }}>
+                      Patch priorities
+                    </h3>
+                    <p
+                      style={{
+                        margin: "0",
+                        fontSize: "0.875rem",
+                        color: "var(--text-secondary)",
+                      }}
+                    >
+                      Manage remediation queue, track SLA compliance, and review CVE exposure.
+                    </p>
+                  </div>
+                </Link>
+              </div>
+            </div>
+          </section>
+        </>
+      )}
+    </div>
+  );
+}

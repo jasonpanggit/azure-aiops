@@ -1,0 +1,248 @@
+"use client";
+
+import { useMemo } from "react";
+import { useApi } from "@/hooks/useApi";
+import { useScope } from "@/lib/scope-context";
+import { vulnerabilityApi } from "@/lib/services";
+import { PageHeader } from "@/components/ui/PageHeader";
+import { StatePanel } from "@/components/ui/StatePanel";
+import { MetricCard } from "@/components/ui/MetricCard";
+import { StatusBadge } from "@/components/ui/StatusBadge";
+
+/** Focused page for Defender-native monitoring: alerts, attack paths, secure score, recommendations. */
+export default function DefenderPosturePage() {
+  const { scope } = useScope();
+
+  const defenderOverview = useApi(() => vulnerabilityApi.defenderOverview(scope), [scope]);
+  const defenderAlerts = useApi(() => vulnerabilityApi.defenderAlerts(scope), [scope]);
+  const defenderAttackPaths = useApi(() => vulnerabilityApi.defenderAttackPaths(scope), [scope]);
+  const defenderControls = useApi(() => vulnerabilityApi.defenderSecureScoreControls(scope), [scope]);
+  const defenderPosture = useApi(() => vulnerabilityApi.defenderPosture(scope), [scope]);
+
+  const allLoading = useMemo(
+    () =>
+      defenderOverview.loading ||
+      defenderAlerts.loading ||
+      defenderAttackPaths.loading ||
+      defenderControls.loading ||
+      defenderPosture.loading,
+    [
+      defenderOverview.loading,
+      defenderAlerts.loading,
+      defenderAttackPaths.loading,
+      defenderControls.loading,
+      defenderPosture.loading,
+    ]
+  );
+
+  const anyError = useMemo(
+    () =>
+      defenderOverview.error ||
+      defenderAlerts.error ||
+      defenderAttackPaths.error ||
+      defenderControls.error ||
+      defenderPosture.error,
+    [
+      defenderOverview.error,
+      defenderAlerts.error,
+      defenderAttackPaths.error,
+      defenderControls.error,
+      defenderPosture.error,
+    ]
+  );
+
+  return (
+    <div className="page-container">
+      <PageHeader
+        heading="Defender posture"
+        hint="Monitor security alerts, attack paths, secure score, and Microsoft Defender for Cloud recommendations."
+      />
+
+      {allLoading && <StatePanel state="loading" label="Loading Defender data…" />}
+      {anyError && (
+        <StatePanel state="error" label="Failed to load Defender data" detail={anyError} />
+      )}
+
+      {!allLoading && !anyError && (
+        <>
+          {/* Overview metrics */}
+          {defenderOverview.data?.data && (
+            <section className="card">
+              <div className="card-header">
+                <h2>Overview</h2>
+              </div>
+              <div className="card-body">
+                <div className="metric-grid">
+                  <MetricCard
+                    label="Secure score"
+                    value={`${defenderOverview.data.data.secure_score}%`}
+                    detail={`${defenderOverview.data.data.total_recommendations} recommendations`}
+                    tone={
+                      defenderOverview.data.data.secure_score >= 80
+                        ? "success"
+                        : defenderOverview.data.data.secure_score >= 60
+                          ? "warning"
+                          : "critical"
+                    }
+                  />
+                  <MetricCard
+                    label="Active alerts"
+                    value={defenderOverview.data.data.active_alert_count}
+                    detail={`${defenderOverview.data.data.high_severity_count} high severity`}
+                    tone={
+                      defenderOverview.data.data.active_alert_count > 0 ? "warning" : "success"
+                    }
+                  />
+                </div>
+              </div>
+            </section>
+          )}
+
+          {/* Alerts list */}
+          {defenderAlerts.data?.data && defenderAlerts.data.data.length > 0 && (
+            <section className="card">
+              <div className="card-header">
+                <h2>Security alerts</h2>
+                <p>{defenderAlerts.data.data.length} active alerts</p>
+              </div>
+              <div className="card-body">
+                <div style={{ overflowX: "auto" }}>
+                  <table style={{ width: "100%", borderCollapse: "collapse" }}>
+                    <thead>
+                      <tr style={{ borderBottom: "1px solid var(--border-color)" }}>
+                        <th style={{ padding: "0.5rem", textAlign: "left" }}>Alert</th>
+                        <th style={{ padding: "0.5rem", textAlign: "left" }}>Severity</th>
+                        <th style={{ padding: "0.5rem", textAlign: "left" }}>Resource</th>
+                        <th style={{ padding: "0.5rem", textAlign: "left" }}>First seen</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {defenderAlerts.data.data.map((alert: any) => (
+                        <tr key={alert.id} style={{ borderBottom: "1px solid var(--border-color)" }}>
+                          <td style={{ padding: "0.5rem" }}>{alert.alert_name}</td>
+                          <td style={{ padding: "0.5rem" }}>
+                            <StatusBadge status={alert.severity} label={alert.severity} />
+                          </td>
+                          <td style={{ padding: "0.5rem" }}>{alert.resource_name}</td>
+                          <td style={{ padding: "0.5rem", fontSize: "0.875rem" }}>
+                            {new Date(alert.first_seen_at).toLocaleDateString()}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </section>
+          )}
+
+          {/* Attack paths list */}
+          {defenderAttackPaths.data?.data && defenderAttackPaths.data.data.length > 0 && (
+            <section className="card">
+              <div className="card-header">
+                <h2>Attack paths</h2>
+                <p>{defenderAttackPaths.data.data.length} potential attack paths identified</p>
+              </div>
+              <div className="card-body">
+                <div style={{ overflowX: "auto" }}>
+                  <table style={{ width: "100%", borderCollapse: "collapse" }}>
+                    <thead>
+                      <tr style={{ borderBottom: "1px solid var(--border-color)" }}>
+                        <th style={{ padding: "0.5rem", textAlign: "left" }}>Path</th>
+                        <th style={{ padding: "0.5rem", textAlign: "left" }}>Risk</th>
+                        <th style={{ padding: "0.5rem", textAlign: "left" }}>Resources</th>
+                        <th style={{ padding: "0.5rem", textAlign: "left" }}>Identified</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {defenderAttackPaths.data.data.map((path: any) => (
+                        <tr key={path.id} style={{ borderBottom: "1px solid var(--border-color)" }}>
+                          <td style={{ padding: "0.5rem" }}>{path.attack_path}</td>
+                          <td style={{ padding: "0.5rem" }}>
+                            <StatusBadge status={path.risk_level} label={path.risk_level} />
+                          </td>
+                          <td style={{ padding: "0.5rem" }}>{path.resource_count}</td>
+                          <td style={{ padding: "0.5rem", fontSize: "0.875rem" }}>
+                            {new Date(path.identified_at).toLocaleDateString()}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </section>
+          )}
+
+          {/* Secure score controls */}
+          {defenderControls.data?.data && defenderControls.data.data.length > 0 && (
+            <section className="card">
+              <div className="card-header">
+                <h2>Security controls</h2>
+                <p>Recommendations to improve secure score</p>
+              </div>
+              <div className="card-body">
+                <div style={{ overflowX: "auto" }}>
+                  <table style={{ width: "100%", borderCollapse: "collapse" }}>
+                    <thead>
+                      <tr style={{ borderBottom: "1px solid var(--border-color)" }}>
+                        <th style={{ padding: "0.5rem", textAlign: "left" }}>Control</th>
+                        <th style={{ padding: "0.5rem", textAlign: "left" }}>Impact</th>
+                        <th style={{ padding: "0.5rem", textAlign: "left" }}>Status</th>
+                        <th style={{ padding: "0.5rem", textAlign: "left" }}>Resources</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {defenderControls.data.data.map((control: any) => (
+                        <tr key={control.id} style={{ borderBottom: "1px solid var(--border-color)" }}>
+                          <td style={{ padding: "0.5rem" }}>{control.control_name}</td>
+                          <td style={{ padding: "0.5rem" }}>{control.impact_percentage}%</td>
+                          <td style={{ padding: "0.5rem" }}>
+                            <StatusBadge status={control.status} label={control.status} />
+                          </td>
+                          <td style={{ padding: "0.5rem" }}>{control.affected_resource_count}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </section>
+          )}
+
+          {/* Posture recommendations */}
+          {defenderPosture.data?.data && defenderPosture.data.data.length > 0 && (
+            <section className="card">
+              <div className="card-header">
+                <h2>Posture recommendations</h2>
+                <p>Configuration and hardening recommendations</p>
+              </div>
+              <div className="card-body">
+                <div className="recommendations-list">
+                  {defenderPosture.data.data.map((rec: any, i: number) => (
+                    <div key={i} className="recommendation-item" style={{ marginBottom: "1rem", paddingBottom: "1rem", borderBottom: "1px solid var(--border-color)" }}>
+                      <div style={{ marginBottom: "0.5rem" }}>
+                        <h4 style={{ margin: "0 0 0.25rem 0" }}>{rec.recommendation}</h4>
+                        <p style={{ margin: "0", fontSize: "0.875rem", color: "var(--text-secondary)" }}>
+                          {rec.description}
+                        </p>
+                      </div>
+                      {rec.remediation_steps && (
+                        <details style={{ fontSize: "0.875rem" }}>
+                          <summary>Remediation steps</summary>
+                          <pre style={{ marginTop: "0.5rem", whiteSpace: "pre-wrap", backgroundColor: "var(--background-secondary)", padding: "0.5rem", borderRadius: "4px" }}>
+                            {rec.remediation_steps}
+                          </pre>
+                        </details>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </section>
+          )}
+        </>
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,95 @@
+# Runs Microsoft's official Azure MCP Server (@azure/mcp) behind a small
+# stdio<->HTTP bridge script (scripts/mcp-stdio-http-bridge.js). Unlike
+# Dockerfile.mcp (the Python relay in front of the governed Operations
+# executor), this exposes the full generic Azure MCP tool catalog (compute,
+# storage, network, monitor, cost, etc.) so specialist agents can query
+# Azure resources directly, read-only, via the container's managed
+# identity.
+#
+# Why a bridge instead of azmcp's native --transport http: azmcp's HTTP
+# transport enforces its own Azure AD JWT incoming-auth that cannot
+# currently be configured (no documented env var works), and its only
+# documented escape hatch, --dangerously-disable-http-incoming-auth,
+# crashes the process on startup in every 3.0.0-beta version tested here
+# (confirmed across beta.30/35/39). See
+[REDACTED: unresolved or environment-specific identifier]
+# transport has no incoming-auth layer and works reliably, so the bridge
+# spawns azmcp once in stdio mode and forwards HTTP requests to it.
+# APIM validates the original caller's JWT before proxying to this backend.
+# Debian slim, not alpine: @azure/mcp ships a native optional-dependency
+# binary (@azure/mcp-linux-x64) built against glibc, which fails to exec
+# under musl libc (Alpine) with ENOENT even though npm install succeeds.
+FROM node:22-slim
+
+# azmcp is a .NET-based binary bundled inside the npm package. Rather than
+# chasing ICU/locale data files, run in invariant globalization mode: this
+# tool only ever calls Azure Resource Manager / Monitor APIs with
+# machine-readable identifiers, so locale-aware string comparison/formatting
+# is not needed.
+ENV DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1
+
+RUN apt-get update && apt-get install -y --no-install-recommends libssl3 ca-certificates && \
+    rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+# Use the same trusted package-feed proxy as the web build. Direct npmjs.org
+# TLS is blocked by the development environment's network controls.
+COPY web/.npmrc .npmrc
+
+# Bump deliberately after validating the tool catalog and transport. A moving
+# registry tag can otherwise change the server after the candidate is reviewed.
+ARG AZURE_MCP_VERSION=3.0.0-beta.42
+ENV AZURE_MCP_VERSION=${AZURE_MCP_VERSION}
+
+# Install as a real local dependency (package.json + node_modules/.bin), not
+# `npx` at container start -- npx re-resolves/downloads the package on every
+# launch, ignoring anything installed here, which is both slow and makes
+# runtime behavior depend on npm registry availability.
+RUN npm init -y >/dev/null 2>&1 && \
+    npm install --save-exact "@azure/mcp@${AZURE_MCP_VERSION}" "jose@6.2.15" && \
+    test "$(node -p "require('./node_modules/@azure/mcp/package.json').version")" = "${AZURE_MCP_VERSION}" && \
+    actual_version="$(./node_modules/.bin/azmcp --version)" && \
+    case "${actual_version}" in \
+      "${AZURE_MCP_VERSION}"|"${AZURE_MCP_VERSION}"+*) ;; \
+      *) echo "Azure MCP executable does not match the requested version" >&2; exit 1 ;; \
+    esac
+
+ENV PORT=8000
+EXPOSE 8000
+
+# Copy the stdio<->HTTP bridge (see its header comment for why this exists
+# instead of azmcp's native --transport http mode).
+COPY scripts/mcp-stdio-http-bridge.js /app/bridge.js
+
+# Inbound auth defaults to managed identity and rejects other modes. It requires
+# AIOPS_WORKLOAD_TENANT_ID, AIOPS_WORKLOAD_AUDIENCE (the API application GUID
+# or api://<GUID>), AIOPS_WORKLOAD_ALLOWED_CLIENT_ID and
+# AIOPS_WORKLOAD_ALLOWED_OBJECT_ID.
+# APIM must replace X-AIOps-Workload-Authorization with its own Bearer token,
+# validate the original caller and strip the original Authorization header.
+# This bridge identity check is separate from the ACA outbound identity.
+
+# The @azure/mcp binary does not expose a documented /health route, so probe
+# the listening port itself rather than assuming an HTTP health path exists.
+HEALTHCHECK --interval=30s --timeout=10s --start-period=15s --retries=3 \
+    CMD node -e "require('net').connect(process.env.PORT,'127.0.0.1').on('connect',()=>process.exit(0)).on('error',()=>process.exit(1))"
+
+# Run azmcp in its default stdio transport (well-tested, no incoming-auth
+# layer to misconfigure) behind our own bridge, which is what Azure
+# Container Apps ingress and APIM actually talk to over HTTP. The managed
+# identity attached to the Container App is what authorizes the underlying
+# Azure Resource Manager calls, not this bridge process.
+# --mode all starts azmcp with 200+ individually-registered tools, which
+# Microsoft's own docs call out as slower and "not recommended" for regular
+# use; confirmed empirically here too -- with --mode all, azmcp never
+# responds to the initial MCP `initialize` handshake at all (hung >4
+# minutes), which is exactly what Foundry's "Initialization timed out while
+# enumerating tools" error reports. --mode namespace (the documented
+# default) groups each Azure service behind one routing tool instead, which
+# initializes promptly but does not advertise the operation-level names in
+# specialist allowed_tools. Live parity must hold promotion until those exact
+# reviewed names are exposed by the deployed catalog.
+ENV AZMCP_BIN=./node_modules/.bin/azmcp
+ENV AZMCP_ARGS="--read-only --mode namespace --dangerously-disable-elicitation --outgoing-auth-strategy UseHostingEnvironmentIdentity"
+CMD ["node", "/app/bridge.js"]

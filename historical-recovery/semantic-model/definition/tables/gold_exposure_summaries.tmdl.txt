@@ -1,0 +1,269 @@
+table gold_exposure_summaries
+	lineageTag: 0e8906a2-c756-4dfe-b345-07afc8be597b
+	sourceLineageTag: [dbo].[gold_exposure_summaries]
+
+	column tenant_id
+		dataType: string
+		lineageTag: 301bf68b-c3c3-4525-ac06-b96f436c2440
+		sourceLineageTag: tenant_id
+		summarizeBy: none
+		sourceColumn: tenant_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column subscription_id
+		dataType: string
+		lineageTag: 81c7b294-c7d7-4923-8488-84d76b5f343c
+		sourceLineageTag: subscription_id
+		summarizeBy: none
+		sourceColumn: subscription_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column resource_id
+		dataType: string
+		lineageTag: b8d46271-4f9e-41c2-9681-1b809fe829e1
+		sourceLineageTag: resource_id
+		summarizeBy: none
+		sourceColumn: resource_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column timestamp
+		dataType: string
+		lineageTag: c9f00ddf-c921-459b-b398-466a70597dea
+		sourceLineageTag: timestamp
+		summarizeBy: none
+		sourceColumn: timestamp
+
+		annotation SummarizationSetBy = Automatic
+
+	column change_version
+		dataType: string
+		lineageTag: b6c856b8-b1b1-44f5-8c7e-713ee2c58327
+		sourceLineageTag: change_version
+		summarizeBy: none
+		sourceColumn: change_version
+
+		annotation SummarizationSetBy = Automatic
+
+	column ingestion_run_id
+		dataType: string
+		lineageTag: da66bc29-92eb-47a9-99d3-14d621790748
+		sourceLineageTag: ingestion_run_id
+		summarizeBy: none
+		sourceColumn: ingestion_run_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column summary_key
+		dataType: string
+		lineageTag: f14b0c50-7e60-4583-b63e-dc6c0fb6f148
+		sourceLineageTag: summary_key
+		summarizeBy: none
+		sourceColumn: summary_key
+
+		annotation SummarizationSetBy = Automatic
+
+	column scope_key
+		dataType: string
+		lineageTag: 8721cc4b-6c25-4514-939a-252278d19759
+		sourceLineageTag: scope_key
+		summarizeBy: none
+		sourceColumn: scope_key
+
+		annotation SummarizationSetBy = Automatic
+
+	column scope_kind
+		dataType: string
+		lineageTag: 22f4a675-ff4b-4ff3-9fd7-9d289299180b
+		sourceLineageTag: scope_kind
+		summarizeBy: none
+		sourceColumn: scope_kind
+
+		annotation SummarizationSetBy = Automatic
+
+	column read_model_generation_id
+		dataType: string
+		lineageTag: d2c41a4b-1f0f-4837-a2c9-297c3b751d29
+		sourceLineageTag: read_model_generation_id
+		summarizeBy: none
+		sourceColumn: read_model_generation_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column connection_id
+		dataType: string
+		lineageTag: 4e8eb9b0-cd55-49b8-9eae-4e350c0e43d8
+		sourceLineageTag: connection_id
+		summarizeBy: none
+		sourceColumn: connection_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column exposure_count
+		dataType: int64
+		formatString: 0
+		lineageTag: 1d07c932-1abb-42df-ad69-f78aa61c5f50
+		sourceLineageTag: exposure_count
+		summarizeBy: sum
+		sourceColumn: exposure_count
+
+		annotation SummarizationSetBy = Automatic
+
+	column fact_count
+		dataType: int64
+		formatString: 0
+		lineageTag: ad6eb36f-c74a-4894-9483-82854de82702
+		sourceLineageTag: fact_count
+		summarizeBy: sum
+		sourceColumn: fact_count
+
+		annotation SummarizationSetBy = Automatic
+
+	column active_exposure_count
+		dataType: int64
+		formatString: 0
+		lineageTag: e783c347-e4a0-435e-ba6a-5e6c6507d75d
+		sourceLineageTag: active_exposure_count
+		summarizeBy: sum
+		sourceColumn: active_exposure_count
+
+		annotation SummarizationSetBy = Automatic
+
+	column server_exposure_count
+		dataType: int64
+		formatString: 0
+		lineageTag: 30bd8292-a28c-43d2-8b56-c5adbad3bf08
+		sourceLineageTag: server_exposure_count
+		summarizeBy: sum
+		sourceColumn: server_exposure_count
+
+		annotation SummarizationSetBy = Automatic
+
+	column container_exposure_count
+		dataType: int64
+		formatString: 0
+		lineageTag: ea76212c-f73c-4389-bcdd-3cfc2a28b39d
+		sourceLineageTag: container_exposure_count
+		summarizeBy: sum
+		sourceColumn: container_exposure_count
+
+		annotation SummarizationSetBy = Automatic
+
+	column sla_overdue_count
+		dataType: int64
+		formatString: 0
+		lineageTag: bd11bf01-5615-4c5a-bf24-0892fff1585a
+		sourceLineageTag: sla_overdue_count
+		summarizeBy: sum
+		sourceColumn: sla_overdue_count
+
+		annotation SummarizationSetBy = Automatic
+
+	column sla_indeterminate_count
+		dataType: int64
+		formatString: 0
+		lineageTag: b1c93390-b4b1-4b42-9e30-0390a32d55ba
+		sourceLineageTag: sla_indeterminate_count
+		summarizeBy: sum
+		sourceColumn: sla_indeterminate_count
+
+		annotation SummarizationSetBy = Automatic
+
+	column represented_workload_count
+		dataType: int64
+		formatString: 0
+		lineageTag: 1ccf7964-d505-42aa-9143-6e316ca26ede
+		sourceLineageTag: represented_workload_count
+		summarizeBy: sum
+		sourceColumn: represented_workload_count
+
+		annotation SummarizationSetBy = Automatic
+
+	column total_workload_count
+		dataType: int64
+		formatString: 0
+		lineageTag: d9475a1f-7ace-4d74-a09c-8439492f7972
+		sourceLineageTag: total_workload_count
+		summarizeBy: sum
+		sourceColumn: total_workload_count
+
+		annotation SummarizationSetBy = Automatic
+
+	column unknown_workload_count
+		dataType: int64
+		formatString: 0
+		lineageTag: ea01c3f8-6d12-4e9c-bf44-c99c1ff73a23
+		sourceLineageTag: unknown_workload_count
+		summarizeBy: sum
+		sourceColumn: unknown_workload_count
+
+		annotation SummarizationSetBy = Automatic
+
+	column secure_score_current
+		dataType: double
+		lineageTag: d360c98d-e550-4694-94a5-4863a6764c7d
+		sourceLineageTag: secure_score_current
+		summarizeBy: sum
+		sourceColumn: secure_score_current
+
+		annotation SummarizationSetBy = Automatic
+
+		annotation PBI_FormatHint = {"isGeneralNumber":true}
+
+	column secure_score_max
+		dataType: double
+		lineageTag: 951b1d81-d5e2-4961-929c-bf58369fc146
+		sourceLineageTag: secure_score_max
+		summarizeBy: sum
+		sourceColumn: secure_score_max
+
+		annotation SummarizationSetBy = Automatic
+
+		annotation PBI_FormatHint = {"isGeneralNumber":true}
+
+	column secure_score_percentage
+		dataType: double
+		lineageTag: cf753b0c-56b2-4eaf-9856-73b07162a529
+		sourceLineageTag: secure_score_percentage
+		summarizeBy: sum
+		sourceColumn: secure_score_percentage
+
+		annotation SummarizationSetBy = Automatic
+
+		annotation PBI_FormatHint = {"isGeneralNumber":true}
+
+	column count_unit
+		dataType: string
+		lineageTag: 4f87744f-639c-494f-9ae2-6f3dd29495bb
+		sourceLineageTag: count_unit
+		summarizeBy: none
+		sourceColumn: count_unit
+
+		annotation SummarizationSetBy = Automatic
+
+	column duration_unit
+		dataType: string
+		lineageTag: cf6f86e7-1c12-4ad3-9d91-46482e3113b9
+		sourceLineageTag: duration_unit
+		summarizeBy: none
+		sourceColumn: duration_unit
+
+		annotation SummarizationSetBy = Automatic
+
+	column percentage_unit
+		dataType: string
+		lineageTag: 481c30d3-5276-49e8-aff4-e4ec908abc11
+		sourceLineageTag: percentage_unit
+		summarizeBy: none
+		sourceColumn: percentage_unit
+
+		annotation SummarizationSetBy = Automatic
+
+	partition gold_exposure_summaries = entity
+		mode: directLake
+		source
+			entityName: gold_exposure_summaries
+			expressionSource: 'DirectLake - operational_context_graph_v2'
+

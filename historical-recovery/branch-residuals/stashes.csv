@@ -1,0 +1,12 @@
+stash,commit,disposition,reason
+stash@{0},d370dd6922d3087d5e9a62f93674f8768773724b,withheld,Ledger identifies sensitive Terraform plan material; excluded without content access.
+stash@{2},46fecff7ecd5ad320054d9a2789a4ffb521db8ff,assessed-bounded,Tracked delta and eligible untracked-tree source only; excluded paths and other revisions not assessed.
+stash@{3},4758d8e393b6e2b1580c50f14dee7d57d63ebe4b,assessed-bounded,Tracked delta and eligible untracked-tree source only; excluded paths and other revisions not assessed.
+stash@{4},4ad41d2e0fe0efcac2ae52f7d77afa806653aee8,assessed-bounded,Tracked delta and eligible untracked-tree source only; excluded paths and other revisions not assessed.
+stash@{5},fa66a05f24bc48f071decf7461c44aaba8932039,assessed-bounded,Tracked delta and eligible untracked-tree source only; excluded paths and other revisions not assessed.
+stash@{6},03404e4eda01e40f6494231e9daf1009417564ed,assessed-bounded,Tracked delta and eligible untracked-tree source only; excluded paths and other revisions not assessed.
+stash@{7},609e760a2e657565e231cd6cdeb271f7e02936ae,assessed-bounded,Tracked delta and eligible untracked-tree source only; excluded paths and other revisions not assessed.
+stash@{8},795b15314fd3292cee2c77d2c5e49d9a6eace007,assessed-bounded,Tracked delta and eligible untracked-tree source only; excluded paths and other revisions not assessed.
+stash@{9},a9b6c0386838122c37e4803b94c64633120901e9,assessed-bounded,Tracked delta and eligible untracked-tree source only; excluded paths and other revisions not assessed.
+stash@{10},38570a9dc7ec7439dfb44363e4d7648a0161d894,assessed-bounded,Tracked delta and eligible untracked-tree source only; excluded paths and other revisions not assessed.
+stash@{11},c525e0811309f4989852525c7ccefa8681fab911,assessed-bounded,Tracked delta and eligible untracked-tree source only; excluded paths and other revisions not assessed.

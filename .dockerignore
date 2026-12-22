@@ -13,6 +13,7 @@ web/*
 !web/.npmrc
 dist
 graphify-out
+/historical-recovery
 
 # Local state and generated datasets must never enter the image.
 data

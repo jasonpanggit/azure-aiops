@@ -1,0 +1,248 @@
+table silver_container_image_exposure
+	lineageTag: 5e9b79ee-216a-42a3-b4ce-eb0eafd40957
+	sourceLineageTag: [dbo].[silver_container_image_exposure]
+
+	column tenant_id
+		dataType: string
+		lineageTag: ee398a62-c5a5-43fd-9031-115eff2be159
+		sourceLineageTag: tenant_id
+		summarizeBy: none
+		sourceColumn: tenant_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column subscription_id
+		dataType: string
+		lineageTag: 9d3b5e01-ff1d-4aed-b773-e889f8f432cb
+		sourceLineageTag: subscription_id
+		summarizeBy: none
+		sourceColumn: subscription_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column resource_id
+		dataType: string
+		lineageTag: baebc5ee-8df2-49bc-9b35-67dee13ef906
+		sourceLineageTag: resource_id
+		summarizeBy: none
+		sourceColumn: resource_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column timestamp
+		dataType: string
+		lineageTag: 6170963b-8c27-4510-9036-92d771c314cc
+		sourceLineageTag: timestamp
+		summarizeBy: none
+		sourceColumn: timestamp
+
+		annotation SummarizationSetBy = Automatic
+
+	column change_version
+		dataType: string
+		lineageTag: c767111d-f5ea-4eca-856d-f9831b1b387b
+		sourceLineageTag: change_version
+		summarizeBy: none
+		sourceColumn: change_version
+
+		annotation SummarizationSetBy = Automatic
+
+	column ingestion_run_id
+		dataType: string
+		lineageTag: 8b3272c0-b2b9-42c2-b977-847582d44d77
+		sourceLineageTag: ingestion_run_id
+		summarizeBy: none
+		sourceColumn: ingestion_run_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column entity_type
+		dataType: string
+		lineageTag: 013067cd-4a71-43e9-84e5-0738cde53560
+		sourceLineageTag: entity_type
+		summarizeBy: none
+		sourceColumn: entity_type
+
+		annotation SummarizationSetBy = Automatic
+
+	column name
+		dataType: string
+		lineageTag: 96d509b9-8336-451d-b02d-472fea38bb4f
+		sourceLineageTag: name
+		summarizeBy: none
+		sourceColumn: name
+
+		annotation SummarizationSetBy = Automatic
+
+	column resource_type
+		dataType: string
+		lineageTag: 798a77ba-dc6d-46cd-95ac-6e172eee0db1
+		sourceLineageTag: resource_type
+		summarizeBy: none
+		sourceColumn: resource_type
+
+		annotation SummarizationSetBy = Automatic
+
+	column location
+		dataType: string
+		lineageTag: 3216b960-f083-4a6e-b267-b57c96a37e33
+		sourceLineageTag: location
+		summarizeBy: none
+		sourceColumn: location
+
+		annotation SummarizationSetBy = Automatic
+
+	column payload_json
+		dataType: string
+		lineageTag: 6011f406-a4d8-4524-9625-1b3082e40449
+		sourceLineageTag: payload_json
+		summarizeBy: none
+		sourceColumn: payload_json
+
+		annotation SummarizationSetBy = Automatic
+
+	column target_resource_id
+		dataType: string
+		lineageTag: 6a323338-a6ca-4cc1-b0e5-d36591281055
+		sourceLineageTag: target_resource_id
+		summarizeBy: none
+		sourceColumn: target_resource_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column registry_resource_id
+		dataType: string
+		lineageTag: d9c10baa-a0b0-42e8-a326-ec9ece3cc2ea
+		sourceLineageTag: registry_resource_id
+		summarizeBy: none
+		sourceColumn: registry_resource_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column registry_host
+		dataType: string
+		lineageTag: 5411c668-75d3-4688-b8fe-5c38dca65550
+		sourceLineageTag: registry_host
+		summarizeBy: none
+		sourceColumn: registry_host
+
+		annotation SummarizationSetBy = Automatic
+
+	column repository
+		dataType: string
+		lineageTag: b858d613-5386-4b5c-ada8-7a98c21d8d09
+		sourceLineageTag: repository
+		summarizeBy: none
+		sourceColumn: repository
+
+		annotation SummarizationSetBy = Automatic
+
+	column image_digest
+		dataType: string
+		lineageTag: ac8b7b9c-79a8-4775-b97a-48c46cd9f9b2
+		sourceLineageTag: image_digest
+		summarizeBy: none
+		sourceColumn: image_digest
+
+		annotation SummarizationSetBy = Automatic
+
+	column image_uri
+		dataType: string
+		lineageTag: e34210ad-73f3-4fdb-8277-573e225fa56a
+		sourceLineageTag: image_uri
+		summarizeBy: none
+		sourceColumn: image_uri
+
+		annotation SummarizationSetBy = Automatic
+
+	column last_pushed_at
+		dataType: string
+		lineageTag: 3a5f158e-5693-454c-9e4c-cfa7977c2ec5
+		sourceLineageTag: last_pushed_at
+		summarizeBy: none
+		sourceColumn: last_pushed_at
+
+		annotation SummarizationSetBy = Automatic
+
+	column status
+		dataType: string
+		lineageTag: 63dee666-fb5c-45a7-a486-3faee20cdc1e
+		sourceLineageTag: status
+		summarizeBy: none
+		sourceColumn: status
+
+		annotation SummarizationSetBy = Automatic
+
+	column severity
+		dataType: string
+		lineageTag: 198eacc1-7aa3-4f65-ae02-596ae80622da
+		sourceLineageTag: severity
+		summarizeBy: none
+		sourceColumn: severity
+
+		annotation SummarizationSetBy = Automatic
+
+	column critical_count
+		dataType: int64
+		formatString: 0
+		lineageTag: e6f27cbd-351b-4235-bd48-3a34bca9428a
+		sourceLineageTag: critical_count
+		summarizeBy: sum
+		sourceColumn: critical_count
+
+		annotation SummarizationSetBy = Automatic
+
+	column high_count
+		dataType: int64
+		formatString: 0
+		lineageTag: 271877a7-d907-4c3c-bb71-cc50f2104e9f
+		sourceLineageTag: high_count
+		summarizeBy: sum
+		sourceColumn: high_count
+
+		annotation SummarizationSetBy = Automatic
+
+	column vulnerable_package_count
+		dataType: int64
+		formatString: 0
+		lineageTag: 0705003b-f439-4cd6-8e7e-2c36f4037785
+		sourceLineageTag: vulnerable_package_count
+		summarizeBy: sum
+		sourceColumn: vulnerable_package_count
+
+		annotation SummarizationSetBy = Automatic
+
+	column cve_count
+		dataType: int64
+		formatString: 0
+		lineageTag: d8b7c74c-fcbd-4abd-a148-dee2664d6c8f
+		sourceLineageTag: cve_count
+		summarizeBy: sum
+		sourceColumn: cve_count
+
+		annotation SummarizationSetBy = Automatic
+
+	column recommendation
+		dataType: string
+		lineageTag: 71396b74-88eb-45b5-b61b-121f38f07220
+		sourceLineageTag: recommendation
+		summarizeBy: none
+		sourceColumn: recommendation
+
+		annotation SummarizationSetBy = Automatic
+
+	column last_assessed_at
+		dataType: string
+		lineageTag: 3783fc97-8bce-44c8-a1a2-4c91b31b9013
+		sourceLineageTag: last_assessed_at
+		summarizeBy: none
+		sourceColumn: last_assessed_at
+
+		annotation SummarizationSetBy = Automatic
+
+	partition silver_container_image_exposure = entity
+		mode: directLake
+		source
+			entityName: silver_container_image_exposure
+			expressionSource: 'DirectLake - operational_context_graph_v2'
+

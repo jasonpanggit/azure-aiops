@@ -1,0 +1,183 @@
+table bronze_cost_actuals
+	lineageTag: cc39fabb-9aeb-4e99-b5e0-fca7fe12d29b
+	sourceLineageTag: [dbo].[bronze_cost_actuals]
+
+	column tenant_id
+		dataType: string
+		lineageTag: 26648dba-5fab-4a1d-94f3-8574e87f3b8d
+		sourceLineageTag: tenant_id
+		summarizeBy: none
+		sourceColumn: tenant_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column subscription_id
+		dataType: string
+		lineageTag: f6ff4840-9378-4b64-b53b-31e7074f035b
+		sourceLineageTag: subscription_id
+		summarizeBy: none
+		sourceColumn: subscription_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column resource_id
+		dataType: string
+		lineageTag: 3e0ca4c6-357a-4473-bbe5-876d32d7b1d6
+		sourceLineageTag: resource_id
+		summarizeBy: none
+		sourceColumn: resource_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column timestamp
+		dataType: string
+		lineageTag: fc509686-413a-4216-acf6-1056f4a37430
+		sourceLineageTag: timestamp
+		summarizeBy: none
+		sourceColumn: timestamp
+
+		annotation SummarizationSetBy = Automatic
+
+	column change_version
+		dataType: string
+		lineageTag: 2ba373df-17b9-484b-92eb-a445657b269d
+		sourceLineageTag: change_version
+		summarizeBy: none
+		sourceColumn: change_version
+
+		annotation SummarizationSetBy = Automatic
+
+	column ingestion_run_id
+		dataType: string
+		lineageTag: 9b8e6157-5494-4625-b328-69fa0d8a23d1
+		sourceLineageTag: ingestion_run_id
+		summarizeBy: none
+		sourceColumn: ingestion_run_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column entity_type
+		dataType: string
+		lineageTag: c323ea1b-d65d-416b-989b-3cf16aec2079
+		sourceLineageTag: entity_type
+		summarizeBy: none
+		sourceColumn: entity_type
+
+		annotation SummarizationSetBy = Automatic
+
+	column name
+		dataType: string
+		lineageTag: 8543015b-5e7e-4ae7-a168-f99b32bbb3ef
+		sourceLineageTag: name
+		summarizeBy: none
+		sourceColumn: name
+
+		annotation SummarizationSetBy = Automatic
+
+	column resource_type
+		dataType: string
+		lineageTag: 075a0e84-4250-4a7b-aa47-93eff7e3bcc1
+		sourceLineageTag: resource_type
+		summarizeBy: none
+		sourceColumn: resource_type
+
+		annotation SummarizationSetBy = Automatic
+
+	column location
+		dataType: string
+		lineageTag: 9c963d2a-cc01-4cb9-8116-178f7082db52
+		sourceLineageTag: location
+		summarizeBy: none
+		sourceColumn: location
+
+		annotation SummarizationSetBy = Automatic
+
+	column payload_json
+		dataType: string
+		lineageTag: 61ca48c7-a949-422c-a54d-c6e4aaab37a0
+		sourceLineageTag: payload_json
+		summarizeBy: none
+		sourceColumn: payload_json
+
+		annotation SummarizationSetBy = Automatic
+
+	column usage_date
+		dataType: string
+		lineageTag: 7609d23b-0bbc-427d-9e39-96f233b26543
+		sourceLineageTag: usage_date
+		summarizeBy: none
+		sourceColumn: usage_date
+
+		annotation SummarizationSetBy = Automatic
+
+	column cost
+		dataType: double
+		lineageTag: 3036188b-5d62-439f-87a3-7f4fa500b359
+		sourceLineageTag: cost
+		summarizeBy: sum
+		sourceColumn: cost
+
+		annotation SummarizationSetBy = Automatic
+
+		annotation PBI_FormatHint = {"isGeneralNumber":true}
+
+	column currency
+		dataType: string
+		lineageTag: b4eaef46-4309-4e76-a918-60b74dec2d9e
+		sourceLineageTag: currency
+		summarizeBy: none
+		sourceColumn: currency
+
+		annotation SummarizationSetBy = Automatic
+
+	column target_resource_id
+		dataType: string
+		lineageTag: 8656490b-0d04-42e9-8398-250aaae3c29e
+		sourceLineageTag: target_resource_id
+		summarizeBy: none
+		sourceColumn: target_resource_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column resource_group
+		dataType: string
+		lineageTag: c155dde0-bf46-43e4-aab2-07bc977e061b
+		sourceLineageTag: resource_group
+		summarizeBy: none
+		sourceColumn: resource_group
+
+		annotation SummarizationSetBy = Automatic
+
+	column service_name
+		dataType: string
+		lineageTag: a57f03be-61d9-4f0e-a117-bb75785392bf
+		sourceLineageTag: service_name
+		summarizeBy: none
+		sourceColumn: service_name
+
+		annotation SummarizationSetBy = Automatic
+
+	column billing_period_start
+		dataType: string
+		lineageTag: dd785297-2c68-48ff-9259-70d231747706
+		sourceLineageTag: billing_period_start
+		summarizeBy: none
+		sourceColumn: billing_period_start
+
+		annotation SummarizationSetBy = Automatic
+
+	column billing_period_end
+		dataType: string
+		lineageTag: 76b58c70-d08c-409b-ad26-62e02d75b38f
+		sourceLineageTag: billing_period_end
+		summarizeBy: none
+		sourceColumn: billing_period_end
+
+		annotation SummarizationSetBy = Automatic
+
+	partition bronze_cost_actuals = entity
+		mode: directLake
+		source
+			entityName: bronze_cost_actuals
+			expressionSource: 'DirectLake - operational_context_graph_v2'
+

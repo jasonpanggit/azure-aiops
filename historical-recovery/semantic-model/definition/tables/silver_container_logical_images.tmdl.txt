@@ -1,0 +1,172 @@
+table silver_container_logical_images
+	lineageTag: 82985555-9b6c-4fa6-b629-aacedcf6581e
+	sourceLineageTag: [dbo].[silver_container_logical_images]
+
+	column tenant_id
+		dataType: string
+		lineageTag: f845044c-9904-47ad-89e2-c5bb0ecf1b20
+		sourceLineageTag: tenant_id
+		summarizeBy: none
+		sourceColumn: tenant_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column subscription_id
+		dataType: string
+		lineageTag: 3707aa83-a664-43e2-9e89-4fa1c404be0d
+		sourceLineageTag: subscription_id
+		summarizeBy: none
+		sourceColumn: subscription_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column resource_id
+		dataType: string
+		lineageTag: 6a3cc031-d98b-4f03-8189-31c032e99081
+		sourceLineageTag: resource_id
+		summarizeBy: none
+		sourceColumn: resource_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column timestamp
+		dataType: string
+		lineageTag: 85c610f3-3e82-479b-9551-d251cff7c7f3
+		sourceLineageTag: timestamp
+		summarizeBy: none
+		sourceColumn: timestamp
+
+		annotation SummarizationSetBy = Automatic
+
+	column change_version
+		dataType: string
+		lineageTag: 15fbde92-4397-4a67-bfb1-af1c76735b7a
+		sourceLineageTag: change_version
+		summarizeBy: none
+		sourceColumn: change_version
+
+		annotation SummarizationSetBy = Automatic
+
+	column ingestion_run_id
+		dataType: string
+		lineageTag: bc9e18c5-8012-4fd1-b656-695243f076fb
+		sourceLineageTag: ingestion_run_id
+		summarizeBy: none
+		sourceColumn: ingestion_run_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column logical_image_id
+		dataType: string
+		lineageTag: 52e67478-c1ef-4be2-a1c0-0f3b0ffcafae
+		sourceLineageTag: logical_image_id
+		summarizeBy: none
+		sourceColumn: logical_image_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column identity_version
+		dataType: string
+		lineageTag: 29bdec30-cc75-43ac-8d9d-9d3427a22063
+		sourceLineageTag: identity_version
+		summarizeBy: none
+		sourceColumn: identity_version
+
+		annotation SummarizationSetBy = Automatic
+
+	column contract_version
+		dataType: string
+		lineageTag: 215f3de9-8bd3-4a84-8770-0737dde78ff2
+		sourceLineageTag: contract_version
+		summarizeBy: none
+		sourceColumn: contract_version
+
+		annotation SummarizationSetBy = Automatic
+
+	column registry_id
+		dataType: string
+		lineageTag: b32e5eae-5547-4ed1-b46d-2ade4ec9259c
+		sourceLineageTag: registry_id
+		summarizeBy: none
+		sourceColumn: registry_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column registry_resource_id
+		dataType: string
+		lineageTag: 54ceb461-4b28-4705-b500-ba0f5cbc0963
+		sourceLineageTag: registry_resource_id
+		summarizeBy: none
+		sourceColumn: registry_resource_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column registry_host
+		dataType: string
+		lineageTag: 9eb55d90-b356-4053-91c1-632e794a7fd4
+		sourceLineageTag: registry_host
+		summarizeBy: none
+		sourceColumn: registry_host
+
+		annotation SummarizationSetBy = Automatic
+
+	column repository
+		dataType: string
+		lineageTag: c1c40a06-7fcb-4504-b223-5216a2d8943f
+		sourceLineageTag: repository
+		summarizeBy: none
+		sourceColumn: repository
+
+		annotation SummarizationSetBy = Automatic
+
+	column connection_id
+		dataType: string
+		lineageTag: 16c48e21-9197-41e6-b566-f8f53aeb1665
+		sourceLineageTag: connection_id
+		summarizeBy: none
+		sourceColumn: connection_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column source_system
+		dataType: string
+		lineageTag: b81b33e6-0bcb-492d-bf64-9ea25fdfff4b
+		sourceLineageTag: source_system
+		summarizeBy: none
+		sourceColumn: source_system
+
+		annotation SummarizationSetBy = Automatic
+
+	column observed_at
+		dataType: string
+		lineageTag: 2ea4eeb1-263c-4184-8614-0cc4c8efccbe
+		sourceLineageTag: observed_at
+		summarizeBy: none
+		sourceColumn: observed_at
+
+		annotation SummarizationSetBy = Automatic
+
+	column ingested_at
+		dataType: string
+		lineageTag: dcc34d0a-7663-41cb-9b70-0bb30e46164a
+		sourceLineageTag: ingested_at
+		summarizeBy: none
+		sourceColumn: ingested_at
+
+		annotation SummarizationSetBy = Automatic
+
+	column provenance_json
+		dataType: string
+		lineageTag: 7701d561-99ab-49eb-a6fc-d6bed74dd190
+		sourceLineageTag: provenance_json
+		summarizeBy: none
+		sourceColumn: provenance_json
+
+		annotation SummarizationSetBy = Automatic
+
+	partition silver_container_logical_images = entity
+		mode: directLake
+		source
+			entityName: silver_container_logical_images
+			expressionSource: 'DirectLake - operational_context_graph_v2'
+

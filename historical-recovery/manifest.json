@@ -1,0 +1,221 @@
+{
+  "description": "Incomplete, inactive historical snapshots for manual review only. No source or tests were executed or certified. Never import, package, deploy, or discover these snapshots as runtime code.",
+  "main_comparison": {
+    "ref": "origin/main (latest locally available; no network fetch)",
+    "commit": "9d37bc8a38901c560e5b7b5c4bb5f6e7d79f927d"
+  },
+  "selection": "Tracked staged and/or unstaged final working-tree bytes from six named candidate worktrees; compare exact bytes with origin/main and deduplicate SHA-256. Ledger-identified ontology store at candidate HEAD inspected separately and skipped as identical. No additional branch-only source selected without a concrete corresponding ledger path.",
+  "security_review": "Gitleaks v8.30.1 dir over all quarantined file contents, --ignore-gitleaks-allow --redact 100; zero findings. Conservative local pattern and contextual review; one file withheld. Sensitive-pattern screening does not guarantee absence of secrets.",
+  "snapshots": [
+    {
+      "snapshot": "source/wt-image-resolution/scripts/measure_exposure_closure.py.txt",
+      "candidate": "wt-image-resolution",
+      "worktree_head": "a8c4d1c7a9878d5a7e7d24df4b5043316b2a55de",
+      "original": "scripts/measure_exposure_closure.py",
+      "sha256": "1f15dbf2433ff1a1fc2dc966f1019390ab49826bdf53c82b82ad1c2935841144",
+      "origin": "working tree final bytes",
+      "index_state": "added",
+      "worktree_state": "modified",
+      "status": "incomplete; inactive historical snapshot"
+    },
+    {
+      "snapshot": "source/wt-image-resolution/src/fabric/dataset_mapper.py.txt",
+      "candidate": "wt-image-resolution",
+      "worktree_head": "a8c4d1c7a9878d5a7e7d24df4b5043316b2a55de",
+      "original": "src/fabric/dataset_mapper.py",
+      "sha256": "93950633fbb3ac95e8ffd47d2dbe5468d68f5379a6cb4bf4a3bdfda2651d6fdb",
+      "origin": "working tree final bytes",
+      "index_state": "modified",
+      "worktree_state": "unchanged",
+      "status": "incomplete; inactive historical snapshot"
+    },
+    {
+      "snapshot": "source/wt-image-resolution/src/fabric/projection_coordinator.py.txt",
+      "candidate": "wt-image-resolution",
+      "worktree_head": "a8c4d1c7a9878d5a7e7d24df4b5043316b2a55de",
+      "original": "src/fabric/projection_coordinator.py",
+      "sha256": "22561a9a1a0bb2c68338ddd0dc3ab1760dfeb05fb813d83048321f0d24ebce09",
+      "origin": "working tree final bytes",
+      "index_state": "modified",
+      "worktree_state": "unchanged",
+      "status": "incomplete; inactive historical snapshot"
+    },
+    {
+      "snapshot": "source/wt-image-resolution/src/intelligence/vulnerability/exposure_projection.py.txt",
+      "candidate": "wt-image-resolution",
+      "worktree_head": "a8c4d1c7a9878d5a7e7d24df4b5043316b2a55de",
+      "original": "src/intelligence/vulnerability/exposure_projection.py",
+      "sha256": "dddbe26b232af3caaf9433aa9621ce2b6f5c3a28e2007d03f50dd86c4d310a09",
+      "origin": "working tree final bytes",
+      "index_state": "modified",
+      "worktree_state": "unchanged",
+      "status": "incomplete; inactive historical snapshot"
+    },
+    {
+      "snapshot": "source/wt-image-resolution/src/onboarding/defender_normalize.py.txt",
+      "candidate": "wt-image-resolution",
+      "worktree_head": "a8c4d1c7a9878d5a7e7d24df4b5043316b2a55de",
+      "original": "src/onboarding/defender_normalize.py",
+      "sha256": "07d93e4291f5a260c86dddf8bd6b0d27c99006621580ebe4ef3fddd9581cc0f8",
+      "origin": "working tree final bytes",
+      "index_state": "modified",
+      "worktree_state": "modified",
+      "status": "incomplete; inactive historical snapshot"
+    },
+    {
+      "snapshot": "source/wt-image-resolution/src/onboarding/graph_normalize.py.txt",
+      "candidate": "wt-image-resolution",
+      "worktree_head": "a8c4d1c7a9878d5a7e7d24df4b5043316b2a55de",
+      "original": "src/onboarding/graph_normalize.py",
+      "sha256": "bc074e7cf1ed62d74188ab011e4e209f3ef69bbab78c5e2ebc2672b55b2c268c",
+      "origin": "working tree final bytes",
+      "index_state": "modified",
+      "worktree_state": "unchanged",
+      "status": "incomplete; inactive historical snapshot"
+    },
+    {
+      "snapshot": "tests/wt-image-resolution/tests/test_container_image_exposure.py.txt",
+      "candidate": "wt-image-resolution",
+      "worktree_head": "a8c4d1c7a9878d5a7e7d24df4b5043316b2a55de",
+      "original": "tests/test_container_image_exposure.py",
+      "sha256": "41e6142771034e4c56de3f14e349ff6dec904269fd2b70831cfc914b5e5746b5",
+      "origin": "working tree final bytes",
+      "index_state": "modified",
+      "worktree_state": "modified",
+      "status": "incomplete; inactive historical snapshot"
+    },
+    {
+      "snapshot": "tests/wt-image-resolution/tests/test_exposure_resolved_images.py.txt",
+      "candidate": "wt-image-resolution",
+      "worktree_head": "a8c4d1c7a9878d5a7e7d24df4b5043316b2a55de",
+      "original": "tests/test_exposure_resolved_images.py",
+      "sha256": "24271d05f2ab8b25d5db6023f54d7b95483d2b313ab2f53fd0304e0921dce9e1",
+      "origin": "working tree final bytes",
+      "index_state": "added",
+      "worktree_state": "unchanged",
+      "status": "incomplete; inactive historical snapshot"
+    },
+    {
+      "snapshot": "source/wt-enrichment-cache/src/intelligence/vulnerability/enrichment_cache.py.txt",
+      "candidate": "wt-enrichment-cache",
+      "worktree_head": "47aecf2f679d35ba93290ceefb9dbcc61d7d580a",
+      "original": "src/intelligence/vulnerability/enrichment_cache.py",
+      "sha256": "82ee90eecb79bbe8a117931d0754cea8d306d1be7d02aaedba06b371d69e7617",
+      "origin": "working tree final bytes",
+      "index_state": "unchanged",
+      "worktree_state": "modified",
+      "status": "incomplete; inactive historical snapshot"
+    },
+    {
+      "snapshot": "tests/wt-enrichment-cache/tests/test_enrichment_cache.py.txt",
+      "candidate": "wt-enrichment-cache",
+      "worktree_head": "47aecf2f679d35ba93290ceefb9dbcc61d7d580a",
+      "original": "tests/test_enrichment_cache.py",
+      "sha256": "f5e0ee6c7787adbd8caa6d3c3a5b525c023cec9dbd09379fd3c502480133ce0a",
+      "origin": "working tree final bytes",
+      "index_state": "unchanged",
+      "worktree_state": "modified",
+      "status": "incomplete; inactive historical snapshot"
+    },
+    {
+      "snapshot": "source/wt-coordinator-lease/src/ontology_discovery/coordinator.py.txt",
+      "candidate": "wt-coordinator-lease",
+      "worktree_head": "b1bd8759702d36c3b1e906c675a45c6df23933a1",
+      "original": "src/ontology_discovery/coordinator.py",
+      "sha256": "db43d77aa3016d259c362009de487fbd3edf2a2f3849fac9503f05364719e7fd",
+      "origin": "working tree final bytes",
+      "index_state": "unchanged",
+      "worktree_state": "modified",
+      "status": "incomplete; inactive historical snapshot"
+    },
+    {
+      "snapshot": "source/wt-coordinator-lease/src/ontology_discovery/store.py.txt",
+      "candidate": "wt-coordinator-lease",
+      "worktree_head": "b1bd8759702d36c3b1e906c675a45c6df23933a1",
+      "original": "src/ontology_discovery/store.py",
+      "sha256": "15c04f071bccb2ac6c484db3aec1ed8e9ea5c008c49205918baf4b069c6d6ec4",
+      "origin": "working tree final bytes",
+      "index_state": "unchanged",
+      "worktree_state": "modified",
+      "status": "incomplete; inactive historical snapshot"
+    },
+    {
+      "snapshot": "tests/wt-coordinator-lease/tests/test_ontology_discovery_coordinator.py.txt",
+      "candidate": "wt-coordinator-lease",
+      "worktree_head": "b1bd8759702d36c3b1e906c675a45c6df23933a1",
+      "original": "tests/test_ontology_discovery_coordinator.py",
+      "sha256": "3343fd6d4f5d64be3be465d39f5ed54385600acab6afd5d5ef431da4ba63c29b",
+      "origin": "working tree final bytes",
+      "index_state": "unchanged",
+      "worktree_state": "modified",
+      "status": "incomplete; inactive historical snapshot"
+    },
+    {
+      "snapshot": "tests/wt-ontology-state-compatibility/tests/test_ontology_discovery_store.py.txt",
+      "candidate": "wt-ontology-state-compatibility",
+      "worktree_head": "232cf4ea523e42928332af9d81a1db8f87f44d99",
+      "original": "tests/test_ontology_discovery_store.py",
+      "sha256": "bef127f4622133a092d638b85634e7dc1460a64d94037566c71a6452accbccdc",
+      "origin": "working tree final bytes",
+      "index_state": "unchanged",
+      "worktree_state": "modified",
+      "status": "incomplete; inactive historical snapshot"
+    },
+    {
+      "snapshot": "source/wt-gold-mixed-batch/src/fabric_pipelines/gold_grounding_contract.py.txt",
+      "candidate": "wt-gold-mixed-batch",
+      "worktree_head": "e30d64d4b2c5031afb046f0e1b9c7962420f69f8",
+      "original": "src/fabric_pipelines/gold_grounding_contract.py",
+      "sha256": "0e61c33a3bac655defba46538fa8ef78dd6fb9f50df5ec398cce627956e2d70b",
+      "origin": "working tree final bytes",
+      "index_state": "unchanged",
+      "worktree_state": "modified",
+      "status": "incomplete; inactive historical snapshot"
+    },
+    {
+      "snapshot": "tests/wt-gold-mixed-batch/tests/test_gold_grounded_finding.py.txt",
+      "candidate": "wt-gold-mixed-batch",
+      "worktree_head": "e30d64d4b2c5031afb046f0e1b9c7962420f69f8",
+      "original": "tests/test_gold_grounded_finding.py",
+      "sha256": "95f3b0d9894260c1e7e2c4d292dbc73ca3f6703727d572c19341c8a34819ca34",
+      "origin": "working tree final bytes",
+      "index_state": "unchanged",
+      "worktree_state": "modified",
+      "status": "incomplete; inactive historical snapshot"
+    },
+    {
+      "snapshot": "source/wt-prefetch-generation/src/intelligence/vulnerability/exposure_prefetch.py.txt",
+      "candidate": "wt-prefetch-generation",
+      "worktree_head": "b1bd8759702d36c3b1e906c675a45c6df23933a1",
+      "original": "src/intelligence/vulnerability/exposure_prefetch.py",
+      "sha256": "f785178b38d47498f2442202fa11177523b5f69bc6d32bc07273507da401296a",
+      "origin": "working tree final bytes",
+      "index_state": "unchanged",
+      "worktree_state": "modified",
+      "status": "incomplete; inactive historical snapshot"
+    },
+    {
+      "snapshot": "tests/wt-prefetch-generation/tests/test_exposure_prefetch.py.txt",
+      "candidate": "wt-prefetch-generation",
+      "worktree_head": "b1bd8759702d36c3b1e906c675a45c6df23933a1",
+      "original": "tests/test_exposure_prefetch.py",
+      "sha256": "2f6f57982dfc2d1637ee9e498b0e82cdcf66910a96f946be37e16ed3d925aeb5",
+      "origin": "working tree final bytes",
+      "index_state": "unchanged",
+      "worktree_state": "modified",
+      "status": "incomplete; inactive historical snapshot"
+    }
+  ],
+  "exclusions": [
+    {
+      "candidate": "wt-image-resolution",
+      "original": "tests/test_measure_exposure_closure.py",
+      "reason": "unverified environment-specific identifiers"
+    },
+    {
+      "candidate": "wt-ontology-state-compatibility",
+      "original": "src/ontology_discovery/store.py",
+      "reason": "byte-identical to locally available origin/main"
+    }
+  ]
+}

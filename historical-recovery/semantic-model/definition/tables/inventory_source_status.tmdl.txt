@@ -1,0 +1,83 @@
+table inventory_source_status
+	lineageTag: 617ddeb1-15bb-40c3-a333-dd4376ddb5ed
+	sourceLineageTag: [dbo].[inventory_source_status]
+
+	column source_type
+		dataType: string
+		lineageTag: acefe046-cae1-42b0-b4a8-3d69c45cf34d
+		sourceLineageTag: source_type
+		summarizeBy: none
+		sourceColumn: source_type
+
+		annotation SummarizationSetBy = Automatic
+
+	column state
+		dataType: string
+		lineageTag: addbf925-acd4-4dae-817d-7406c83fcc27
+		sourceLineageTag: state
+		summarizeBy: none
+		sourceColumn: state
+
+		annotation SummarizationSetBy = Automatic
+
+	column observed_at
+		dataType: string
+		lineageTag: 5c282f91-7732-425a-90cd-b3be45115578
+		sourceLineageTag: observed_at
+		summarizeBy: none
+		sourceColumn: observed_at
+
+		annotation SummarizationSetBy = Automatic
+
+	column query_version
+		dataType: string
+		lineageTag: f74811df-8ec5-4b83-ac70-aa791195c598
+		sourceLineageTag: query_version
+		summarizeBy: none
+		sourceColumn: query_version
+
+		annotation SummarizationSetBy = Automatic
+
+	column row_count
+		dataType: int64
+		formatString: 0
+		lineageTag: 13ec8e1b-d69b-4430-8cbd-5f8e8916e4d5
+		sourceLineageTag: row_count
+		summarizeBy: sum
+		sourceColumn: row_count
+
+		annotation SummarizationSetBy = Automatic
+
+	column error
+		dataType: string
+		lineageTag: ecf7ae7c-55ff-47ea-883d-70ac6ee6faf0
+		sourceLineageTag: error
+		summarizeBy: none
+		sourceColumn: error
+
+		annotation SummarizationSetBy = Automatic
+
+	column run_id
+		dataType: string
+		lineageTag: 24e6d0b5-ef43-43b7-9b71-46b12fba9fa1
+		sourceLineageTag: run_id
+		summarizeBy: none
+		sourceColumn: run_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column requested_scope
+		dataType: string
+		lineageTag: e973ca13-58f5-4c37-a417-92b1d495b1fe
+		sourceLineageTag: requested_scope
+		summarizeBy: none
+		sourceColumn: requested_scope
+
+		annotation SummarizationSetBy = Automatic
+
+	partition inventory_source_status = entity
+		mode: directLake
+		source
+			entityName: inventory_source_status
+			expressionSource: 'DirectLake - operational_context_graph_v2'
+

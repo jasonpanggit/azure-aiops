@@ -1,0 +1,286 @@
+"use client";
+
+import { useMemo } from "react";
+import { useApi } from "@/hooks/useApi";
+import { useScope } from "@/lib/scope-context";
+import { vulnerabilityApi, statusTone } from "@/lib/services";
+import { PageHeader } from "@/components/ui/PageHeader";
+import { StatePanel } from "@/components/ui/StatePanel";
+import { MetricCard } from "@/components/ui/MetricCard";
+import { StatusBadge } from "@/components/ui/StatusBadge";
+
+interface DefenderAlert {
+  id: string;
+  title: string;
+  severity: string;
+  resourceIds: string[];
+  timeGenerated: string;
+}
+
+interface DefenderAttackPath {
+  id: string;
+  displayName: string;
+  graphType: string;
+  nodeCount: number;
+}
+
+interface DefenderControl {
+  id: string;
+  title: string;
+  currentScore: number;
+  maxScore: number;
+  percentage: number;
+}
+
+interface DefenderPostureRec {
+  id: string;
+  title: string;
+  description: string;
+  remediationSteps?: string;
+}
+
+/** Focused page for Defender-native monitoring: alerts, attack paths, secure score, recommendations. */
+export default function DefenderPosturePage() {
+  const { scope } = useScope();
+
+  const defenderOverview = useApi(() => vulnerabilityApi.defenderOverview(scope), [scope]);
+  const defenderAlerts = useApi(() => vulnerabilityApi.defenderAlerts(scope), [scope]);
+  const defenderAttackPaths = useApi(() => vulnerabilityApi.defenderAttackPaths(scope), [scope]);
+  const defenderControls = useApi(() => vulnerabilityApi.defenderSecureScoreControls(scope), [scope]);
+  const defenderPosture = useApi(() => vulnerabilityApi.defenderPosture(scope), [scope]);
+
+  const allLoading = useMemo(
+    () =>
+      defenderOverview.loading ||
+      defenderAlerts.loading ||
+      defenderAttackPaths.loading ||
+      defenderControls.loading ||
+      defenderPosture.loading,
+    [
+      defenderOverview.loading,
+      defenderAlerts.loading,
+      defenderAttackPaths.loading,
+      defenderControls.loading,
+      defenderPosture.loading,
+    ]
+  );
+
+  const anyError = useMemo(
+    () =>
+      defenderOverview.error ||
+      defenderAlerts.error ||
+      defenderAttackPaths.error ||
+      defenderControls.error ||
+      defenderPosture.error,
+    [
+      defenderOverview.error,
+      defenderAlerts.error,
+      defenderAttackPaths.error,
+      defenderControls.error,
+      defenderPosture.error,
+    ]
+  );
+
+  return (
+    <div className="page-container">
+      <PageHeader
+        title="Defender posture"
+        description="Monitor security alerts, attack paths, secure score, and Microsoft Defender for Cloud recommendations."
+      />
+
+      {allLoading && <StatePanel title="Loading" message="Loading Defender data…" tone="loading" />}
+      {anyError && <StatePanel title="Error" message="Failed to load Defender data" tone="error" />}
+
+      {!allLoading && !anyError && (
+        <>
+          {/* Overview metrics */}
+          {defenderOverview.data?.data && (
+            <section className="card">
+              <div className="card-header">
+                <h2>Overview</h2>
+              </div>
+              <div className="card-body">
+                <div className="metric-grid">
+                  <MetricCard
+                    label="Secure score"
+                    value={`${defenderOverview.data.data.secure_scores?.[0]?.percentage || 0}%`}
+                    detail={`${defenderOverview.data.data.unhealthy_recommendation_count} unhealthy recommendations`}
+                    tone={
+                      (defenderOverview.data.data.secure_scores?.[0]?.percentage || 0) >= 80
+                        ? "success"
+                        : (defenderOverview.data.data.secure_scores?.[0]?.percentage || 0) >= 60
+                          ? "warning"
+                          : "critical"
+                    }
+                  />
+                  <MetricCard
+                    label="Active alerts"
+                    value={defenderOverview.data.data.active_alert_count}
+                    detail={`${defenderOverview.data.data.critical_alert_count} critical`}
+                    tone={
+                      defenderOverview.data.data.active_alert_count > 0 ? "warning" : "success"
+                    }
+                  />
+                  <MetricCard
+                    label="Attack paths"
+                    value={defenderOverview.data.data.attack_path_count}
+                    detail="Potential exploitation paths"
+                    tone={
+                      defenderOverview.data.data.attack_path_count > 0 ? "warning" : "success"
+                    }
+                  />
+                </div>
+              </div>
+            </section>
+          )}
+
+          {/* Security alerts */}
+          {defenderAlerts.data?.data && defenderAlerts.data.data.length > 0 && (
+            <section className="card">
+              <div className="card-header">
+                <h2>Security alerts</h2>
+                <p>{defenderAlerts.data.data.length} active alerts</p>
+              </div>
+              <div className="card-body">
+                <div style={{ overflowX: "auto" }}>
+                  <table style={{ width: "100%", borderCollapse: "collapse" }}>
+                    <thead>
+                      <tr style={{ borderBottom: "1px solid var(--border-color)" }}>
+                        <th style={{ padding: "0.5rem", textAlign: "left" }}>Alert</th>
+                        <th style={{ padding: "0.5rem", textAlign: "left" }}>Severity</th>
+                        <th style={{ padding: "0.5rem", textAlign: "left" }}>Resource</th>
+                        <th style={{ padding: "0.5rem", textAlign: "left" }}>First seen</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(defenderAlerts.data.data as DefenderAlert[]).map((alert) => (
+                        <tr key={alert.id} style={{ borderBottom: "1px solid var(--border-color)" }}>
+                          <td style={{ padding: "0.5rem" }}>{alert.title}</td>
+                          <td style={{ padding: "0.5rem" }}>
+                            <StatusBadge
+                              label={alert.severity}
+                              tone={statusTone(alert.severity)}
+                            />
+                          </td>
+                          <td style={{ padding: "0.5rem" }}>{alert.resourceIds?.[0] || "N/A"}</td>
+                          <td style={{ padding: "0.5rem", fontSize: "0.875rem" }}>
+                            {new Date(alert.timeGenerated).toLocaleDateString()}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </section>
+          )}
+
+          {/* Attack paths */}
+          {defenderAttackPaths.data?.data && defenderAttackPaths.data.data.length > 0 && (
+            <section className="card">
+              <div className="card-header">
+                <h2>Attack paths</h2>
+                <p>{defenderAttackPaths.data.data.length} potential attack paths identified</p>
+              </div>
+              <div className="card-body">
+                <div style={{ overflowX: "auto" }}>
+                  <table style={{ width: "100%", borderCollapse: "collapse" }}>
+                    <thead>
+                      <tr style={{ borderBottom: "1px solid var(--border-color)" }}>
+                        <th style={{ padding: "0.5rem", textAlign: "left" }}>Path</th>
+                        <th style={{ padding: "0.5rem", textAlign: "left" }}>Type</th>
+                        <th style={{ padding: "0.5rem", textAlign: "left" }}>Node count</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(defenderAttackPaths.data.data as DefenderAttackPath[]).map((path) => (
+                        <tr key={path.id} style={{ borderBottom: "1px solid var(--border-color)" }}>
+                          <td style={{ padding: "0.5rem" }}>{path.displayName}</td>
+                          <td style={{ padding: "0.5rem" }}>{path.graphType}</td>
+                          <td style={{ padding: "0.5rem" }}>{path.nodeCount}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </section>
+          )}
+
+          {/* Secure score controls */}
+          {defenderControls.data?.data && defenderControls.data.data.length > 0 && (
+            <section className="card">
+              <div className="card-header">
+                <h2>Security controls</h2>
+              </div>
+              <div className="card-body">
+                <div style={{ overflowX: "auto" }}>
+                  <table style={{ width: "100%", borderCollapse: "collapse" }}>
+                    <thead>
+                      <tr style={{ borderBottom: "1px solid var(--border-color)" }}>
+                        <th style={{ padding: "0.5rem", textAlign: "left" }}>Control</th>
+                        <th style={{ padding: "0.5rem", textAlign: "left" }}>Score</th>
+                        <th style={{ padding: "0.5rem", textAlign: "left" }}>Status</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(defenderControls.data.data as DefenderControl[]).map((control) => (
+                        <tr key={control.id} style={{ borderBottom: "1px solid var(--border-color)" }}>
+                          <td style={{ padding: "0.5rem" }}>{control.title}</td>
+                          <td style={{ padding: "0.5rem" }}>
+                            {control.currentScore} / {control.maxScore} ({control.percentage}%)
+                          </td>
+                          <td style={{ padding: "0.5rem" }}>
+                            <StatusBadge
+                              label={`${control.percentage}%`}
+                              tone={
+                                control.percentage >= 80
+                                  ? "success"
+                                  : control.percentage >= 50
+                                    ? "warning"
+                                    : "critical"
+                              }
+                            />
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </section>
+          )}
+
+          {/* Recommendations */}
+          {defenderPosture.data?.data && defenderPosture.data.data.length > 0 && (
+            <section className="card">
+              <div className="card-header">
+                <h2>Security recommendations</h2>
+              </div>
+              <div className="card-body">
+                <div style={{ display: "flex", flexDirection: "column", gap: "1rem" }}>
+                  {(defenderPosture.data.data as DefenderPostureRec[]).map((rec) => (
+                    <details key={rec.id} style={{ border: "1px solid var(--border-color)", borderRadius: "4px", padding: "0.5rem" }}>
+                      <summary style={{ cursor: "pointer", fontWeight: "500" }}>
+                        {rec.title}
+                      </summary>
+                      <div style={{ marginTop: "0.5rem", fontSize: "0.875rem", color: "var(--text-secondary)" }}>
+                        <p>{rec.description}</p>
+                        {rec.remediationSteps && (
+                          <div>
+                            <strong>Remediation steps:</strong>
+                            <p>{rec.remediationSteps}</p>
+                          </div>
+                        )}
+                      </div>
+                    </details>
+                  ))}
+                </div>
+              </div>
+            </section>
+          )}
+        </>
+      )}
+    </div>
+  );
+}

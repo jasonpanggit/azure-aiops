@@ -1,0 +1,314 @@
+{
+  "description": "Historical snapshots; inactive, incomplete and not approved for use.",
+  "main_commit": "9d37bc8a38901c560e5b7b5c4bb5f6e7d79f927d",
+  "entries": [
+    {
+      "ledger_row": 1491,
+      "source_path": ".github/skills/playwright-edge-live/SKILL.md",
+      "source_head_commit": "bb4b1bf47d6b91b9c097e3005cc55fad0818ec65",
+      "original_sha256": "7df502e01a7feb09fe708f82bb20272f70e805cb576a333ebc8473c3480d974b",
+      "snapshot_sha256": "d5ee72abebcc96fc610d9490f388ac3620cb680abe9118f178b0147f90ecb607",
+      "representation": "whole-line-redacted",
+      "disposition": "preserved inactive snapshot",
+      "reason": "Distinct inactive source or useful operational documentation, requiring human provenance and content review.",
+      "snapshot": "snapshots/.github/skills/playwright-edge-live/SKILL.md.txt"
+    },
+    {
+      "ledger_row": 3750,
+      "source_path": "SETUP.md",
+      "source_head_commit": "bb4b1bf47d6b91b9c097e3005cc55fad0818ec65",
+      "original_sha256": "e8e3f2a2b9d51db5cc59af72e5126b19702b2f8355feb34df846c178ebec0126",
+      "snapshot_sha256": "a1e06c3a376f0efb51e6224c62656b24d112094c561cf05ba3142c7e67cc657c",
+      "representation": "whole-line-redacted",
+      "disposition": "preserved inactive snapshot",
+      "reason": "Distinct inactive source or useful operational documentation, requiring human provenance and content review.",
+      "snapshot": "snapshots/SETUP.md.txt"
+    },
+    {
+      "ledger_row": 3757,
+      "source_path": "docs/ontology-discovery-operations.md",
+      "source_head_commit": "bb4b1bf47d6b91b9c097e3005cc55fad0818ec65",
+      "original_sha256": "ddff10de1190706e64742776cbb709b78bc5ee8ae759a204bd7cbcd844cbc472",
+      "snapshot_sha256": null,
+      "disposition": "withheld",
+      "reason": "Possible incident or outage material detected; not reviewed further or preserved."
+    },
+    {
+      "ledger_row": 3761,
+      "source_path": ".planning/phases/09-consumer-pivot/09-CONTEXT.md",
+      "source_head_commit": "bb4b1bf47d6b91b9c097e3005cc55fad0818ec65",
+      "original_sha256": null,
+      "snapshot_sha256": null,
+      "disposition": "excluded",
+      "reason": "Phase context records decisions and protected approval/verification boundaries; planning authority, not inactive source."
+    },
+    {
+      "ledger_row": 3762,
+      "source_path": ".planning/PROJECT.md",
+      "source_head_commit": "bb4b1bf47d6b91b9c097e3005cc55fad0818ec65",
+      "original_sha256": null,
+      "snapshot_sha256": null,
+      "disposition": "excluded",
+      "reason": "Project-planning authority and project scope; not a source snapshot."
+    },
+    {
+      "ledger_row": 3763,
+      "source_path": "docs/ontology-discovery-operations.md",
+      "source_head_commit": "bb4b1bf47d6b91b9c097e3005cc55fad0818ec65",
+      "original_sha256": "ddff10de1190706e64742776cbb709b78bc5ee8ae759a204bd7cbcd844cbc472",
+      "snapshot_sha256": null,
+      "disposition": "duplicate-ledger-entry",
+      "reason": "Same source filesystem path as the earlier ledger entry; no second snapshot.",
+      "snapshot": null
+    },
+    {
+      "ledger_row": 4092,
+      "source_path": "infra/aks-validation/README.md",
+      "source_head_commit": "bb4b1bf47d6b91b9c097e3005cc55fad0818ec65",
+      "original_sha256": "c9978d93e913ef2c5431b9ea437f0858fff405e40038a7c6d6baf7542c0621c3",
+      "snapshot_sha256": "8686909fb45d017b88609cdd08f0afcdb977b09a7e88df4c19ead01eab75609a",
+      "representation": "whole-line-redacted",
+      "disposition": "preserved inactive snapshot",
+      "reason": "Distinct inactive source or useful operational documentation, requiring human provenance and content review.",
+      "snapshot": "snapshots/infra/aks-validation/README.md.txt"
+    },
+    {
+      "ledger_row": 4096,
+      "source_path": "infra/aks-validation/main.parameters.json",
+      "source_head_commit": "bb4b1bf47d6b91b9c097e3005cc55fad0818ec65",
+      "original_sha256": "e1b7c6ae3e6ae62d1283695ef30129a6153000f6f71dec84fbb2ec42b2016d44",
+      "snapshot_sha256": "7be62aee2eebf676d150e01531850a8ae4a3e445f479337d0d534ac497e4ccf9",
+      "representation": "whole-line-redacted",
+      "disposition": "preserved inactive snapshot",
+      "reason": "Distinct inactive source or useful operational documentation, requiring human provenance and content review.",
+      "snapshot": "snapshots/infra/aks-validation/main.parameters.json.txt"
+    },
+    {
+      "ledger_row": 4266,
+      "source_path": ".planning/phases/03.1-exposure-reliability-and-scale/03.1-UI-SPEC.md",
+      "source_head_commit": "bb4b1bf47d6b91b9c097e3005cc55fad0818ec65",
+      "original_sha256": null,
+      "snapshot_sha256": null,
+      "disposition": "excluded",
+      "reason": "Phase UI design contract and planning gate; not operational source."
+    },
+    {
+      "ledger_row": 4267,
+      "source_path": ".planning/phases/07-unified-resource-inventory/07-FABRIC-PIVOT.md",
+      "source_head_commit": "bb4b1bf47d6b91b9c097e3005cc55fad0818ec65",
+      "original_sha256": null,
+      "snapshot_sha256": null,
+      "disposition": "excluded",
+      "reason": "Phase planning and pivot/verification authority; not operational source."
+    },
+    {
+      "ledger_row": 4268,
+      "source_path": ".planning/phases/13-autonomous-ontology-discovery-and-fabric-synchronization/13-20-PLAN.md",
+      "source_head_commit": "bb4b1bf47d6b91b9c097e3005cc55fad0818ec65",
+      "original_sha256": null,
+      "snapshot_sha256": null,
+      "disposition": "excluded",
+      "reason": "Phase execution plan and approval/verification gate; not operational source."
+    },
+    {
+      "ledger_row": 4269,
+      "source_path": ".planning/phases/13-autonomous-ontology-discovery-and-fabric-synchronization/13-21-PLAN.md",
+      "source_head_commit": "bb4b1bf47d6b91b9c097e3005cc55fad0818ec65",
+      "original_sha256": null,
+      "snapshot_sha256": null,
+      "disposition": "excluded",
+      "reason": "Phase execution plan and approval/verification gate; not operational source."
+    },
+    {
+      "ledger_row": 4270,
+      "source_path": ".planning/phases/13-autonomous-ontology-discovery-and-fabric-synchronization/13-VALIDATION.md",
+      "source_head_commit": "bb4b1bf47d6b91b9c097e3005cc55fad0818ec65",
+      "original_sha256": null,
+      "snapshot_sha256": null,
+      "disposition": "excluded",
+      "reason": "Phase validation and independent-verification gate; not operational source."
+    },
+    {
+      "ledger_row": 4271,
+      "source_path": ".planning/REQUIREMENTS.md",
+      "source_head_commit": "bb4b1bf47d6b91b9c097e3005cc55fad0818ec65",
+      "original_sha256": null,
+      "snapshot_sha256": null,
+      "disposition": "excluded",
+      "reason": "Active project requirements and planning authority; not operational source."
+    },
+    {
+      "ledger_row": 4272,
+      "source_path": ".planning/ROADMAP.md",
+      "source_head_commit": "bb4b1bf47d6b91b9c097e3005cc55fad0818ec65",
+      "original_sha256": null,
+      "snapshot_sha256": null,
+      "disposition": "excluded",
+      "reason": "Active roadmap and phase-gate authority; not operational source."
+    },
+    {
+      "ledger_row": 4273,
+      "source_path": ".planning/STATE.md",
+      "source_head_commit": "bb4b1bf47d6b91b9c097e3005cc55fad0818ec65",
+      "original_sha256": null,
+      "snapshot_sha256": null,
+      "disposition": "excluded",
+      "reason": "Active project state and protected progress/verification authority; not operational source."
+    },
+    {
+      "ledger_row": 4274,
+      "source_path": "docs/FABRIC_ENHANCEMENT_PLAN.md",
+      "source_head_commit": "bb4b1bf47d6b91b9c097e3005cc55fad0818ec65",
+      "original_sha256": "b2d4790363564da16839d0c178f49704d8ed34f12e59c79ec7b03db950bea920",
+      "snapshot_sha256": null,
+      "disposition": "withheld",
+      "reason": "Possible incident or outage material detected; not reviewed further or preserved."
+    },
+    {
+      "ledger_row": 4275,
+      "source_path": "docs/FABRIC_RUNBOOK.md",
+      "source_head_commit": "bb4b1bf47d6b91b9c097e3005cc55fad0818ec65",
+      "original_sha256": "43efc8ba63c7b4d03828ad70162a3efec3cb1fdaeb3f485e06fcc7d687e634bd",
+      "snapshot_sha256": "43efc8ba63c7b4d03828ad70162a3efec3cb1fdaeb3f485e06fcc7d687e634bd",
+      "representation": "exact original bytes",
+      "disposition": "preserved inactive snapshot",
+      "reason": "Distinct inactive source or useful operational documentation, requiring human provenance and content review.",
+      "snapshot": "snapshots/docs/FABRIC_RUNBOOK.md.txt"
+    },
+    {
+      "ledger_row": 4276,
+      "source_path": "docs/OPERATIONS_API.md",
+      "source_head_commit": "bb4b1bf47d6b91b9c097e3005cc55fad0818ec65",
+      "original_sha256": "63853f38d91feb9bd97f2cc64ce4fd7b2fae84a2ccb4cc46043ff8ef3e2631ee",
+      "snapshot_sha256": null,
+      "disposition": "withheld",
+      "reason": "Possible incident or outage material detected; not reviewed further or preserved."
+    },
+    {
+      "ledger_row": 4277,
+      "source_path": "docs/PRODUCTION_RUNTIME_ACTIVATION.md",
+      "source_head_commit": "bb4b1bf47d6b91b9c097e3005cc55fad0818ec65",
+      "original_sha256": "8e2476353e27f7d41f9d1f923cb216dedcf1471efa8b91c55010d538969eb763",
+      "snapshot_sha256": null,
+      "disposition": "withheld",
+      "reason": "Possible incident or outage material detected; not reviewed further or preserved."
+    },
+    {
+      "ledger_row": 4278,
+      "source_path": "docs/VULNERABILITY_INTELLIGENCE.md",
+      "source_head_commit": "bb4b1bf47d6b91b9c097e3005cc55fad0818ec65",
+      "original_sha256": "7a056d32bb616b330141e491a9a36c42dee4b481cc31afd3296e87b8929572cb",
+      "snapshot_sha256": "7a056d32bb616b330141e491a9a36c42dee4b481cc31afd3296e87b8929572cb",
+      "representation": "exact original bytes",
+      "disposition": "preserved inactive snapshot",
+      "reason": "Distinct inactive source or useful operational documentation, requiring human provenance and content review.",
+      "snapshot": "snapshots/docs/VULNERABILITY_INTELLIGENCE.md.txt"
+    },
+    {
+      "ledger_row": 4279,
+      "source_path": "docs/fabric-architecture.md",
+      "source_head_commit": "bb4b1bf47d6b91b9c097e3005cc55fad0818ec65",
+      "original_sha256": "a33a59fad89093c7b4ff7dd4489c3ad3a141e680c54306e85ab28af344732214",
+      "snapshot_sha256": "b58e9fadd552a453cfbcdf302766b3e2ac33b496512896cd28fcda8a38a6d82b",
+      "representation": "whole-line-redacted",
+      "disposition": "preserved inactive snapshot",
+      "reason": "Distinct inactive source or useful operational documentation, requiring human provenance and content review.",
+      "snapshot": "snapshots/docs/fabric-architecture.md.txt"
+    },
+    {
+      "ledger_row": 4280,
+      "source_path": "docs/fabric-data-agent-relationship-suggestions.md",
+      "source_head_commit": "bb4b1bf47d6b91b9c097e3005cc55fad0818ec65",
+      "original_sha256": "faa44c1a9f2af0013354a06be67e415cf5ff6c2d15bf010be5c7822b07d76e15",
+      "snapshot_sha256": "67200d5ce73a93015dade0f6248fbe711b66ab782feb908acbfd2c9b0a62a10c",
+      "representation": "whole-line-redacted",
+      "disposition": "preserved inactive snapshot",
+      "reason": "Distinct inactive source or useful operational documentation, requiring human provenance and content review.",
+      "snapshot": "snapshots/docs/fabric-data-agent-relationship-suggestions.md.txt"
+    },
+    {
+      "ledger_row": 4281,
+      "source_path": "docs/fabric-data-flow.md",
+      "source_head_commit": "bb4b1bf47d6b91b9c097e3005cc55fad0818ec65",
+      "original_sha256": "3f52488a989c96006e63ab8e59c24beebf09573467202bb5aecf5e177029a656",
+      "snapshot_sha256": "656d2b283b92cd8fdb84b7c8b0e058f6e01db206b6b4277b6b98f82420703f53",
+      "representation": "whole-line-redacted",
+      "disposition": "preserved inactive snapshot",
+      "reason": "Distinct inactive source or useful operational documentation, requiring human provenance and content review.",
+      "snapshot": "snapshots/docs/fabric-data-flow.md.txt"
+    },
+    {
+      "ledger_row": 4282,
+      "source_path": "docs/pilot/DATA_GOVERNANCE.md",
+      "source_head_commit": "bb4b1bf47d6b91b9c097e3005cc55fad0818ec65",
+      "original_sha256": "8faa33212429fd647095a79e9cd9a85424ea5cf9a3de8cab927416e168fbea7b",
+      "snapshot_sha256": null,
+      "disposition": "withheld",
+      "reason": "Possible incident or outage material detected; not reviewed further or preserved."
+    },
+    {
+      "ledger_row": 4798,
+      "source_path": ".github/skills/aca-web-api-deploy/SKILL.md",
+      "source_head_commit": "bb4b1bf47d6b91b9c097e3005cc55fad0818ec65",
+      "original_sha256": "5e0277291715b78bbb5692cf4dc5852c135ade0b7b5fc6a74f28706707044d41",
+      "snapshot_sha256": "d3ca2ca0ef7327d80d8a294ab6aba302ea67337220b960c144f59bf5210200ed",
+      "representation": "whole-line-redacted",
+      "disposition": "preserved inactive snapshot",
+      "reason": "Distinct inactive source or useful operational documentation, requiring human provenance and content review.",
+      "snapshot": "snapshots/.github/skills/aca-web-api-deploy/SKILL.md.txt"
+    },
+    {
+      "ledger_row": 4799,
+      "source_path": ".github/skills/aiops-autoloop/SKILL.md",
+      "source_head_commit": "bb4b1bf47d6b91b9c097e3005cc55fad0818ec65",
+      "original_sha256": "8c23ad9e574868e7f035559210ffedaf4388eee8f8a2f6832def1e7a81ac45a5",
+      "snapshot_sha256": "8c23ad9e574868e7f035559210ffedaf4388eee8f8a2f6832def1e7a81ac45a5",
+      "representation": "exact original bytes",
+      "disposition": "preserved inactive snapshot",
+      "reason": "Distinct inactive source or useful operational documentation, requiring human provenance and content review.",
+      "snapshot": "snapshots/.github/skills/aiops-autoloop/SKILL.md.txt"
+    },
+    {
+      "ledger_row": 4807,
+      "source_path": "docs/exposure-live-validation.md",
+      "source_head_commit": "bb4b1bf47d6b91b9c097e3005cc55fad0818ec65",
+      "original_sha256": null,
+      "snapshot_sha256": null,
+      "disposition": "excluded",
+      "reason": "Live-validation evidence may contain local or incident details; excluded without inspection under the user restriction."
+    },
+    {
+      "ledger_row": 4828,
+      "source_path": "web/package.json",
+      "source_head_commit": "bb4b1bf47d6b91b9c097e3005cc55fad0818ec65",
+      "original_sha256": "8483cc8681d80e0a14da7a61883b74acd4d308f0f26efa877a06cd97926ffa58",
+      "snapshot_sha256": "8483cc8681d80e0a14da7a61883b74acd4d308f0f26efa877a06cd97926ffa58",
+      "representation": "exact original bytes",
+      "disposition": "preserved inactive snapshot",
+      "reason": "Distinct inactive source or useful operational documentation, requiring human provenance and content review.",
+      "snapshot": "snapshots/web/package.json.txt"
+    },
+    {
+      "ledger_row": 4879,
+      "source_path": "Dockerfile.azure-mcp",
+      "source_head_commit": "bb4b1bf47d6b91b9c097e3005cc55fad0818ec65",
+      "original_sha256": "cbdec2fefea1ebe81c894aad7ede870a0474c93fd58dc4dce6d89b7dd37502e3",
+      "snapshot_sha256": "c9b3f773cae1a7b79754f9a7f40e84ac9cbebcb3898413239da1f5ddbd01ccbc",
+      "representation": "whole-line-redacted",
+      "disposition": "preserved inactive snapshot",
+      "reason": "Distinct inactive source or useful operational documentation, requiring human provenance and content review.",
+      "snapshot": "snapshots/Dockerfile.azure-mcp.txt"
+    },
+    {
+      "ledger_row": 4880,
+      "source_path": "arg.config.deploy.yaml",
+      "source_head_commit": "bb4b1bf47d6b91b9c097e3005cc55fad0818ec65",
+      "original_sha256": "4d150a526c58dbecd707ed5f6351d3bc8e094e509e59d2a7432e9d26278bf75e",
+      "snapshot_sha256": "4d150a526c58dbecd707ed5f6351d3bc8e094e509e59d2a7432e9d26278bf75e",
+      "representation": "exact original bytes",
+      "disposition": "preserved inactive snapshot",
+      "reason": "Distinct inactive source or useful operational documentation, requiring human provenance and content review.",
+      "snapshot": "snapshots/arg.config.deploy.yaml.txt"
+    }
+  ]
+}
