@@ -14,10 +14,10 @@ import hmac
 import logging
 from collections.abc import Callable
 from datetime import UTC, datetime
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Query
-from pydantic import ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from intelligence.governance.audit import (
     ExposureAuditUnavailable,
@@ -72,6 +72,25 @@ from .operations import _HIDDEN, _filter_rows, _filter_scoped, _require
 from .patching import _service as _patching_service
 
 router = APIRouter(prefix="/api/v1/remediation", tags=["remediation"])
+
+
+class ExecutePlanRequest(BaseModel):
+    """Untrusted operator confirmation for one exact server preview."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    preview_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
+    authorization_reason: str = Field(min_length=1, max_length=1200)
+    run_mode: Literal["role_approved", "self_approval"]
+
+    @field_validator("authorization_reason")
+    @classmethod
+    def require_nonblank_reason(cls, value: str) -> str:
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("authorization_reason must not be blank")
+        return normalized
+
 
 def _rollout_storage(operation: Callable[[], Any]) -> Any:
     try:
@@ -1203,7 +1222,10 @@ def _audit_execution_request(
     summary="Execute an already-approved bounded remediation plan",
 )
 def execute_plan(
-    plan_id: str, context: Context, principal: OperatePrincipal
+    plan_id: str,
+    payload: ExecutePlanRequest,
+    context: Context,
+    principal: OperatePrincipal,
 ) -> dict[str, Any]:
     # Narrow to what this principal may actually operate on before resolving
     # the plan, so an out-of-scope plan is indistinguishable from a
@@ -1219,11 +1241,18 @@ def execute_plan(
         scope=write_scope,
         event_type="remediation.execution_requested",
         decision="execute",
-        record=plan,
-        reason="approved remediation execution requested",
+        record={**plan, "snapshot_hash": payload.preview_hash},
+        reason=payload.authorization_reason,
     )
     try:
-        result = service.execute(plan_id, requested_by=getattr(principal, "subject", ""))
+        result = service.execute(
+            plan_id,
+            requested_by=getattr(principal, "subject", ""),
+            confirmed_preview_hash=payload.preview_hash,
+            authorization_reason=payload.authorization_reason,
+            run_mode=payload.run_mode,
+            scope=write_scope,
+        )
     except RemediationExecutionError as exc:
         raise ApiError(
             ErrorCode.CONFLICT, str(exc), {"reason": exc.reason, **exc.details}

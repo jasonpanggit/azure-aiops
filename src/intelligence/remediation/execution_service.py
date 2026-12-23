@@ -198,7 +198,16 @@ class RemediationExecutionService:
             "verification_attempts": 0,
         }
 
-    def execute(self, plan_id: str, *, requested_by: str) -> dict[str, Any]:
+    def execute(
+        self,
+        plan_id: str,
+        *,
+        requested_by: str,
+        confirmed_preview_hash: str | None = None,
+        authorization_reason: str = "",
+        run_mode: str = "role_approved",
+        scope: Any = None,
+    ) -> dict[str, Any]:
         """Execute ``plan_id`` if -- and only if -- it is currently approved.
 
         Takes no target/patch/operation parameter: everything comes from
@@ -223,7 +232,40 @@ class RemediationExecutionService:
         decision, self_approved_decision_ids = self._check_approval_gate(
             plan, requested_by=requested_by
         )
-        snapshot = self._validated_execution_snapshot(plan, decision)
+        approved_snapshot = self._validated_execution_snapshot(plan, decision)
+        try:
+            current_snapshot = self.build_execution_snapshot(
+                plan,
+                scope=scope,
+                selected_patch_ids=(
+                    list(approved_snapshot.get("patch_ids") or [])
+                    if approved_snapshot.get("snapshot_kind") != "defender_configuration"
+                    else None
+                ),
+            )
+        except ExecutionSnapshotError as exc:
+            raise RemediationExecutionError(
+                str(exc), reason=exc.reason, details=exc.details
+            ) from exc
+        current_hash = str(current_snapshot.get("snapshot_hash") or "")
+        client_hash = str(confirmed_preview_hash or current_hash)
+        if not current_hash or not hmac.compare_digest(current_hash, client_hash):
+            raise RemediationExecutionError(
+                "The current execution preview no longer matches the operator confirmation",
+                reason="stale_execution_preview",
+                details={"plan_id": plan_id},
+            )
+        approved_hash = str(approved_snapshot.get("snapshot_hash") or "")
+        if not hmac.compare_digest(current_hash, approved_hash):
+            raise RemediationExecutionError(
+                "The approved execution snapshot no longer matches the current preview",
+                reason="execution_snapshot_drift",
+                details={"plan_id": plan_id},
+            )
+        snapshot = {
+            **current_snapshot,
+            "approver": str(decision.get("approver") or ""),
+        }
 
         execution_id = None
         if self._store is not None:
@@ -238,6 +280,8 @@ class RemediationExecutionService:
                     approval_decision_id=str(decision.get("decision_id") or ""),
                     approval_decided_at=str(decision.get("decided_at") or ""),
                     execution_snapshot=snapshot,
+                    authorization_reason=authorization_reason,
+                    run_mode=run_mode,
                     rollback_guidance=rollback_guidance,
                     scope_attributes={
                         **scope_attributes(plan.get("resource") or {}),

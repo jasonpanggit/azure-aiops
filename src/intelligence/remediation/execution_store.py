@@ -85,7 +85,7 @@ class ExecutionLockContended(RuntimeError):
 class RemediationExecutionStore:
     """Revisioned execution records with cross-process claim serialization."""
 
-    _SCHEMA_VERSION = "2.6.0"
+    _SCHEMA_VERSION = "2.7.0"
 
     def __init__(
         self,
@@ -239,6 +239,8 @@ class RemediationExecutionStore:
         execution_snapshot: dict[str, Any],
         approval_decision_id: str = "",
         approval_decided_at: str = "",
+        authorization_reason: str = "",
+        run_mode: str = "role_approved",
         rollback_guidance: list[str] | None = None,
         scope_attributes: dict[str, str] | None = None,
         now: datetime | None = None,
@@ -311,6 +313,8 @@ class RemediationExecutionStore:
                 "revision": 0,
                 "requested_by": requested_by,
                 "approved_by": approved_by,
+                "authorization_reason": str(authorization_reason),
+                "run_mode": str(run_mode),
                 "created_at": timestamp,
                 "updated_at": timestamp,
                 "provider": "",
@@ -1219,6 +1223,8 @@ def _with_defaults(item: dict[str, Any]) -> dict[str, Any]:
     record.setdefault("approval_decision_id", "")
     record.setdefault("approval_decided_at", "")
     record.setdefault("execution_snapshot", {})
+    record.setdefault("authorization_reason", "")
+    record.setdefault("run_mode", "role_approved")
     record.setdefault("attempts", [])
     record.setdefault("history", [])
     record.setdefault("ineligibility_reason", "")
