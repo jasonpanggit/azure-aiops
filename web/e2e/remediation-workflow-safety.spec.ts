@@ -15,13 +15,13 @@ import { expect, test } from "@playwright/test";
 
 const TARGET = "/subscriptions/sub-1/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/vm-payroll";
 
-test("loads the /remediation page and shows 'Fix safely, one step at a time' via dev-token auth", async ({ page }) => {
+test("loads the /remediation page and shows 'Remediation' via dev-token auth", async ({ page }) => {
   await page.route("**/api/v1/**", (route) =>
     route.fulfill({ json: { data: { plans: [] }, evidence: [], scope: {} } }));
 
   await page.goto("/remediation");
 
-  await expect(page.getByRole("heading", { name: "Fix safely, one step at a time" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Remediation" })).toBeVisible();
 });
 
 const envelope = <T,>(data: T) => ({

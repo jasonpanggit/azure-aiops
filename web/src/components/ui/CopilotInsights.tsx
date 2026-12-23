@@ -264,7 +264,17 @@ export function CopilotInsights({
       ) : (
         <>
           <StatusBadge label={BADGES.unavailable.label} tone="warning" compact />
-          <p>{error || (!evidenceAvailable ? warning : "") || "No grounded insight was produced for this scope."}</p>
+          <p>
+            {error
+              ? "Insights are unavailable for this item right now."
+              : (!evidenceAvailable ? warning : "") || "No grounded insight was produced for this scope."}
+          </p>
+          {error && (
+            <details className="copilot-insights-details">
+              <summary>Technical detail</summary>
+              <p>{error}</p>
+            </details>
+          )}
         </>
       )}
       {warning && result && (result.kind === "llm" || result.findings.length > 0) && (

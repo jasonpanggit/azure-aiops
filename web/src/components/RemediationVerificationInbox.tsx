@@ -19,7 +19,7 @@ export function RemediationVerificationInbox({ scope }: { scope: ScopeSelection 
 function Workspace({ scope }: { scope: ScopeSelection }) {
   const [open, setOpen] = useState(false);
   return <section className="card remediation-verification-inbox" aria-label="Verification notifications">
-    <div className="card-header"><div><h2>Verification notifications</h2><p>Latest recorded outcomes across authorized executions, including retired plans.</p></div>
+    <div className="card-header"><div><h2>Verification notifications</h2></div>
       <button className="button" aria-expanded={open} onClick={() => setOpen(value => !value)}>{open ? "Close verification notifications" : "Open verification notifications"}</button></div>
     {open && <Inbox scope={scope} />}
   </section>;

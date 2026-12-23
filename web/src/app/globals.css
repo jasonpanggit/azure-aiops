@@ -784,6 +784,42 @@ textarea:focus-visible {
   padding-left: var(--sidebar-width);
 }
 
+/* Desktop: the menu button collapses the sidebar to an icon rail. */
+@media (min-width: 821px) {
+  .shell-menu-button {
+    display: block;
+  }
+
+  .workbench-shell[data-nav="collapsed"] {
+    --sidebar-width: 64px;
+  }
+
+  .workbench-shell[data-nav="collapsed"] .shell-sidebar {
+    padding-inline: 10px;
+    overflow: hidden;
+  }
+
+  .workbench-shell[data-nav="collapsed"] .shell-nav-text,
+  .workbench-shell[data-nav="collapsed"] .shell-nav-label,
+  .workbench-shell[data-nav="collapsed"] .shell-sidebar-footer > span {
+    display: none;
+  }
+
+  .workbench-shell[data-nav="collapsed"] .shell-nav-link {
+    justify-content: center;
+    padding-inline: 0;
+  }
+
+  .workbench-shell[data-nav="collapsed"] .shell-sidebar-footer {
+    padding-inline: 0;
+    align-items: center;
+  }
+
+  .workbench-shell[data-nav="collapsed"] .shell-health-row {
+    font-size: 0;
+  }
+}
+
 .page-container {
   width: min(100%, var(--content-max));
   margin: 0 auto;
@@ -11747,4 +11783,247 @@ body.topology-fullscreen-open {
 
 :is(.page-container, .page-shell, .copilot-drawer) :is(td, th, [role="cell"], button) p + p {
   margin-block-start: 0;
+}
+
+/* Remediation workspace: one full-width column, fix picker above the work. */
+.remediation-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: flex-start;
+}
+
+.remediation-tools > .card {
+  flex: 1 1 20rem;
+  min-width: 0;
+  margin: 0;
+}
+
+.remediation-tools > .card:has(> :not(.card-header)) {
+  flex-basis: 100%;
+}
+
+.remediation-tools .card-header {
+  padding: 10px 14px;
+  align-items: center;
+}
+
+.remediation-tools .card-header h2 {
+  font-size: 15px;
+  margin: 0;
+}
+
+.remediation-sources {
+  margin-top: 8px;
+}
+
+.remediation-sources > summary {
+  cursor: pointer;
+  color: var(--color-text-secondary);
+  font-size: 13px;
+  padding: 6px 0;
+}
+
+.remediation-workflow-steps {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.remediation-workflow-layout {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+
+.remediation-workflow-selection .card-body {
+  display: grid;
+  gap: 10px;
+}
+
+.remediation-workflow-selection .remediation-search-field {
+  max-width: 28rem;
+}
+
+.remediation-workflow-selection .plan-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 17rem), 1fr));
+  gap: 8px;
+  max-height: 15rem;
+  overflow-y: auto;
+}
+
+.remediation-workflow-selection .plan-list > .state-panel,
+.remediation-workflow-selection .plan-list > [class*="state-panel"] {
+  grid-column: 1 / -1;
+}
+
+.remediation-workflow-selection .remediation-fix-option {
+  align-content: start;
+  min-width: 0;
+}
+
+.remediation-workflow-selection .remediation-fix-option strong {
+  overflow-wrap: anywhere;
+}
+
+.remediation-workflow-main {
+  container-type: inline-size;
+}
+
+.remediation-workflow-content {
+  gap: 16px;
+}
+
+.remediation-patch-note {
+  margin: 0 0 8px;
+  color: var(--color-text-secondary);
+  font-size: 13px;
+}
+
+.remediation-patch-item {
+  padding: 10px 12px;
+}
+
+.remediation-why {
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+}
+
+.remediation-why > summary {
+  cursor: pointer;
+  padding: 12px 16px;
+  font-weight: 600;
+}
+
+.remediation-why-body {
+  display: grid;
+  gap: 12px;
+  padding: 0 16px 16px;
+}
+
+@container (min-width: 52rem) {
+  .remediation-why-body {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
+  }
+}
+
+.remediation-workflow-main code,
+.remediation-workflow-main .remediation-evidence-meta,
+.remediation-workflow-main dd {
+  overflow-wrap: anywhere;
+}
+
+.remediation-tools {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));
+  align-items: stretch;
+}
+
+.remediation-tools > .card {
+  flex: none;
+}
+
+.remediation-tools > .card:has(> :not(.card-header)) {
+  grid-column: 1 / -1;
+}
+
+.remediation-tools .card-header {
+  height: 100%;
+  flex-wrap: wrap;
+}
+
+.remediation-workflow-selection .plan-list {
+  padding: 3px;
+}
+
+.remediation-handoff-context {
+  min-width: 0;
+}
+
+.remediation-handoff-context .remediation-handoff-heading {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  align-items: baseline;
+}
+
+.remediation-handoff-context .remediation-handoff-heading span,
+.remediation-handoff-detail {
+  color: var(--color-text-secondary);
+}
+
+.remediation-handoff-detail,
+.remediation-handoff-resource {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.remediation-single-operator {
+  display: grid;
+  gap: 10px;
+  max-width: 48rem;
+}
+
+.remediation-single-operator > h3,
+.remediation-single-operator > p {
+  margin: 0;
+}
+
+.remediation-single-operator .remediation-reason {
+  display: grid;
+  gap: 6px;
+}
+
+.remediation-single-operator .remediation-reason textarea {
+  width: 100%;
+  min-height: 4.5rem;
+  resize: vertical;
+}
+
+.remediation-single-operator > .button {
+  justify-self: start;
+}
+
+@media (max-width: 900px) {
+  .remediation-workflow-steps button {
+    grid-template-columns: 1fr;
+    justify-items: start;
+    padding: 8px 10px;
+  }
+
+  .remediation-workflow-steps button > span {
+    grid-row: auto;
+  }
+}
+
+.remediation-handoff-context .remediation-handoff-copy {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.remediation-handoff-context .remediation-handoff-copy > *,
+.remediation-handoff-context .remediation-handoff-detail,
+.remediation-handoff-context p {
+  margin: 0;
+}
+
+.remediation-handoff-context .remediation-handoff-heading strong {
+  text-transform: none;
+  letter-spacing: normal;
+  font-size: 15px;
+  color: var(--color-text);
+}
+
+.remediation-workflow-selection .remediation-fix-option {
+  padding: 12px 14px;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  box-shadow: none;
+}
+
+.remediation-workflow-selection .remediation-fix-option.plan-row-selected {
+  background: var(--color-brand-subtle);
+  border-color: var(--color-brand);
+  box-shadow: inset 0 0 0 1px var(--color-brand);
 }

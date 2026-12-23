@@ -77,6 +77,5 @@ export function DecisionSummary({ workflow, canRun, businessReady, pending, onNa
         </dl>
       </details>}
     </div>
-    <p className="remediation-decision-boundary">Navigation only. The server rechecks current evidence, scope, approval and execution eligibility before any governed action.</p>
   </section>;
 }

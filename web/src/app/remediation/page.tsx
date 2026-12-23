@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import {
   RiskExceptionDialog,
@@ -1039,6 +1039,34 @@ function RemediationWorkspace({ effectiveScope }: { effectiveScope: ScopeSelecti
   };
 
   const selectedEvidence = workflow?.evidence ?? [];
+  // Show only what the record actually says; "Not specified" rows are noise.
+  const impactFacts: Array<[string, ReactNode]> = workflow ? [
+    ["Disposition", <StatusBadge key="d" label={titleize(workflow.business_decision.disposition ?? "not assessed")} tone="info" compact />] as [string, ReactNode],
+    ...([
+      ["Business impact", summaryDetails(workflow.business_decision.business_impact)],
+      ["Cost of acting", summaryDetails(workflow.business_decision.cost_of_action)],
+      ["Cost of inaction", summaryDetails(workflow.business_decision.cost_of_inaction)],
+      ["Risk", summaryDetails(workflow.plan.risk_assessment)],
+      ["Dependencies", summaryDetails(workflow.plan.dependencies)],
+    ] as Array<[string, string]>).filter(([, value]) => value && value !== "Not specified"),
+  ] : [];
+  const listedPatches = workflow?.preview?.execution_snapshot?.available_patches ?? [];
+  const patchNote = [
+    listedPatches.some((row) => !row.source || row.source.startsWith("derived:"))
+      ? "Updates come from open findings; confirm they apply before running." : "",
+    listedPatches.some((row) => row.reboot_required == null) ? "Reboot requirements are not reported." : "",
+  ].filter(Boolean).join(" ");
+  const evidenceGroups = (() => {
+    const groups = new Map<string, { citation: unknown; count: number }>();
+    for (const citation of selectedEvidence) {
+      const { title, meta } = citationLabel(citation);
+      const key = `${title}|${meta}`;
+      const group = groups.get(key);
+      if (group) group.count += 1;
+      else groups.set(key, { citation, count: 1 });
+    }
+    return Array.from(groups.values());
+  })();
   const audit = workflow?.audit ?? { decisions: [], executions: [] };
   const handoffCase =
     handoffs.data?.data.cases.find(
@@ -1391,9 +1419,8 @@ function RemediationWorkspace({ effectiveScope }: { effectiveScope: ScopeSelecti
   return (
     <div className="page-container remediation-center">
       <PageHeader
-        eyebrow="Governed remediation"
-        title="Fix safely, one step at a time"
-        description="Select a fix and its updates, approve that exact selection once, run it, and track the provider outcome."
+        title="Remediation"
+        description="Pick a fix, choose its updates, approve and run once, then track the result."
         actions={
           <>
             <Link href="/settings#remediation-settings" className="button">Remediation settings</Link>
@@ -1403,30 +1430,18 @@ function RemediationWorkspace({ effectiveScope }: { effectiveScope: ScopeSelecti
             />
           </>
         }
-        metadata={
-          <>
-            <span>Allowlisted actions only</span>
-            <span>Approval-bound snapshots</span>
-            <span>Provider-verified outcomes</span>
-          </>
-        }
       />
-      <EvidenceBar
-        evidence={plans.data?.evidence ?? []}
-        knowledgeVersion={plans.data?.knowledge_version}
-        warnings={plans.data?.warnings ?? []}
-      />
-      {!complianceReview && <>
+      {!complianceReview && <div className="remediation-tools">
         <RemediationRollouts scope={effectiveScope} workflow={workflowLoading ? null : workflow} onChanged={() => setWorkflowRefresh(value => value + 1)} />
         <RemediationVerificationInbox scope={effectiveScope} />
-      </>}
+      </div>}
 
       {(requestedResource || fromCve || fromKb || fromIncident) && (
         <div className="callout remediation-handoff remediation-handoff-context">
           <div className="remediation-handoff-copy">
             <div className="remediation-handoff-heading">
               <strong>{complianceReview ? "From Compliance" : "From Exposure"}</strong>
-              <span>{complianceReview ? "Manual review handoff" : "Governed remediation handoff"}</span>
+              {complianceReview && <span>Manual review handoff</span>}
             </div>
             {complianceReview ? (
               requestedResource && (
@@ -1444,7 +1459,6 @@ function RemediationWorkspace({ effectiveScope }: { effectiveScope: ScopeSelecti
                   {fromIncident ? ` Incident ${fromIncident}.` : ""}
                   {fromCve ? ` ${fromCve}.` : ""}
                   {fromKb ? ` ${fromKb}.` : ""}
-                  {requestedResource ? ` Target ${requestedResource}.` : ""}
                   {fromGeneration ? ` Origin evidence generation ${fromGeneration}. Current plan evidence is revalidated independently.` : ""}
                 </span>
               </>
@@ -1537,7 +1551,6 @@ function RemediationWorkspace({ effectiveScope }: { effectiveScope: ScopeSelecti
             <div className="card-header">
               <div>
                 <h2>Select fix</h2>
-                <p>Only generated plans can enter approval and execution.</p>
               </div>
               <StatusBadge label={`${planRows.length} ${planRows.length === 1 ? "fix" : "fixes"}`} tone="info" />
             </div>
@@ -1617,7 +1630,6 @@ function RemediationWorkspace({ effectiveScope }: { effectiveScope: ScopeSelecti
                 />
                 <div className="card-header">
                   <div>
-                    <span className="eyebrow">Step {visibleWorkflowSteps.findIndex((item) => item.id === activeStep) + 1} of {visibleWorkflowSteps.length}</span>
                     <h2>{visibleWorkflowSteps.find((item) => item.id === activeStep)?.label}</h2>
                     <p>{workflow.plan.title}</p>
                   </div>
@@ -1648,48 +1660,8 @@ function RemediationWorkspace({ effectiveScope }: { effectiveScope: ScopeSelecti
                         />
                       )}
                       <WorkflowDegradation degradation={workflow.degradation} />
-                      <section className="remediation-review-grid">
-                        <div className="remediation-review-panel">
+                        <div className="remediation-review-panel remediation-change">
                           <div className="remediation-review-panel-heading">
-                            <span className="eyebrow">Decision context</span>
-                            <h3>Impact summary</h3>
-                          </div>
-                          <dl className="remediation-review-facts">
-                            <div>
-                              <dt>Disposition</dt>
-                              <dd>
-                                <StatusBadge
-                                  label={titleize(workflow.business_decision.disposition ?? "not assessed")}
-                                  tone="info"
-                                  compact
-                                />
-                              </dd>
-                            </div>
-                            <div>
-                              <dt>Business impact</dt>
-                              <dd>{summaryDetails(workflow.business_decision.business_impact)}</dd>
-                            </div>
-                            <div>
-                              <dt>Cost of acting</dt>
-                              <dd>{summaryDetails(workflow.business_decision.cost_of_action)}</dd>
-                            </div>
-                            <div>
-                              <dt>Cost of inaction</dt>
-                              <dd>{summaryDetails(workflow.business_decision.cost_of_inaction)}</dd>
-                            </div>
-                            <div>
-                              <dt>Risk</dt>
-                              <dd>{summaryDetails(workflow.plan.risk_assessment)}</dd>
-                            </div>
-                            <div>
-                              <dt>Dependencies</dt>
-                              <dd>{summaryDetails(workflow.plan.dependencies)}</dd>
-                            </div>
-                          </dl>
-                        </div>
-                        <div className="remediation-review-panel">
-                          <div className="remediation-review-panel-heading">
-                            <span className="eyebrow">Execution scope</span>
                             <h3>Exact operation</h3>
                           </div>
                           <dl className="remediation-review-facts">
@@ -1724,16 +1696,14 @@ function RemediationWorkspace({ effectiveScope }: { effectiveScope: ScopeSelecti
                             </dl>
                           ) : null}
                           <div className="remediation-rollback">
-                            <span className="eyebrow">Rollback plan</span>
+                            <strong>Rollback</strong>
                             <p>{summaryDetails(workflow.plan.rollback_plan)}</p>
                           </div>
                         </div>
-                      </section>
                       {workflow.preview?.execution_snapshot?.snapshot_kind !== "defender_configuration" && (
                         <section className="remediation-review-section">
                           <div className="remediation-section-heading">
                             <div>
-                              <span className="eyebrow">Change contents</span>
                               <h3>Patch selection</h3>
                             </div>
                             {workflow.preview?.execution_snapshot?.available_patches?.length ? (
@@ -1760,6 +1730,7 @@ function RemediationWorkspace({ effectiveScope }: { effectiveScope: ScopeSelecti
                                   </span>
                                 ) : null}
                               </p>
+                              {patchNote && <p className="remediation-patch-note">{patchNote}</p>}
                               <ul className="remediation-patch-list">
                                 {workflow.preview.execution_snapshot.available_patches.map((patch) => {
                                   const allPatchIds = workflow.preview!.execution_snapshot!.available_patches!.map((p) => p.patch_id);
@@ -1798,9 +1769,6 @@ function RemediationWorkspace({ effectiveScope }: { effectiveScope: ScopeSelecti
                                             <code>{patch.patch_id}</code>
                                             {classification && <StatusBadge label={classification} tone={classification.toLowerCase() === "critical" ? "critical" : "warning"} compact />}
                                             {patch.reboot_required && <StatusBadge label="Reboot required" tone="warning" compact />}
-                                            <span>{patch.reboot_required === false && patch.source && !patch.source.startsWith("derived:")
-                                            ? "Reboot not reported as required" : !patch.reboot_required ? "Reboot requirements unverified" : ""}</span>
-                                            <span>{patch.source?.startsWith("derived:") ? "Derived from open findings; verify current provider applicability" : `Availability source: ${patch.source || "Unreported"}`}</span>
                                           </span>
                                         </span>
                                       </label>
@@ -1821,38 +1789,13 @@ function RemediationWorkspace({ effectiveScope }: { effectiveScope: ScopeSelecti
                           )}
                         </section>
                       )}
-                      <section className="remediation-review-section">
-                        <div className="remediation-review-panel-heading">
-                          <span className="eyebrow">Source material</span>
-                          <h3>Evidence citations</h3>
-                        </div>
-                        {selectedEvidence.length ? (
-                          <ul className="remediation-evidence-list">
-                            {selectedEvidence.slice(0, 8).map((citation, index) => {
-                              const { title, meta } = citationLabel(citation);
-                              return (
-                                <li key={index} className="remediation-evidence-item">
-                                  <span className="remediation-evidence-title">{title}</span>
-                                  {meta && <span className="remediation-evidence-meta">{meta}</span>}
-                                </li>
-                              );
-                            })}
-                          </ul>
-                        ) : <p className="callout callout-warning">No cited evidence is available.</p>}
-                        {selectedEvidence.length > 8 && (
-                          <p className="remediation-evidence-more">
-                            +{selectedEvidence.length - 8} more evidence item{selectedEvidence.length - 8 === 1 ? "" : "s"} in the audit trail below.
-                          </p>
-                        )}
-                      </section>
                       {workflow.action.executable && workflow.preview?.execution_snapshot && businessEvidenceReady(workflow) && (
                         (
                           <section className="remediation-single-operator">
                             <h3>{workflow.action.family === "patch" ? "Approve selected patches and run" : "Authorize and run once"}</h3>
                             <p>
-                              Your approval of this exact selection and its single run are recorded together under
-                              your identity. No second approver or separate approval step is needed. Provider success
-                              remains separate from independent review.
+                              Your approval and this single run are recorded together under your identity. Provider
+                              success remains separate from independent review.
                             </p>
                             {!workflow.approval.can_approve && (
                               <p className="callout callout-warning" role="status">
@@ -1864,7 +1807,7 @@ function RemediationWorkspace({ effectiveScope }: { effectiveScope: ScopeSelecti
                                 Your identity cannot run this plan under its current role grants.
                               </p>
                             )}
-                            <label>
+                            <label className="remediation-reason">
                               <span>Authorization reason</span>
                               <textarea
                                 value={singleOperatorReason}
@@ -1930,6 +1873,49 @@ function RemediationWorkspace({ effectiveScope }: { effectiveScope: ScopeSelecti
                           </section>
                         )
                       )}
+                      <details className="remediation-why">
+                        <summary>Impact and evidence</summary>
+                        <div className="remediation-why-body">
+                        <div className="remediation-review-panel">
+                          <div className="remediation-review-panel-heading">
+                            <h3>Impact summary</h3>
+                          </div>
+                          {impactFacts.length ? (
+                            <dl className="remediation-review-facts">
+                              {impactFacts.map(([label, value]) => (
+                                <div key={label}>
+                                  <dt>{label}</dt>
+                                  <dd>{value}</dd>
+                                </div>
+                              ))}
+                            </dl>
+                          ) : <p className="remediation-empty-detail">No impact details are recorded for this fix.</p>}
+                        </div>
+                      <section className="remediation-review-section">
+                        <div className="remediation-review-panel-heading">
+                          <h3>Evidence citations</h3>
+                        </div>
+                        {selectedEvidence.length ? (
+                          <ul className="remediation-evidence-list">
+                            {evidenceGroups.slice(0, 8).map(({ citation, count }, index) => {
+                              const { title, meta } = citationLabel(citation);
+                              return (
+                                <li key={index} className="remediation-evidence-item">
+                                  <span className="remediation-evidence-title">{title}{count > 1 ? ` ×${count}` : ""}</span>
+                                  {meta && <span className="remediation-evidence-meta">{meta}</span>}
+                                </li>
+                              );
+                            })}
+                          </ul>
+                        ) : <p className="callout callout-warning">No cited evidence is available.</p>}
+                        {evidenceGroups.length > 8 && (
+                          <p className="remediation-evidence-more">
+                            +{evidenceGroups.length - 8} more evidence item{evidenceGroups.length - 8 === 1 ? "" : "s"} in the audit trail below.
+                          </p>
+                        )}
+                      </section>
+                        </div>
+                      </details>
                       {!businessEvidenceReady(workflow) ? (
                         <p>Resolve decision evidence above before approving and running.</p>
                       ) : !workflow.action.executable ? (
@@ -2057,6 +2043,14 @@ function RemediationWorkspace({ effectiveScope }: { effectiveScope: ScopeSelecti
         />
       )}
 
+      <details className="remediation-sources">
+        <summary>Data sources</summary>
+        <EvidenceBar
+          evidence={plans.data?.evidence ?? []}
+          knowledgeVersion={plans.data?.knowledge_version}
+          warnings={plans.data?.warnings ?? []}
+        />
+      </details>
       {copilotSupport}
     </div>
   );
