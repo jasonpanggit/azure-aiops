@@ -155,5 +155,5 @@ The task commits are present in `HEAD`; the task diff changes the remediation AP
 
 ---
 
-_Verified: 2026-12-23T08:22:47Z_  
+_Verified: 2026-12-23T08:22:47Z_
 _Verifier: the agent (gsd-verifier)_
