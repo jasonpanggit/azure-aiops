@@ -335,6 +335,7 @@ class RemediationExecutionStore:
                 "verification_attempts": 0,
                 "verification_evidence": {},
                 "evidence_reconciliation": _empty_evidence_reconciliation(),
+                "reconciliation_rule": RECONCILIATION_RULE_VERSION,
                 "execution_snapshot": snapshot,
                 "scope_attributes": dict(scope_attributes or {}),
                 "attempts": [attempt],
@@ -474,6 +475,7 @@ class RemediationExecutionStore:
                 "verification_attempts": 0,
                 "verification_evidence": {},
                 "evidence_reconciliation": _empty_evidence_reconciliation(),
+                "reconciliation_rule": RECONCILIATION_RULE_VERSION,
             }
             state["executions"].append(new_record)
 
@@ -1015,6 +1017,43 @@ _RECONCILED_TERMINAL_STATUSES = frozenset(
     {"reconciled_clean", "reconciled_incomplete", "unreconciled"}
 )
 
+# Version of the evidence-reconciliation rule. Records created by code that
+# knows the rule carry it as ``reconciliation_rule`` and stamp it on every
+# reconciliation they write (``evidence_reconciliation["rule"]``). The
+# verifier runs in every replica of every active API revision against one
+# shared store, so an older revision can still write a terminal
+# reconciliation without the stamp; only records that opted in are re-judged.
+# Records created before the rule existed are left exactly as recorded.
+RECONCILIATION_RULE_VERSION = 2
+
+
+def reconciliation_is_stale(record: dict[str, Any]) -> bool:
+    """Whether a terminal clean/incomplete verdict was written by an older rule.
+
+    True only for a record that carries the current rule and whose terminal
+    ``reconciled_clean``/``reconciled_incomplete`` verdict lacks that stamp,
+    i.e. it was written by code that predates the rule. Legacy records
+    (no ``reconciliation_rule``) are never stale, so history is not rewritten.
+    """
+    try:
+        record_rule = int(record.get("reconciliation_rule") or 0)
+    except (TypeError, ValueError):
+        return False
+    if record_rule < RECONCILIATION_RULE_VERSION:
+        return False
+    reconciliation = record.get("evidence_reconciliation")
+    if not isinstance(reconciliation, dict):
+        return False
+    if str(reconciliation.get("status") or "") not in {
+        "reconciled_clean",
+        "reconciled_incomplete",
+    }:
+        return False
+    try:
+        return int(reconciliation.get("rule") or 0) < RECONCILIATION_RULE_VERSION
+    except (TypeError, ValueError):
+        return True
+
 
 def _is_patch_evidence_candidate(record: dict[str, Any]) -> bool:
     """Whether ``record`` has a KB-comparable patch selection to reconcile.
@@ -1072,7 +1111,10 @@ def _needs_verification_pass(record: dict[str, Any], *, now: datetime) -> bool:
             if isinstance(reconciliation, dict)
             else ""
         )
-        return recon_status not in _RECONCILED_TERMINAL_STATUSES
+        return (
+            recon_status not in _RECONCILED_TERMINAL_STATUSES
+            or reconciliation_is_stale(record)
+        )
     return False
 
 

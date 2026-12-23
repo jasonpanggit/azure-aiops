@@ -279,6 +279,12 @@ export const BLOCKER_VOCABULARY: Record<
     step: "verify",
     nextAction: "Wait for it to finish, or use Cancel if it is still queued.",
   },
+  execution_succeeded: {
+    severity: "warning",
+    message: "This execution already succeeded, so there is nothing to supersede.",
+    step: "verify",
+    nextAction: "Review the recorded outcome instead.",
+  },
   already_superseded: {
     severity: "warning",
     message: "This execution has already been superseded by another execution.",

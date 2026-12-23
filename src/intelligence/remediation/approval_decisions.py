@@ -606,7 +606,7 @@ class RemediationDecisionStore:
                         "execution_performed": False,
                         "read_only": True,
                         "execution_snapshot": copy.deepcopy(snapshot_with_approver),
-                        "approver_roles": [],
+                        "approver_roles": [role_id],
                         "approval_policy_version": str(approval_policy_version or ""),
                         "approval_role_id": role_id,
                         "admin_override": False,

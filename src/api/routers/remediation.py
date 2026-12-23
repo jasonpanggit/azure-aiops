@@ -768,6 +768,7 @@ BLOCKER_STEP_BY_CODE: dict[str, str] = {
     "execution_not_cancellable": "verify",
     "supersede_reason_required": "verify",
     "execution_active": "verify",
+    "execution_succeeded": "verify",
     "already_superseded": "verify",
     "execution_not_abandonable": "verify",
     "execution_already_terminal": "verify",

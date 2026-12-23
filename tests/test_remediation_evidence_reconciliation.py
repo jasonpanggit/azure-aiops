@@ -22,7 +22,11 @@ from intelligence.remediation.execution_service import (
     RemediationExecutionError,
     RemediationExecutionService,
 )
-from intelligence.remediation.execution_store import RemediationExecutionStore
+from intelligence.remediation.execution_store import (
+    RECONCILIATION_RULE_VERSION,
+    RemediationExecutionStore,
+    reconciliation_is_stale,
+)
 from intelligence.remediation.plan_repository import PlanRepository
 from operations.patching.adapters import PatchExecutionResult, PatchExecutionUnavailable
 from operations.patching.service import PatchingService
@@ -247,6 +251,7 @@ def test_reconcile_evidence_incomplete_when_selected_kbs_remain():
     assert calls == [("sub-1", TARGET_ID)]
     assert result["status"] == "succeeded"
     assert result["evidence_reconciliation"] == {
+        "rule": RECONCILIATION_RULE_VERSION,
         "status": "reconciled_incomplete",
         "kbs_cleared": ["1111111"],
         "kbs_remaining": ["2222222"],
@@ -264,6 +269,7 @@ def test_reconcile_evidence_clean_when_no_selected_kbs_remain():
     result = service.reconcile_evidence(execution_id)
 
     assert result["evidence_reconciliation"] == {
+        "rule": RECONCILIATION_RULE_VERSION,
         "status": "reconciled_clean",
         "kbs_cleared": ["1111111", "2222222"],
         "kbs_remaining": [],
@@ -399,6 +405,7 @@ def test_sre_recovered_patch_installation_accepts_same_activity_assessment():
     result = service.reconcile_evidence(execution_id)
 
     assert result["evidence_reconciliation"] == {
+        "rule": RECONCILIATION_RULE_VERSION,
         "status": "reconciled_clean",
         "kbs_cleared": ["1111111", "2222222"],
         "kbs_remaining": [],
@@ -584,6 +591,86 @@ def test_reconcile_evidence_noop_once_reconciliation_already_terminal():
     assert int(store.get(execution_id)["revision"]) == revision_after_first
 
 
+def _overwrite_reconciliation_like_an_older_revision(
+    store: RemediationExecutionStore, execution_id: str, reconciliation: dict
+) -> None:
+    # An older API revision's verifier writes a terminal verdict without the
+    # rule stamp (it does not know the rule) into the shared store.
+    state = store._read_state()
+    record = next(row for row in state["executions"] if row["execution_id"] == execution_id)
+    record["evidence_reconciliation"] = reconciliation
+    store._persist_advanced(state, NOW)
+
+
+def test_reconciliation_written_by_an_older_revision_is_rejudged_by_the_current_rule():
+    def refresher(subscription_id, target_id):
+        return {
+            "missing_kbs": [],
+            "assessed_at": (NOW + timedelta(seconds=121)).isoformat(),
+            "target_observed": True,
+        }
+
+    service, store, execution_id = _succeeded_service(refresher=refresher)
+    assert store.get(execution_id)["reconciliation_rule"] == RECONCILIATION_RULE_VERSION
+    _overwrite_reconciliation_like_an_older_revision(
+        store,
+        execution_id,
+        {
+            "status": "reconciled_incomplete",
+            "kbs_cleared": [],
+            "kbs_remaining": ["1111111", "2222222"],
+            "assessed_at": (NOW - timedelta(seconds=90)).isoformat(),
+        },
+    )
+    assert reconciliation_is_stale(store.get(execution_id))
+    assert [row["execution_id"] for row in store.list_due_for_verification(now=NOW)] == [
+        execution_id
+    ]
+
+    result = service.reconcile_evidence(execution_id)
+
+    assert result["evidence_reconciliation"]["status"] == "reconciled_clean"
+    assert result["evidence_reconciliation"]["rule"] == RECONCILIATION_RULE_VERSION
+    assert not reconciliation_is_stale(store.get(execution_id))
+    assert store.list_due_for_verification(now=NOW) == []
+
+
+def test_reconciliation_on_a_record_from_before_the_rule_is_left_as_recorded():
+    service, store, execution_id = _succeeded_service(
+        refresher=lambda s, t: {
+            "missing_kbs": [],
+            "assessed_at": (NOW + timedelta(seconds=121)).isoformat(),
+        }
+    )
+    state = store._read_state()
+    record = next(row for row in state["executions"] if row["execution_id"] == execution_id)
+    record.pop("reconciliation_rule")
+    record["evidence_reconciliation"] = {
+        "status": "reconciled_incomplete",
+        "kbs_cleared": [],
+        "kbs_remaining": ["1111111"],
+        "assessed_at": (NOW - timedelta(seconds=90)).isoformat(),
+    }
+    store._persist_advanced(state, NOW)
+    revision = int(store.get(execution_id)["revision"])
+
+    assert not reconciliation_is_stale(store.get(execution_id))
+    assert store.list_due_for_verification(now=NOW) == []
+    result = service.reconcile_evidence(execution_id)
+
+    assert result["evidence_reconciliation"]["status"] == "reconciled_incomplete"
+    assert int(store.get(execution_id)["revision"]) == revision
+
+
+def test_a_succeeded_execution_reports_that_it_succeeded_not_that_it_is_active():
+    service, store, execution_id = _succeeded_service()
+
+    view = service.execution_view(store.get(execution_id))
+
+    assert view["supersedable"] is False
+    assert view["supersede_ineligibility_reason"] == "execution_succeeded"
+
+
 def test_reconcile_evidence_pending_when_refresher_unconfigured_within_deadline():
     service, _store, execution_id = _succeeded_service(refresher=None)
 
@@ -633,6 +720,7 @@ def test_reconcile_ambiguous_submission_promotes_to_succeeded_when_proven():
     assert result["failure_class"] == ""
     assert result["verified_state"] == "reconciled_from_target_evidence"
     assert result["evidence_reconciliation"] == {
+        "rule": RECONCILIATION_RULE_VERSION,
         "status": "reconciled_clean",
         "kbs_cleared": ["1111111", "2222222"],
         "kbs_remaining": [],
@@ -858,6 +946,7 @@ def test_reconcile_evidence_target_observed_with_no_selected_kbs_is_clean():
     result = service.reconcile_evidence(execution_id)
 
     assert result["evidence_reconciliation"] == {
+        "rule": RECONCILIATION_RULE_VERSION,
         "status": "reconciled_clean",
         "kbs_cleared": ["1111111", "2222222"],
         "kbs_remaining": [],
@@ -878,6 +967,7 @@ def test_reconcile_evidence_target_observed_with_kbs_remaining_is_incomplete():
     result = service.reconcile_evidence(execution_id)
 
     assert result["evidence_reconciliation"] == {
+        "rule": RECONCILIATION_RULE_VERSION,
         "status": "reconciled_incomplete",
         "kbs_cleared": ["1111111"],
         "kbs_remaining": ["2222222"],

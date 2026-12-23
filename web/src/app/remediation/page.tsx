@@ -2385,7 +2385,7 @@ function ExecutionAudit({
           <dt>Outcome</dt>
           <dd>{titleize(execution.outcome || "Pending")}</dd>
         </div>
-        {execution.remaining_attempts !== undefined && (
+        {execution.remaining_attempts !== undefined && execution.status !== "succeeded" && (
           <div>
             <dt>Attempts remaining</dt>
             <dd>{execution.remaining_attempts}</dd>
