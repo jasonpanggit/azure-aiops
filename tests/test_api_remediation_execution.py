@@ -168,6 +168,10 @@ def _client(
                     subject="operator@example.com",
                     grants=(Grant("operator"), Grant("approver")),
                 ),
+                APPROVER_ONLY_TOKEN: Principal(
+                    subject="approver@example.com",
+                    grants=(Grant("approver"),),
+                ),
                 READER_TOKEN: Principal(subject="reader@example.com", grants=(Grant("reader"),)),
                 SCOPED_OPERATOR_TOKEN: Principal(
                     subject="scoped-operator@example.com",
@@ -529,7 +533,7 @@ def test_admin_decision_via_real_http_route_satisfies_shipped_fabric_planner_def
         approvals["approval_requirements"]
     )
 
-    execution = _execute(client, plan["plan_id"], headers=_auth(ADMIN_TOKEN))
+    execution = _execute(client, plan["plan_id"], headers=_auth(OPERATOR_TOKEN))
     assert execution.status_code == 202, execution.text
     assert execution.json()["data"]["status"] == "running"
 
@@ -691,7 +695,7 @@ def test_defender_configuration_preview_approval_and_execute_are_snapshot_bound(
 
     approval = client.post(
         f"/api/v1/remediation-plans/{plan['plan_id']}/decisions",
-        headers=_auth(),
+        headers=_auth(APPROVER_ONLY_TOKEN),
         json={
             "decision": "approved",
             "reason": "Security owner approved the exact configuration",
@@ -712,7 +716,7 @@ def test_defender_configuration_preview_approval_and_execute_are_snapshot_bound(
     assert approved_workflow["approval"]["current"] is True
     assert approved_workflow["recommended_step"] == "run"
 
-    execution = _execute(client, plan["plan_id"], headers=_auth())
+    execution = _execute(client, plan["plan_id"], headers=_auth(OPERATOR_TOKEN))
     assert execution.status_code == 202, execution.text
     assert execution.json()["data"]["status"] == "running"
     assert len(defender_adapter.submissions) == 1
@@ -813,9 +817,12 @@ def test_scoped_execute_uses_the_same_hybrid_providers_as_preview_and_approval(
                     subject="subscription-operator@example.com",
                     grants=(
                         Grant("operator", Scope({"subscription": ["sub-1"]})),
-                        Grant("approver", Scope({"subscription": ["sub-1"]})),
                     ),
-                )
+                ),
+                APPROVER_ONLY_TOKEN: Principal(
+                    subject="scoped-approver@example.com",
+                    grants=(Grant("approver", Scope({"subscription": ["sub-1"]})),),
+                ),
             }
         ),
         authorizer=Authorizer(),
@@ -842,8 +849,8 @@ def test_scoped_execute_uses_the_same_hybrid_providers_as_preview_and_approval(
     ).json()["data"]
 
     approval = client.post(
-        f"/api/v1/remediation-plans/{plan['plan_id']}/decisions",
-        headers=headers,
+        f"/api/v1/remediation-plans/{plan['plan_id']}/decisions?subscription=sub-1",
+        headers=_auth(APPROVER_ONLY_TOKEN),
         json={
             "decision": "approved",
             "reason": "CAB approved exact server preview",
@@ -1773,6 +1780,6 @@ def test_execute_body_rejects_client_supplied_self_approval_expiry(tmp_path) -> 
         },
     )
 
-    assert response.status_code == 422, response.text
+    assert response.status_code == 400, response.text
     assert planner.repository.decisions.list(plan["plan_id"]) == []
     assert execution_store.list_for_plan(plan["plan_id"]) == []
