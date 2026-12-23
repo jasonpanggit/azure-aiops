@@ -1687,6 +1687,48 @@ def test_single_operator_run_refuses_an_expired_server_preview(tmp_path) -> None
     assert execution_store.list_for_plan(plan["plan_id"]) == []
 
 
+def test_self_approval_store_failure_leaves_no_partial_decisions_or_execution(
+    tmp_path,
+) -> None:
+    class _FailSelfApprovalWriteStore(RemediationDecisionStore):
+        fail_batch = False
+
+        def _write_state(self, state, *, expected_revision):
+            if self.fail_batch and state.get("decisions"):
+                raise RuntimeError("injected atomic self-approval write failure")
+            return super()._write_state(state, expected_revision=expected_revision)
+
+    decision_store = _FailSelfApprovalWriteStore()
+    adapter = RecordingPatchExecutionAdapter()
+    client, planner, execution_store = _client(
+        tmp_path,
+        adapter=adapter,
+        allow_self_approval=True,
+        decision_store=decision_store,
+    )
+    plan = _patch_recovery_plan(client)
+    preview = client.get(
+        f"/api/v1/remediation/plans/{plan['plan_id']}/preview",
+        headers=_auth(),
+    )
+    assert preview.status_code == 200, preview.text
+    snapshot_hash = preview.json()["data"]["execution_snapshot"]["snapshot_hash"]
+    decision_store.fail_batch = True
+
+    response = _execute(
+        client,
+        plan["plan_id"],
+        preview_hash=snapshot_hash,
+        run_mode="self_approval",
+    )
+
+    assert response.status_code == 409, response.text
+    assert response.json()["error"]["details"]["reason"] == "self_approval_store_unavailable"
+    assert planner.repository.decisions.list(plan["plan_id"]) == []
+    assert execution_store.list_for_plan(plan["plan_id"]) == []
+    assert adapter.submissions == []
+
+
 def test_single_operator_mode_requires_both_operate_and_approve_scope(tmp_path) -> None:
     client, planner, execution_store = _client(tmp_path, allow_self_approval=True)
     plan = _patch_recovery_plan(client)
