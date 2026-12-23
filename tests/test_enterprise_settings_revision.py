@@ -3,14 +3,14 @@
 import json
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from threading import Barrier
 from types import SimpleNamespace
 
 import httpx
 import pytest
 from pydantic import ValidationError
-from test_governance import ADMIN_TOKEN, _client, _headers
+from test_governance import ADMIN_TOKEN, READER_TOKEN, _client, _headers
 
 from api import runtime
 from api.auth import StaticTokenAuthenticator
@@ -29,6 +29,7 @@ from ontology.subscription_connection import CredentialReference, SubscriptionCo
 from operations.patching.adapters import PatchExecutionUnavailable
 from operations.patching.models import (
     OPERATION_INSTALL_PATCHES,
+    OPERATION_NODE_IMAGE_UPGRADE,
     TARGET_KIND_ARC_SERVER,
     PatchRun,
     PatchTarget,
@@ -95,6 +96,7 @@ def test_stale_revision_and_merged_policy_bypass_cannot_write(tmp_path):
     {"settings": {}, "revision": -1}, {"settings": {}, "revision": "0"},
     {"settings": {"agent_policy": None}, "revision": 1},
     {"settings": {"agent_policy": {"require_human_approval": "false"}}, "revision": 1},
+    {"settings": {}, "revision": 1, "patch_execution_enabled": "true"},
     {"settings": {}, "revision": 1, "last_change": {"actor": "someone"}},
     {"settings": {}, "revision": MAX_SETTINGS_REVISION + 1},
 ])
@@ -308,86 +310,145 @@ def patch_settings(tmp_path, monkeypatch):
     home = tmp_path / "policy"
     monkeypatch.setattr(runtime, "aiops_home", lambda: home)
     client = _client(tmp_path)
-    context = client.app.state.context
-    context.settings_store = runtime._settings_store()
-    context.onboarding.registry.add(SubscriptionConnection(
-        connection_id="example-dev",
-        name="Example dev",
-        tenant_id="example-tenant",
-        subscription_id=_PATCH_SUBSCRIPTION,
-        credential=CredentialReference(
-            credential_id="example-credential", tenant_id="example-tenant",
-            client_id="example-client", secret_ref="env://EXAMPLE_AZURE_SECRET",
-        ),
-    ))
-    policy = {
-        "enabled": True,
-        "connection_id": "example-dev",
-        "target_id": _PATCH_TARGET,
-        "expires_at": (datetime.now(UTC) + timedelta(hours=2)).isoformat(),
-    }
-    return client, policy
+    client.app.state.context.settings_store = runtime._settings_store()
+    return client
 
 
-def _save_patch_policy(client, policy, *, revision=0, token=ADMIN_TOKEN):
+def _save_patch_setting(client, enabled, *, revision=0, token=ADMIN_TOKEN):
     return client.patch(_SETTINGS_URL, headers=_headers(token), json={
-        "expected_revision": revision, "reason": "Reviewed example maintenance window",
-        "changes": {"agent_policy": {"patch_execution": policy}},
+        "expected_revision": revision, "reason": "Reviewed environment patch setting",
+        "changes": {"agent_policy": {"patch_execution_enabled": enabled}},
     })
 
 
-def test_patch_policy_is_administrator_only_and_records_the_exact_reviewed_change(patch_settings):
-    client, policy = patch_settings
+def test_patch_setting_is_administrator_only_and_records_the_reviewed_change(patch_settings):
+    client = patch_settings
     assert client.get(_SETTINGS_URL, headers=_headers(ADMIN_TOKEN)).json()["data"][
         "patch_execution_state"
     ] == "disabled"
-    assert client.patch(_SETTINGS_URL, headers=_headers(), json={
-        "expected_revision": 0, "reason": "Not an administrator",
-        "changes": {"agent_policy": {"patch_execution": policy}},
-    }).status_code == 403
-    result = _save_patch_policy(client, policy)
+    assert _save_patch_setting(client, True, token=READER_TOKEN).status_code == 403
+    result = _save_patch_setting(client, True)
     assert result.status_code == 200, result.text
     data = result.json()["data"]
-    assert data["patch_execution_state"] == "eligible"
-    change = data["agent_policy"]["patch_execution_change"]
+    assert data["patch_execution_state"] == "enabled"
+    assert data["agent_policy"]["patch_execution_enabled"] is True
+    change = data["agent_policy"]["patch_execution_toggle_change"]
     assert change["actor"] == "admin@example.com"
-    assert change["reason"] == "Reviewed example maintenance window"
-    assert change["before"]["enabled"] is False
-    assert change["after"] == policy
+    assert change["reason"] == "Reviewed environment patch setting"
+    assert change["revision"] == data["revision"] == 1
+    assert change["before"] is False
+    assert change["after"] is True
     _write(runtime._settings_store(), revision=1)
-    assert runtime._settings_store().read()["agent_policy"]["patch_execution_change"] == change
+    assert runtime._settings_store().read()["agent_policy"]["patch_execution_toggle_change"] == change
     persisted = json.loads((runtime.aiops_home() / SETTINGS_DOCUMENT).read_text())
-    assert _PATCH_TARGET not in json.dumps(persisted["settings"])
+    assert persisted["patch_execution_enabled"] is True
+    assert "patch_execution_enabled" not in persisted["settings"]["agent_policy"]
     reader = client.get(_SETTINGS_URL, headers=_headers()).json()["data"]
     assert "patch_execution_state" not in reader
-    assert "patch_execution" not in reader["agent_policy"]
-    assert "patch_execution_change" not in reader["agent_policy"]
+    assert "patch_execution_enabled" not in reader["agent_policy"]
+    assert "patch_execution_toggle_change" not in reader["agent_policy"]
 
 
-def test_patch_policy_rejects_broad_targets_stale_windows_and_deployment_overrides(
-    patch_settings, monkeypatch,
-):
-    client, policy = patch_settings
-    for invalid in (
-        {"target_id": _PATCH_TARGET.rsplit("/", 1)[0] + "/*"},
-        {"connection_id": "not-registered"},
-        {"expires_at": "2000-01-01T00:00:00Z"},
-        {"expires_at": "2099-01-01T00:00:00"},
-    ):
-        response = _save_patch_policy(client, {**policy, **invalid})
+def test_patch_setting_rejects_nonbooleans_and_deployment_overrides(patch_settings, monkeypatch):
+    client = patch_settings
+    for invalid in (1, "true", None, {"enabled": True}):
+        response = _save_patch_setting(client, invalid)
         assert response.status_code == 400, response.text
     monkeypatch.setenv("AIOPS_PATCH_EXECUTION", "off")
-    assert _save_patch_policy(client, policy).status_code == 409
+    for enabled in (True, False):
+        assert _save_patch_setting(client, enabled).status_code == 409
     data = client.get(_SETTINGS_URL, headers=_headers(ADMIN_TOKEN)).json()["data"]
     assert data["revision"] == 0
     assert data["patch_execution_state"] == "deployment_managed"
 
 
-def test_existing_executor_observes_policy_updates_and_only_dispatches_the_exact_target(
+def test_retired_target_policy_is_not_promoted_and_keeps_its_receipt(patch_settings):
+    client = patch_settings
+    old_policy = {
+        "enabled": True, "connection_id": "example-dev", "target_id": _PATCH_TARGET,
+        "expires_at": "2099-01-01T00:00:00+00:00",
+    }
+    legacy = {
+        "patch_execution": old_policy,
+        "patch_execution_change": {
+            "actor": "admin@example.com", "reason": "Approved the old target only",
+            "recorded_at": "2026-01-01T00:00:00+00:00", "revision": 1,
+            "before": {**old_policy, "enabled": False}, "after": old_policy,
+        },
+    }
+    documents = OneLakeDocumentStore(runtime.aiops_home())
+    documents.create_only(SETTINGS_DOCUMENT, {"revision": 1, "settings": {}, **legacy})
+    data = client.get(_SETTINGS_URL, headers=_headers(ADMIN_TOKEN)).json()["data"]
+    assert data["patch_execution_state"] == "disabled"
+    assert "patch_execution" not in data["agent_policy"]
+    before = documents.read_snapshot(SETTINGS_DOCUMENT)
+    for rejected in (
+        {"patch_execution": old_policy},
+        {"patch_execution_toggle_change": legacy["patch_execution_change"]},
+    ):
+        assert client.patch(_SETTINGS_URL, headers=_headers(ADMIN_TOKEN), json={
+            "expected_revision": 1, "reason": "Invalid policy change",
+            "changes": {"agent_policy": rejected},
+        }).status_code == 400
+    assert documents.read_snapshot(SETTINGS_DOCUMENT) == before
+    _write(runtime._settings_store(), revision=1)
+    _write(runtime._settings_store(), revision=2)
+    persisted = documents.read_snapshot(SETTINGS_DOCUMENT).payload
+    assert persisted["legacy_patch_execution"] == legacy
+    assert persisted["patch_execution_enabled"] is False
+    assert "patch_execution" not in persisted
+    assert "patch_execution_change" not in persisted
+
+
+def test_legacy_self_approval_switch_cannot_block_or_reconfigure_single_operator_flow(
+    patch_settings,
+):
+    client = patch_settings
+    documents = OneLakeDocumentStore(runtime.aiops_home())
+    documents.create_only(SETTINGS_DOCUMENT, {
+        "revision": 1, "settings": {"agent_policy": {"allow_self_approval": False}},
+    })
+    data = client.get(_SETTINGS_URL, headers=_headers(ADMIN_TOKEN)).json()["data"]
+    assert data["agent_policy"]["allow_self_approval"] is True
+    before = documents.read_snapshot(SETTINGS_DOCUMENT)
+    for value in (True, False):
+        response = client.patch(_SETTINGS_URL, headers=_headers(ADMIN_TOKEN), json={
+            "expected_revision": 1, "reason": "Stale editor",
+            "changes": {"agent_policy": {"allow_self_approval": value}},
+        })
+        assert response.status_code == 400
+        assert documents.read_snapshot(SETTINGS_DOCUMENT) == before
+    _write(runtime._settings_store(), revision=1)
+    assert runtime._settings_store().read()["agent_policy"]["allow_self_approval"] is True
+
+
+def test_runtime_patching_uses_single_operator_approval_without_a_setting(monkeypatch):
+    monkeypatch.setattr(runtime, "_onboarding_service", lambda: object())
+    monkeypatch.setattr(runtime, "_patch_execution_adapter", lambda _onboarding: object())
+    service = runtime._load_patching_service(lambda: object())
+    assert service._allow_self_approval() is True
+
+
+def test_existing_executor_observes_switch_and_dispatches_only_the_approved_run(
     patch_settings, monkeypatch,
 ):
-    client, policy = patch_settings
+    client = patch_settings
     onboarding = client.app.state.context.onboarding
+    second_subscription = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+    for connection_id, subscription_id in (
+        ("example-dev", _PATCH_SUBSCRIPTION),
+        ("example-test", second_subscription),
+    ):
+        onboarding.registry.add(SubscriptionConnection(
+            connection_id=connection_id,
+            name=connection_id,
+            tenant_id="example-tenant",
+            subscription_id=subscription_id,
+            credential=CredentialReference(
+                credential_id=f"{connection_id}-credential", tenant_id="example-tenant",
+                client_id=f"{connection_id}-client", secret_ref="env://EXAMPLE_AZURE_SECRET",
+            ),
+        ))
     adapter = runtime._patch_execution_adapter(onboarding)
     credential_connections = []
     submissions = []
@@ -398,7 +459,7 @@ def test_existing_executor_observes_policy_updates_and_only_dispatches_the_exact
             if revoke_during_login:
                 _write(
                     runtime._settings_store(),
-                    {"agent_policy": {"patch_execution": {**policy, "enabled": False}}},
+                    {"agent_policy": {"patch_execution_enabled": False}},
                     revision=1,
                 )
             return SimpleNamespace(token="fixture-token")
@@ -421,12 +482,13 @@ def test_existing_executor_observes_policy_updates_and_only_dispatches_the_exact
     )
     run = PatchRun(
         "example", _PATCH_TARGET, TARGET_KIND_ARC_SERVER, OPERATION_INSTALL_PATCHES, ("KB123456",),
+        subscription_id=_PATCH_SUBSCRIPTION, subscription_connection="example-dev",
     )
     with pytest.raises(PatchExecutionUnavailable, match="disabled") as disabled:
         adapter.submit(run, target)
     assert disabled.value.provider_submitted is False
 
-    result = _save_patch_policy(client, policy)
+    result = _save_patch_setting(client, True)
     assert result.status_code == 200, result.text
     assert credential_connections == submissions == []
     for mismatched in (
@@ -435,28 +497,39 @@ def test_existing_executor_observes_policy_updates_and_only_dispatches_the_exact
         replace(target, subscription_connection=""),
         replace(target, subscription_id="another-subscription"),
     ):
-        with pytest.raises(PatchExecutionUnavailable, match="outside the configured target") as denied:
+        with pytest.raises(PatchExecutionUnavailable, match="must match one Azure VM or Arc machine") as denied:
             adapter.submit(run, mismatched)
         assert denied.value.provider_submitted is False
+    with pytest.raises(PatchExecutionUnavailable, match="must match one Azure VM or Arc machine"):
+        adapter.submit(replace(run, operation=OPERATION_NODE_IMAGE_UPGRADE), target)
     assert credential_connections == submissions == []
     adapter.submit(run, target)
-    assert credential_connections == ["example-dev"]
-    assert submissions == [(f"{_PATCH_TARGET}/installPatches", {"kbNumbersToInclude": ["KB123456"]})]
+    another = replace(
+        target,
+        target_id=_PATCH_TARGET.replace(_PATCH_SUBSCRIPTION, second_subscription),
+        subscription_id=second_subscription,
+        subscription_connection="example-test",
+    )
+    adapter.submit(replace(
+        run, target_id=another.target_id, subscription_id=second_subscription,
+        subscription_connection="example-test",
+    ), another)
+    assert credential_connections == ["example-dev", "example-test"]
+    assert submissions == [
+        (f"{_PATCH_TARGET}/installPatches", {"kbNumbersToInclude": ["KB123456"]}),
+        (f"{another.target_id}/installPatches", {"kbNumbersToInclude": ["KB123456"]}),
+    ]
 
-    class ExpiredClock(datetime):
-        @classmethod
-        def now(cls, tz=None):
-            return datetime.fromisoformat(policy["expires_at"])
-
-    with monkeypatch.context() as expired:
-        expired.setattr(runtime, "datetime", ExpiredClock)
-        with pytest.raises(PatchExecutionUnavailable, match="expired"):
-            adapter.submit(run, target)
+    scoped = runtime._patch_execution_adapter(
+        onboarding, Scope.from_mapping({"subscription_connection": ["another-connection"]}),
+    )
+    with pytest.raises(PatchExecutionUnavailable, match="Exactly one active subscription connection"):
+        scoped.submit(run, target)
     revoke_during_login = True
     with pytest.raises(PatchExecutionUnavailable, match="disabled") as revoked:
         adapter.submit(run, target)
     assert revoked.value.provider_submitted is False
     with pytest.raises(PatchExecutionUnavailable, match="disabled"):
         adapter.submit(run, target)
-    assert credential_connections == ["example-dev", "example-dev"]
-    assert len(submissions) == 1
+    assert credential_connections == ["example-dev", "example-test", "example-dev"]
+    assert len(submissions) == 2

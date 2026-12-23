@@ -18,19 +18,16 @@ from __future__ import annotations
 
 import copy
 import json
-import re
 import threading
 from collections.abc import Mapping
 from datetime import UTC, datetime
-from typing import Any, Literal, Self
+from typing import Any
 
 from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
-    ValidationError,
     field_validator,
-    model_validator,
 )
 
 from storage.onelake_documents import DocumentConflictError, DocumentSnapshot
@@ -38,16 +35,11 @@ from storage.onelake_documents import DocumentConflictError, DocumentSnapshot
 SETTINGS_DOCUMENT = "state/enterprise_settings.json"
 MAX_SETTINGS_BYTES = 512 * 1024
 MAX_SETTINGS_REVISION = 9_007_199_254_740_991
-PATCH_EXECUTION_KEY = "patch_execution"
-PATCH_EXECUTION_CHANGE_KEY = "patch_execution_change"
-
-_PATCH_TARGET = re.compile(
-    r"/subscriptions/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})"
-    r"/resourceGroups/(?!\.{1,2}/)[\w.()-]+"
-    r"/providers/(?:Microsoft\.Compute/virtualMachines|Microsoft\.HybridCompute/machines)"
-    r"/(?!\.{1,2}$)[a-z0-9_.-]+",
-    re.IGNORECASE | re.ASCII,
-)
+PATCH_EXECUTION_KEY = "patch_execution_enabled"
+PATCH_EXECUTION_CHANGE_KEY = "patch_execution_toggle_change"
+_PATCH_KEYS = {PATCH_EXECUTION_KEY, PATCH_EXECUTION_CHANGE_KEY}
+_LEGACY_PATCH_KEYS = {"patch_execution", "patch_execution_change"}
+_LEGACY_PATCH_ARCHIVE = "legacy_patch_execution"
 
 #: Retention is bounded rather than free-form: an unbounded value silently
 #: turns into "keep forever", which is a data-governance liability.
@@ -121,10 +113,8 @@ def default_settings() -> dict[str, Any]:
         "agent_policy": {
             "allow_autonomous_remediation": False,
             "require_human_approval": True,
-            "allow_self_approval": False,
-            PATCH_EXECUTION_KEY: {
-                "enabled": False, "connection_id": "", "target_id": "", "expires_at": "",
-            },
+            "allow_self_approval": True,
+            PATCH_EXECUTION_KEY: False,
             "max_concurrent_investigations": 3,
             "investigation_timeout_seconds": 900,
         },
@@ -156,68 +146,22 @@ class SettingsValidationError(ValueError):
     """Raised when a settings update would produce an unusable configuration."""
 
 
-class PatchExecutionPolicy(BaseModel):
-    """Authorization to submit approved VM/Arc patch runs for one target."""
-
-    model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
-    enabled: bool
-    connection_id: str = Field(max_length=63)
-    target_id: str = Field(max_length=512)
-    expires_at: str = Field(max_length=40)
-
-    @field_validator("connection_id")
-    @classmethod
-    def exact_connection(cls, value: str) -> str:
-        if value and not re.fullmatch(r"[a-z0-9][a-z0-9_-]{1,62}", value, re.IGNORECASE | re.ASCII):
-            raise ValueError("Use an exact connection ID")
-        return value
-
-    @field_validator("target_id")
-    @classmethod
-    def exact_target(cls, value: str) -> str:
-        if value and not _PATCH_TARGET.fullmatch(value):
-            raise ValueError("Use a full Azure VM or Arc machine resource ID")
-        return value
-
-    @field_validator("expires_at")
-    @classmethod
-    def zoned_expiry(cls, value: str) -> str:
-        if value and datetime.fromisoformat(value).utcoffset() is None:
-            raise ValueError("Patch execution expiry must include a time zone")
-        return value
-
-    @model_validator(mode="after")
-    def complete_window(self) -> Self:
-        if self.enabled and not (self.connection_id and self.target_id and self.expires_at):
-            raise ValueError("Enabling patch execution requires a connection ID, target ID and expiry")
-        return self
-
-    @property
-    def subscription_id(self) -> str:
-        match = _PATCH_TARGET.fullmatch(self.target_id)
-        return match[1] if match else ""
-
-    def state(self, now: datetime) -> Literal["disabled", "eligible", "expired"]:
-        if not self.enabled:
-            return "disabled"
-        return "eligible" if datetime.fromisoformat(self.expires_at) > now else "expired"
-
-
-def patch_execution_change(changes: Mapping[str, Any]) -> PatchExecutionPolicy | None:
+def patch_execution_change(changes: Mapping[str, Any]) -> bool | None:
     agent = changes.get("agent_policy")
     if not isinstance(agent, Mapping):
         return None
     if PATCH_EXECUTION_CHANGE_KEY in agent:
         raise SettingsValidationError("Patch execution change attribution is server-owned")
+    if "allow_self_approval" in agent:
+        raise SettingsValidationError("Single-operator approval is no longer configurable")
+    if _LEGACY_PATCH_KEYS.intersection(agent):
+        raise SettingsValidationError("The scoped patch policy was retired; reload Settings")
     if PATCH_EXECUTION_KEY not in agent:
         return None
-    try:
-        policy = PatchExecutionPolicy.model_validate(agent[PATCH_EXECUTION_KEY])
-    except ValidationError as exc:
-        raise SettingsValidationError(exc.errors(include_input=False)[0]["msg"]) from exc
-    if policy.state(datetime.now(UTC)) == "expired":
-        raise SettingsValidationError("Patch execution expiry must be in the future")
-    return policy
+    enabled = agent[PATCH_EXECUTION_KEY]
+    if type(enabled) is not bool:
+        raise SettingsValidationError(f"agent_policy.{PATCH_EXECUTION_KEY} must be a boolean")
+    return enabled
 
 
 class SettingsChange(BaseModel):
@@ -259,8 +203,8 @@ class _LastChange(BaseModel):
 
 class _PatchExecutionChange(_LastChange):
     revision: int = Field(ge=1, le=MAX_SETTINGS_REVISION)
-    before: PatchExecutionPolicy
-    after: PatchExecutionPolicy
+    before: bool
+    after: bool
 
 
 def validate_settings(settings: Mapping[str, Any]) -> None:
@@ -355,8 +299,6 @@ def validate_settings(settings: Mapping[str, Any]) -> None:
     if agent is not None:
         if not isinstance(agent, Mapping):
             raise SettingsValidationError("agent_policy must be a mapping")
-        if PATCH_EXECUTION_KEY in agent:
-            PatchExecutionPolicy.model_validate(agent[PATCH_EXECUTION_KEY])
         if PATCH_EXECUTION_CHANGE_KEY in agent:
             _PatchExecutionChange.model_validate(agent[PATCH_EXECUTION_CHANGE_KEY])
         if agent.get("allow_autonomous_remediation") and not agent.get(
@@ -416,6 +358,11 @@ class EnterpriseSettingsStore:
             settings = _merge(defaults, payload["settings"])
             validate_settings(payload["settings"])
             agent = settings["agent_policy"]
+            # Retired setting: the authenticated operator now approves the
+            # exact preview as part of the standard remediation flow.
+            agent["allow_self_approval"] = True
+            for key in _LEGACY_PATCH_KEYS:
+                agent.pop(key, None)
             agent[PATCH_EXECUTION_KEY] = payload.get(
                 PATCH_EXECUTION_KEY, defaults["agent_policy"][PATCH_EXECUTION_KEY],
             )
@@ -451,33 +398,33 @@ class EnterpriseSettingsStore:
             current = self._effective(snapshot)
             if current["revision"] != request.expected_revision:
                 raise DocumentConflictError("Settings changed; reload and review again")
-            policy = patch_execution_change(request.changes)
+            enabled = patch_execution_change(request.changes)
             validate_settings(request.changes)
             merged = _merge({key: current[key] for key in _VALID_SECTIONS}, request.changes)
-            if policy is not None:
+            if enabled is not None:
                 if self._documents is None:
                     raise SettingsValidationError("Patch execution policy requires durable settings")
                 previous = current["agent_policy"][PATCH_EXECUTION_KEY]
-                reviewed = policy.model_dump()
-                merged["agent_policy"][PATCH_EXECUTION_KEY] = reviewed
-                if previous != reviewed:
+                if previous != enabled:
                     merged["agent_policy"][PATCH_EXECUTION_CHANGE_KEY] = {
                         **attribution, "revision": current["revision"] + 1,
-                        "before": previous, "after": reviewed,
+                        "before": previous, "after": enabled,
                     }
             validate_settings(merged)
-            # Older API revisions ignore document metadata but expose all agent
-            # policy fields to readers. Keep exact target details out of that view.
+            # Keep controls in metadata so older readers cannot expose them.
             agent = merged["agent_policy"]
-            patch_keys = {PATCH_EXECUTION_KEY, PATCH_EXECUTION_CHANGE_KEY}
             payload = {
                 "settings": {
-                    **merged, "agent_policy": {k: v for k, v in agent.items() if k not in patch_keys},
+                    **merged, "agent_policy": {k: v for k, v in agent.items() if k not in _PATCH_KEYS},
                 },
                 "revision": current["revision"] + 1,
                 "last_change": attribution,
-                **{k: agent[k] for k in patch_keys if k in agent},
+                **{k: agent[k] for k in _PATCH_KEYS if k in agent},
             }
+            # Retain the old receipt without allowing it to activate either switch.
+            legacy = {key: snapshot.payload[key] for key in _LEGACY_PATCH_KEYS if key in snapshot.payload}
+            if legacy or _LEGACY_PATCH_ARCHIVE in snapshot.payload:
+                payload[_LEGACY_PATCH_ARCHIVE] = legacy or snapshot.payload[_LEGACY_PATCH_ARCHIVE]
             try:
                 size = len((json.dumps(payload, indent=2, sort_keys=True, allow_nan=False) + "\n").encode())
             except (TypeError, ValueError) as exc:

@@ -616,11 +616,7 @@ def preview_plan(
     else:
         operation = "not executable in this phase"
     execution_service = _optional_execution_service(context, scope)
-    if (
-        execution_snapshot is not None
-        and execution_service is not None
-        and execution_service.allow_self_approval()
-    ):
+    if execution_snapshot is not None and execution_service is not None:
         can_approve, _ = _can_act(context, scope, principal, "approve", plan)
         can_operate, _ = _can_act(context, scope, principal, "operate", plan)
         if can_approve and can_operate:
@@ -1103,9 +1099,6 @@ def plan_workflow(
                 "status": latest_status["status"],
                 "stale_reasons": latest_status["stale_reasons"],
                 "can_approve": can_approve,
-                "allow_self_approval": bool(
-                    service.allow_self_approval()
-                ) if service is not None else False,
                 **(
                     {"approve_ineligible_reason": approve_ineligible_reason}
                     if not can_approve

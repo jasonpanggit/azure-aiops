@@ -24,7 +24,6 @@ from contextlib import contextmanager
 from datetime import UTC, date, datetime
 from typing import Annotated, Any, Literal
 
-from azure.core.exceptions import AzureError
 from fastapi import APIRouter, Query
 
 from intelligence.governance import (
@@ -58,7 +57,6 @@ from intelligence.governance.settings import (
     MAX_SETTINGS_REVISION,
     PATCH_EXECUTION_CHANGE_KEY,
     PATCH_EXECUTION_KEY,
-    PatchExecutionPolicy,
     SettingsChange,
     patch_execution_change,
 )
@@ -1034,30 +1032,13 @@ def _remediation_sections(
     return {"plans": plans, "generated_at": generated.get("generated_at", "")}
 
 
-def _patch_connection_state(context: Context, policy: PatchExecutionPolicy) -> str:
-    try:
-        connections = context.onboarding.registry.list(include_disabled=False)
-    except (AzureError, OSError, RuntimeError, ValueError) as exc:
-        _LOGGER.warning("Patch execution connection registry unavailable (%s)", type(exc).__name__)
-        return "connection_unavailable"
-    if sum(
-        connection.connection_id.casefold() == policy.connection_id.casefold()
-        and connection.subscription_id.casefold() == policy.subscription_id.casefold()
-        for connection in connections
-    ) == 1:
-        return "eligible"
-    return "inactive_connection"
-
-
-def _settings_view(
-    context: Context, settings: dict[str, Any], *, administrator: bool,
-) -> dict[str, Any]:
+def _settings_view(settings: dict[str, Any], *, administrator: bool) -> dict[str, Any]:
     settings["can_write"] = (
         administrator and settings["persistent"] and settings["revision"] < MAX_SETTINGS_REVISION
     )
     agent = settings["agent_policy"]
     if not administrator:
-        # A scoped reader of enterprise settings must not learn another connection's target.
+        # Keep operational controls and their internal attribution admin-only.
         agent.pop(PATCH_EXECUTION_KEY, None)
         agent.pop(PATCH_EXECUTION_CHANGE_KEY, None)
         return settings
@@ -1066,10 +1047,7 @@ def _settings_view(
     elif not settings["persistent"]:
         state = "storage_unavailable"
     else:
-        policy = PatchExecutionPolicy.model_validate(agent[PATCH_EXECUTION_KEY])
-        state = policy.state(datetime.now(UTC))
-        if state == "eligible":
-            state = _patch_connection_state(context, policy)
+        state = "enabled" if agent[PATCH_EXECUTION_KEY] else "disabled"
     settings["patch_execution_state"] = state
     return settings
 
@@ -1086,7 +1064,7 @@ def read_settings(context: Context, scope: ReadScope, principal: CurrentPrincipa
         raise ApiError(ErrorCode.PROVIDER_UNAVAILABLE, "Enterprise settings could not be read") from exc
     administrator = any(grant.scope.is_unrestricted() for grant in principal.grants_for(ACTION_WRITE))
     return envelope(
-        _settings_view(context, settings, administrator=administrator),
+        _settings_view(settings, administrator=administrator),
         evidence=Evidence(
             source_engine="intelligence.governance.EnterpriseSettingsStore",
             source_table="enterprise_settings",
@@ -1119,18 +1097,10 @@ def update_settings(
             {"capability": "settings", "provider_state": "unavailable"},
         )
     try:
-        policy = patch_execution_change(change.changes)
-        if policy is not None:
-            if patch_execution_deployment_mode():
-                raise ApiError(
-                    ErrorCode.CONFLICT, "Patch execution is controlled by this deployment",
-                )
-            if policy.enabled:
-                state = _patch_connection_state(context, policy)
-                if state == "connection_unavailable":
-                    raise ApiError(ErrorCode.PROVIDER_UNAVAILABLE, "Connection registry is unavailable")
-                if state != "eligible":
-                    raise SettingsValidationError("Choose an active connection for the target subscription")
+        if patch_execution_change(change.changes) is not None and patch_execution_deployment_mode():
+            raise ApiError(
+                ErrorCode.CONFLICT, "Patch execution is controlled by this deployment",
+            )
         settings = store.update(
             change.changes, expected_revision=change.expected_revision,
             reason=change.reason, actor=principal.subject,
@@ -1150,7 +1120,7 @@ def update_settings(
             "Settings save could not be confirmed; reload before reviewing another change",
         ) from exc
     return envelope(
-        _settings_view(context, settings, administrator=True),
+        _settings_view(settings, administrator=True),
         evidence=Evidence(
             source_engine="intelligence.governance.EnterpriseSettingsStore",
             source_table="enterprise_settings",

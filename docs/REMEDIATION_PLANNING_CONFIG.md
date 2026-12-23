@@ -132,8 +132,9 @@ approval workflow.
 | `controlled-patch-recovery` | `failed_update`, `patch_risk_score` >= 75, or `critical_vulnerability_count` >= 1 | Production change and mission-critical/high-execution-risk roles when those conditions match |
 | `configuration-baseline-recovery` | `configuration_drift_count` >= 1 or `policy_violation_count` >= 1 | Production change and mission-critical/high-execution-risk roles when those conditions match |
 
-Every action additionally requires a Stage Gate Approver for each of its
-declared `deployment_stages`. Each action's metadata marks whether it is a
+Every action additionally records a Stage Gate Approver fact for each of its
+declared `deployment_stages`; the approving operator satisfies it together
+with the run. Each action's metadata marks whether it is a
 candidate for the Phase 3 low-risk allowlist; that marker is documentation
 only in this phase and enables no behavior.
 
@@ -171,15 +172,19 @@ contract.
 
 ### Operator workflow
 
-The remediation center uses one scoped workflow read model:
+The remediation center uses one scoped workflow read model and a
+single-operator flow:
 
 1. **Select fix** — choose a generated governed plan.
-2. **Review impact** — inspect business impact, evidence, rollback guidance,
-   and the exact server-owned provider operation.
-3. **Approve** — bind a human decision to the current action version and
-   preview hash.
-4. **Run** — submit the immutable approved snapshot once.
-5. **Verify** — poll the owning provider and retain decisions, attempts,
+2. **Review & run** — inspect business impact, evidence, rollback guidance and
+   the exact server-owned provider operation, choose the updates for a VM or
+   Arc patch, then approve that exact selection and run it once in a single
+   confirmation. The operator needs both approve and operate access. The
+   server binds the decision to the current action version and preview hash,
+   records the approval facts for every configured role under the operator's
+   identity, and submits the immutable snapshot once. Role requirements are
+   audit facts, not extra steps, and no second approver is needed.
+3. **Track outcome** — poll the owning provider and retain decisions, attempts,
    transitions, failures, and rollback guidance in the audit record.
 
 The governed family catalog recognizes patch, Defender, Azure Policy, and

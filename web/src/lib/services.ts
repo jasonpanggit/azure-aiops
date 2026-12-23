@@ -1377,7 +1377,6 @@ export interface RemediationWorkflow {
     stale_reasons: string[];
     can_approve: boolean;
     approve_ineligible_reason?: string;
-    allow_self_approval: boolean;
   };
   execution: RemediationExecution | null;
   executions: RemediationExecution[];

@@ -96,7 +96,10 @@ The draft repository projection is referentially complete and externally read-on
 
 ## Approval model
 
-Every deployment stage creates a Stage Gate Approver requirement. Additional roles are selected by governed policies:
+Every deployment stage creates a Stage Gate Approver requirement. In the
+Workbench, the single operator who approves and runs the exact preview
+satisfies these requirements together; they are recorded as audit facts rather
+than separate approval steps. Additional roles are selected by governed policies:
 
 ```yaml
 policy_id: production-change
