@@ -446,11 +446,36 @@ def test_sre_recovered_patch_installation_rejects_pre_install_assessment():
     ]
 
 
-def test_non_sre_reconciliation_preserves_existing_timestamp_semantics():
+@pytest.mark.parametrize(
+    "offset_seconds",
+    [-14, 0, 60, 120],
+)
+def test_direct_arm_reconciliation_ignores_evidence_from_before_the_settle_margin(
+    offset_seconds: int,
+):
+    # Observed live: a snapshot taken 14 s before the install finished still
+    # listed the installed update and produced a terminal false "incomplete".
     def refresher(subscription_id, target_id):
         return {
-            "missing_kbs": [],
-            "assessed_at": (NOW - timedelta(seconds=1)).isoformat(),
+            "missing_kbs": ["1111111"],
+            "assessed_at": (NOW + timedelta(seconds=offset_seconds)).isoformat(),
+            "target_observed": True,
+        }
+
+    service, _store, execution_id = _succeeded_service(refresher=refresher)
+    service._now = lambda: NOW + timedelta(seconds=5)
+
+    result = service.reconcile_evidence(execution_id)
+
+    assert result["evidence_reconciliation"]["status"] == "pending"
+    assert result["evidence_reconciliation"]["kbs_remaining"] == ["1111111", "2222222"]
+
+
+def test_direct_arm_reconciliation_accepts_evidence_after_the_settle_margin():
+    def refresher(subscription_id, target_id):
+        return {
+            "missing_kbs": ["2222222"],
+            "assessed_at": (NOW + timedelta(seconds=121)).isoformat(),
             "target_observed": True,
         }
 
@@ -458,7 +483,9 @@ def test_non_sre_reconciliation_preserves_existing_timestamp_semantics():
 
     result = service.reconcile_evidence(execution_id)
 
-    assert result["evidence_reconciliation"]["status"] == "reconciled_clean"
+    assert result["evidence_reconciliation"]["status"] == "reconciled_incomplete"
+    assert result["evidence_reconciliation"]["kbs_cleared"] == ["1111111"]
+    assert result["evidence_reconciliation"]["kbs_remaining"] == ["2222222"]
 
 
 def test_reconcile_evidence_noop_for_defender_configuration_snapshot():
@@ -542,7 +569,10 @@ def test_reconcile_evidence_noop_for_empty_patch_ids():
 
 def test_reconcile_evidence_noop_once_reconciliation_already_terminal():
     service, store, execution_id = _succeeded_service(
-        refresher=lambda s, t: {"missing_kbs": []}
+        refresher=lambda s, t: {
+            "missing_kbs": [],
+            "assessed_at": (NOW + timedelta(seconds=121)).isoformat(),
+        }
     )
     first = service.reconcile_evidence(execution_id)
     assert first["evidence_reconciliation"]["status"] == "reconciled_clean"

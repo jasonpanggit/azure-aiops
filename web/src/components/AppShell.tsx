@@ -34,6 +34,9 @@ const WORKBENCH_NAV = [
   { href: "/settings", label: "Settings", short: "SE" },
 ] as const;
 
+const DESKTOP_NAV_QUERY = "(min-width: 821px)";
+const NAV_COLLAPSED_KEY = "aiops.nav.collapsed";
+
 function isActive(pathname: string, href: string): boolean {
   return href === "/" ? pathname === "/" : pathname.startsWith(href);
 }
@@ -57,12 +60,13 @@ function NavigationLink({
       href={href}
       className={`shell-nav-link${active ? " shell-nav-link-active" : ""}`}
       aria-current={active ? "page" : undefined}
+      title={label}
       onClick={onNavigate}
     >
       <span className="shell-nav-icon" aria-hidden="true">
         {short}
       </span>
-      <span>{label}</span>
+      <span className="shell-nav-text">{label}</span>
     </Link>
   );
 }
@@ -71,6 +75,9 @@ function NavigationLink({
 export function AppShell({ children }: Readonly<{ children: ReactNode }>) {
   const pathname = usePathname();
   const [open, setOpen] = useState(false);
+  // Desktop only: collapse the sidebar to an icon rail to give pages the width.
+  const [collapsed, setCollapsed] = useState(false);
+  const [desktopNav, setDesktopNav] = useState(false);
   const navigationId = useId();
   const menuButtonRef = useRef<HTMLButtonElement>(null);
   const [runtimeHealth, setRuntimeHealth] = useState<HealthResponse | null>(null);
@@ -86,6 +93,36 @@ export function AppShell({ children }: Readonly<{ children: ReactNode }>) {
     event.preventDefault();
     event.stopPropagation();
     dismissNavigation();
+  };
+
+  useEffect(() => {
+    if (typeof window.matchMedia !== "function") return;
+    const query = window.matchMedia(DESKTOP_NAV_QUERY);
+    const sync = () => setDesktopNav(query.matches);
+    sync();
+    query.addEventListener?.("change", sync);
+    try {
+      setCollapsed(window.localStorage.getItem(NAV_COLLAPSED_KEY) === "1");
+    } catch {
+      // Storage can be unavailable (private mode); the rail is then session-only.
+    }
+    return () => query.removeEventListener?.("change", sync);
+  }, []);
+
+  const toggleNavigation = () => {
+    if (!desktopNav) {
+      setOpen((value) => !value);
+      return;
+    }
+    setCollapsed((value) => {
+      const next = !value;
+      try {
+        window.localStorage.setItem(NAV_COLLAPSED_KEY, next ? "1" : "0");
+      } catch {
+        // Preference is a convenience only.
+      }
+      return next;
+    });
   };
 
   useEffect(() => {
@@ -121,17 +158,17 @@ export function AppShell({ children }: Readonly<{ children: ReactNode }>) {
             : "Runtime degraded";
 
   return (
-    <div className="workbench-shell">
+    <div className="workbench-shell" data-nav={desktopNav && collapsed ? "collapsed" : "expanded"}>
       <header className="shell-topbar">
         <button
           ref={menuButtonRef}
           type="button"
           className="shell-menu-button"
           aria-label="Toggle navigation"
-          aria-expanded={open}
+          aria-expanded={desktopNav ? !collapsed : open}
           aria-controls={navigationId}
           onKeyDown={handleNavigationKeyDown}
-          onClick={() => setOpen((value) => !value)}
+          onClick={toggleNavigation}
         >
           <span />
           <span />

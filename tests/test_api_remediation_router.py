@@ -555,6 +555,7 @@ def test_live_planner_generates_one_unique_plan_per_patch_target() -> None:
     }
     assert plan["rollback_plan"]["status"] == "unverified"
     assert "reversible" not in plan["rollback_plan"]
+    assert plan["rollback_plan"]["rollback_actions"], "executions record this guidance"
     assert plan["evidence_citations"][0]["observed_at"] == ""
     assert plan["evidence_citations"][0]["freshness"] != "fresh"
 

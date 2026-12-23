@@ -350,7 +350,7 @@ describe("Governed remediation workflow", () => {
   it("shows the single-operator three-step workflow and generated fixes only", async () => {
     renderPage();
 
-    expect(await screen.findByRole("heading", { name: "Fix safely, one step at a time" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Remediation" })).toBeInTheDocument();
     for (const label of ["Select fix", "Review & run", "Track outcome"]) {
       expect(screen.getAllByText(label).length).toBeGreaterThan(0);
     }

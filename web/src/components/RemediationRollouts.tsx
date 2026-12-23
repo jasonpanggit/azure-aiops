@@ -20,7 +20,7 @@ export function RemediationRollouts({ scope, workflow, onChanged }: {
   const [open, setOpen] = useState(false);
   const query = scopeToSearchParams(scope); query.sort();
   return <section className="card remediation-rollouts" aria-label="Governed rollouts">
-    <div className="card-header"><div><h2>Governed rollouts</h2><p>Exact targets, explicit waves and backend-enforced submission windows.</p></div>
+    <div className="card-header"><div><h2>Governed rollouts</h2></div>
       <button className="button" aria-expanded={open} onClick={() => setOpen(value => !value)}>{open ? "Close rollout planning" : "Open rollout planning"}</button></div>
     {open && <Workspace key={query.toString()} scope={scope} workflow={workflow} onChanged={onChanged} />}
   </section>;
