@@ -421,7 +421,15 @@ def test_execute_public_signature_accepts_no_target_or_patch_override():
 
     signature = inspect.signature(RemediationExecutionService.execute)
     parameter_names = set(signature.parameters) - {"self"}
-    assert parameter_names == {"plan_id", "requested_by"}
+    assert parameter_names == {
+        "plan_id",
+        "requested_by",
+        "confirmed_preview_hash",
+        "authorization_reason",
+        "run_mode",
+        "approve_authorized",
+        "scope",
+    }
 
 
 def test_patch_execution_unavailable_surfaces_as_failed_not_swallowed():
@@ -453,7 +461,7 @@ def test_patch_execution_unavailable_surfaces_as_failed_not_swallowed():
     assert "No execution identity configured" in result["message"]
 
 
-def test_target_revalidation_failure_is_persisted_as_failed_attempt():
+def test_target_missing_at_preflight_does_not_create_an_attempt():
     plan = _plan()
     service, store = _service_with_store(plan=plan)
 
@@ -466,15 +474,11 @@ def test_target_revalidation_failure_is_persisted_as_failed_attempt():
         "ineligibility_reason": "target_not_found",
     }
 
-    result = service.execute(plan["plan_id"], requested_by="operator@example.com")
+    with pytest.raises(RemediationExecutionError) as excinfo:
+        service.execute(plan["plan_id"], requested_by="operator@example.com")
 
-    assert result["status"] == "failed"
-    assert result["outcome"] == "failed"
-    assert result["failure_details"] == "No patch target matches this plan's resource"
-    record = store.get(result["execution_id"])
-    assert record["status"] == "failed"
-    assert record["attempts"][0]["status"] == "failed"
-    assert record["attempts"][0]["transitions"][-1]["status"] == "failed"
+    assert excinfo.value.reason == "target_not_found"
+    assert store.list_for_plan(plan["plan_id"]) == []
 
 
 def _service_without_plan_repository(
@@ -1293,21 +1297,44 @@ def test_self_approval_refused_for_both_families_when_disallowed(family: str) ->
 
 
 def test_self_approval_allowed_is_durably_recorded_on_the_decision() -> None:
-    plan = _defender_plan()
-    service, adapter, repository = _defender_service(plan, allow_self_approval=True)
-    recorded = _approve_defender(
-        service, repository, plan, approver="operator@example.com"
+    role = "Security Response Owner"
+    plan = dict(
+        _defender_plan(),
+        approval_requirements=[
+            {
+                "policy_id": "security-review",
+                "role": role,
+                "stage": "Planning",
+                "approval_evidence_required": [],
+            }
+        ],
     )
+    service, adapter, repository = _defender_service(plan, allow_self_approval=True)
+    operator = "operator@example.com"
+    _approve_defender(service, repository, plan, approver=operator, approver_roles=[role])
+    with pytest.raises(RemediationExecutionError) as excinfo:
+        service.execute(plan["plan_id"], requested_by=operator)
+    assert excinfo.value.reason == "self_approval_run_mode_required"
+    assert adapter.submissions == []
 
-    result = service.execute(plan["plan_id"], requested_by="operator@example.com")
+    snapshot = service.build_execution_snapshot(plan, scope=None)
+    service.persist_execution_preview(
+        plan, requested_by=operator, scope=None, snapshot=snapshot
+    )
+    result = service.execute(
+        plan["plan_id"],
+        requested_by=operator,
+        confirmed_preview_hash=snapshot["snapshot_hash"],
+        authorization_reason="Approved exact Defender configuration",
+        run_mode="self_approval",
+        approve_authorized=True,
+    )
 
     assert result["status"] == "running"
     assert len(adapter.submissions) == 1
 
     decisions = repository.decisions.list(plan["plan_id"])
-    matching = [
-        row for row in decisions if row["decision_id"] == recorded["decision_id"]
-    ]
+    matching = [row for row in decisions if row["self_approved"]]
     assert len(matching) == 1
-    assert matching[0]["self_approved"] is True
+    assert matching[0]["execution_snapshot"]["snapshot_hash"] == snapshot["snapshot_hash"]
     assert matching[0]["self_approval_policy_id"] != ""

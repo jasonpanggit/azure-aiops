@@ -173,7 +173,7 @@ def _patch_recovery_plan(client: TestClient) -> dict:
     )
 
 
-def _approve(planner, plan: dict) -> None:
+def _approve(planner, plan: dict) -> str:
     stored_plan = planner.repository.get(plan["plan_id"])
     stored_plan["business_decision"] = {
         "disposition": "act_now",
@@ -224,13 +224,19 @@ def _approve(planner, plan: dict) -> None:
             approver_roles=[role_id] if role_id else [],
             approval_role_id=role_id,
         )
+    return snapshot["snapshot_hash"]
 
 
-def _exhaust_via_router(client: TestClient, plan: dict) -> str:
+def _exhaust_via_router(client: TestClient, plan: dict, preview_hash: str) -> str:
     """Execute + retry twice through the router, leaving the budget spent."""
-    executed = client.post(
-        f"/api/v1/remediation/plans/{plan['plan_id']}/execute", headers=_auth()
-    ).json()["data"]
+    path = f"/api/v1/remediation/plans/{plan['plan_id']}"
+    response = client.post(f"{path}/execute", headers=_auth(), json={
+        "preview_hash": preview_hash,
+        "authorization_reason": "Run the CAB-approved recovery",
+        "run_mode": "role_approved",
+    })
+    assert response.status_code == 202, response.text
+    executed = response.json()["data"]
     assert executed["status"] == "failed"
     execution_id = executed["execution_id"]
     for _ in range(MAX_EXECUTION_ATTEMPTS - 1):
@@ -250,9 +256,9 @@ def test_supersede_creates_a_new_execution_and_preserves_old_history(tmp_path) -
     adapter = _ToggleAdapter()
     client, planner, execution_store = _client(tmp_path, adapter=adapter)
     plan = _patch_recovery_plan(client)
-    _approve(planner, plan)
+    preview_hash = _approve(planner, plan)
 
-    execution_id = _exhaust_via_router(client, plan)
+    execution_id = _exhaust_via_router(client, plan, preview_hash)
     attempts_before = execution_store.get(execution_id)["attempts"]
 
     supersede_response = client.post(

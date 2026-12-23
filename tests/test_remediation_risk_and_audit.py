@@ -14,7 +14,11 @@ from api.dependencies import ApiContext
 from api.errors import ApiError
 from api.models import ExposureReviewHandoffRequest, RiskExceptionCreateRequest
 from api.rbac import Authorizer
-from api.routers.remediation import create_exposure_handoff, execute_plan
+from api.routers.remediation import (
+    ExecutePlanRequest,
+    create_exposure_handoff,
+    execute_plan,
+)
 from api.routers.vulnerability import (
     _normalize_risk_exception_expiry,
     create_risk_exception,
@@ -555,7 +559,7 @@ def test_execution_audit_failure_blocks_provider_submission() -> None:
         "Execution",
         (),
         {
-            "execute": lambda self, plan_id, requested_by: calls.append(plan_id),
+            "execute": lambda self, plan_id, **kwargs: calls.append(plan_id),
         },
     )()
 
@@ -584,7 +588,16 @@ def test_execution_audit_failure_blocks_provider_submission() -> None:
     principal = type("Principal", (), {"subject": "operator@example.com"})()
 
     with pytest.raises(ApiError) as exc_info:
-        execute_plan("plan-1", context, principal)
+        execute_plan(
+            "plan-1",
+            ExecutePlanRequest(
+                preview_hash="a" * 64,
+                authorization_reason="Run the approved remediation",
+                run_mode="role_approved",
+            ),
+            context,
+            principal,
+        )
 
     assert calls == []
     assert exc_info.value.code == "upstream_unavailable"

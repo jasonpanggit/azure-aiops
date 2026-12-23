@@ -208,9 +208,16 @@ def _service(
 
 
 def test_repeated_pre_submission_refusals_never_consume_budget() -> None:
-    """Target never resolves -- three execute/retry cycles never spend budget."""
+    """Local adapter refusals after a valid preflight do not spend budget."""
     plan = _full_plan()
-    service, store, _ = _service(plan=plan, present=False)
+    adapter = _AlwaysRaisingAdapter(
+        PatchExecutionUnavailable(
+            "Execution identity unavailable",
+            provider_submitted=False,
+            failure_class="internal_validation",
+        )
+    )
+    service, store, _ = _service(plan=plan, adapter=adapter)
 
     result = service.execute(plan["plan_id"], requested_by="operator@example.com")
     assert result["status"] == "failed"
@@ -398,7 +405,7 @@ def test_only_the_genuine_submission_counts_after_self_approval_refusals() -> No
     they consume no budget by construction, since nothing is persisted.
     Only the genuine, provider-reaching submission -- once the policy
     permits self-approval -- creates a counted attempt."""
-    plan = _full_plan()
+    plan = _full_plan(approval_requirements=[{"role": "Change Manager"}])
     toggle = _AllowAfter(2)  # False (refused) for the first 2 calls, True after
     adapter = _AlwaysRaisingAdapter(
         PatchExecutionUnavailable(
@@ -420,14 +427,26 @@ def test_only_the_genuine_submission_counts_after_self_approval_refusals() -> No
     # execution record exists -- no budget consumed, adapter never reached.
     for _ in range(2):
         with pytest.raises(RemediationExecutionError) as excinfo:
-            service.execute(plan["plan_id"], requested_by="ops@example.com")
+            service.execute(
+                plan["plan_id"], requested_by="ops@example.com",
+                run_mode="self_approval", approve_authorized=True,
+            )
         assert excinfo.value.reason == "self_approval_not_permitted"
     assert adapter.submissions == []
 
     # Third attempt: the toggle now permits self-approval, so the gate
     # proceeds to the genuine provider-level rejection -- the one
     # submission that actually counts.
-    result = service.execute(plan["plan_id"], requested_by="ops@example.com")
+    snapshot = service.build_execution_snapshot(plan, scope=None)
+    service.persist_execution_preview(
+        plan, requested_by="ops@example.com", scope=None, snapshot=snapshot
+    )
+    result = service.execute(
+        plan["plan_id"], requested_by="ops@example.com",
+        confirmed_preview_hash=snapshot["snapshot_hash"],
+        authorization_reason="Run exact patch recovery",
+        run_mode="self_approval", approve_authorized=True,
+    )
     assert result["status"] == "failed"
     execution_id = result["execution_id"]
 

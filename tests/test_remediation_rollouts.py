@@ -231,13 +231,21 @@ def http_setup(tmp_path):
     return client, context, plan, payload, adapter
 
 
+def _execute_confirmed(client, plan_id, preview_hash):
+    return client.post(f"/api/v1/remediation/plans/{plan_id}/execute", headers=_auth(), json={
+        "preview_hash": preview_hash,
+        "authorization_reason": "Run the approved rollout target",
+        "run_mode": "role_approved",
+    })
+
+
 def test_http_exact_snapshot_new_approval_required_and_scope_read_is_provider_free(tmp_path):
     client, context, plan, payload, adapter = http_setup(tmp_path)
     _approve(context.remediation_provider(), plan)
     response = client.post("/api/v1/remediation/rollouts", headers=_auth(), json=payload)
     assert response.status_code == 200, response.text
     row = response.json()["data"]
-    denied = client.post(f"/api/v1/remediation/plans/{plan['plan_id']}/execute", headers=_auth())
+    denied = _execute_confirmed(client, plan["plan_id"], payload["targets"][0]["preview_snapshot_hash"])
     assert denied.status_code == 409 and denied.json()["error"]["details"]["reason"] == "rollout_approval_stale"
     context.remediation_provider = lambda: pytest.fail("Stored reads must not generate/acquire plans")
     result = client.get("/api/v1/remediation/rollouts", headers=_auth(READER_TOKEN))
@@ -275,19 +283,19 @@ def test_http_fresh_approved_binding_still_needs_explicit_open_before_one_dispat
             "role_id": requirement.get("role_id") or requirement["role"],
         })
         assert approved.status_code == 201, approved.text
-    denied = client.post(f"/api/v1/remediation/plans/{plan_id}/execute", headers=_auth())
+    denied = _execute_confirmed(client, plan_id, preview["snapshot_hash"])
     assert denied.status_code == 409, denied.text
     assert denied.json()["error"]["details"]["reason"] == "rollout_wave_not_open"
     assert adapter.submissions == []
     opened = client.post(f"/api/v1/remediation/rollouts/{row['rollout_id']}/admission", headers=_auth(), json={"action": "open", "wave": 1, "expected_revision": 0})
     assert opened.status_code == 200, opened.text
     assert adapter.submissions == []
-    result = client.post(f"/api/v1/remediation/plans/{plan_id}/execute", headers=_auth())
+    result = _execute_confirmed(client, plan_id, preview["snapshot_hash"])
     assert result.status_code == 202, result.text
     assert result.json()["data"]["status"] == "running"
     assert result.json()["data"]["execution_snapshot"]["rollout"] == preview["rollout"]
     assert len(adapter.submissions) == 1
-    repeated = client.post(f"/api/v1/remediation/plans/{plan_id}/execute", headers=_auth())
+    repeated = _execute_confirmed(client, plan_id, preview["snapshot_hash"])
     assert repeated.status_code == 202 and len(adapter.submissions) == 1
     assert context.rollout_store_provider().rollout_collection()["rollouts"][0]["targets"][0]["status"] == "running"
 
@@ -397,13 +405,13 @@ def test_http_retirement_redeclares_same_plan_but_never_restores_pre_rollout_app
     first = client.post("/api/v1/remediation/rollouts", headers=_auth(), json=payload).json()["data"]
     retired = client.post(f"/api/v1/remediation/rollouts/{first['rollout_id']}/admission", headers=_auth(), json={"action": "retire", "wave": 0, "expected_revision": 0})
     assert retired.status_code == 200, retired.text
-    denied = client.post(f"/api/v1/remediation/plans/{plan['plan_id']}/execute", headers=_auth())
+    denied = _execute_confirmed(client, plan["plan_id"], payload["targets"][0]["preview_snapshot_hash"])
     assert denied.status_code == 409 and denied.json()["error"]["details"]["reason"] == "rollout_retired"
     payload["expected_revision"] = context.rollout_store_provider().rollout_collection()["revision"]
     replacement = client.post("/api/v1/remediation/rollouts", headers=_auth(), json=payload)
     assert replacement.status_code == 200, replacement.text
     assert replacement.json()["data"]["rollout_id"] != first["rollout_id"]
-    denied = client.post(f"/api/v1/remediation/plans/{plan['plan_id']}/execute", headers=_auth())
+    denied = _execute_confirmed(client, plan["plan_id"], payload["targets"][0]["preview_snapshot_hash"])
     assert denied.status_code == 409 and denied.json()["error"]["details"]["reason"] == "rollout_approval_stale"
     assert adapter.submissions == []
 
