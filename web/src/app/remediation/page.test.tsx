@@ -462,8 +462,10 @@ describe("Governed remediation workflow", () => {
     fireEvent.click(within(summary).getByText(/Recorded execution binding:/));
     expect(within(summary).getByText(OTHER_TARGET)).toBeVisible();
     expect(within(summary).getByText("old-recorded-hash")).toBeVisible();
-    fireEvent.click(within(summary).getByText(/2 reported blockers/));
-    expect(summary).toHaveTextContent("Review the changed version");
+    fireEvent.click(within(summary).getByText(/1 reported blockers/));
+    expect(summary).not.toHaveTextContent("Review the changed version");
+    expect(summary).not.toHaveTextContent("Stale Approval");
+    expect(summary).not.toHaveTextContent("Approval mismatch");
     expect(summary).toHaveTextContent("Acquire missing source evidence");
     expect(summary).not.toHaveTextContent("Already Succeeded");
   });

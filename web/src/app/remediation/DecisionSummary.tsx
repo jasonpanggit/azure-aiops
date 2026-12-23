@@ -1,6 +1,6 @@
 import { titleize } from "@/lib/format";
 import type { RemediationWorkflow } from "@/lib/services";
-import type { WorkflowStep } from "./blockers";
+import { APPROVAL_RESOLVED_BY_RUN, type WorkflowStep } from "./blockers";
 
 interface Props {
   workflow: RemediationWorkflow;
@@ -14,7 +14,8 @@ interface Props {
 export function DecisionSummary({ workflow, canRun, businessReady, pending, onNavigate }: Props) {
   const snapshot = workflow.preview?.execution_snapshot;
   const execution = workflow.execution;
-  const blockers = workflow.blockers.filter(row => row.code !== "already_succeeded");
+  const blockers = workflow.blockers.filter(row => row.code !== "already_succeeded" && !APPROVAL_RESOLVED_BY_RUN.has(row.code));
+  const eligibilityReason = APPROVAL_RESOLVED_BY_RUN.has(workflow.plan.ineligibility_reason ?? "") ? "" : workflow.plan.ineligibility_reason;
   const next: { label: string; step: WorkflowStep } = !workflow.action.executable
     ? { label: "Review with the resource owner", step: "review" }
     : execution
@@ -57,12 +58,11 @@ export function DecisionSummary({ workflow, canRun, businessReady, pending, onNa
         {snapshot?.patch_ids.length ? <ul>{snapshot.patch_ids.map(id => <li key={id}><code>{id}</code></li>)}</ul> : <p>No update identifiers in this preview. Configuration actions may have none.</p>}
       </details>
       <details>
-        <summary>{blockers.length} reported blockers{workflow.plan.ineligibility_reason ? "; eligibility reason recorded" : ""}</summary>
+        <summary>{blockers.length} reported blockers{eligibilityReason ? "; eligibility reason recorded" : ""}</summary>
         {blockers.length ? <ul>{blockers.map((row, index) => <li key={`${row.code}-${row.step}-${index}`}>
           {titleize(row.code)} · {titleize(row.step)}: {row.next_action || row.message}
         </li>)}</ul> : <p>No blockers reported in this response; this is not execution authorization.</p>}
-        {workflow.plan.ineligibility_reason && <p>Plan eligibility: <code>{workflow.plan.ineligibility_reason}</code></p>}
-        {workflow.approval.stale_reasons.length > 0 && <p>Approval mismatch: {workflow.approval.stale_reasons.map(titleize).join(", ")}.</p>}
+        {eligibilityReason && <p>Plan eligibility: <code>{eligibilityReason}</code></p>}
         {!workflow.action.can_operate && <p>Operator capability: {workflow.action.operate_ineligible_reason || "Not granted for this plan"}.</p>}
         {!workflow.approval.can_approve && <p>Approver capability: {workflow.approval.approve_ineligible_reason || "Not granted for this plan"}.</p>}
       </details>

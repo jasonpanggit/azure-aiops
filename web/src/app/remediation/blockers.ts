@@ -21,6 +21,15 @@ export const WORKFLOW_STEPS: Array<{ id: WorkflowStep; label: string }> = [
 ];
 
 /**
+ * Approval states the single-operator flow resolves with the run
+ * confirmation itself, so they are never presented as blockers.
+ */
+export const APPROVAL_RESOLVED_BY_RUN = new Set([
+  "not_approved", "stale_approval", "approval_expired", "approval_requirements_unmet",
+  "self_approval_not_permitted",
+]);
+
+/**
  * Phase 03.6 UI-SPEC "Blocker Vocabulary" table, reproduced verbatim.
  * `already_succeeded` is deliberately omitted -- see "Excluded from
  * Blockers"; it is handled by an explicit exclusion check, not a table
