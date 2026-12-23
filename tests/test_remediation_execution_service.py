@@ -1338,3 +1338,16 @@ def test_self_approval_allowed_is_durably_recorded_on_the_decision() -> None:
     assert len(matching) == 1
     assert matching[0]["execution_snapshot"]["snapshot_hash"] == snapshot["snapshot_hash"]
     assert matching[0]["self_approval_policy_id"] != ""
+
+
+def test_rollback_guidance_is_read_from_rollback_actions_or_live_plan_steps() -> None:
+    from intelligence.remediation.execution_service import _rollback_guidance
+
+    assert _rollback_guidance({"rollback_plan": {"rollback_actions": ["Restore the baseline"]}}) == [
+        "Restore the baseline",
+    ]
+    assert _rollback_guidance({"rollback_plan": {"steps": ["Verify recovery support"], "rollback_actions": []}}) == [
+        "Verify recovery support",
+    ]
+    assert _rollback_guidance({"rollback_plan": {"rollback_actions": [" ", ""]}}) == []
+    assert _rollback_guidance({}) == []

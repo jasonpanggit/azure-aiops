@@ -825,6 +825,10 @@ class LiveRemediationPlanner:
             "approval_requirements": approval_requirements,
             "rollback_plan": {
                 "status": "unverified",
+                "rollback_actions": [
+                    "No automated rollback is available for this update.",
+                    "If recovery is needed, uninstall the update from the machine's update history or package manager, or restore from a verified backup or snapshot.",
+                ],
                 "steps": ["Ask the resource owner to verify update-specific recovery support before approval."],
             },
             "risk_assessment": {

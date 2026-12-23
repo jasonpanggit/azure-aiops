@@ -285,9 +285,7 @@ class RemediationExecutionService:
 
         execution_id = None
         if self._store is not None:
-            rollback_guidance = list(
-                (plan.get("rollback_plan") or {}).get("rollback_actions") or []
-            )
+            rollback_guidance = _rollback_guidance(plan)
             try:
                 record, claimed = self._store.create_or_get(
                     plan_id,
@@ -1181,9 +1179,7 @@ class RemediationExecutionService:
         )
         approved_snapshot = self._validated_execution_snapshot(plan, decision)
 
-        rollback_guidance = list(
-            (plan.get("rollback_plan") or {}).get("rollback_actions") or []
-        )
+        rollback_guidance = _rollback_guidance(plan)
         try:
             new_record, _old_record = self._store.create_superseding(
                 execution_id,
@@ -2483,16 +2479,33 @@ def _parse_timestamp_for_ordering(value: str) -> datetime | None:
     return parsed if parsed.tzinfo is not None else None
 
 
+def _rollback_guidance(plan: dict[str, Any]) -> list[str]:
+    """Recovery guidance recorded with an execution.
+
+    Plans carry it as ``rollback_actions`` (catalog actions) or ``steps``
+    (live patch plans); reading only one left patch executions with none.
+    """
+    rollback = plan.get("rollback_plan") or {}
+    items = rollback.get("rollback_actions") or rollback.get("steps") or []
+    return [str(item).strip() for item in items if str(item).strip()]
+
+
+# Resource Graph ingestion lag after an install: evidence must postdate the
+# provider's terminal outcome by this margin before it can judge the patch.
+_EVIDENCE_SETTLE_SECONDS = 120
+
+
 def _target_evidence_usable(
     result: dict[str, Any],
     record: dict[str, Any],
 ) -> bool:
     if not _target_evidence_confirmed(result):
         return False
-    if str(record.get("provider") or "") != SRE_AGENT_PROVIDER:
-        return True
+    is_sre = str(record.get("provider") or "") == SRE_AGENT_PROVIDER
     assessed_at = str(result.get("assessed_at") or "").strip()
-    recovered_boundary_at = _sre_recovered_patch_installation_boundary_at(record)
+    recovered_boundary_at = (
+        _sre_recovered_patch_installation_boundary_at(record) if is_sre else ""
+    )
     boundary_at = recovered_boundary_at or _reconciliation_boundary_at(record)
     if not assessed_at or not boundary_at:
         return False
@@ -2502,6 +2515,11 @@ def _target_evidence_usable(
         return False
     if recovered_boundary_at:
         return assessed >= boundary
+    if not is_sre:
+        # Update Manager reassesses right after an install and Resource Graph
+        # ingests that result with a short delay, so a snapshot taken just
+        # after the terminal transition can still show the installed update.
+        boundary += timedelta(seconds=_EVIDENCE_SETTLE_SECONDS)
     return assessed > boundary
 
 
