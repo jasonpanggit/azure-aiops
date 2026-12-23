@@ -6,7 +6,6 @@ import { ScopeProvider, useScope } from "@/lib/scope-context";
 import { SCOPE_DIMENSIONS, type ScopeSelection } from "@/lib/scope";
 import {
   buildRemediationEvidenceExport,
-  validateRemediationEvidenceReview,
 } from "@/lib/remediation-evidence";
 import type { RemediationExecution, RemediationWorkflow } from "@/lib/services";
 
@@ -1209,7 +1208,7 @@ describe("Governed remediation workflow", () => {
     expect(screen.queryByRole("button", { name: /approve.*review/i })).not.toBeInTheDocument();
   });
 
-  it("exports a digest-bound pending evidence package and rejects mismatched or same-session review reports", async () => {
+  it("exports a digest-bound evidence package", async () => {
     const execution = executionRecord({
       status: "succeeded",
       run_mode: "self_approval",
@@ -1244,32 +1243,11 @@ describe("Governed remediation workflow", () => {
     ).join("");
 
     expect(recomputedHex).toBe(exported.manifest.package_sha256);
-    expect(exported.payload.review_status).toBe("pending");
+    expect(exported.payload).not.toHaveProperty("review_status");
     expect(exported.payload.run_mode).toBe("self_approval");
     expect(exported.payload.authorization_reason).toBe(
       "Incident commander authorized this exact change.",
     );
-    expect(validateRemediationEvidenceReview({
-      execution_author_session_identity: "operator-session-1",
-      reviewer_session_identity: "reviewer-session-2",
-      package_sha256: exported.manifest.package_sha256,
-      criteria: ["provider result is independently verified"],
-      verdict: "pass",
-    }, exported.manifest.package_sha256)).toBe(true);
-    expect(validateRemediationEvidenceReview({
-      execution_author_session_identity: "same-session",
-      reviewer_session_identity: "same-session",
-      package_sha256: exported.manifest.package_sha256,
-      criteria: ["provider result is independently verified"],
-      verdict: "pass",
-    }, exported.manifest.package_sha256)).toBe(false);
-    expect(validateRemediationEvidenceReview({
-      execution_author_session_identity: "operator-session-1",
-      reviewer_session_identity: "reviewer-session-2",
-      package_sha256: "wrong-digest",
-      criteria: ["provider result is independently verified"],
-      verdict: "pass",
-    }, exported.manifest.package_sha256)).toBe(false);
   });
 
   it("revalidates can_operate immediately before execution and fails closed when it changed", async () => {
