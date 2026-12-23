@@ -9,6 +9,7 @@ from __future__ import annotations
 import dataclasses
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from onboarding.config import ConnectorConfig
 from ontology.subscription_connection import SubscriptionConnection
@@ -30,6 +31,7 @@ from .metadata import BusinessMetadata
 from .monitor_logs import AzureMonitorLogsClient, LogsQueryLimits
 from .monitor_prometheus import AzureMonitorPrometheusClient
 from .paths import connection_dataset_root
+from .query_catalog import MonitorLineageSourceBinding
 from .registry import ConnectionRegistry
 from .service import SubscriptionOnboardingService
 from .sync import ConnectionSyncCoordinator
@@ -79,11 +81,23 @@ def build_onboarding_service(
             )
         )
 
+    def connection_ingestion(connection: SubscriptionConnection) -> IngestionService:
+        binding = None
+        if not urlparse(str(config.output_dir)).scheme:
+            home = Path(config.output_dir).expanduser().resolve()
+            root = Path(connection_dataset_root(home, connection.connection_id))
+            if root.resolve() == root and connection.tenant_id and connection.subscription_id:
+                binding = MonitorLineageSourceBinding(
+                    root=root, connection_id=connection.connection_id,
+                    tenant_id=connection.tenant_id, subscription_id=connection.subscription_id,
+                )
+        return build_connection_ingestion(
+            config, connection, credential_resolver, monitor_lineage_binding=binding,
+        )
+
     coordinator = ConnectionSyncCoordinator(
         config.output_dir,
-        ingestion_factory=lambda connection: build_connection_ingestion(
-            config, connection, credential_resolver
-        ),
+        ingestion_factory=connection_ingestion,
         publish_timeout_seconds=config.publish_timeout_seconds,
     )
     service = SubscriptionOnboardingService(
@@ -111,6 +125,7 @@ def build_connection_ingestion(
     *,
     retirement_safe_partitioning: bool = False,
     inventory_read_port: Any = None,
+    monitor_lineage_binding: MonitorLineageSourceBinding | None = None,
 ) -> IngestionService:
     """Ingestion scoped to exactly one connection's subscription and dataset root."""
     scoped = dataclasses.replace(
@@ -121,6 +136,15 @@ def build_connection_ingestion(
         tenant_id=connection.tenant_id,
         connection_context=connection_context(connection),
     )
+    if monitor_lineage_binding is not None and (
+        retirement_safe_partitioning
+        or urlparse(str(scoped.output_dir)).scheme
+        or Path(scoped.output_dir).expanduser().resolve() != monitor_lineage_binding.root
+        or connection.connection_id != monitor_lineage_binding.connection_id
+        or connection.tenant_id != monitor_lineage_binding.tenant_id
+        or connection.subscription_id != monitor_lineage_binding.subscription_id
+    ):
+        monitor_lineage_binding = None
     source = AzureResourceGraphSource(
         mcp=None,
         arg=build_connection_arg_client(scoped, connection, resolver),
@@ -129,6 +153,7 @@ def build_connection_ingestion(
         max_workers=scoped.max_query_workers,
         management_group_ids=(),
         retirement_safe_partitioning=retirement_safe_partitioning,
+        monitor_lineage_binding=monitor_lineage_binding,
     )
     # The connection-scoped factory is the sole Logs authority. It supplies
     # the credential and hard query limits; IngestionService supplies only

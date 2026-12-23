@@ -1,18 +1,20 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from concurrent.futures import TimeoutError as FutureTimeoutError
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, Literal
 
 from intelligence.vulnerability.acquisition import (
     AcquisitionFailure,
+    AcquisitionFailureCode,
     AcquisitionOutcome,
     AcquisitionSuccess,
     PagingProof,
+    ProviderQueryError,
     classify_provider_error,
     event_watermark,
     safe_error_summary,
@@ -26,8 +28,20 @@ from .azure_clients import (
     CostQueryResult,
     PagedArgQueryResult,
 )
+from .query_catalog import (
+    MONITOR_LINEAGE_NAME,
+    MonitorLineageSendPermit,
+    MonitorLineageSourceBinding,
+    is_monitor_lineage_spec,
+)
+from .query_contract import QuerySpec
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class _UnexpectedMonitorFailure(AcquisitionFailure):
+    reason: Literal["unexpected_private_failure"] = "unexpected_private_failure"
 
 
 @dataclass
@@ -41,6 +55,7 @@ class AzureResourceGraphSource:
     discovery_timeout_seconds: float = 120
     clock: Callable[[], datetime] = lambda: datetime.now(UTC)
     retirement_safe_partitioning: bool = False
+    monitor_lineage_binding: MonitorLineageSourceBinding | None = None
 
     def list_subscriptions(self) -> list[dict]:
         if self.mcp is None:
@@ -49,8 +64,10 @@ class AzureResourceGraphSource:
 
     def fetch(
         self,
-        specs,
+        specs: Sequence[QuerySpec],
         subscription_ids: list[str],
+        *,
+        monitor_permit: MonitorLineageSendPermit | None = None,
     ) -> dict[str, AcquisitionOutcome]:
         """Return one typed outcome per executable query specification."""
 
@@ -63,7 +80,11 @@ class AzureResourceGraphSource:
         scope_by_name: dict[str, tuple[str, ...]] = {}
         executable_specs = []
         for spec in specs:
-            if spec.scope == "management_groups" and not self.management_group_ids:
+            if (
+                not is_monitor_lineage_spec(spec)
+                and spec.scope == "management_groups"
+                and not self.management_group_ids
+            ):
                 continue
             executable_specs.append(spec)
             attempted_at_by_name[spec.name] = self.clock()
@@ -79,22 +100,26 @@ class AzureResourceGraphSource:
                 self._query_with_metadata,
                 spec,
                 list(scope_by_name[spec.name]),
+                **({"monitor_permit": monitor_permit} if is_monitor_lineage_spec(spec) else {}),
             ): spec
             for spec in executable_specs
         }
         try:
             # Bound the whole discovery batch as well as each individual CLI
             # invocation; a provider can otherwise leave a future unresolved.
-            for future in as_completed(
-                futures,
-                timeout=self.discovery_timeout_seconds,
+            timeout = self.discovery_timeout_seconds
+            if (
+                len(executable_specs) == 1 and is_monitor_lineage_spec(executable_specs[0])
+                and type(monitor_permit) is MonitorLineageSendPermit
             ):
+                timeout = min(timeout, monitor_permit.remaining_time())
+            for future in as_completed(futures, timeout=timeout):
                 spec = futures[future]
                 completed_at = self.clock()
                 try:
                     query_result = future.result()
                     rows = tuple(query_result.rows)
-                    results[spec.name] = AcquisitionSuccess(
+                    outcome = AcquisitionSuccess(
                         connection_id=self.connection_id,
                         query_name=spec.name,
                         source_family=getattr(spec, "source_family", "") or spec.name,
@@ -122,7 +147,23 @@ class AzureResourceGraphSource:
                             else None
                         ),
                     )
+                    if is_monitor_lineage_spec(spec):
+                        if type(monitor_permit) is not MonitorLineageSendPermit:
+                            raise ProviderQueryError(AcquisitionFailureCode.AUTHORIZATION_FAILED)
+                        try:
+                            monitor_permit.assert_response_current()
+                        except TimeoutError:
+                            raise ProviderQueryError(AcquisitionFailureCode.PROVIDER_TIMEOUT) from None
+                        except (PermissionError, RuntimeError):
+                            raise ProviderQueryError(AcquisitionFailureCode.AUTHORIZATION_FAILED) from None
+                    results[spec.name] = outcome
                 except Exception as exc:
+                    if is_monitor_lineage_spec(spec):
+                        results[spec.name] = self._monitor_failure(
+                            attempted_at_by_name[spec.name], completed_at, scope_by_name[spec.name],
+                            exc.code if type(exc) is ProviderQueryError else None,
+                        )
+                        continue
                     logger.warning(
                         "ARG acquisition failed for query %s; protected details follow",
                         spec.name,
@@ -140,10 +181,18 @@ class AzureResourceGraphSource:
                         error_summary=safe_error_summary(code),
                     )
         except FutureTimeoutError:
+            if monitor_permit is not None:
+                monitor_permit.revoke()
             for future, spec in futures.items():
                 if spec.name in results:
                     continue
                 future.cancel()
+                if is_monitor_lineage_spec(spec):
+                    results[spec.name] = self._monitor_failure(
+                        attempted_at_by_name[spec.name], self.clock(), scope_by_name[spec.name],
+                        AcquisitionFailureCode.PROVIDER_TIMEOUT,
+                    )
+                    continue
                 code = classify_provider_error(TimeoutError())
                 results[spec.name] = AcquisitionFailure(
                     connection_id=self.connection_id,
@@ -156,16 +205,62 @@ class AzureResourceGraphSource:
                     error_summary=safe_error_summary(code),
                 )
         finally:
+            if monitor_permit is not None:
+                monitor_permit.revoke()
             # A provider subprocess can outlive its caller despite its own
             # timeout. Do not wait for that worker before returning the sync.
             executor.shutdown(wait=False)
         return results
 
+    def _monitor_failure(
+        self, attempted_at: datetime, completed_at: datetime, scope: tuple[str, ...],
+        code: AcquisitionFailureCode | None,
+    ) -> AcquisitionFailure:
+        normalized = type(code) is AcquisitionFailureCode
+        logger.warning(
+            "Private Monitor acquisition unavailable: %s",
+            code.value if normalized else "unexpected_private_failure",
+        )
+        safe_code = code if normalized else AcquisitionFailureCode.PROVIDER_UNAVAILABLE
+        binding = self.monitor_lineage_binding
+        outcome_type = AcquisitionFailure if normalized else _UnexpectedMonitorFailure
+        return outcome_type(
+            connection_id=self.connection_id,
+            query_name=MONITOR_LINEAGE_NAME,
+            source_family=MONITOR_LINEAGE_NAME,
+            scope=scope if binding is not None and scope == (binding.subscription_id,) else (),
+            attempted_at=attempted_at,
+            completed_at=completed_at,
+            error_code=safe_code,
+            error_summary=safe_error_summary(safe_code),
+        )
+
     def _query_with_metadata(
         self,
         spec: Any,
         scope_ids: list[str],
+        *,
+        monitor_permit: MonitorLineageSendPermit | None = None,
     ) -> PagedArgQueryResult:
+        if is_monitor_lineage_spec(spec):
+            binding = self.monitor_lineage_binding
+            if (
+                type(self.arg) is not AzureResourceGraphClient
+                or type(binding) is not MonitorLineageSourceBinding
+                or type(monitor_permit) is not MonitorLineageSendPermit
+                or monitor_permit.binding is not binding
+                or monitor_permit.spec != spec
+                or self.retirement_safe_partitioning
+                or binding.connection_id != self.connection_id
+                or binding.tenant_id != self.tenant_id
+                or spec.scope != "subscriptions"
+                or scope_ids != [binding.subscription_id]
+            ):
+                raise ProviderQueryError(AcquisitionFailureCode.MALFORMED_RESPONSE)
+            result = self.arg.query_monitor_lineage_one_page(spec, scope_ids, permit=monitor_permit)
+            if isinstance(result, AcquisitionFailureCode):
+                raise ProviderQueryError(result)
+            return result
         query_with_metadata = (
             getattr(self.arg, "query_partitioned_with_metadata", None)
             if self.retirement_safe_partitioning

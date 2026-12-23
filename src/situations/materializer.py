@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime
 from typing import Any
@@ -41,6 +42,130 @@ _DEFAULT_LINK_TYPES = {
     "policy": "Compliance",
     "vulnerability": "Vulnerability",
 }
+_MONITOR_ALERT_ID = re.compile(
+    r"/subscriptions/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})"
+    r"/providers/microsoft\.alertsmanagement/alerts/[a-z0-9_][a-z0-9_.-]{0,255}",
+    re.IGNORECASE | re.ASCII,
+)
+_PROVIDER_TIMESTAMP = re.compile(
+    r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.(\d{1,9}))?(?:Z|[+-]\d{2}:\d{2})", re.ASCII,
+)
+
+
+def monitor_time_in_window(value: object, since: datetime, until: datetime) -> bool:
+    match = _PROVIDER_TIMESTAMP.fullmatch(value) if isinstance(value, str) else None
+    if match is None:
+        return False
+    try:
+        stamp = datetime.fromisoformat(value).astimezone(UTC)
+    except (ValueError, OverflowError):
+        return False
+    # datetime keeps only microseconds; do not round a later provider clock
+    # down onto the inclusive upper bound.
+    return since <= stamp <= until and not (
+        stamp == until and (match[1] or "")[6:].strip("0")
+    )
+
+
+def monitor_bundle_ids(scope: Mapping[str, str], provider_id: str) -> dict[str, str]:
+    owner_key = stable_id("monitor", scope["connection_id"], scope["tenant_id"], provider_id.casefold())
+    situation_id = stable_id("situation", owner_key)
+    return {
+        "owner_key": owner_key,
+        "incident": stable_id("incident", owner_key),
+        "situation": situation_id,
+        "evidence": stable_id("evidence", owner_key),
+        "audit": stable_id("audit", situation_id, "materialized"),
+        "source_status": stable_id("source-status", owner_key),
+    }
+
+
+def materialize_monitor_bundle(
+    row: Mapping[str, Any],
+    *,
+    scope: dict[str, str],
+    resource_id: str,
+    resource_type: str,
+    since: datetime,
+    until: datetime,
+    ingested_at: datetime,
+    query_version: str,
+) -> dict[str, Any] | None:
+    """Make one closed owner without entering the ordinary materializer or graph."""
+    provider_id = row.get("id")
+    identity = _MONITOR_ALERT_ID.fullmatch(provider_id) if isinstance(provider_id, str) else None
+    if (
+        identity is None or identity[1].casefold() != scope["subscription_id"].casefold()
+        or not _monitor_identity(row.get("type"), "microsoft.alertsmanagement/alerts")
+        or not _monitor_identity(row.get("tenantId"), scope["tenant_id"])
+        or not _monitor_identity(row.get("subscriptionId"), scope["subscription_id"])
+        or ("connection_id" in row and row["connection_id"] != scope["connection_id"])
+    ):
+        return None
+    properties = row.get("properties")
+    essentials = properties.get("essentials") if isinstance(properties, Mapping) else None
+    if not isinstance(essentials, Mapping) or not _monitor_identity(essentials.get("targetResource"), resource_id):
+        return None
+    other_target = essentials.get("targetResourceId")
+    if other_target not in (None, "") and not _monitor_identity(other_target, resource_id):
+        return None
+    original_clock = essentials.get("startDateTime")
+    if not monitor_time_in_window(original_clock, since, until):
+        return None
+    ids = monitor_bundle_ids(scope, provider_id)
+    owner_key, incident_id, situation_id, evidence_id = (
+        ids["owner_key"], ids["incident"], ids["situation"], ids["evidence"],
+    )
+    severity = essentials.get("severity")
+    state = essentials.get("alertState")
+    states = {"new": "New", "acknowledged": "Acknowledged", "closed": "Closed"}
+    severity = severity.title() if isinstance(severity, str) and severity.lower() in {
+        "sev0", "sev1", "sev2", "sev3", "sev4",
+    } else "unknown"
+    state = states.get(state.casefold(), "unknown") if isinstance(state, str) else "unknown"
+    owned = {"owner_key": owner_key, "scope": dict(scope)}
+    provenance = {
+        "source_family": "monitor_alert_lineage", "query_version": query_version,
+        "observed_at": original_clock, "ingested_at": ingested_at.astimezone(UTC).isoformat().replace("+00:00", "Z"),
+    }
+
+    def link(entity_type: str, entity_id: str) -> dict[str, Any]:
+        return {
+            **owned, "id": stable_id("link", situation_id, entity_type, entity_id),
+            "situation_id": situation_id, "entity_type": entity_type, "entity_id": entity_id,
+            "evidence_id": evidence_id, "quality": "resolved",
+        }
+
+    return {
+        "owner_key": owner_key,
+        "incident": {
+            **owned, **provenance, "id": incident_id, "entity_type": "Incident",
+            "source_id": provider_id, "alert_state": state, "severity": severity,
+        },
+        "situation": {
+            **owned, **provenance, "id": situation_id, "entity_type": "Situation",
+            "title": "Azure Monitor alert", "incident_id": incident_id,
+            "resource_id": resource_id, "priority": _priority(severity),
+        },
+        "evidence": {
+            **owned, **provenance, "id": evidence_id, "situation_id": situation_id,
+            "source_id": provider_id, "resource_id": resource_id, "entity_type": "MonitorAlert",
+            "alert_state": state, "severity": severity,
+        },
+        "links": [link("Incident", incident_id), link(resource_type, resource_id)],
+        "audit": {
+            **owned, **provenance, "id": ids["audit"],
+            "situation_id": situation_id, "event_type": "materialized", "evidence_id": evidence_id,
+        },
+        "source_status": {
+            **owned, **provenance, "id": ids["source_status"],
+            "situation_id": situation_id, "status": "succeeded", "availability": "available",
+        },
+    }
+
+
+def _monitor_identity(value: object, expected: str) -> bool:
+    return isinstance(value, str) and value.casefold() == expected.casefold()
 
 
 def _iso(value: datetime | str | None) -> str:

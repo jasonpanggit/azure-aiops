@@ -1,10 +1,28 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+import logging
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime, timedelta
+from io import BytesIO
+from time import monotonic
+from types import SimpleNamespace
 
 import httpx
+import pytest
+import requests
+from azure.core.exceptions import ClientAuthenticationError
+from azure.core.pipeline.transport import RequestsTransport
+from azure.identity import ClientSecretCredential
+from urllib3.response import HTTPResponse
 
+from intelligence.vulnerability.acquisition import (
+    AcquisitionFailure,
+    AcquisitionFailureCode,
+    AcquisitionSuccess,
+    safe_error_summary,
+)
+from onboarding import discovery_source, query_catalog, runtime
 from onboarding.azure_clients import (
     AzureCliArgClient,
     AzureCostManagementClient,
@@ -13,7 +31,544 @@ from onboarding.azure_clients import (
     AzureResourceGraphClient,
     CommandResult,
 )
+from onboarding.config import ConnectorConfig
+from onboarding.paths import connection_dataset_root
 from onboarding.query_catalog import QuerySpec
+from ontology.subscription_connection import SubscriptionConnection
+from storage.locking import RunLock
+
+_MONITOR_SUB = "00000000-0000-4000-8000-000000000001"
+_MONITOR_TENANT = "00000000-0000-4000-8000-000000000002"
+_MONITOR_ROOT = (
+    f"/subscriptions/{_MONITOR_SUB}/resourcegroups/example-rg"
+    "/providers/microsoft.compute/virtualmachines/example-vm"
+)
+_MONITOR_UNTIL = datetime(2026, 12, 22, 12, tzinfo=UTC)
+_MONITOR_SINCE = _MONITOR_UNTIL - timedelta(hours=24)
+_MONITOR_ID = f"/subscriptions/{_MONITOR_SUB}/providers/Microsoft.AlertsManagement/alerts/Example"
+_MONITOR_QUERY = (
+    "AlertsManagementResources "
+    "| where type =~ 'microsoft.alertsmanagement/alerts' "
+    "| extend essentials=properties.essentials "
+    f"| where tostring(essentials.targetResource) =~ '{_MONITOR_ROOT}' "
+    "| where todatetime(essentials.startDateTime) >= datetime(2026-12-21T12:00:00Z) "
+    "and todatetime(essentials.startDateTime) <= datetime(2026-12-22T12:00:00Z) "
+    "| project id, type, tenantId, subscriptionId, properties=bag_pack('essentials', "
+    "bag_pack('targetResource', tostring(essentials.targetResource), "
+    "'targetResourceId', tostring(essentials.targetResourceId), "
+    "'startDateTime', tostring(essentials.startDateTime), "
+    "'alertState', iff(tostring(essentials.alertState) in~ ('New','Acknowledged','Closed'), "
+    "tostring(essentials.alertState), ''), "
+    "'severity', iff(tostring(essentials.severity) in~ ('Sev0','Sev1','Sev2','Sev3','Sev4'), "
+    "tostring(essentials.severity), ''))) | order by id asc | take 21"
+)
+
+
+def _monitor_spec():
+    # Before the catalog is introduced, exercise the current source behavior
+    # on the very same reserved query, rather than fail at test collection.
+    builder = getattr(query_catalog, "monitor_alert_lineage_query", None)
+    if builder is not None:
+        return builder(_MONITOR_ROOT, _MONITOR_SINCE, _MONITOR_UNTIL)
+    return QuerySpec(
+        "monitor_alert_lineage", "AlertsManagementResources", _MONITOR_QUERY, False,
+        version="arg-monitor-alert-lineage-v1", source_family="monitor_alert_lineage",
+    )
+
+
+def _monitor_page(rows):
+    return {"data": rows, "count": len(rows), "totalRecords": len(rows), "resultTruncated": "false"}
+
+
+def _acquire_monitor(source, spec=None, scope=None):
+    spec = _monitor_spec() if spec is None else spec
+    scope = [_MONITOR_SUB] if scope is None else scope
+    binding = source.monitor_lineage_binding
+    if binding is None:
+        return source.fetch([spec], scope)[spec.name]
+    with RunLock(binding.root) as lock:
+        permit = query_catalog.MonitorLineageSendPermit(
+            binding=binding, spec=_monitor_spec(), run_id="fixture-run",
+            deadline=monotonic() + 10, assert_lease_held=lock.assert_held,
+        )
+        return source.fetch([spec], scope, monitor_permit=permit)[spec.name]
+
+
+@pytest.fixture
+def monitor_single_page_harness(tmp_path, monkeypatch):
+    connection = SubscriptionConnection("example-monitor", "Example", _MONITOR_TENANT, _MONITOR_SUB)
+    config = ConnectorConfig(tmp_path, cost_management_enabled=False)
+    token_calls = []
+    requests = []
+
+    def prohibited(*args, **kwargs):
+        pytest.fail("A non-fixture provider path was used")
+
+    monkeypatch.setattr(httpx, "request", prohibited)
+    monkeypatch.setattr(runtime, "build_connection_logs_client", lambda *_: None)
+
+    class FixtureCredential:
+        def get_token(self, scope):
+            token_calls.append(scope)
+            return SimpleNamespace(token="fixture-monitor-token")
+
+    monkeypatch.setattr(runtime, "build_connection_credential", lambda *_: FixtureCredential())
+
+    def build(reply, *, route="configured"):
+        def requester(method, url, **kwargs):
+            requests.append((method, url, kwargs))
+            if len(requests) > 1:
+                raise httpx.TransportError("fixture-repeat")
+            return reply()
+
+        if route == "remote":
+            # Keep all storage/reconciliation ports local while exercising the
+            # factory branch whose configuration would otherwise use a URI.
+            scoped = replace(config, output_dir="abfss://example@onelake.dfs.fabric.microsoft.com/root")
+            original = runtime.build_connection_ingestion
+            registry = runtime.ConnectionRegistry
+            service_factory = runtime.SubscriptionOnboardingService
+            monkeypatch.setattr(runtime, "ConnectionRegistry", lambda _: registry(tmp_path))
+            monkeypatch.setattr(
+                runtime, "SubscriptionOnboardingService",
+                lambda _root, **kwargs: service_factory(tmp_path, **kwargs),
+            )
+
+            def no_remote_store(runtime_config, conn, resolver, **options):
+                source = original(config, conn, resolver, **options).source
+                return SimpleNamespace(source=source)
+
+            monkeypatch.setattr(runtime, "build_connection_ingestion", no_remote_store)
+        else:
+            scoped = config
+        if route in {"unbound", "partitioned"}:
+            ingestion = runtime.build_connection_ingestion(
+                scoped, connection, retirement_safe_partitioning=route == "partitioned"
+            )
+        else:
+            service = runtime.build_onboarding_service(scoped, resolver=SimpleNamespace())
+            ingestion = service.sync_coordinator.ingestion_factory(connection)
+        source = ingestion.source
+        assert type(source.arg) is AzureResourceGraphClient
+        source.arg.requester = requester
+        source.arg.retry_sleep = lambda _: None
+        if route == "cli":
+            runner = FakeRunner([CommandResult(0, json.dumps(_monitor_page([])), "")])
+            source.arg = AzureCliArgClient(runner)
+        if route == "custom":
+            def legacy_query(*args):
+                requests.append(("legacy", "", {}))
+                return []
+            source.arg = SimpleNamespace(query=legacy_query)
+        return source
+
+    def assert_send(count):
+        assert len(requests) == count
+        assert token_calls == ["https://management.azure.com/.default"] * count
+        for method, url, args in requests:
+            assert (method, url) == (
+                "POST", "https://management.azure.com/providers/Microsoft.ResourceGraph/resources",
+            )
+            assert args["params"] == {"api-version": AzureResourceGraphClient.api_version}
+            assert args["headers"] == {
+                "Authorization": "Bearer fixture-monitor-token", "Content-Type": "application/json",
+            }
+            assert args["json"] == {
+                "subscriptions": [_MONITOR_SUB], "query": _MONITOR_QUERY, "options": {"$top": 21},
+            }
+
+    return build, assert_send, config
+
+
+def test_monitor_single_page_catalog_binding():
+    spec = _monitor_spec()
+    assert type(spec).__name__ == "MonitorAlertLineageSpec"
+    assert (spec.resource_id, spec.since, spec.until) == (_MONITOR_ROOT, _MONITOR_SINCE, _MONITOR_UNTIL)
+    assert spec.query == _MONITOR_QUERY
+    builder = query_catalog.monitor_alert_lineage_query
+    for since, root in (
+        (_MONITOR_SINCE.replace(tzinfo=None), _MONITOR_ROOT),
+        (_MONITOR_SINCE - timedelta(seconds=1), _MONITOR_ROOT),
+        (_MONITOR_SINCE, _MONITOR_ROOT + "/"),
+    ):
+        with pytest.raises(ValueError):
+            builder(root, since, _MONITOR_UNTIL)
+
+
+@pytest.mark.parametrize("positive", [True, False], ids=["exact-request", "verified-empty"])
+def test_monitor_single_page_wired_acquisition(monitor_single_page_harness, positive):
+    build, assert_send, config = monitor_single_page_harness
+    row = {
+        "id": _MONITOR_ID, "type": "microsoft.alertsmanagement/alerts",
+        "tenantId": _MONITOR_TENANT, "subscriptionId": _MONITOR_SUB,
+        "properties": {"essentials": {
+            "targetResource": _MONITOR_ROOT, "startDateTime": "2026-12-22T11:00:00Z",
+            "severity": "Sev2", "alertState": "New",
+        }},
+    }
+    source = build(lambda: httpx.Response(200, json=_monitor_page([row] if positive else [])))
+    result = _acquire_monitor(source)
+    assert isinstance(result, AcquisitionSuccess)
+    assert result.rows == ((row,) if positive else ())
+    assert result.scope == (_MONITOR_SUB,) and result.connection_id == "example-monitor"
+    assert result.query_name == result.source_family == "monitor_alert_lineage"
+    paging = result.paging
+    assert (paging.pages_fetched, paging.max_pages, paging.page_size, paging.row_count) == (
+        1, 1, 21, int(positive),
+    )
+    assert paging.complete and paging.provider_verified and not paging.provider_count_conflict
+    assert str(source.monitor_lineage_binding.root) == connection_dataset_root(
+        config.output_dir, result.connection_id,
+    )
+    assert_send(1)
+
+
+@pytest.mark.parametrize(("payload", "expected"), [
+    ({**_monitor_page([]), "$skipToken": "fixture-next"}, "paging_incomplete"),
+    ({**_monitor_page([]), "skipToken": ""}, "paging_incomplete"),
+    ({**_monitor_page([]), "resultTruncated": "true"}, "paging_incomplete"),
+    ({**_monitor_page([]), "result_truncated": True}, "malformed_response"),
+    ({"data": [], "resultTruncated": False}, "malformed_response"),
+    ({"data": [], "count": 0, "totalRecords": 0}, "malformed_response"),
+    ({**_monitor_page([]), "count": True}, "malformed_response"),
+    ({**_monitor_page([]), "count": 1}, "malformed_response"),
+    ({**_monitor_page([]), "totalRecords": 1}, "malformed_response"),
+    ({**_monitor_page([]), "total_records": 1}, "malformed_response"),
+    (_monitor_page([{"id": f"example-{i}"} for i in range(21)]), "paging_incomplete"),
+    (_monitor_page([None]), "malformed_response"),
+    ([], "malformed_response"),
+], ids=[
+    "continuation", "empty-alias", "truncation", "truncation-conflict", "missing-count",
+    "missing-truncation", "bool-count", "page-count-conflict", "total-conflict", "alias-conflict",
+    "sentinel-overflow", "non-object-row", "unstructured-page",
+])
+def test_monitor_single_page_incomplete_reply(monitor_single_page_harness, payload, expected):
+    build, assert_send, _ = monitor_single_page_harness
+    source = build(lambda: httpx.Response(200, json=payload))
+    result = _acquire_monitor(source)
+    assert isinstance(result, AcquisitionFailure)
+    assert result.error_code == expected
+    assert not hasattr(result, "rows")
+    assert_send(1)
+
+
+@pytest.mark.parametrize("reply", [
+    httpx.Response(206, json=_monitor_page([])),
+    httpx.Response(200, content=b'{"data":[],"count":0,"count":0,"totalRecords":0,"resultTruncated":false}'),
+], ids=["partial-status", "duplicate-page-member"])
+def test_monitor_single_page_requires_unambiguous_completed_response(monitor_single_page_harness, reply):
+    build, assert_send, _ = monitor_single_page_harness
+    result = _acquire_monitor(build(lambda: reply))
+    assert isinstance(result, AcquisitionFailure)
+    assert not hasattr(result, "rows")
+    assert_send(1)
+
+
+@pytest.mark.parametrize(("fault", "expected"), [
+    (403, "authorization_failed"), (429, "provider_unavailable"), (503, "provider_unavailable"),
+    ("transport", "provider_unavailable"), ("timeout", "provider_timeout"),
+    ("decode", "malformed_response"),
+])
+def test_monitor_single_page_private_failure_diagnostics(
+    monitor_single_page_harness, caplog, fault, expected,
+):
+    build, assert_send, _ = monitor_single_page_harness
+    marker = "benign-fixture-detail"
+
+    def reply():
+        if fault == "transport":
+            raise httpx.ConnectError(marker)
+        if fault == "timeout":
+            raise httpx.ReadTimeout(marker)
+        return httpx.Response(200 if fault == "decode" else fault, text=marker)
+
+    source = build(reply)
+    result = _acquire_monitor(source)
+    assert isinstance(result, AcquisitionFailure)
+    assert result.error_code == expected
+    assert result.error_summary == safe_error_summary(AcquisitionFailureCode(expected))
+    records = [record for record in caplog.records if record.name == "onboarding.discovery_source"]
+    assert len(records) == 1
+    assert records[0].exc_info is None and records[0].args == (expected,)
+    assert records[0].getMessage() == f"Private Monitor acquisition unavailable: {expected}"
+    for protected in (marker, "fixture-monitor-token", _MONITOR_ROOT, "management.azure.com"):
+        assert protected not in caplog.text
+    assert_send(1)
+
+
+@pytest.mark.parametrize("invalid", [
+    "query", "projection", "limit", "window", "group-skip", "empty-scope",
+    "extra-scope", "foreign-scope", "name-only", "family-only", "version-only",
+])
+def test_monitor_single_page_request_refusal(monitor_single_page_harness, invalid):
+    build, assert_send, _ = monitor_single_page_harness
+    source = build(lambda: httpx.Response(200, json=_monitor_page([])))
+    spec, scope = _monitor_spec(), [_MONITOR_SUB]
+    match invalid:
+        case "query":
+            spec = replace(spec, query="AlertsManagementResources")
+        case "projection":
+            spec = replace(spec, query=spec.query.replace("project id", "project properties, id"))
+        case "limit":
+            spec = replace(spec, query=spec.query.replace("take 21", "take 22"))
+        case "window":
+            if hasattr(spec, "until"):
+                spec = replace(spec, until=spec.until + timedelta(seconds=1))
+            else:
+                spec = replace(spec, query=spec.query.replace("22T12", "22T13"))
+        case "group-skip":
+            spec = replace(spec, scope="management_groups")
+        case "empty-scope":
+            scope = []
+        case "extra-scope":
+            scope = [_MONITOR_SUB, _MONITOR_SUB]
+        case "foreign-scope":
+            scope = [_MONITOR_TENANT]
+        case "name-only":
+            spec = QuerySpec(spec.name, spec.table, spec.query, False)
+        case "family-only":
+            spec = QuerySpec("other", spec.table, spec.query, False, source_family=spec.source_family)
+        case "version-only":
+            spec = QuerySpec("other", spec.table, spec.query, False, version=spec.version)
+    result = _acquire_monitor(source, spec, scope)
+    assert isinstance(result, AcquisitionFailure)
+    assert_send(0)
+
+
+@pytest.mark.parametrize("route", ["unbound", "partitioned", "cli", "custom", "remote"])
+def test_monitor_single_page_routing_refusal(monitor_single_page_harness, route):
+    build, assert_send, _ = monitor_single_page_harness
+    source = build(lambda: httpx.Response(200, json=_monitor_page([])), route=route)
+    result = _acquire_monitor(source)
+    assert isinstance(result, AcquisitionFailure)
+    assert_send(0)
+    if route == "cli":
+        assert source.arg.runner.commands == []
+
+
+def test_monitor_single_page_configured_source_without_publisher_permit(monitor_single_page_harness):
+    build, assert_send, _ = monitor_single_page_harness
+    source = build(lambda: pytest.fail("No private request is authorized"))
+    assert isinstance(source.fetch([_monitor_spec()], [_MONITOR_SUB])["monitor_alert_lineage"], AcquisitionFailure)
+    assert_send(0)
+
+
+def test_monitor_single_page_transport_logs_stay_private(monitor_single_page_harness, monkeypatch, caplog):
+    build, _, _ = monitor_single_page_harness
+    source = build(lambda: pytest.fail("Use the fixture-backed default request"))
+    from httpx import _api
+
+    requests = []
+    client_type = httpx.Client
+
+    def reply(request):
+        requests.append(request)
+        logging.getLogger("httpcore.connection").debug("benign-transport-marker")
+        return httpx.Response(503, json={"fixture": "unavailable"})
+
+    monkeypatch.setattr(_api, "Client", lambda **options: client_type(
+        transport=httpx.MockTransport(reply), **options,
+    ))
+    source.arg.requester = _api.request
+    with caplog.at_level(logging.DEBUG):
+        fail = _acquire_monitor(source)
+        assert isinstance(fail, AcquisitionFailure)
+        assert fail.error_code == AcquisitionFailureCode.PROVIDER_UNAVAILABLE
+        assert len(requests) == 1
+        assert not any(record.name in {"httpx", "httpcore.connection"} for record in caplog.records)
+        _api.request("GET", "https://example.invalid/ordinary-fixture")
+        assert "ordinary-fixture" in caplog.text
+        assert "benign-transport-marker" in caplog.text
+
+
+@pytest.mark.parametrize("json_error", [True, False], ids=["identity-error", "msal-non-json"])
+def test_monitor_single_page_credentials_log_only_safe_failure(monitor_single_page_harness, caplog, json_error):
+    build, assert_send, _ = monitor_single_page_harness
+    source = build(lambda: pytest.fail("No ARG request is authorized without a token"))
+    marker = "benign-auth-fixture-detail"
+    authority = f"https://login.microsoftonline.com/{_MONITOR_TENANT}"
+    token_url = f"{authority}/oauth2/v2.0/token"
+    tokens = []
+
+    class FixtureSession(requests.Session):
+        def request(self, method, url, **kwargs):
+            response = requests.Response()
+            response.url = url
+            if (method, url) == ("GET", f"{authority}/v2.0/.well-known/openid-configuration"):
+                response.status_code = 200
+                response.headers["Content-Type"] = "application/json"
+                body = json.dumps({
+                    "issuer": f"{authority}/v2.0", "token_endpoint": token_url,
+                    "authorization_endpoint": f"{authority}/oauth2/v2.0/authorize",
+                }).encode()
+            elif (method, url) == ("POST", token_url):
+                tokens.append(url)
+                response.status_code = 400
+                response.headers["Content-Type"] = "application/json" if json_error else "text/plain"
+                body = (
+                    json.dumps({"error": "invalid_client", "error_description": marker}) if json_error else marker
+                ).encode()
+            else:
+                pytest.fail("An unexpected credential endpoint was used")
+            response.raw = HTTPResponse(body=BytesIO(body), headers=response.headers, preload_content=False)
+            return response
+
+    transport = RequestsTransport(session=FixtureSession())
+    with ClientSecretCredential(
+        _MONITOR_TENANT, _MONITOR_SUB, "fixture-not-a-secret", transport=transport,
+        disable_instance_discovery=True, retry_total=0,
+    ) as credential, caplog.at_level(logging.DEBUG):
+        source.arg.credential = credential
+        result = _acquire_monitor(source)
+        assert isinstance(result, AcquisitionFailure)
+        assert result.error_code == AcquisitionFailureCode.AUTHORIZATION_FAILED
+        assert tokens == [token_url]
+        assert marker not in caplog.text
+        assert not any(record.exc_info for record in caplog.records)
+        caplog.clear()
+        with pytest.raises(ClientAuthenticationError):
+            credential.get_token("https://management.azure.com/.default")
+        assert marker in caplog.text
+    assert_send(0)
+
+
+def test_monitor_single_page_unexpected_failure_has_distinct_private_reason(monitor_single_page_harness, caplog):
+    build, assert_send, _ = monitor_single_page_harness
+
+    def fail():
+        raise ValueError("benign-unexpected-marker")
+
+    result = _acquire_monitor(build(fail))
+    assert isinstance(result, AcquisitionFailure)
+    assert result.reason == "unexpected_private_failure"
+    assert result.error_summary == safe_error_summary(AcquisitionFailureCode.PROVIDER_UNAVAILABLE)
+    assert "unexpected_private_failure" in caplog.text and "benign-unexpected-marker" not in caplog.text
+    assert_send(1)
+
+
+@pytest.mark.parametrize(("lost", "expected"), [
+    ("lease", AcquisitionFailureCode.AUTHORIZATION_FAILED),
+    ("deadline", AcquisitionFailureCode.PROVIDER_TIMEOUT),
+    ("revoked", AcquisitionFailureCode.PROVIDER_TIMEOUT),
+])
+def test_monitor_single_page_requires_active_permit_after_getting_token(
+    monitor_single_page_harness, monkeypatch, lost, expected,
+):
+    build, _, _ = monitor_single_page_harness
+    source = build(lambda: pytest.fail("No private request is authorized"))
+    binding = source.monitor_lineage_binding
+    local_clock = [0.0]
+    monkeypatch.setattr(query_catalog, "monotonic", lambda: local_clock[0])
+
+    def credential(*_):
+        if lost == "lease":
+            lock.__exit__(None, None, None)
+        elif lost == "deadline":
+            local_clock[0] = 10.0
+        else:
+            permit.revoke()
+        return "benign-fixture-token"
+
+    monkeypatch.setattr(source.arg, "_access_token", credential)
+    lock = RunLock(binding.root)
+    lock.__enter__()
+    try:
+        permit = query_catalog.MonitorLineageSendPermit(binding, _monitor_spec(), "fixture-run", 10.0, lock.assert_held)
+        result = source.fetch([_monitor_spec()], [_MONITOR_SUB], monitor_permit=permit)["monitor_alert_lineage"]
+        assert isinstance(result, AcquisitionFailure)
+        assert result.error_code == expected
+    finally:
+        if lost != "lease":
+            lock.__exit__(None, None, None)
+
+
+def test_monitor_single_page_permit_cannot_be_reused(monitor_single_page_harness):
+    build, assert_send, _ = monitor_single_page_harness
+    source = build(lambda: httpx.Response(200, json=_monitor_page([])))
+    binding, spec = source.monitor_lineage_binding, _monitor_spec()
+    with RunLock(binding.root) as lock:
+        permit = query_catalog.MonitorLineageSendPermit(binding, spec, "fixture-run", monotonic() + 10, lock.assert_held)
+        assert isinstance(source.fetch([spec], [_MONITOR_SUB], monitor_permit=permit)[spec.name], AcquisitionSuccess)
+        assert isinstance(source.fetch([spec], [_MONITOR_SUB], monitor_permit=permit)[spec.name], AcquisitionFailure)
+    assert_send(1)
+
+
+def test_monitor_single_page_discards_response_past_permit_deadline(monitor_single_page_harness, monkeypatch):
+    build, assert_send, _ = monitor_single_page_harness
+    local_clock = [0.0]
+    monkeypatch.setattr(query_catalog, "monotonic", lambda: local_clock[0])
+
+    def reply():
+        local_clock[0] = 10.0
+        return httpx.Response(200, json=_monitor_page([]))
+
+    source = build(reply)
+    binding, spec = source.monitor_lineage_binding, _monitor_spec()
+    with RunLock(binding.root) as lock:
+        permit = query_catalog.MonitorLineageSendPermit(binding, spec, "fixture-run", 10.0, lock.assert_held)
+        outcome = source.fetch([spec], [_MONITOR_SUB], monitor_permit=permit)[spec.name]
+    assert isinstance(outcome, AcquisitionFailure)
+    assert outcome.error_code == AcquisitionFailureCode.PROVIDER_TIMEOUT
+    assert_send(1)
+
+
+@pytest.mark.parametrize(("expired", "expected"), [
+    ("deadline", AcquisitionFailureCode.PROVIDER_TIMEOUT),
+    ("revoked", AcquisitionFailureCode.PROVIDER_TIMEOUT),
+    ("lease", AcquisitionFailureCode.AUTHORIZATION_FAILED),
+])
+def test_monitor_single_page_rechecks_permit_at_result_acceptance(monitor_single_page_harness, monkeypatch, expired, expected):
+    build, assert_send, _ = monitor_single_page_harness
+    source = build(lambda: httpx.Response(200, json=_monitor_page([])))
+    binding, spec = source.monitor_lineage_binding, _monitor_spec()
+    local_clock = [0.0]
+    monkeypatch.setattr(query_catalog, "monotonic", lambda: local_clock[0])
+    observations = iter((False, True))
+    lease_current = True
+
+    def assert_lease():
+        if not lease_current:
+            raise PermissionError("fixture lease expired")
+
+    def observed_at():
+        nonlocal lease_current
+        if next(observations):
+            if expired == "deadline":
+                local_clock[0] = 10.0
+            elif expired == "revoked":
+                permit.revoke()
+            else:
+                lease_current = False
+        return _MONITOR_UNTIL
+
+    source.clock = observed_at
+    permit = query_catalog.MonitorLineageSendPermit(binding, spec, "fixture-run", 10.0, assert_lease)
+    outcome = source.fetch([spec], [_MONITOR_SUB], monitor_permit=permit)[spec.name]
+    assert isinstance(outcome, AcquisitionFailure)
+    assert outcome.error_code == expected
+    assert not hasattr(outcome, "rows")
+    assert_send(1)
+
+
+def test_monitor_single_page_wait_uses_only_remaining_permit_budget(monitor_single_page_harness, monkeypatch):
+    build, assert_send, _ = monitor_single_page_harness
+    source = build(lambda: httpx.Response(200, json=_monitor_page([])))
+    binding, spec = source.monitor_lineage_binding, _monitor_spec()
+    monkeypatch.setattr(query_catalog, "monotonic", lambda: 4.0)
+    actual_wait = discovery_source.as_completed
+    timeouts = []
+
+    def wait(futures, *, timeout):
+        timeouts.append(timeout)
+        return actual_wait(futures, timeout=timeout)
+
+    monkeypatch.setattr(discovery_source, "as_completed", wait)
+    with RunLock(binding.root) as lock:
+        permit = query_catalog.MonitorLineageSendPermit(binding, spec, "fixture-run", 10.0, lock.assert_held)
+        outcome = source.fetch([spec], [_MONITOR_SUB], monitor_permit=permit)[spec.name]
+    assert isinstance(outcome, AcquisitionSuccess)
+    assert timeouts == [6.0]
+    assert_send(1)
 
 
 @dataclass
