@@ -31,6 +31,7 @@ const WORKBENCH_NAV = [
   { href: "/copilot", label: "Copilot", short: "AI" },
   { href: "/governance", label: "Governance", short: "G" },
   { href: "/connections", label: "Data & integrations", short: "D" },
+  { href: "/settings", label: "Settings", short: "SE" },
 ] as const;
 
 function isActive(pathname: string, href: string): boolean {

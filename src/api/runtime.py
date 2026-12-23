@@ -28,6 +28,8 @@ from functools import cache
 from pathlib import Path
 from typing import Any
 
+from azure.core.exceptions import AzureError
+
 from api.exposure_refresh import ExposurePatchRefreshCoordinator
 from fabric.auth import FabricAuthConfig, build_credential
 from fabric.config import (
@@ -42,6 +44,7 @@ from fabric.runtime import FabricRuntime, build_runtime
 from fabric.sql_endpoint import require_exposure_ready
 from fabric_pipelines.gold_grounding_contract import parse_gold_grounded_findings
 from intelligence.governance import EnterpriseSettingsStore
+from intelligence.governance.settings import PATCH_EXECUTION_KEY, PatchExecutionPolicy
 from intelligence.health.service import ResourceHealthService
 from intelligence.incidents.incident_engine import IncidentEngine
 from intelligence.vulnerability.connector import (
@@ -148,6 +151,8 @@ from operations.patching import (
     PatchingService,
     UnconfiguredPatchExecutionAdapter,
 )
+from operations.patching.adapters import PatchExecutionResult
+from operations.patching.models import OPERATION_INSTALL_PATCHES, PatchRun, PatchTarget
 from operations.tools import FabricIQToolAdapter
 from operations.workload_logging_policy import WorkloadLoggingPolicyStore
 from semantic.hybrid_query import HybridQueryService
@@ -4019,6 +4024,11 @@ class _ConnectionScopedPatchExecutionAdapter:
         self._router = router
 
     def submit(self, run: Any, target: Any) -> Any:
+        return self._submit(run, target)
+
+    def _submit(
+        self, run: PatchRun, target: PatchTarget, *, before_submit: Callable[[], None] | None = None,
+    ) -> PatchExecutionResult:
         try:
             subscription_id = str(
                 getattr(target, "subscription_id", "") or ""
@@ -4039,7 +4049,56 @@ class _ConnectionScopedPatchExecutionAdapter:
             ) from exc
         from operations.patching.azure_adapter import AzureArmPatchExecutionAdapter
 
-        return AzureArmPatchExecutionAdapter(credential).submit(run, target)
+        adapter = AzureArmPatchExecutionAdapter(credential)
+        if before_submit is None:
+            return adapter.submit(run, target)
+        return adapter.submit(run, target, before_submit=before_submit)
+
+
+class _PolicyScopedPatchExecutionAdapter(_ConnectionScopedPatchExecutionAdapter):
+    """Recheck the durable, exact-target window at each submission."""
+
+    def submit(self, run: PatchRun, target: PatchTarget) -> PatchExecutionResult:
+        def recheck() -> None:
+            self._require_policy(run, target)
+
+        recheck()
+        return self._submit(run, target, before_submit=recheck)
+
+    @staticmethod
+    def _require_policy(run: PatchRun, target: PatchTarget) -> None:
+        try:
+            settings = _settings_store().read_versioned()
+            policy = PatchExecutionPolicy.model_validate(
+                settings["agent_policy"][PATCH_EXECUTION_KEY]
+            )
+            state = policy.state(datetime.now(UTC)) if settings["persistent"] else "disabled"
+        except (AzureError, OSError, RuntimeError, ValueError) as exc:
+            _LOGGER.warning("patch execution policy unavailable (%s)", type(exc).__name__)
+            raise PatchExecutionUnavailable(
+                "Could not read the durable patch execution policy.",
+                provider_submitted=False,
+                failure_class="internal_validation",
+            ) from exc
+        if state != "eligible":
+            raise PatchExecutionUnavailable(
+                f"Patch execution policy is {state}; see Settings > Remediation execution.",
+                provider_submitted=False,
+                failure_class="target_precondition",
+            )
+        if (
+            run.operation != OPERATION_INSTALL_PATCHES
+            or not target.target_id.isascii()
+            or not target.subscription_connection.isascii()
+            or target.target_id.casefold() != policy.target_id.casefold()
+            or target.subscription_connection.casefold() != policy.connection_id.casefold()
+            or (target.subscription_id or policy.subscription_id).casefold() != policy.subscription_id.casefold()
+        ):
+            raise PatchExecutionUnavailable(
+                "The approved patch is outside the configured target and connection.",
+                provider_submitted=False,
+                failure_class="target_precondition",
+            )
 
 
 class _ConnectionScopedDefenderConfigurationAdapter:
@@ -4262,19 +4321,23 @@ def _sre_agent_managed_identity_credential(client_id: str) -> Any:
     return ManagedIdentityCredential(client_id=client_id)
 
 
+def patch_execution_deployment_mode() -> str:
+    return (os.environ.get(ENV_PATCH_EXECUTION) or "").strip().casefold()
+
+
 def _patch_execution_adapter(
     onboarding: SubscriptionOnboardingService,
     scope: Scope | None = None,
 ) -> Any:
     """Resolve the configured execution backend.
 
-    Defaults to the refusing adapter: triggering real Azure writes must be an
-    explicit deployment decision, never an accident of configuration. Setting
-    ``AIOPS_PATCH_EXECUTION=azure`` opts a deployment in to live ARM calls.
-    ``AIOPS_PATCH_EXECUTION=sre-agent`` separately opts in to the pre-created
-    SRE HTTP-trigger path and requires its complete fail-closed configuration.
+    The default permits only an active, exact-target governance policy.
+    Explicit deployment modes retain their existing behavior; an unrecognized
+    mode, including ``off``, refuses all submissions.
     """
-    mode = (os.environ.get(ENV_PATCH_EXECUTION) or "").strip().casefold()
+    mode = patch_execution_deployment_mode()
+    if not mode:
+        return _PolicyScopedPatchExecutionAdapter(_ConnectionCredentialRouter(onboarding, scope))
     if mode == "sre-agent":
         from operations.patching.sre_agent_adapter import (
             SreAgentPatchExecutionAdapter,
@@ -5474,7 +5537,9 @@ def build_context() -> ApiContext:
             completion_clock=time.time,
         )
 
-    def hybrid_patching(subscription_ids: list[str]) -> PatchingService | None:
+    def hybrid_patching(
+        subscription_ids: list[str], *, scope: Scope | None = None,
+    ) -> PatchingService | None:
         service = hybrid_vulnerability(subscription_ids)
         if service is None:
             return None
@@ -5483,7 +5548,10 @@ def build_context() -> ApiContext:
             store=_patch_run_store,
             adapter=_patch_execution_adapter(
                 onboarding,
-                Scope.from_mapping({"subscription": subscription_ids}),
+                Scope.from_mapping({
+                    "subscription": subscription_ids,
+                    "subscription_connection": scope.values("subscription_connection") if scope else (),
+                }),
             ),
             require_human_approval=_require_human_approval,
             allow_self_approval=_allow_self_approval,
@@ -5521,7 +5589,7 @@ def build_context() -> ApiContext:
             default_all=scope.is_unrestricted(),
         )
         if subscription_ids:
-            return hybrid_patching(subscription_ids)
+            return hybrid_patching(subscription_ids, scope=scope)
         return providers.get("patching", optional=True)
 
     def _target_evidence_refresher(subscription_id: str, target_id: str) -> dict[str, Any] | None:

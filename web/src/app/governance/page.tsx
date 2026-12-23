@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { CopilotDrawer } from "@/components/ui/CopilotDrawer";
 import { CopilotDrawerButton } from "@/components/ui/CopilotDrawerButton";
@@ -19,7 +20,7 @@ import { governanceApi } from "@/lib/services";
 import { useColumnFilters } from "@/lib/table-column-filters";
 import type { AccessReviewPack, AuditExportPack, Envelope } from "@/lib/types";
 import { CopilotInsights } from "@/components/ui/CopilotInsights";
-import { EDITABLE_POLICY_SECTIONS, GovernanceSettingsEditor } from "@/components/GovernanceSettingsEditor";
+import { EDITABLE_POLICY_SECTIONS } from "@/components/GovernanceSettingsEditor";
 import { GovernanceRetainedExports } from "@/components/GovernanceRetainedExports";
 import { GovernanceCampaigns } from "@/components/GovernanceCampaigns";
 
@@ -317,10 +318,10 @@ export default function GovernancePage() {
             <div>
               <h2>Enterprise administration</h2>
               <p>
-                Roles, taxonomies, and the onboarding, architecture, agent, and
-                retention policies applied across the workbench.
+                Review enterprise roles here. Workbench policy flags are managed in Settings.
               </p>
             </div>
+            <Link href="/settings" className="button">Open Settings</Link>
           </div>
           <div className="card-body">
             {settings.error ? (
@@ -392,8 +393,6 @@ export default function GovernancePage() {
                   onPageSizeChange={rolesPaging.setPageSize}
                   label="roles"
                 />
-
-                <GovernanceSettingsEditor scope={scope} />
               </>
             )}
           </div>

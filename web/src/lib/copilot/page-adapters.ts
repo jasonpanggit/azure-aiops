@@ -140,7 +140,7 @@ export type CopilotRouteDisposition =
   | { kind: "excluded"; reason: string };
 
 /**
- * Exhaustive disposition for all reviewed routes, including inventory drilldown.
+ * Exhaustive disposition for all reviewed Workbench routes.
  *
  * The Plan 11-16 filesystem gate compares these keys to
  * `web/src/app/**\/page.tsx` so no route can ship without exactly one reviewed
@@ -193,6 +193,10 @@ export const COPILOT_ROUTE_DISPOSITIONS: Record<string, CopilotRouteDisposition>
     kind: "excluded",
     reason:
       "Read-only published-asset navigation; no reviewed retained evidence snapshot and selected-asset tool contract exists for this drilldown. Governed inventory Copilot remains on /inventory; raw asset responses must not be passed as model evidence.",
+  },
+  "/settings": {
+    kind: "excluded",
+    reason: "Operator-reviewed policy administration; settings and pending edits are not Copilot investigation evidence.",
   },
 };
 

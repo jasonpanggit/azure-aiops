@@ -195,9 +195,10 @@ Do not enable the flag until the pre-created Review trigger,
 agent-scoped caller role have all been reviewed. Enabling or applying this
 configuration is an Azure write and is outside this source-only change.
 
-When the flag is false, Terraform omits `AIOPS_PATCH_EXECUTION`; it no longer
-forces direct ARM mode. The application therefore retains its refusing
-default. `AIOPS_SRE_AGENT_ENDPOINT` may remain configured during rollback so
+When the flag is false, Terraform omits `AIOPS_PATCH_EXECUTION`; it does not
+force direct ARM mode. Patch submission remains disabled unless an unexpired,
+exact-target [Governance policy](OPERATIONS_API.md#remediation-execution-policy)
+allows it. `AIOPS_SRE_AGENT_ENDPOINT` may remain configured during rollback so
 already-persisted SRE attempts can continue read-only thread verification.
 
 ## Draft: live-trigger readiness
@@ -542,8 +543,9 @@ representations and still requires the exact secret reference.
    `provider_operation`, and post-terminal refreshed evidence that reconciles
    every selected patch as clean. Prompt prose is never acceptance evidence.
 
-Rollback switches API traffic to a prior revision where
-`AIOPS_PATCH_EXECUTION` is absent/refusing, or applies a separately approved
+Rollback switches API traffic to a prior revision with no active patch policy
+and `AIOPS_PATCH_EXECUTION` absent, or with `AIOPS_PATCH_EXECUTION=off`. It can
+also apply a separately approved
 configuration with `enable_sre_agent_patch_execution=false` and
 `enable_sre_agent_patch_rbac=false` and
 `retain_sre_agent_thread_verification=true`. This removes trigger write and

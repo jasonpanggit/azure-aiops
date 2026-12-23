@@ -24,6 +24,7 @@ Design constraints that are deliberate:
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any, Protocol
 from urllib.parse import quote
 
@@ -160,12 +161,18 @@ class AzureArmPatchExecutionAdapter:
             )
         return str(value)
 
-    def _post(self, path: str, api_version: str, body: dict[str, Any] | None) -> httpx.Response:
+    def _post(
+        self, path: str, api_version: str, body: dict[str, Any] | None,
+        *, before_submit: Callable[[], None] | None = None,
+    ) -> httpx.Response:
         url = f"{self._endpoint}{path}?api-version={api_version}"
         headers = {
             "Authorization": f"Bearer {self._token()}",
             "Content-Type": "application/json",
         }
+        # Identity resolution can outlast the remaining policy window.
+        if before_submit is not None:
+            before_submit()
         client = self._client or httpx.Client(timeout=self._timeout)
         try:
             return client.post(url, headers=headers, json=body)
@@ -187,13 +194,15 @@ class AzureArmPatchExecutionAdapter:
 
     # -- Adapter protocol -------------------------------------------------
 
-    def submit(self, run: PatchRun, target: PatchTarget) -> PatchExecutionResult:
+    def submit(
+        self, run: PatchRun, target: PatchTarget, *, before_submit: Callable[[], None] | None = None,
+    ) -> PatchExecutionResult:
         if run.operation == OPERATION_NODE_IMAGE_UPGRADE:
             path, api_version, body = self._node_image_request(run, target)
         else:
             path, api_version, body = self._install_patches_request(run, target)
 
-        response = self._post(path, api_version, body)
+        response = self._post(path, api_version, body, before_submit=before_submit)
         if response.status_code >= 400:
             raise PatchExecutionUnavailable(
                 f"Azure rejected the patch request ({response.status_code}): "
