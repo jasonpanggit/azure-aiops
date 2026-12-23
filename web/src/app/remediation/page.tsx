@@ -1210,7 +1210,7 @@ function RemediationWorkspace({ effectiveScope }: { effectiveScope: ScopeSelecti
       anchor.click();
       URL.revokeObjectURL(url);
       setEvidenceExportMessage(
-        `Evidence package exported. Independent review remains pending. SHA-256 ${evidenceExport.manifest.package_sha256}`,
+        `Evidence package exported. SHA-256 ${evidenceExport.manifest.package_sha256}`,
       );
     } catch (error) {
       setEvidenceExportMessage(
@@ -1795,7 +1795,7 @@ function RemediationWorkspace({ effectiveScope }: { effectiveScope: ScopeSelecti
                             <h3>{workflow.action.family === "patch" ? "Approve selected patches and run" : "Authorize and run once"}</h3>
                             <p>
                               Your approval and this single run are recorded together under your identity. Provider
-                              success remains separate from independent review.
+                              success is verified separately after the run.
                             </p>
                             {!workflow.approval.can_approve && (
                               <p className="callout callout-warning" role="status">
@@ -1940,18 +1940,18 @@ function RemediationWorkspace({ effectiveScope }: { effectiveScope: ScopeSelecti
                             decisions={workflow.approval.decisions}
                             onCheckReconciliation={() => polling.checkNow()}
                           />
-                          <section className="remediation-evidence-export" aria-label="Independent review evidence">
-                            <h3>Independent review: pending</h3>
+                          <section className="remediation-evidence-export" aria-label="Evidence package">
+                            <h3>Evidence package</h3>
                             <p>
-                              Provider outcome does not complete independent review. Export the exact execution
-                              evidence for a separate, read-only reviewer session.
+                              Export the exact execution record, with its preview, approval and provider
+                              evidence, as a digest-bound file.
                             </p>
                             <button
                               type="button"
                               className="button button-quiet"
                               onClick={() => void exportEvidencePackage()}
                             >
-                              Export pending evidence package
+                              Export evidence package
                             </button>
                             {evidenceExportMessage && <p role="status">{evidenceExportMessage}</p>}
                           </section>
