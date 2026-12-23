@@ -5530,9 +5530,10 @@ describe("reviewed-route Copilot disposition gate (COP-02, COP-03)", () => {
     .sort();
   const registeredRoutes = Object.keys(COPILOT_ROUTE_DISPOSITIONS).sort();
 
-  it("discovers the original 28 reviewed routes plus the inventory asset drilldown", () => {
-    expect(discoveredRoutes).toHaveLength(29);
+  it("discovers all 30 reviewed routes, including inventory drilldown and Settings", () => {
+    expect(discoveredRoutes).toHaveLength(30);
     expect(discoveredRoutes).toContain("/inventory/assets");
+    expect(discoveredRoutes).toContain("/settings");
   });
 
   it("makes the registry route inventory equal the filesystem inventory exactly", () => {
@@ -5556,7 +5557,7 @@ describe("reviewed-route Copilot disposition gate (COP-02, COP-03)", () => {
     for (const route of registeredRoutes) {
       counts[COPILOT_ROUTE_DISPOSITIONS[route].kind] += 1;
     }
-    expect(counts).toEqual({ integrated: 23, dedicated: 3, redirect: 1, excluded: 2 });
+    expect(counts).toEqual({ integrated: 23, dedicated: 3, redirect: 1, excluded: 3 });
   });
 
   it("names /copilot, /investigate, and /agents as the dedicated surfaces", () => {
@@ -5577,17 +5578,18 @@ describe("reviewed-route Copilot disposition gate (COP-02, COP-03)", () => {
     expect(Object.prototype.hasOwnProperty.call(CORE_COPILOT_PAGE_ADAPTERS, "/vulnerabilities")).toBe(false);
   });
 
-  it("excludes navigation-only search and asset drilldown until reviewed evidence contracts exist", () => {
+  it("excludes navigation-only search and asset drilldown, and operator policy editing", () => {
     const excluded = registeredRoutes.filter(
       (route) => COPILOT_ROUTE_DISPOSITIONS[route].kind === "excluded",
     );
-    expect(excluded).toEqual(["/inventory/assets", "/search"]);
+    expect(excluded).toEqual(["/inventory/assets", "/search", "/settings"]);
     const disposition = COPILOT_ROUTE_DISPOSITIONS["/search"];
     expect(
       disposition.kind === "excluded" && /evidence/i.test(disposition.reason),
     ).toBe(true);
     const assets = COPILOT_ROUTE_DISPOSITIONS["/inventory/assets"];
     expect(assets.kind === "excluded" && /retained evidence snapshot.*selected-asset tool contract/i.test(assets.reason)).toBe(true);
+    expect(copilotPageDisposition("/settings")).toBe("excluded");
   });
 
   it("anchors every integrated route on a declared Copilot page kind", () => {
