@@ -1,0 +1,1141 @@
+{
+  "registry_version": "fabric-iq-live-validator-schemas.v1",
+  "description": "Exact input/output schema IDs, required fields, path roles and immutable-write policy for every verb of scripts/validate_native_fabric_live.py. Sole owner: Phase 03.8 Plan 01. Later plans consume this registry; they never duplicate its checks.",
+  "immutable_write_policy": "atomic-create-if-absent",
+  "normalization": {
+    "content_sha256": "sha256 of canonical JSON (sorted keys, compact separators, UTF-8) of the artifact excluding content_sha256 and signatures; signatures sign this digest",
+    "actions_sha256": "sha256 of canonical JSON of the actions list sorted by (resource_address, kind, action)",
+    "addresses_sha256": "sha256 of canonical JSON of the sorted resource_address list",
+    "config_sha256": "sha256 of canonical JSON of the sorted [resource_address, config_sha256] pairs",
+    "image_binding": "sha256 of canonical JSON {image: registry_digest, predecessor: predecessor_digest}",
+    "parent_manifest_sha256": "sha256 of the newline-joined sorted names in the parent directory, excluding governed ownership paths, __pycache__, .pytest_cache, .DS_Store and .tmp-* names",
+    "signatures": "structural binding only (role set, distinct signers, digest, freshness); cryptographic identity verification belongs to the signing checkpoint"
+  },
+  "cli_common_flags": {
+    "--producer": "optional on every verb that creates an artifact; must be one of the output schema's registered producers (defaults to the first)"
+  },
+  "limits": {
+    "max_json_bytes": 1048576,
+    "max_binary_bytes": 67108864,
+    "max_validity_days": 60,
+    "clock_skew_seconds": 300
+  },
+  "reason_codes": [
+    "usage",
+    "switch_missing",
+    "path_invalid",
+    "path_unknown",
+    "path_symlink",
+    "path_duplicate",
+    "input_missing",
+    "input_too_large",
+    "json_invalid",
+    "schema_invalid",
+    "unsafe_content",
+    "digest_mismatch",
+    "binding_mismatch",
+    "output_exists",
+    "not_yet_valid",
+    "expired",
+    "signature_invalid",
+    "role_missing",
+    "status_not_executable",
+    "dependency_unqualified",
+    "baseline_invalid",
+    "ownership_violation",
+    "branch_mismatch",
+    "delegation_invalid",
+    "evidence_missing",
+    "threshold_not_met",
+    "interval_not_elapsed",
+    "authority_claimed",
+    "plan_mismatch",
+    "count_mismatch",
+    "reviewer_not_independent",
+    "preserved_missing",
+    "enabled_artifact_present",
+    "live_unavailable",
+    "tree_unclean",
+    "internal_error"
+  ],
+  "forbidden_keys": [
+    "token",
+    "access_token",
+    "refresh_token",
+    "id_token",
+    "bearer",
+    "authorization_header",
+    "headers",
+    "header",
+    "password",
+    "secret",
+    "client_secret",
+    "credential",
+    "credentials",
+    "prompt",
+    "prompts",
+    "question",
+    "questions",
+    "rows",
+    "row",
+    "exception",
+    "traceback",
+    "stack",
+    "resource_id",
+    "resource_ids",
+    "subscription_id",
+    "tenant_id",
+    "object_id",
+    "signed_url",
+    "sas",
+    "waiver",
+    "waived",
+    "deferral",
+    "deferred",
+    "conditional",
+    "human_needed",
+    "gaps",
+    "gaps_found"
+  ],
+  "forbidden_value_patterns": [
+    "Bearer ",
+    "client_secret",
+    "access_token",
+    "-----BEGIN",
+    "/subscriptions/",
+    "[?&]sig=",
+    "[?&]sv=",
+    "\\beyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}",
+    "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
+  ],
+  "ownership": {
+    "GATEWAY": [
+      "infra/terraform/apim-fabric-iq-obo.tf",
+      "infra/terraform/apim-policies/fabric-iq-obo.xml",
+      "tests/phase_03_8/test_gateway_obo.py"
+    ],
+    "API": [
+      "src/api/fabric_iq_auth.py",
+      "src/api/fabric_iq_delegation.py",
+      "tests/phase_03_8/test_api_obo.py"
+    ],
+    "SHARED": [
+      "src/api/dependencies.py",
+      "src/api/runtime.py",
+      "infra/terraform/foundry.tf",
+      "infra/terraform/container_apps.tf",
+      "infra/terraform/variables.tf"
+    ]
+  },
+  "scope_action_kinds": {
+    "control-plane": ["provider-connection", "toolbox"],
+    "rollout-alerts": ["rollout", "alert"],
+    "image-only": ["image"],
+    "activation-only": ["stage", "interlock"],
+    "canary": ["stage", "rate"],
+    "rollback": ["stage", "rate", "kill-switch", "interlock"]
+  },
+  "stage_final_paths": {
+    "shadow": ".planning/eval/fabric-iq/rollout/shadow-01/final.json",
+    "canary1": ".planning/eval/fabric-iq/rollout/canary1-01/final.json",
+    "canary2": ".planning/eval/fabric-iq/rollout/canary2-01/final.json"
+  },
+  "raw_paths": {
+    "tfplan": [".planning/eval/fabric-iq/cloud-plans/*.tfplan"]
+  },
+  "required_roles": {
+    "four_role": ["sre", "security", "governance", "fabric-steward"],
+    "final": ["sre", "security", "governance", "fabric-steward", "audit"]
+  },
+  "defs": {
+    "hash_map": {"type": "map", "key": "id", "values": "sha256", "min": 0, "max": 64},
+    "path_hash_map": {"type": "map", "key": "path", "values": "sha256", "min": 0, "max": 4096},
+    "int_map": {"type": "map", "key": "id", "values": "uint", "min": 0, "max": 64},
+    "number_map": {"type": "map", "key": "id", "values": "number", "min": 0, "max": 64},
+    "bool_map": {"type": "map", "key": "id", "values": "bool", "min": 0, "max": 64},
+    "path_list": {"type": "list", "items": "path", "min": 0, "max": 64},
+    "id_list": {"type": "list", "items": "id", "min": 0, "max": 64},
+    "hash_list": {"type": "list", "items": "sha256", "min": 0, "max": 64},
+    "baseline_file": {
+      "type": "object",
+      "required": {"path": "path", "baseline": "enum:EXISTING|ABSENT"},
+      "optional": {
+        "sha256": "sha256",
+        "parent_manifest_sha256": "sha256",
+        "required_markers": {"type": "list", "items": "id", "min": 0, "max": 16}
+      }
+    },
+    "baseline_files": {"type": "list", "items": "ref:baseline_file", "min": 1, "max": 32},
+    "branch_set": {"type": "object", "required": {"files": "ref:baseline_files"}, "optional": {}},
+    "delegation": {
+      "type": "object",
+      "required": {
+        "mode": "const:user-delegation",
+        "consent_recorded": "true",
+        "workspace_permissions_digest": "sha256",
+        "source_authorization_digest": "sha256",
+        "direct_managed_identity_allowed": "false"
+      },
+      "optional": {}
+    },
+    "phase_state": {
+      "type": "object",
+      "required": {
+        "phase": "id",
+        "plans": "uint",
+        "summaries": "uint",
+        "verification_status": "const:passed",
+        "verification_sha256": "sha256"
+      },
+      "optional": {}
+    },
+    "action": {
+      "type": "object",
+      "required": {
+        "resource_address": "address",
+        "kind": "enum:provider-connection|toolbox|rollout|alert|image|stage|interlock|rate|kill-switch",
+        "action": "enum:create|update|read|no-op|delete|replace",
+        "config_sha256": "sha256"
+      },
+      "optional": {}
+    },
+    "window": {
+      "type": "object",
+      "required": {
+        "start": "timestamp",
+        "end": "timestamp",
+        "provider_calls": "uint",
+        "display_calls": "uint",
+        "native_calls": "uint",
+        "off_kill": "bool"
+      },
+      "optional": {}
+    },
+    "item": {"type": "object", "required": {"case_id": "id", "label_sha256": "sha256"}, "optional": {}},
+    "items": {"type": "list", "items": "ref:item", "min": 1, "max": 512},
+    "probe_evidence": {
+      "type": "object",
+      "required": {
+        "mode": "enum:deployed-application|direct-agent",
+        "allowed_caller_ok": "bool",
+        "denied_caller_ok": "bool"
+      },
+      "optional": {}
+    },
+    "final_state": {
+      "type": "object",
+      "required": {"stage": "const:off", "kill_switch_armed": "true", "enabled_artifact_present": "false"},
+      "optional": {}
+    },
+    "signature_entry": {
+      "type": "object",
+      "required": {
+        "role": "id",
+        "signer_hash": "sha256",
+        "signed_at": "timestamp",
+        "signed_content_sha256": "sha256"
+      },
+      "optional": {}
+    }
+  },
+  "schemas": {
+    "fabric-iq-dependency-preflight.v1": {
+      "paths": [".planning/eval/fabric-iq/dependencies/preflight.v1.json"],
+      "producers": ["plan-01"],
+      "status": {"field": "status", "values": ["PASSED"], "executable": ["PASSED"]},
+      "fresh": false,
+      "fields": {
+        "phases": {"type": "list", "items": "ref:phase_state", "min": 3, "max": 3}
+      }
+    },
+    "fabric-iq-obo-design.v1": {
+      "paths": [".planning/eval/fabric-iq/approvals/obo-design.v1.json"],
+      "producers": ["plan-02"],
+      "status": {"field": "status", "values": ["APPROVED_GATEWAY", "APPROVED_API", "HOLD"], "executable": ["APPROVED_GATEWAY", "APPROVED_API"]},
+      "signature_roles": ["iam-architect", "security"],
+      "fresh": true,
+      "fields": {
+        "selected_branch": "enum:GATEWAY|API|NONE",
+        "branches": {
+          "type": "object",
+          "required": {"gateway": "ref:branch_set", "api": "ref:branch_set"},
+          "optional": {}
+        },
+        "shared_files": {"type": "list", "items": "path", "min": 1, "max": 16}
+      }
+    },
+    "fabric-iq-data-agent-approval.v1": {
+      "paths": [".planning/eval/fabric-iq/approvals/data-agent.v1.json"],
+      "producers": ["plan-02"],
+      "status": {"field": "status", "values": ["APPROVED", "HOLD"], "executable": ["APPROVED"]},
+      "signature_roles": ["fabric-steward", "security"],
+      "fresh": true,
+      "fields": {
+        "item_digest": "sha256",
+        "item_version_digest": "sha256",
+        "source_binding_digests": "ref:hash_map",
+        "tool_digest": "sha256",
+        "delegation": "ref:delegation",
+        "predecessor_digest": "sha256"
+      }
+    },
+    "fabric-iq-obo-branch-implementation.v1": {
+      "paths": [".planning/eval/fabric-iq/implementations/obo-branch.v1.json"],
+      "producers": ["plan-36"],
+      "status": {"field": "status", "values": ["PASS", "HOLD"], "executable": ["PASS"]},
+      "fresh": false,
+      "fields": {
+        "selected_branch": "enum:GATEWAY|API",
+        "approval_content_sha256": "sha256",
+        "selected_files": "ref:path_hash_map",
+        "non_selected_existing": "ref:path_hash_map",
+        "non_selected_absent": "ref:path_list",
+        "shared_allowlist": "ref:path_list",
+        "shared_files": "ref:path_hash_map"
+      }
+    },
+    "fabric-iq-native-connection-readiness.v1": {
+      "paths": [".planning/eval/fabric-iq/readiness/native-connection.v1.json"],
+      "producers": ["plan-28"],
+      "status": {"field": "status", "values": ["APPROVED", "HOLD"], "executable": ["APPROVED"]},
+      "signature_roles": ["security", "sre"],
+      "fresh": true,
+      "fields": {
+        "apply_receipt_content_sha256": "sha256",
+        "obo_approval_content_sha256": "sha256",
+        "obo_implementation_content_sha256": "sha256",
+        "stage": "const:off",
+        "rates": "ref:number_map",
+        "kill_switch_armed": "true",
+        "connection_ready": "true",
+        "toolbox_ready": "true",
+        "evidence_digest": "sha256",
+        "config_digest": "sha256"
+      }
+    },
+    "fabric-iq-data-agent-readiness.v1": {
+      "paths": [".planning/eval/fabric-iq/readiness/data-agent-delegation.v1.json"],
+      "producers": ["plan-16"],
+      "status": {"field": "status", "values": ["APPROVED", "HOLD"], "executable": ["APPROVED"]},
+      "signature_roles": ["fabric-steward", "security"],
+      "fresh": true,
+      "fields": {
+        "delegation": "ref:delegation",
+        "workspace_authorization_digest": "sha256",
+        "evidence_digest": "sha256",
+        "config_digest": "sha256"
+      }
+    },
+    "fabric-iq-network-readiness.v1": {
+      "paths": [".planning/eval/fabric-iq/readiness/network.v1.json"],
+      "producers": ["plan-16"],
+      "status": {"field": "status", "values": ["APPROVED", "HOLD"], "executable": ["APPROVED"]},
+      "signature_roles": ["security", "sre"],
+      "fresh": true,
+      "fields": {
+        "private_link_digest": "sha256",
+        "dns_digest": "sha256",
+        "egress_digest": "sha256",
+        "deny_path_digest": "sha256",
+        "evidence_digest": "sha256",
+        "config_digest": "sha256"
+      }
+    },
+    "fabric-iq-region-tenant-readiness.v1": {
+      "paths": [".planning/eval/fabric-iq/readiness/region-tenant.v1.json"],
+      "producers": ["plan-16"],
+      "status": {"field": "status", "values": ["APPROVED", "HOLD"], "executable": ["APPROVED"]},
+      "signature_roles": ["security", "sre"],
+      "fresh": true,
+      "fields": {
+        "region_code": "id",
+        "tenant_hash": "sha256",
+        "capacity_digest": "sha256",
+        "cross_geo_disposition": "enum:SAME_GEO|APPROVED_CROSS_GEO",
+        "evidence_digest": "sha256",
+        "config_digest": "sha256"
+      }
+    },
+    "fabric-iq-cloud-plan.v1": {
+      "paths": [
+        ".planning/eval/fabric-iq/cloud-plans/control-plane-01.plan.json",
+        ".planning/eval/fabric-iq/cloud-plans/rollout-alerts-01.plan.json",
+        ".planning/eval/fabric-iq/cloud-plans/shadow-image-01.plan.json",
+        ".planning/eval/fabric-iq/cloud-plans/shadow-activation-01.plan.json",
+        ".planning/eval/fabric-iq/cloud-plans/canary1-01.plan.json",
+        ".planning/eval/fabric-iq/cloud-plans/canary2-01.plan.json",
+        ".planning/eval/fabric-iq/cloud-plans/rollback-01.plan.json"
+      ],
+      "producers": ["plan-36", "plan-09", "plan-11", "plan-37", "plan-12", "plan-22", "plan-25"],
+      "status": {"field": "status", "values": ["PLANNED"], "executable": ["PLANNED"]},
+      "fresh": false,
+      "fields": {
+        "scope": "enum:control-plane|rollout-alerts|image-only|activation-only|canary|rollback",
+        "saved_plan_sha256": "sha256",
+        "actions": {"type": "list", "items": "ref:action", "min": 1, "max": 256},
+        "actions_sha256": "sha256",
+        "addresses_sha256": "sha256",
+        "config_sha256": "sha256",
+        "provider_lock_sha256": "sha256",
+        "predecessor_sha256": "sha256",
+        "image_sha256": "sha256",
+        "evidence_sha256": "sha256",
+        "rollback_sha256": "sha256",
+        "stage": "enum:off|shadow|canary1|canary2",
+        "rates": "ref:number_map",
+        "kill_switch_armed": "bool",
+        "display_enabled": "bool",
+        "audit_enabled": "bool",
+        "evidence_refs": "ref:hash_map"
+      }
+    },
+    "fabric-iq-cloud-change-approval.v1": {
+      "paths": [
+        ".planning/eval/fabric-iq/approvals/cloud-change-set.v1.json",
+        ".planning/eval/fabric-iq/approvals/rollout-alerts-01-cloud-change.json",
+        ".planning/eval/fabric-iq/approvals/shadow-image-01-cloud-change.json",
+        ".planning/eval/fabric-iq/approvals/shadow-activation-01-cloud-change.json",
+        ".planning/eval/fabric-iq/approvals/rollback-01-cloud-change.json"
+      ],
+      "producers": ["plan-27", "plan-29", "plan-31", "plan-38", "plan-35"],
+      "status": {"field": "status", "values": ["APPROVED", "HOLD"], "executable": ["APPROVED"]},
+      "signature_roles": ["sre", "security", "governance", "fabric-steward"],
+      "fresh": true,
+      "fields": {
+        "scope": "enum:control-plane|rollout-alerts|image-only|activation-only|canary|rollback",
+        "plan_content_sha256": "sha256",
+        "saved_plan_sha256": "sha256",
+        "actions_sha256": "sha256",
+        "addresses_sha256": "sha256",
+        "config_sha256": "sha256",
+        "predecessor_sha256": "sha256",
+        "image_sha256": "sha256",
+        "evidence_sha256": "sha256",
+        "rollback_sha256": "sha256"
+      }
+    },
+    "fabric-iq-cloud-apply.v1": {
+      "paths": [
+        ".planning/eval/fabric-iq/cloud-applies/control-plane-01.apply.json",
+        ".planning/eval/fabric-iq/cloud-applies/rollout-alerts-01.apply.json",
+        ".planning/eval/fabric-iq/cloud-applies/shadow-image-01.apply.json",
+        ".planning/eval/fabric-iq/cloud-applies/shadow-activation-01.apply.json",
+        ".planning/eval/fabric-iq/cloud-applies/canary1-01.apply.json",
+        ".planning/eval/fabric-iq/cloud-applies/canary2-01.apply.json",
+        ".planning/eval/fabric-iq/cloud-applies/rollback-01.apply.json"
+      ],
+      "producers": ["plan-28", "plan-30", "plan-32", "plan-39", "plan-13", "plan-23", "plan-26"],
+      "status": {"field": "status", "values": ["APPLIED", "FAILED"], "executable": ["APPLIED"]},
+      "fresh": false,
+      "fields": {
+        "approval_content_sha256": "sha256",
+        "plan_content_sha256": "sha256",
+        "saved_plan_sha256": "sha256",
+        "actions_sha256": "sha256",
+        "addresses_sha256": "sha256",
+        "config_sha256": "sha256",
+        "state_sha256": "sha256",
+        "applied_at": "timestamp",
+        "stage": "enum:off|shadow|canary1|canary2",
+        "rates": "ref:number_map",
+        "kill_switch_armed": "bool",
+        "display_enabled": "bool"
+      },
+      "optional_fields": {
+        "deployed_image_digest": "image_digest",
+        "predecessor_image_digest": "image_digest",
+        "health_ready": "bool",
+        "health_target_hash": "sha256",
+        "provider_calls": "uint",
+        "display_calls": "uint",
+        "interlock_closed": "bool"
+      }
+    },
+    "fabric-iq-native-shape.v1": {
+      "paths": [".planning/eval/fabric-iq/probes/native-shape.v1.json"],
+      "producers": ["plan-28"],
+      "status": {"field": "status", "values": ["PASSED", "HOLD"], "executable": ["PASSED"]},
+      "signature_roles": ["security", "fabric-steward"],
+      "fresh": true,
+      "fields": {
+        "connection_readiness_sha256": "sha256",
+        "capabilities": "ref:bool_map",
+        "transport_receipt_digest": "sha256",
+        "evidence_digest": "sha256",
+        "config_digest": "sha256"
+      }
+    },
+    "fabric-iq-obo-probe.v1": {
+      "paths": [".planning/eval/fabric-iq/probes/obo.v1.json"],
+      "producers": ["plan-28"],
+      "status": {"field": "status", "values": ["PASSED", "HOLD"], "executable": ["PASSED"]},
+      "signature_roles": ["iam-architect", "security"],
+      "fresh": true,
+      "fields": {
+        "allowed_call_ok": "true",
+        "denied_call_ok": "true",
+        "token_retained": "false",
+        "transport_receipt_digest": "sha256",
+        "evidence_digest": "sha256",
+        "config_digest": "sha256"
+      }
+    },
+    "fabric-iq-pre-canary-off-rehearsal.v1": {
+      "paths": [".planning/eval/fabric-iq/rollout/pre-canary-off-rehearsal-01/report.json"],
+      "producers": ["plan-30"],
+      "status": {"field": "status", "values": ["PASS", "HOLD"], "executable": ["PASS"]},
+      "fresh": false,
+      "fields": {
+        "kill_precedence": "true",
+        "off_pointer": "true",
+        "cancellation_hooks": "true",
+        "fallback_ok": "true",
+        "alerts_ok": "true",
+        "provider_calls": "zero",
+        "display_calls": "zero",
+        "final_stage": "const:off"
+      }
+    },
+    "fabric-iq-tracer-labels.v1": {
+      "paths": ["evals/phase_03_8/labels/tracer-20.labels.v1.json"],
+      "producers": ["plan-17"],
+      "status": {"field": "status", "values": ["SIGNED", "HOLD"], "executable": ["SIGNED"]},
+      "signature_roles": ["expert-labeler"],
+      "fresh": false,
+      "fields": {
+        "items": "ref:items",
+        "reviewer_id_hash": "sha256",
+        "order_digest": "sha256",
+        "blinded": "true"
+      }
+    },
+    "fabric-iq-release-labels.v1": {
+      "paths": [
+        "evals/phase_03_8/labels/release-88.reviewer-a.v1.json",
+        "evals/phase_03_8/labels/release-88.reviewer-b.v1.json"
+      ],
+      "producers": ["plan-17"],
+      "status": {"field": "status", "values": ["SIGNED", "HOLD"], "executable": ["SIGNED"]},
+      "signature_roles": ["reviewer"],
+      "fresh": false,
+      "fields": {
+        "items": "ref:items",
+        "reviewer_id_hash": "sha256",
+        "order_digest": "sha256",
+        "blinded": "true"
+      }
+    },
+    "fabric-iq-label-adjudication.v1": {
+      "paths": ["evals/phase_03_8/labels/release-88.adjudication.v1.json"],
+      "producers": ["plan-17"],
+      "status": {"field": "status", "values": ["RESOLVED", "HOLD"], "executable": ["RESOLVED"]},
+      "signature_roles": ["adjudicator"],
+      "fresh": false,
+      "fields": {
+        "items": "ref:items",
+        "reviewer_a_content_sha256": "sha256",
+        "reviewer_b_content_sha256": "sha256",
+        "disagreement_count": "uint",
+        "unresolved_count": "zero"
+      }
+    },
+    "fabric-iq-judge-calibration.v1": {
+      "paths": ["evals/phase_03_8/labels/judge-calibration-40.v1.json"],
+      "producers": ["plan-17"],
+      "status": {"field": "status", "values": ["PASS", "HOLD"], "executable": ["PASS"]},
+      "signature_roles": ["reviewer", "adjudicator"],
+      "fresh": false,
+      "fields": {
+        "items": "ref:items",
+        "correlations": "ref:number_map",
+        "false_pass_count": "zero"
+      }
+    },
+    "fabric-iq-release-report.v1": {
+      "paths": [
+        ".planning/eval/fabric-iq/releases/offline-88.release-01.json",
+        ".planning/eval/fabric-iq/releases/offline-88.release-02.json"
+      ],
+      "producers": ["plan-11", "plan-25"],
+      "status": {"field": "decision", "values": ["PROMOTE", "HOLD", "HOLD_OR_DISABLE_MODE"], "executable": ["PROMOTE"]},
+      "fresh": false,
+      "fields": {
+        "case_count": "uint",
+        "paired_n": "uint",
+        "arms": {"type": "list", "items": "enum:A|B|C|D", "min": 4, "max": 4},
+        "critical_gates_passed": "true",
+        "stage_at_run": "const:off",
+        "provider_calls": "zero",
+        "display_calls": "zero",
+        "label_digests": "ref:hash_map",
+        "thresholds_sha256": "sha256",
+        "cases_sha256": "sha256"
+      }
+    },
+    "fabric-iq-api-image.v1": {
+      "paths": [".planning/eval/fabric-iq/images/api-shadow-01.image.json"],
+      "producers": ["plan-11"],
+      "status": {"field": "status", "values": ["PASS", "HOLD"], "executable": ["PASS"]},
+      "fresh": false,
+      "fields": {
+        "registry_digest": "image_digest",
+        "predecessor_digest": "image_digest",
+        "runtime_source_manifest": "ref:path_hash_map",
+        "dockerfile_sha256": "sha256",
+        "lock_sha256": "sha256",
+        "plan09_config_digest": "sha256",
+        "sbom_sha256": "sha256",
+        "provenance_sha256": "sha256",
+        "registry_receipt_sha256": "sha256",
+        "health_target_hash": "sha256"
+      }
+    },
+    "fabric-iq-stage-start-report.v1": {
+      "paths": [
+        ".planning/eval/fabric-iq/rollout/shadow-01/start.json",
+        ".planning/eval/fabric-iq/rollout/reentry-shadow-01/start.json"
+      ],
+      "producers": ["plan-39"],
+      "status": {"field": "status", "values": ["OBSERVED", "HOLD"], "executable": ["OBSERVED"]},
+      "fresh": false,
+      "fields": {
+        "stage": "enum:shadow|reentry-shadow",
+        "authority": "false",
+        "observation_only": "true",
+        "activation_apply_content_sha256": "sha256",
+        "image_digest": "image_digest",
+        "started_at": "timestamp",
+        "observation_content_sha256": "sha256",
+        "off_kill_zero_native_calls": "true",
+        "real_operation_child_spans": "true",
+        "display_enabled": "false"
+      }
+    },
+    "fabric-iq-stage-report.v1": {
+      "paths": [
+        ".planning/eval/fabric-iq/rollout/shadow-01/final.json",
+        ".planning/eval/fabric-iq/rollout/canary1-01/final.json",
+        ".planning/eval/fabric-iq/rollout/canary2-01/final.json",
+        ".planning/eval/fabric-iq/rollout/reentry-shadow-01/final.json"
+      ],
+      "producers": ["plan-19", "plan-21", "plan-25"],
+      "status": {"field": "status", "values": ["COMPLETE", "HOLD"], "executable": ["COMPLETE"]},
+      "fresh": false,
+      "fields": {
+        "stage": "enum:shadow|canary1|canary2|reentry-shadow",
+        "start_content_sha256": "sha256",
+        "observation_content_sha256": "sha256",
+        "started_at": "timestamp",
+        "ended_at": "timestamp",
+        "turns": "uint",
+        "additional_turns": "uint",
+        "elapsed_days": "number",
+        "max_rate_observed": "number",
+        "native_display_enabled": "bool"
+      },
+      "optional_fields": {
+        "release_content_sha256": "sha256",
+        "data_agent_probe": "ref:probe_evidence"
+      }
+    },
+    "fabric-iq-canary-cost.v1": {
+      "paths": [".planning/eval/fabric-iq/rollout/shadow-01/cost.json"],
+      "producers": ["plan-12"],
+      "status": {"field": "status", "values": ["PASS", "HOLD"], "executable": ["PASS"]},
+      "fresh": true,
+      "fields": {
+        "quote_digest": "sha256",
+        "capacity_cost_digest": "sha256",
+        "window_start": "timestamp",
+        "window_end": "timestamp",
+        "same_window": "true",
+        "attributable_cost_micro": "uint",
+        "budget_micro": "uint",
+        "shadow_final_content_sha256": "sha256"
+      }
+    },
+    "fabric-iq-stage-authorization.v1": {
+      "paths": [
+        ".planning/eval/fabric-iq/approvals/canary1-01.json",
+        ".planning/eval/fabric-iq/approvals/canary2-01.json"
+      ],
+      "producers": ["plan-33", "plan-34"],
+      "status": {"field": "status", "values": ["APPROVED", "HOLD"], "executable": ["APPROVED"]},
+      "signature_roles": ["sre", "security", "governance", "fabric-steward"],
+      "fresh": true,
+      "fields": {
+        "stage": "enum:canary1|canary2",
+        "max_rate": "number",
+        "plan_content_sha256": "sha256",
+        "saved_plan_sha256": "sha256",
+        "shadow_final_content_sha256": "sha256",
+        "cost_content_sha256": "sha256"
+      },
+      "optional_fields": {
+        "exit_review_content_sha256": "sha256"
+      }
+    },
+    "fabric-iq-stage-start.v1": {
+      "paths": [
+        ".planning/eval/fabric-iq/rollout/canary1-01/start.json",
+        ".planning/eval/fabric-iq/rollout/canary2-01/start.json"
+      ],
+      "producers": ["plan-13", "plan-23"],
+      "status": {"field": "status", "values": ["STARTED", "HOLD"], "executable": ["STARTED"]},
+      "fresh": false,
+      "fields": {
+        "stage": "enum:canary1|canary2",
+        "authorization_content_sha256": "sha256",
+        "apply_content_sha256": "sha256",
+        "started_at": "timestamp",
+        "max_rate": "number",
+        "native_display_enabled": "bool"
+      }
+    },
+    "fabric-iq-stage-exit-review.v1": {
+      "paths": [".planning/eval/fabric-iq/approvals/canary1-exit-01.json"],
+      "producers": ["plan-22"],
+      "status": {"field": "status", "values": ["PASS", "HOLD"], "executable": ["PASS"]},
+      "signature_roles": ["sre", "security", "governance", "fabric-steward"],
+      "fresh": true,
+      "fields": {
+        "stage": "const:canary1",
+        "stage_report_content_sha256": "sha256",
+        "disagreement_reviewed": "true"
+      }
+    },
+    "fabric-iq-rollback-start.v1": {
+      "paths": [".planning/eval/fabric-iq/rollout/rollback-01/start.json"],
+      "producers": ["plan-26"],
+      "status": {"field": "status", "values": ["STARTED", "HOLD"], "executable": ["STARTED"]},
+      "fresh": false,
+      "fields": {
+        "apply_content_sha256": "sha256",
+        "approval_content_sha256": "sha256",
+        "started_at": "timestamp",
+        "cancellation_hooks_ok": "true",
+        "final_stage": "const:off"
+      }
+    },
+    "fabric-iq-rollback-report.v1": {
+      "paths": [".planning/eval/fabric-iq/rollout/rollback-01/report.json"],
+      "producers": ["plan-26"],
+      "status": {"field": "status", "values": ["PASS", "HOLD"], "executable": ["PASS"]},
+      "fresh": false,
+      "fields": {
+        "start_content_sha256": "sha256",
+        "off_state_rehearsal_content_sha256": "sha256",
+        "windows": {"type": "list", "items": "ref:window", "min": 2, "max": 16},
+        "preserved_artifacts": "ref:hash_map",
+        "final_stage": "const:off"
+      }
+    },
+    "fabric-iq-final-decision.v1": {
+      "paths": [".planning/eval/fabric-iq/approvals/final-hold-01.json"],
+      "producers": ["plan-14"],
+      "status": {"field": "status", "values": ["HOLD_OFF"], "executable": ["HOLD_OFF"]},
+      "signature_roles": ["sre", "security", "governance", "fabric-steward", "audit"],
+      "fresh": true,
+      "fields": {
+        "decision_evidence": "ref:hash_map",
+        "preserved_artifacts": "ref:hash_map",
+        "final_state": "ref:final_state"
+      }
+    },
+    "fabric-iq-observation.v1": {
+      "paths": [".planning/eval/fabric-iq/observations/*.json"],
+      "producers": ["plan-18", "plan-19", "plan-20", "plan-21", "plan-24", "plan-25", "plan-26", "plan-39"],
+      "status": {"field": "status", "values": ["OBSERVED"], "executable": ["OBSERVED"]},
+      "fresh": false,
+      "fields": {
+        "kind": "enum:shadow-start|stage-final|rollback|interval",
+        "stage": "enum:shadow|canary1|canary2|reentry-shadow|rollback",
+        "observed_from": "timestamp",
+        "observed_to": "timestamp",
+        "turns": "uint",
+        "counts": "ref:int_map",
+        "flags": "ref:bool_map",
+        "windows": {"type": "list", "items": "ref:window", "min": 0, "max": 64},
+        "span_names": "ref:id_list",
+        "max_rate_observed": "number"
+      },
+      "optional_fields": {
+        "data_agent_probe": "ref:probe_evidence",
+        "preserved_artifacts": "ref:hash_map"
+      }
+    },
+    "fabric-iq-signature-set.v1": {
+      "paths": [".planning/eval/fabric-iq/signatures/*.json"],
+      "envelope": false,
+      "fresh": false,
+      "fields": {
+        "schema_version": "const:fabric-iq-signature-set.v1",
+        "created_at": "timestamp",
+        "expires_at": "timestamp",
+        "signatures": {"type": "list", "items": "ref:signature_entry", "min": 1, "max": 16}
+      }
+    }
+  },
+  "verbs": {
+    "dependency-preflight": {
+      "description": "Report the real state of Phases 03.7, 11 and 13; only an unqualified PASSED state may produce a receipt.",
+      "flags": {
+        "--read-only": "switch",
+        "--require-new-path": "switch",
+        "--output": "output:fabric-iq-dependency-preflight.v1",
+        "--validate-existing": "input:fabric-iq-dependency-preflight.v1"
+      },
+      "required": [],
+      "mandatory_switches": []
+    },
+    "obo-approval": {
+      "description": "Validate the signed OBO design approval, branch selection, EXISTING/ABSENT baselines and exact ownership.",
+      "flags": {
+        "--approval": "input:fabric-iq-obo-design.v1",
+        "--read-only": "switch",
+        "--require-branch-selection": "switch",
+        "--require-current": "switch",
+        "--require-exact-ownership": "switch",
+        "--require-existing-or-absent-baselines": "switch",
+        "--require-parent-digest-for-absent": "switch",
+        "--require-shared-files-excluded": "switch",
+        "--require-signature": "switch"
+      },
+      "required": ["--approval"],
+      "mandatory_switches": [
+        "--require-branch-selection",
+        "--require-current",
+        "--require-exact-ownership",
+        "--require-existing-or-absent-baselines",
+        "--require-parent-digest-for-absent",
+        "--require-shared-files-excluded",
+        "--require-signature"
+      ]
+    },
+    "obo-branch": {
+      "description": "After branch and shared edits, verify the selected branch and create the final OBO implementation receipt.",
+      "flags": {
+        "--approval": "input:fabric-iq-obo-design.v1",
+        "--output": "output:fabric-iq-obo-branch-implementation.v1",
+        "--shared-allowlist": "csv",
+        "--require-new-path": "switch",
+        "--require-exact-branch": "switch",
+        "--require-non-selected-absent": "switch",
+        "--require-non-selected-existing-unchanged": "switch",
+        "--require-parent-digest-for-absent": "switch",
+        "--require-selected-schema-and-content": "switch"
+      },
+      "required": ["--approval", "--output", "--shared-allowlist"],
+      "mandatory_switches": [
+        "--require-new-path",
+        "--require-exact-branch",
+        "--require-non-selected-absent",
+        "--require-non-selected-existing-unchanged",
+        "--require-parent-digest-for-absent",
+        "--require-selected-schema-and-content"
+      ]
+    },
+    "data-agent-approval": {
+      "description": "Validate the signed Data Agent approval; user delegation is mandatory and direct managed identity is never accepted.",
+      "flags": {
+        "--approval": "input:fabric-iq-data-agent-approval.v1",
+        "--read-only": "switch",
+        "--require-current": "switch",
+        "--require-delegation-permissions": "switch",
+        "--require-item-version": "switch",
+        "--require-predecessor": "switch",
+        "--require-signature": "switch",
+        "--require-source-bindings": "switch"
+      },
+      "required": ["--approval"],
+      "mandatory_switches": ["--require-current", "--require-delegation-permissions", "--require-signature"]
+    },
+    "readiness-gate": {
+      "description": "Validate the three pre-provision readiness receipts; the Data Agent delegation receipt is consumed exactly.",
+      "flags": {
+        "--data-agent-delegation": "input:fabric-iq-data-agent-readiness.v1",
+        "--network": "input:fabric-iq-network-readiness.v1",
+        "--region-tenant": "input:fabric-iq-region-tenant-readiness.v1",
+        "--pre-provision-only": "switch",
+        "--read-only": "switch",
+        "--require-current": "switch",
+        "--require-evidence-config-digests": "switch",
+        "--require-signatures": "switch"
+      },
+      "required": ["--data-agent-delegation", "--network", "--region-tenant"],
+      "mandatory_switches": ["--require-current", "--require-evidence-config-digests", "--require-signatures"]
+    },
+    "native-connection-readiness": {
+      "description": "Validate post-apply native connection readiness bound to the control-plane apply and the OBO receipts.",
+      "flags": {
+        "--readiness": "input:fabric-iq-native-connection-readiness.v1",
+        "--apply-receipt": "input:fabric-iq-cloud-apply.v1",
+        "--obo-approval": "input:fabric-iq-obo-design.v1",
+        "--obo-implementation": "input:fabric-iq-obo-branch-implementation.v1",
+        "--require-stage": "enum:off",
+        "--read-only": "switch",
+        "--require-current": "switch",
+        "--require-evidence-config-digests": "switch",
+        "--require-signature": "switch",
+        "--require-zero-rates": "switch"
+      },
+      "required": ["--readiness", "--apply-receipt", "--obo-approval", "--obo-implementation", "--require-stage"],
+      "mandatory_switches": ["--require-current", "--require-evidence-config-digests", "--require-signature", "--require-zero-rates"]
+    },
+    "image-gate": {
+      "description": "Bind the immutable API image, predecessor, runtime source, Dockerfile/lock and Plan 09 config digests to the signed image-only saved plan.",
+      "flags": {
+        "--image": "input:fabric-iq-api-image.v1",
+        "--plan-json": "input:fabric-iq-cloud-plan.v1",
+        "--approval": "input:fabric-iq-cloud-change-approval.v1",
+        "--apply-receipt": "input:fabric-iq-cloud-apply.v1",
+        "--require-files": "csv",
+        "--require-runtime-glob": "str",
+        "--read-only": "switch",
+        "--require-committed-clean-tree": "switch",
+        "--require-deployed-digest": "switch",
+        "--require-health-ready": "switch",
+        "--require-image-and-predecessor-binding": "switch",
+        "--require-plan09-config-digest": "switch",
+        "--require-predecessor-digest": "switch",
+        "--require-provider-display-zero": "switch",
+        "--require-registry-digest": "switch"
+      },
+      "required": ["--image", "--plan-json", "--approval"],
+      "mandatory_switches": [
+        "--require-image-and-predecessor-binding",
+        "--require-plan09-config-digest",
+        "--require-predecessor-digest",
+        "--require-registry-digest"
+      ]
+    },
+    "cloud-change-gate": {
+      "description": "Read-only: validate a concrete Terraform saved plan against its normalized hashes, signed approval and optional apply receipt. Never applies.",
+      "flags": {
+        "--saved-plan": "raw:tfplan",
+        "--plan-json": "input:fabric-iq-cloud-plan.v1",
+        "--approval": "input:fabric-iq-cloud-change-approval.v1|fabric-iq-stage-authorization.v1",
+        "--apply-receipt": "input:fabric-iq-cloud-apply.v1",
+        "--require-image-apply": "input:fabric-iq-cloud-apply.v1",
+        "--require-rollout-alert-apply": "input:fabric-iq-cloud-apply.v1",
+        "--require-native-readiness": "input:fabric-iq-native-connection-readiness.v1",
+        "--require-obo-implementation": "input:fabric-iq-obo-branch-implementation.v1",
+        "--stage": "enum:off|shadow|canary1|canary2",
+        "--require-stage": "enum:off|shadow|canary1|canary2",
+        "--max-rate": "number",
+        "--read-only": "switch",
+        "--require-activation-only-actions": "switch",
+        "--require-audit": "switch",
+        "--require-exact-match": "switch",
+        "--require-kill": "switch",
+        "--require-no-delete": "switch",
+        "--require-no-native-display": "switch",
+        "--require-signature": "switch",
+        "--require-zero-rates": "switch"
+      },
+      "required": ["--saved-plan", "--plan-json", "--approval"],
+      "mandatory_switches": []
+    },
+    "obo-probe": {
+      "description": "Validate an existing sanitized OBO allowed/denied probe receipt. This offline CLI never performs the live call.",
+      "flags": {
+        "--validate-existing": "input:fabric-iq-obo-probe.v1",
+        "--read-only": "switch",
+        "--require-current": "switch",
+        "--require-signature": "switch"
+      },
+      "required": [],
+      "mandatory_switches": []
+    },
+    "native-shape-probe": {
+      "description": "Validate an existing sanitized native payload-shape receipt. This offline CLI never performs the live probe.",
+      "flags": {
+        "--validate-existing": "input:fabric-iq-native-shape.v1",
+        "--require-connection-readiness": "input:fabric-iq-native-connection-readiness.v1",
+        "--require-capabilities": "csv",
+        "--require-status": "enum:PASSED",
+        "--read-only": "switch",
+        "--require-current": "switch",
+        "--require-evidence-config-digests": "switch",
+        "--require-signature": "switch"
+      },
+      "required": [],
+      "mandatory_switches": []
+    },
+    "release-report": {
+      "description": "Validate an immutable all-arm offline release report and its decision.",
+      "flags": {
+        "--validate-existing": "input:fabric-iq-release-report.v1",
+        "--require-newer-than": "input:fabric-iq-release-report.v1",
+        "--require-decision": "enum:PROMOTE|HOLD|HOLD_OR_DISABLE_MODE",
+        "--require-stage": "enum:off",
+        "--require-zero-provider-and-display-calls": "switch"
+      },
+      "required": ["--validate-existing"],
+      "mandatory_switches": []
+    },
+    "signed-artifact": {
+      "description": "Validate a human-signed artifact: schema, roles, signatures, freshness, counts and reviewer independence.",
+      "flags": {
+        "--artifact": "input:@schema",
+        "--peer": "input:@schema",
+        "--schema": "str",
+        "--require-count": "int",
+        "--require-roles": "csv",
+        "--require-status": "str",
+        "--read-only": "switch",
+        "--require-current": "switch",
+        "--require-evidence-config-digests": "switch",
+        "--require-independent-reviewers": "switch",
+        "--require-signatures": "switch"
+      },
+      "required": ["--artifact", "--schema"],
+      "mandatory_switches": []
+    },
+    "stage-start": {
+      "description": "Create the non-authoritative Shadow start observation report; authority is the separately signed activation saved plan and apply receipt.",
+      "flags": {
+        "--stage": "enum:shadow",
+        "--authorization": "input:fabric-iq-cloud-change-approval.v1",
+        "--apply-receipt": "input:fabric-iq-cloud-apply.v1",
+        "--image": "input:fabric-iq-api-image.v1",
+        "--observation": "input:fabric-iq-observation.v1",
+        "--start": "output:fabric-iq-stage-start-report.v1",
+        "--require-authority-false": "switch",
+        "--require-deployed-stage-observation": "switch",
+        "--require-new-path": "switch",
+        "--require-no-native-display": "switch",
+        "--require-off-kill-zero-native-calls": "switch",
+        "--require-real-operation-child-spans": "switch",
+        "--require-report-only": "switch"
+      },
+      "required": ["--stage", "--authorization", "--apply-receipt", "--image", "--start"],
+      "mandatory_switches": ["--require-authority-false", "--require-new-path", "--require-report-only"]
+    },
+    "interval-ready": {
+      "description": "Decide whether a stage or rollback observation interval has actually elapsed, from provider timestamps and counted turns/windows.",
+      "flags": {
+        "--stage": "enum:shadow|canary1|canary2|rollback",
+        "--start": "input:fabric-iq-stage-start-report.v1|fabric-iq-stage-start.v1|fabric-iq-rollback-start.v1",
+        "--observation": "input:fabric-iq-observation.v1",
+        "--require-activation-apply": "input:fabric-iq-cloud-apply.v1",
+        "--min-days": "number",
+        "--min-turns": "int",
+        "--min-additional-turns": "int",
+        "--consecutive-windows": "int",
+        "--window-minutes": "int",
+        "--read-only": "switch",
+        "--require-authority-false": "switch",
+        "--require-continuous-off-kill": "switch",
+        "--require-report-only": "switch",
+        "--require-zero-provider-and-display-calls-each-window": "switch"
+      },
+      "required": ["--stage", "--start"],
+      "mandatory_switches": []
+    },
+    "stage-final": {
+      "description": "Create the immutable stage report from the signed start and a sanitized observation after the required interval.",
+      "flags": {
+        "--stage": "enum:shadow|canary1|canary2",
+        "--start": "input:fabric-iq-stage-start-report.v1|fabric-iq-stage-start.v1",
+        "--authorization": "input:fabric-iq-cloud-change-approval.v1|fabric-iq-stage-authorization.v1",
+        "--apply-receipt": "input:fabric-iq-cloud-apply.v1",
+        "--release": "input:fabric-iq-release-report.v1",
+        "--observation": "input:fabric-iq-observation.v1",
+        "--output": "output:fabric-iq-stage-report.v1",
+        "--min-days": "number",
+        "--min-turns": "int",
+        "--min-additional-turns": "int",
+        "--max-rate": "number",
+        "--require-new-path": "switch",
+        "--require-no-native-display": "switch",
+        "--require-report-only-start": "switch"
+      },
+      "required": ["--stage", "--start", "--output", "--min-days"],
+      "mandatory_switches": ["--require-new-path"]
+    },
+    "cost-gate": {
+      "description": "Validate the regional quote plus same-window attributable capacity cost before any canary.",
+      "flags": {
+        "--cost": "input:fabric-iq-canary-cost.v1",
+        "--shadow": "input:fabric-iq-stage-report.v1",
+        "--read-only": "switch",
+        "--require-current": "switch"
+      },
+      "required": ["--cost", "--shadow"],
+      "mandatory_switches": ["--require-current"]
+    },
+    "promotion-gate": {
+      "description": "Create a signed stage authorization only when shadow/exit/cost evidence, the exact saved plan and all approver signatures are present.",
+      "flags": {
+        "--stage": "enum:canary1|canary2",
+        "--shadow": "input:fabric-iq-stage-report.v1",
+        "--exit": "input:fabric-iq-stage-exit-review.v1",
+        "--cost": "input:fabric-iq-canary-cost.v1",
+        "--saved-plan": "raw:tfplan",
+        "--plan-json": "input:fabric-iq-cloud-plan.v1",
+        "--signatures": "input:fabric-iq-signature-set.v1",
+        "--output": "output:fabric-iq-stage-authorization.v1",
+        "--max-rate": "number",
+        "--require-approvers": "csv",
+        "--require-new-path": "switch"
+      },
+      "required": ["--stage", "--shadow", "--cost", "--saved-plan", "--plan-json", "--output", "--max-rate", "--require-approvers"],
+      "mandatory_switches": ["--require-new-path"]
+    },
+    "kill-switch-drill": {
+      "description": "Start or seal the final rollback drill: signed rollback apply, two independent zero-call windows, preserved artifacts.",
+      "flags": {
+        "--canary": "input:fabric-iq-stage-report.v1",
+        "--off-state-rehearsal": "input:fabric-iq-pre-canary-off-rehearsal.v1",
+        "--apply-receipt": "input:fabric-iq-cloud-apply.v1",
+        "--approval": "input:fabric-iq-cloud-change-approval.v1",
+        "--observation": "input:fabric-iq-observation.v1",
+        "--start": "io:fabric-iq-rollback-start.v1",
+        "--output": "output:fabric-iq-rollback-report.v1",
+        "--telemetry-windows": "int",
+        "--window-minutes": "int",
+        "--read-only": "switch",
+        "--require-final-stage": "enum:off",
+        "--require-independent-window-evidence": "switch",
+        "--require-new-path": "switch",
+        "--require-preserved-artifacts": "switch",
+        "--require-zero-provider-and-display-calls": "switch"
+      },
+      "required": ["--canary", "--off-state-rehearsal", "--apply-receipt", "--approval", "--start", "--require-final-stage"],
+      "mandatory_switches": ["--require-new-path"]
+    },
+    "final-gate": {
+      "description": "The only validator accepted for the final HOLD_OFF decision: five signatures, exact evidence digests, preserved artifacts and an off/killed state.",
+      "flags": {
+        "--shadow": "input:fabric-iq-stage-report.v1",
+        "--canary1": "input:fabric-iq-stage-report.v1",
+        "--canary2": "input:fabric-iq-stage-report.v1",
+        "--release": "input:fabric-iq-release-report.v1",
+        "--rollback": "input:fabric-iq-rollback-report.v1",
+        "--decision": "input:fabric-iq-final-decision.v1",
+        "--require-status": "enum:HOLD_OFF",
+        "--require-approvers": "csv",
+        "--read-only": "switch",
+        "--forbid-enabled-artifact": "switch",
+        "--require-current": "switch",
+        "--require-evidence-config-digests": "switch",
+        "--require-off-kill": "switch",
+        "--require-preserved-artifacts": "switch",
+        "--require-signatures": "switch",
+        "--require-unqualified-dependency-passes": "switch",
+        "--require-zero-provider-and-display-calls": "switch"
+      },
+      "required": ["--shadow", "--canary1", "--canary2", "--release", "--rollback", "--decision", "--require-status", "--require-approvers"],
+      "mandatory_switches": [
+        "--forbid-enabled-artifact",
+        "--require-current",
+        "--require-evidence-config-digests",
+        "--require-off-kill",
+        "--require-preserved-artifacts",
+        "--require-signatures",
+        "--require-unqualified-dependency-passes"
+      ]
+    }
+  }
+}
