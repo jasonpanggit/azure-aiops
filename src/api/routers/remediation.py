@@ -14,10 +14,10 @@ import hmac
 import logging
 from collections.abc import Callable
 from datetime import UTC, datetime
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Query
-from pydantic import ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from intelligence.governance.audit import (
     ExposureAuditUnavailable,
@@ -72,6 +72,25 @@ from .operations import _HIDDEN, _filter_rows, _filter_scoped, _require
 from .patching import _service as _patching_service
 
 router = APIRouter(prefix="/api/v1/remediation", tags=["remediation"])
+
+
+class ExecutePlanRequest(BaseModel):
+    """Untrusted operator confirmation for one exact server preview."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    preview_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
+    authorization_reason: str = Field(min_length=1, max_length=1200)
+    run_mode: Literal["role_approved", "self_approval"]
+
+    @field_validator("authorization_reason")
+    @classmethod
+    def require_nonblank_reason(cls, value: str) -> str:
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("authorization_reason must not be blank")
+        return normalized
+
 
 def _rollout_storage(operation: Callable[[], Any]) -> Any:
     try:
@@ -555,6 +574,7 @@ def preview_plan(
     plan_id: str,
     context: Context,
     scope: ReadScope,
+    principal: CurrentPrincipal,
     patch_id: Annotated[list[str] | None, Query()] = None,
 ) -> dict[str, Any]:
     plan = _get_scoped_plan(context, scope, plan_id)
@@ -595,6 +615,28 @@ def preview_plan(
         operation = execution_snapshot["operation"]
     else:
         operation = "not executable in this phase"
+    execution_service = _optional_execution_service(context, scope)
+    if (
+        execution_snapshot is not None
+        and execution_service is not None
+        and execution_service.allow_self_approval()
+    ):
+        can_approve, _ = _can_act(context, scope, principal, "approve", plan)
+        can_operate, _ = _can_act(context, scope, principal, "operate", plan)
+        if can_approve and can_operate:
+            try:
+                execution_service.persist_execution_preview(
+                    plan,
+                    requested_by=str(getattr(principal, "subject", "") or ""),
+                    scope=scope,
+                    snapshot=execution_snapshot,
+                )
+            except RemediationExecutionError as exc:
+                raise ApiError(
+                    ErrorCode.PROVIDER_UNAVAILABLE,
+                    "The server could not persist the short-lived execution preview",
+                    {"reason": exc.reason},
+                ) from exc
     rollback_plan = plan.get("rollback_plan") or {}
     risk_assessment = plan.get("risk_assessment") or {}
     preview = {
@@ -628,14 +670,24 @@ def preview_plan(
 
 @router.get("/plans/{plan_id}/approvals", summary="Remediation plan approval requirements and decisions")
 def plan_approvals(
-    plan_id: str, context: Context, scope: ReadScope, patch_id: Annotated[list[str] | None, Query()] = None
+    plan_id: str,
+    context: Context,
+    scope: ReadScope,
+    principal: CurrentPrincipal,
+    patch_id: Annotated[list[str] | None, Query()] = None,
 ) -> dict[str, Any]:
     plan = _get_scoped_plan(context, scope, plan_id)
     planner = _planner(context, scope)
     decisions = planner.repository.decisions.list(plan_id)
     current_snapshot_hash = ""
     try:
-        preview = preview_plan(plan_id, context, scope, patch_id)["data"]
+        preview = preview_plan(
+            plan_id,
+            context,
+            scope,
+            principal=principal,
+            patch_id=patch_id,
+        )["data"]
         snapshot = preview.get("execution_snapshot") if preview else None
         if isinstance(snapshot, dict):
             current_snapshot_hash = str(snapshot.get("snapshot_hash") or "")
@@ -855,7 +907,13 @@ def plan_workflow(
     action = governed_action(action_id)
     preview_error = ""
     try:
-        preview = preview_plan(plan_id, context, scope, patch_id)["data"]
+        preview = preview_plan(
+            plan_id,
+            context,
+            scope,
+            principal=principal,
+            patch_id=patch_id,
+        )["data"]
     except ApiError as exc:
         preview = None
         preview_error = str(
@@ -1203,7 +1261,10 @@ def _audit_execution_request(
     summary="Execute an already-approved bounded remediation plan",
 )
 def execute_plan(
-    plan_id: str, context: Context, principal: OperatePrincipal
+    plan_id: str,
+    payload: ExecutePlanRequest,
+    context: Context,
+    principal: OperatePrincipal,
 ) -> dict[str, Any]:
     # Narrow to what this principal may actually operate on before resolving
     # the plan, so an out-of-scope plan is indistinguishable from a
@@ -1213,17 +1274,40 @@ def execute_plan(
     plan = _get_scoped_plan(context, write_scope, plan_id)
 
     service = _execution_service(context, write_scope)
+    approve_authorized = False
+    if payload.run_mode == "self_approval":
+        can_approve, approve_reason = _can_act(
+            context, write_scope, principal, "approve", plan
+        )
+        if not can_approve:
+            raise ApiError(
+                ErrorCode.FORBIDDEN,
+                approve_reason or "Self-approval requires approve authorization",
+            )
+        # A caller must be authorized for both actions on this exact plan.
+        # The effective-scope checks are independent so the operate grant
+        # cannot stand in for approve, or vice versa.
+        context.authorizer.effective_scope(principal, "approve", write_scope)
+        approve_authorized = True
     _audit_execution_request(
         context=context,
         principal=principal,
         scope=write_scope,
         event_type="remediation.execution_requested",
         decision="execute",
-        record=plan,
-        reason="approved remediation execution requested",
+        record={**plan, "snapshot_hash": payload.preview_hash},
+        reason=payload.authorization_reason,
     )
     try:
-        result = service.execute(plan_id, requested_by=getattr(principal, "subject", ""))
+        result = service.execute(
+            plan_id,
+            requested_by=getattr(principal, "subject", ""),
+            confirmed_preview_hash=payload.preview_hash,
+            authorization_reason=payload.authorization_reason,
+            run_mode=payload.run_mode,
+            approve_authorized=approve_authorized,
+            scope=write_scope,
+        )
     except RemediationExecutionError as exc:
         raise ApiError(
             ErrorCode.CONFLICT, str(exc), {"reason": exc.reason, **exc.details}

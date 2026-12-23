@@ -42,6 +42,7 @@ OPERATOR_TOKEN = "operator-token-0123456789abcd"
 READER_TOKEN = "reader-token-0123456789abcdef"
 SCOPED_OPERATOR_TOKEN = "scoped-operator-token-012345"
 SUBSCRIPTION_OPERATOR_TOKEN = "subscription-operator-01234"
+OPERATE_ONLY_TOKEN = "operate-only-token-0123456789"
 
 VM_PAYMENTS_ID = "/subscriptions/sub-1/resourcegroups/rg-prod/providers/microsoft.compute/virtualmachines/vm-payments"
 
@@ -115,10 +116,13 @@ def _client(
     adapter=None,
     defender_adapter=None,
     execution_verifier=None,
+    decision_store=None,
+    allow_self_approval=True,
+    now=None,
 ) -> TestClient:
-    decision_store = RemediationDecisionStore()
+    resolved_decision_store = decision_store or RemediationDecisionStore()
     resolved_planner = planner or remediation_planner(
-        repository=PlanRepository(decision_store=decision_store)
+        repository=PlanRepository(decision_store=resolved_decision_store)
     )
     original_generate_plans = resolved_planner.generate_plans
 
@@ -164,6 +168,10 @@ def _client(
                     subject="operator@example.com",
                     grants=(Grant("operator"), Grant("approver")),
                 ),
+                APPROVER_ONLY_TOKEN: Principal(
+                    subject="approver@example.com",
+                    grants=(Grant("approver"),),
+                ),
                 READER_TOKEN: Principal(subject="reader@example.com", grants=(Grant("reader"),)),
                 SCOPED_OPERATOR_TOKEN: Principal(
                     subject="scoped-operator@example.com",
@@ -172,6 +180,10 @@ def _client(
                 SUBSCRIPTION_OPERATOR_TOKEN: Principal(
                     subject="subscription-operator@example.com",
                     grants=(Grant("operator", Scope({"subscription": ["sub-1"]})),),
+                ),
+                OPERATE_ONLY_TOKEN: Principal(
+                    subject="operate-only@example.com",
+                    grants=(Grant("operator"),),
                 ),
             }
         ),
@@ -189,7 +201,7 @@ def _client(
             # refusal (that is covered narrowly by Plan 03.5-05's own
             # dedicated tests) -- consistent with this fixture's existing
             # approval-light `require_human_approval=False` intent.
-            allow_self_approval=True,
+            allow_self_approval=allow_self_approval,
             # Mirrors runtime.py::_execution_service_for_scope's identical
             # wiring (WR-02 fix): without this, the gate's policy_version
             # comparison defaults to "", which no longer trivially matches
@@ -198,6 +210,7 @@ def _client(
             # ApprovalEngine.policy_version (as it does for this fixture's
             # Fabric/catalog-shaped `remediation_planner()` default).
             policy_version_resolver=lambda: policy_version_for(resolved_planner),
+            now=now or (lambda: datetime.now(UTC)),
         ),
     )
     return TestClient(create_app(context), raise_server_exceptions=False), resolved_planner, execution_store
@@ -217,6 +230,35 @@ def _patch_recovery_plan(client: TestClient) -> dict:
     plans = _plans(client)
     plan = next(p for p in plans if p["action_id"] == "controlled-patch-recovery")
     return plan
+
+
+def _execute(
+    client: TestClient,
+    plan_id: str,
+    *,
+    headers: dict[str, str] | None = None,
+    preview_hash: str | None = None,
+    authorization_reason: str = "Authorized after reviewing the current remediation preview.",
+    run_mode: str = "role_approved",
+):
+    request_headers = headers or _auth()
+    if preview_hash is None:
+        preview = client.get(
+            f"/api/v1/remediation/plans/{plan_id}/preview",
+            headers=request_headers,
+        )
+        if preview.status_code == 200:
+            snapshot = preview.json()["data"].get("execution_snapshot")
+            preview_hash = str((snapshot or {}).get("snapshot_hash") or "")
+    return client.post(
+        f"/api/v1/remediation/plans/{plan_id}/execute",
+        headers=request_headers,
+        json={
+            "preview_hash": preview_hash or "0" * 64,
+            "authorization_reason": authorization_reason,
+            "run_mode": run_mode,
+        },
+    )
 
 
 def _first_role_id(plan: dict) -> str:
@@ -304,9 +346,7 @@ def test_execute_non_patch_recovery_plan_is_409(tmp_path) -> None:
     plans = _plans(client)
     plan = next(p for p in plans if p["action_id"] != "controlled-patch-recovery")
 
-    response = client.post(
-        f"/api/v1/remediation/plans/{plan['plan_id']}/execute", headers=_auth()
-    )
+    response = _execute(client, plan["plan_id"], headers=_auth())
 
     assert response.status_code == 409, response.text
     assert response.json()["error"]["code"] == "conflict"
@@ -316,9 +356,7 @@ def test_execute_unapproved_patch_recovery_plan_is_409(tmp_path) -> None:
     client, _, _ = _client(tmp_path)
     plan = _patch_recovery_plan(client)
 
-    response = client.post(
-        f"/api/v1/remediation/plans/{plan['plan_id']}/execute", headers=_auth()
-    )
+    response = _execute(client, plan["plan_id"], headers=_auth())
 
     assert response.status_code == 409, response.text
     body = response.json()
@@ -331,9 +369,7 @@ def test_execute_approved_plan_remains_running_and_is_pollable(tmp_path) -> None
     plan = _patch_recovery_plan(client)
     _approve(planner, plan)
 
-    response = client.post(
-        f"/api/v1/remediation/plans/{plan['plan_id']}/execute", headers=_auth()
-    )
+    response = _execute(client, plan["plan_id"], headers=_auth())
 
     assert response.status_code == 202, response.text
     body = response.json()["data"]
@@ -355,12 +391,8 @@ def test_execute_same_approval_is_idempotent_but_fresh_terminal_approval_resubmi
     plan = _patch_recovery_plan(client)
     _approve(planner, plan)
 
-    first_response = client.post(
-        f"/api/v1/remediation/plans/{plan['plan_id']}/execute", headers=_auth()
-    )
-    repeated_response = client.post(
-        f"/api/v1/remediation/plans/{plan['plan_id']}/execute", headers=_auth()
-    )
+    first_response = _execute(client, plan["plan_id"], headers=_auth())
+    repeated_response = _execute(client, plan["plan_id"], headers=_auth())
 
     assert first_response.status_code == 202, first_response.text
     assert repeated_response.status_code == 202, repeated_response.text
@@ -382,9 +414,7 @@ def test_execute_same_approval_is_idempotent_but_fresh_terminal_approval_resubmi
     )
     _approve(planner, plan)
 
-    fresh_response = client.post(
-        f"/api/v1/remediation/plans/{plan['plan_id']}/execute", headers=_auth()
-    )
+    fresh_response = _execute(client, plan["plan_id"], headers=_auth())
 
     assert fresh_response.status_code == 202, fresh_response.text
     fresh = fresh_response.json()["data"]
@@ -467,8 +497,8 @@ def test_admin_decision_via_real_http_route_satisfies_shipped_fabric_planner_def
 
     # The plan remains unexecutable until every distinct role has its own
     # decision (CR-05 fix: one decision satisfies at most one requirement).
-    premature_execution = client.post(
-        f"/api/v1/remediation/plans/{plan['plan_id']}/execute", headers=_auth(ADMIN_TOKEN)
+    premature_execution = _execute(
+        client, plan["plan_id"], headers=_auth(ADMIN_TOKEN)
     )
     assert premature_execution.status_code == 409, premature_execution.text
     assert (
@@ -503,9 +533,7 @@ def test_admin_decision_via_real_http_route_satisfies_shipped_fabric_planner_def
         approvals["approval_requirements"]
     )
 
-    execution = client.post(
-        f"/api/v1/remediation/plans/{plan['plan_id']}/execute", headers=_auth(ADMIN_TOKEN)
-    )
+    execution = _execute(client, plan["plan_id"], headers=_auth(OPERATOR_TOKEN))
     assert execution.status_code == 202, execution.text
     assert execution.json()["data"]["status"] == "running"
 
@@ -570,9 +598,7 @@ def test_two_correctly_role_attested_decisions_satisfy_via_real_http_route(
     assert first.status_code == 201, first.text
     assert first.json()["data"]["admin_override"] is False
 
-    execution_attempt = client.post(
-        f"/api/v1/remediation/plans/{plan['plan_id']}/execute", headers=_auth(ADMIN_TOKEN)
-    )
+    execution_attempt = _execute(client, plan["plan_id"], headers=_auth(ADMIN_TOKEN))
     assert execution_attempt.status_code == 409, execution_attempt.text
 
     second = client.post(
@@ -669,7 +695,7 @@ def test_defender_configuration_preview_approval_and_execute_are_snapshot_bound(
 
     approval = client.post(
         f"/api/v1/remediation-plans/{plan['plan_id']}/decisions",
-        headers=_auth(),
+        headers=_auth(APPROVER_ONLY_TOKEN),
         json={
             "decision": "approved",
             "reason": "Security owner approved the exact configuration",
@@ -690,10 +716,7 @@ def test_defender_configuration_preview_approval_and_execute_are_snapshot_bound(
     assert approved_workflow["approval"]["current"] is True
     assert approved_workflow["recommended_step"] == "run"
 
-    execution = client.post(
-        f"/api/v1/remediation/plans/{plan['plan_id']}/execute",
-        headers=_auth(),
-    )
+    execution = _execute(client, plan["plan_id"], headers=_auth(OPERATOR_TOKEN))
     assert execution.status_code == 202, execution.text
     assert execution.json()["data"]["status"] == "running"
     assert len(defender_adapter.submissions) == 1
@@ -710,9 +733,8 @@ def test_execute_out_of_scope_plan_is_404_not_409(tmp_path) -> None:
     plan = _patch_recovery_plan(client)
     _approve(planner, plan)
 
-    response = client.post(
-        f"/api/v1/remediation/plans/{plan['plan_id']}/execute",
-        headers=_auth(SCOPED_OPERATOR_TOKEN),
+    response = _execute(
+        client, plan["plan_id"], headers=_auth(SCOPED_OPERATOR_TOKEN)
     )
 
     assert response.status_code == 404, response.text
@@ -795,9 +817,12 @@ def test_scoped_execute_uses_the_same_hybrid_providers_as_preview_and_approval(
                     subject="subscription-operator@example.com",
                     grants=(
                         Grant("operator", Scope({"subscription": ["sub-1"]})),
-                        Grant("approver", Scope({"subscription": ["sub-1"]})),
                     ),
-                )
+                ),
+                APPROVER_ONLY_TOKEN: Principal(
+                    subject="scoped-approver@example.com",
+                    grants=(Grant("approver", Scope({"subscription": ["sub-1"]})),),
+                ),
             }
         ),
         authorizer=Authorizer(),
@@ -824,8 +849,8 @@ def test_scoped_execute_uses_the_same_hybrid_providers_as_preview_and_approval(
     ).json()["data"]
 
     approval = client.post(
-        f"/api/v1/remediation-plans/{plan['plan_id']}/decisions",
-        headers=headers,
+        f"/api/v1/remediation-plans/{plan['plan_id']}/decisions?subscription=sub-1",
+        headers=_auth(APPROVER_ONLY_TOKEN),
         json={
             "decision": "approved",
             "reason": "CAB approved exact server preview",
@@ -836,10 +861,7 @@ def test_scoped_execute_uses_the_same_hybrid_providers_as_preview_and_approval(
     )
     assert approval.status_code == 201, approval.text
 
-    response = client.post(
-        f"/api/v1/remediation/plans/{plan['plan_id']}/execute",
-        headers=headers,
-    )
+    response = _execute(client, plan["plan_id"], headers=headers)
 
     assert response.status_code == 202, response.text
     assert response.json()["data"]["status"] == "running"
@@ -885,9 +907,7 @@ def test_get_execution_response_includes_verification_and_history_fields(tmp_pat
     plan = _patch_recovery_plan(client)
     _approve(planner, plan)
 
-    response = client.post(
-        f"/api/v1/remediation/plans/{plan['plan_id']}/execute", headers=_auth()
-    )
+    response = _execute(client, plan["plan_id"], headers=_auth())
     assert response.status_code == 202, response.text
     execution_id = response.json()["data"]["execution_id"]
 
@@ -909,9 +929,7 @@ def test_retry_already_succeeded_execution_is_409(tmp_path) -> None:
     plan = _patch_recovery_plan(client)
     _approve(planner, plan)
 
-    response = client.post(
-        f"/api/v1/remediation/plans/{plan['plan_id']}/execute", headers=_auth()
-    )
+    response = _execute(client, plan["plan_id"], headers=_auth())
     execution_id = response.json()["data"]["execution_id"]
     execution_store.update(execution_id, status="succeeded")
 
@@ -969,9 +987,7 @@ def test_retry_after_plan_disappears_is_rejected_by_service_state_not_by_404(
     plan = _patch_recovery_plan(client)
     _approve(planner, plan)
 
-    executed = client.post(
-        f"/api/v1/remediation/plans/{plan['plan_id']}/execute", headers=_auth()
-    ).json()["data"]
+    executed = _execute(client, plan["plan_id"], headers=_auth()).json()["data"]
     execution_id = executed["execution_id"]
     execution_store.update(execution_id, status="failed")
 
@@ -994,10 +1010,7 @@ def test_get_execution_outside_plan_scope_is_404(tmp_path) -> None:
     client, planner, _ = _client(tmp_path)
     plan = _patch_recovery_plan(client)
     _approve(planner, plan)
-    created = client.post(
-        f"/api/v1/remediation/plans/{plan['plan_id']}/execute",
-        headers=_auth(),
-    ).json()["data"]
+    created = _execute(client, plan["plan_id"], headers=_auth()).json()["data"]
 
     response = client.get(
         f"/api/v1/remediation/executions/{created['execution_id']}",
@@ -1018,9 +1031,7 @@ def test_get_execution_still_returns_200_after_plan_row_disappears_entirely(
     plan = _patch_recovery_plan(client)
     _approve(planner, plan)
 
-    executed = client.post(
-        f"/api/v1/remediation/plans/{plan['plan_id']}/execute", headers=_auth()
-    ).json()["data"]
+    executed = _execute(client, plan["plan_id"], headers=_auth()).json()["data"]
     execution_id = executed["execution_id"]
 
     # Simulate the target disappearing from the next generation entirely
@@ -1070,10 +1081,7 @@ def test_submitted_provider_work_is_truthfully_not_cancellable(tmp_path) -> None
     client, planner, _ = _client(tmp_path)
     plan = _patch_recovery_plan(client)
     _approve(planner, plan)
-    execution = client.post(
-        f"/api/v1/remediation/plans/{plan['plan_id']}/execute",
-        headers=_auth(),
-    ).json()["data"]
+    execution = _execute(client, plan["plan_id"], headers=_auth()).json()["data"]
 
     response = client.post(
         f"/api/v1/remediation/executions/{execution['execution_id']}/cancel",
@@ -1093,10 +1101,7 @@ def test_execution_responses_publish_server_owned_eligibility(tmp_path) -> None:
     plan = _patch_recovery_plan(client)
     _approve(planner, plan)
 
-    execution = client.post(
-        f"/api/v1/remediation/plans/{plan['plan_id']}/execute",
-        headers=_auth(),
-    ).json()["data"]
+    execution = _execute(client, plan["plan_id"], headers=_auth()).json()["data"]
 
     assert execution["retryable"] is False
     assert execution["cancellable"] is False
@@ -1151,9 +1156,7 @@ def test_diagnostics_route_does_not_collide_with_execution_by_id_route(tmp_path)
     plan = _patch_recovery_plan(client)
     _approve(planner, plan)
 
-    executed = client.post(
-        f"/api/v1/remediation/plans/{plan['plan_id']}/execute", headers=_auth()
-    ).json()["data"]
+    executed = _execute(client, plan["plan_id"], headers=_auth()).json()["data"]
 
     diagnostics = client.get("/api/v1/remediation/diagnostics/executions", headers=_auth())
     assert diagnostics.status_code == 200, diagnostics.text
@@ -1172,9 +1175,7 @@ def test_supersede_response_includes_supersedes_field(tmp_path) -> None:
     plan = _patch_recovery_plan(client)
     _approve(planner, plan)
 
-    executed = client.post(
-        f"/api/v1/remediation/plans/{plan['plan_id']}/execute", headers=_auth()
-    ).json()["data"]
+    executed = _execute(client, plan["plan_id"], headers=_auth()).json()["data"]
     execution_id = executed["execution_id"]
     execution_store.update(execution_id, status="failed")
 
@@ -1196,10 +1197,7 @@ def test_supersede_out_of_scope_execution_is_404(tmp_path) -> None:
     client, planner, execution_store = _client(tmp_path)
     plan = _patch_recovery_plan(client)
     _approve(planner, plan)
-    created = client.post(
-        f"/api/v1/remediation/plans/{plan['plan_id']}/execute",
-        headers=_auth(),
-    ).json()["data"]
+    created = _execute(client, plan["plan_id"], headers=_auth()).json()["data"]
     execution_store.update(created["execution_id"], status="failed")
 
     response = client.post(
@@ -1263,9 +1261,8 @@ def test_approver_only_can_record_decision_but_cannot_execute(tmp_path) -> None:
     )
     assert approval.status_code == 201, approval.text
 
-    execute = client.post(
-        f"/api/v1/remediation/plans/{plan['plan_id']}/execute",
-        headers=_auth(APPROVER_ONLY_TOKEN),
+    execute = _execute(
+        client, plan["plan_id"], headers=_auth(APPROVER_ONLY_TOKEN)
     )
     assert execute.status_code == 403, execute.text
 
@@ -1321,9 +1318,8 @@ def test_operate_only_can_execute_an_already_approved_plan_but_cannot_record_a_d
     )
     assert approval.status_code == 201, approval.text
 
-    execute = client.post(
-        f"/api/v1/remediation/plans/{plan['plan_id']}/execute",
-        headers=_auth(OPERATE_ONLY_TOKEN),
+    execute = _execute(
+        client, plan["plan_id"], headers=_auth(OPERATE_ONLY_TOKEN)
     )
     assert execute.status_code == 202, execute.text
 
@@ -1406,10 +1402,7 @@ def _running_sre_execution_over_http(
     client: TestClient, planner, execution_store, plan
 ) -> dict:
     _approve(planner, plan)
-    execution = client.post(
-        f"/api/v1/remediation/plans/{plan['plan_id']}/execute",
-        headers=_auth(),
-    ).json()["data"]
+    execution = _execute(client, plan["plan_id"], headers=_auth()).json()["data"]
     current = execution_store.get(execution["execution_id"])
     return execution_store.transition(
         execution["execution_id"],
@@ -1504,3 +1497,289 @@ def test_abandon_out_of_scope_execution_is_404(tmp_path) -> None:
 
     assert response.status_code == 404
     assert response.json()["error"]["code"] == "not_found"
+
+
+def test_execute_rejects_stale_confirmed_preview_before_claim_or_provider_call(
+    tmp_path,
+) -> None:
+    adapter = RecordingPatchExecutionAdapter()
+    client, planner, execution_store = _client(tmp_path, adapter=adapter)
+    plan = _patch_recovery_plan(client)
+    _approve(planner, plan)
+
+    preview = client.get(
+        f"/api/v1/remediation/plans/{plan['plan_id']}/preview", headers=_auth()
+    )
+    assert preview.status_code == 200, preview.text
+    response = client.post(
+        f"/api/v1/remediation/plans/{plan['plan_id']}/execute",
+        headers=_auth(),
+        json={
+            "preview_hash": "0" * 64,
+            "authorization_reason": "Urgent exposure remediation approved for this target.",
+            "run_mode": "role_approved",
+        },
+    )
+
+    assert response.status_code == 409, response.text
+    assert response.json()["error"]["details"]["reason"] == "stale_execution_preview"
+    assert execution_store.list_for_plan(plan["plan_id"]) == []
+    assert adapter.submissions == []
+
+
+def test_execute_requires_body_preview_and_persists_bounded_authorization_reason(
+    tmp_path,
+) -> None:
+    client, planner, execution_store = _client(tmp_path)
+    plan = _patch_recovery_plan(client)
+    _approve(planner, plan)
+
+    preview = client.get(
+        f"/api/v1/remediation/plans/{plan['plan_id']}/preview", headers=_auth()
+    )
+    assert preview.status_code == 200, preview.text
+    preview_hash = preview.json()["data"]["execution_snapshot"]["snapshot_hash"]
+    reason = "Urgent exposure remediation approved for the exact reviewed patch set."
+    response = client.post(
+        f"/api/v1/remediation/plans/{plan['plan_id']}/execute",
+        headers=_auth(),
+        json={
+            "preview_hash": preview_hash,
+            "authorization_reason": reason,
+            "run_mode": "role_approved",
+        },
+    )
+
+    assert response.status_code == 202, response.text
+    assert not response.request.url.query
+    records = execution_store.list_for_plan(plan["plan_id"])
+    assert len(records) == 1
+    assert records[0]["authorization_reason"] == reason
+    assert records[0]["run_mode"] == "role_approved"
+
+
+def test_single_operator_run_is_refused_when_policy_is_default_off(tmp_path) -> None:
+    client, planner, execution_store = _client(
+        tmp_path, allow_self_approval=False
+    )
+    plan = _patch_recovery_plan(client)
+    preview = client.get(
+        f"/api/v1/remediation/plans/{plan['plan_id']}/preview",
+        headers=_auth(),
+    )
+    assert preview.status_code == 200, preview.text
+
+    response = _execute(
+        client,
+        plan["plan_id"],
+        preview_hash=preview.json()["data"]["execution_snapshot"]["snapshot_hash"],
+        run_mode="self_approval",
+    )
+
+    assert response.status_code == 409, response.text
+    assert response.json()["error"]["details"]["reason"] == "self_approval_not_permitted"
+    assert planner.repository.decisions.list(plan["plan_id"]) == []
+    assert execution_store.list_for_plan(plan["plan_id"]) == []
+
+
+def test_single_operator_run_records_all_role_decisions_and_preview_binding(
+    tmp_path,
+) -> None:
+    client, planner, execution_store = _client(tmp_path, allow_self_approval=True)
+    plan = _patch_recovery_plan(client)
+    preview = client.get(
+        f"/api/v1/remediation/plans/{plan['plan_id']}/preview",
+        headers=_auth(),
+    )
+    assert preview.status_code == 200, preview.text
+    snapshot = preview.json()["data"]["execution_snapshot"]
+    before = datetime.now(UTC)
+
+    response = _execute(
+        client,
+        plan["plan_id"],
+        preview_hash=snapshot["snapshot_hash"],
+        run_mode="self_approval",
+    )
+
+    assert response.status_code == 202, response.text
+    assert response.json()["data"]["status"] == "running"
+    requirements = plan.get("approval_requirements") or []
+    expected_role_ids = {
+        str(row.get("role_id") or row.get("role") or "").strip().casefold()
+        for row in requirements
+    }
+    decisions = planner.repository.decisions.list(plan["plan_id"])
+    self_decisions = [row for row in decisions if row.get("self_approved")]
+    assert {row["approval_role_id"] for row in self_decisions} == expected_role_ids
+    assert len(self_decisions) == len(expected_role_ids) > 1
+    assert all(row["approver"] == "operator@example.com" for row in self_decisions)
+    assert all(
+        row["self_approval_policy_id"] == "single-operator-self-approval"
+        for row in self_decisions
+    )
+    assert all(
+        row["execution_snapshot"] == snapshot | {"approver": "operator@example.com"}
+        for row in self_decisions
+    )
+    expiries = {datetime.fromisoformat(row["expires_at"]) for row in self_decisions}
+    assert len(expiries) == 1
+    expiry = expiries.pop()
+    assert before < expiry <= datetime.now(UTC) + timedelta(minutes=15)
+    assert expiry <= before + timedelta(minutes=15, seconds=2)
+    binding = planner.repository.decisions.get_execution_preview(
+        plan_id=plan["plan_id"],
+        operator="operator@example.com",
+        scope={},
+        preview_hash=snapshot["snapshot_hash"],
+        now=datetime.now(UTC),
+    )
+    assert binding["snapshot"] == snapshot
+    assert binding["operator"] == "operator@example.com"
+    assert binding["scope"] == {}
+    assert binding["expires_at"] == expiry.isoformat()
+    assert len(execution_store.list_for_plan(plan["plan_id"])) == 1
+
+
+def test_single_operator_run_is_refused_for_a_different_preview_identity(tmp_path) -> None:
+    client, planner, execution_store = _client(tmp_path, allow_self_approval=True)
+    plan = _patch_recovery_plan(client)
+    preview = client.get(
+        f"/api/v1/remediation/plans/{plan['plan_id']}/preview",
+        headers=_auth(),
+    )
+    assert preview.status_code == 200, preview.text
+    snapshot_hash = preview.json()["data"]["execution_snapshot"]["snapshot_hash"]
+
+    response = _execute(
+        client,
+        plan["plan_id"],
+        headers=_auth(ADMIN_TOKEN),
+        preview_hash=snapshot_hash,
+        run_mode="self_approval",
+    )
+
+    assert response.status_code == 409, response.text
+    assert response.json()["error"]["details"]["reason"] == "preview_binding_missing_or_expired"
+    assert planner.repository.decisions.list(plan["plan_id"]) == []
+    assert execution_store.list_for_plan(plan["plan_id"]) == []
+
+
+def test_single_operator_run_refuses_an_expired_server_preview(tmp_path) -> None:
+    clock = [datetime.now(UTC)]
+    client, planner, execution_store = _client(
+        tmp_path,
+        allow_self_approval=True,
+        now=lambda: clock[0],
+    )
+    plan = _patch_recovery_plan(client)
+    preview = client.get(
+        f"/api/v1/remediation/plans/{plan['plan_id']}/preview",
+        headers=_auth(),
+    )
+    assert preview.status_code == 200, preview.text
+    snapshot_hash = preview.json()["data"]["execution_snapshot"]["snapshot_hash"]
+    clock[0] += timedelta(minutes=16)
+
+    response = _execute(
+        client,
+        plan["plan_id"],
+        preview_hash=snapshot_hash,
+        run_mode="self_approval",
+    )
+
+    assert response.status_code == 409, response.text
+    assert response.json()["error"]["details"]["reason"] == "preview_binding_missing_or_expired"
+    assert planner.repository.decisions.list(plan["plan_id"]) == []
+    assert execution_store.list_for_plan(plan["plan_id"]) == []
+
+
+def test_self_approval_store_failure_leaves_no_partial_decisions_or_execution(
+    tmp_path,
+) -> None:
+    class _FailSelfApprovalWriteStore(RemediationDecisionStore):
+        fail_batch = False
+
+        def _write_state(self, state, *, expected_revision):
+            if self.fail_batch and state.get("decisions"):
+                raise RuntimeError("injected atomic self-approval write failure")
+            return super()._write_state(state, expected_revision=expected_revision)
+
+    decision_store = _FailSelfApprovalWriteStore()
+    adapter = RecordingPatchExecutionAdapter()
+    client, planner, execution_store = _client(
+        tmp_path,
+        adapter=adapter,
+        allow_self_approval=True,
+        decision_store=decision_store,
+    )
+    plan = _patch_recovery_plan(client)
+    preview = client.get(
+        f"/api/v1/remediation/plans/{plan['plan_id']}/preview",
+        headers=_auth(),
+    )
+    assert preview.status_code == 200, preview.text
+    snapshot_hash = preview.json()["data"]["execution_snapshot"]["snapshot_hash"]
+    decision_store.fail_batch = True
+
+    response = _execute(
+        client,
+        plan["plan_id"],
+        preview_hash=snapshot_hash,
+        run_mode="self_approval",
+    )
+
+    assert response.status_code == 409, response.text
+    assert response.json()["error"]["details"]["reason"] == "self_approval_store_unavailable"
+    assert planner.repository.decisions.list(plan["plan_id"]) == []
+    assert execution_store.list_for_plan(plan["plan_id"]) == []
+    assert adapter.submissions == []
+
+
+def test_single_operator_mode_requires_both_operate_and_approve_scope(tmp_path) -> None:
+    client, planner, execution_store = _client(tmp_path, allow_self_approval=True)
+    plan = _patch_recovery_plan(client)
+    preview = client.get(
+        f"/api/v1/remediation/plans/{plan['plan_id']}/preview",
+        headers=_auth(OPERATE_ONLY_TOKEN),
+    )
+    assert preview.status_code == 200, preview.text
+    snapshot_hash = preview.json()["data"]["execution_snapshot"]["snapshot_hash"]
+
+    response = _execute(
+        client,
+        plan["plan_id"],
+        headers=_auth(OPERATE_ONLY_TOKEN),
+        preview_hash=snapshot_hash,
+        run_mode="self_approval",
+    )
+
+    assert response.status_code == 403, response.text
+    assert planner.repository.decisions.list(plan["plan_id"]) == []
+    assert execution_store.list_for_plan(plan["plan_id"]) == []
+
+
+def test_execute_body_rejects_client_supplied_self_approval_expiry(tmp_path) -> None:
+    client, planner, execution_store = _client(tmp_path, allow_self_approval=True)
+    plan = _patch_recovery_plan(client)
+    preview = client.get(
+        f"/api/v1/remediation/plans/{plan['plan_id']}/preview",
+        headers=_auth(),
+    )
+    assert preview.status_code == 200, preview.text
+    snapshot_hash = preview.json()["data"]["execution_snapshot"]["snapshot_hash"]
+
+    response = client.post(
+        f"/api/v1/remediation/plans/{plan['plan_id']}/execute",
+        headers=_auth(),
+        json={
+            "preview_hash": snapshot_hash,
+            "authorization_reason": "Authorized after reviewing this exact preview.",
+            "run_mode": "self_approval",
+            "expires_at": "2099-01-01T00:00:00+00:00",
+        },
+    )
+
+    assert response.status_code == 400, response.text
+    assert planner.repository.decisions.list(plan["plan_id"]) == []
+    assert execution_store.list_for_plan(plan["plan_id"]) == []

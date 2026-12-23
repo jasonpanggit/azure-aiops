@@ -3,12 +3,12 @@ status: partial
 phase: 03-safe-remediation-execution
 source: 03-01-SUMMARY.md, 03-02-SUMMARY.md, 03-03-SUMMARY.md, 03-04-SUMMARY.md, 03-05-SUMMARY.md, 03-06-SUMMARY.md
 started: 2026-09-01T16:02:55Z
-updated: 2026-12-20
+updated: 2026-12-23
 ---
 
 ## Current Test
 
-[testing paused — 1 test remains blocked because the approved live target is unavailable]
+[testing paused — test 4 reached Run in dev, but requester–approver separation blocked submission and the dev patch adapter was last observed disabled. No provider outcome was verified.]
 
 ## Tests
 
@@ -28,11 +28,13 @@ result: pass
 observed: `GET /api/v1/remediation/plans` with an Entra access token for `api://306c1437-0e7d-43bd-940b-79b878166331` returned HTTP 200 and an evidence-wrapped response.
 
 ### 4. Preview, approve, execute, and observe a controlled patch remediation
-expected: A least-privileged operator selects a subscription-scoped `controlled-patch-recovery` plan, previews the exact target/patch snapshot, approves the current preview hash, executes once, and polls until ARM/provider verification supplies the terminal outcome and audit history.
+expected: A least-privileged operator with the required effective `operate` and (when policy-gated self-approval is used) `approve` authorization selects a subscription-scoped `controlled-patch-recovery` plan, reviews the exact current target/patch snapshot and full preview hash, provides a rationale, confirms once, and polls until ARM/provider verification supplies the terminal outcome and audit history. The server revalidates scope, policy, and preview and atomically persists any self-approval facts with server-owned expiry; no separate pre-run approval step is required for this mode.
 result: blocked
 blocked_by: server
-observed: The user explicitly authorized the one-time operation for Arc-enabled server `vm1` and patch IDs `4589210`, `5120236`, `5120418`, and `890830`. A fresh read of the deployed API returned one current `controlled-patch-recovery` plan, `live-patch-4fbe971799931701`, titled `Patch migrate-repl-01`, under subscription `890c9bfc-d09c-4143-9ce5-465e75e3eecc`; it is `not_approved`. A scoped read for vm1's previously recorded subscription returned HTTP 400, `No active connection matches the requested subscription scope` (correlation ID `5818c8c8bcc348d4a05143e1962597b6`). No preview, approval, execution, or Azure mutation was performed.
-reason: The current live plan targets `migrate-repl-01`, not the explicitly authorized `vm1`, and the previously recorded vm1 subscription has no active connection. Its target and patch snapshot therefore cannot be treated as the approved action. Stop without approval or execution until vm1 is again available and a fresh preview matches the authorized target and exact patch IDs; live ARM/provider terminal polling remains unperformed.
+observed: On 2026-12-23, the authenticated dev Workbench showed a preview for the Arc `aiops-dev-rg/vm1` target in subscription `890c9bfc-d09c-4143-9ce5-465e75e3eecc`, with patches `2267602`, `4052623`, `5007651`, `5137282`, `5143580`, and `890830`. The UI showed both required approval roles satisfied for that preview. The user's Run attempt returned `The approver must be someone other than the requester`. The run was rejected before provider submission; no running state or provider terminal outcome was observed.
+reason: The deployed Workbench observation on this date rejected the run because its requester matched an approver. A prior read-only configuration check separately found the dev patch executor disabled; the Run attempt did not reach it. This is a historical observation of the then-deployed workflow, not evidence that the offline single-operator implementation has been deployed or verified live. The release owner still needs to confirm a fresh exact operation, maintenance window, effective scope, deployed policy, and scoped provider readiness. The UI's role count does not establish independent execution or complete audit evidence.
+
+Earlier observation: The previously authorized patch set was `4589210`, `5120236`, `5120418`, and `890830`. At that check the available plan was `live-patch-4fbe971799931701` (`Patch migrate-repl-01`), and the read for vm1's previously recorded scope returned HTTP 400 (`No active connection matches the requested subscription scope`, correlation `5818c8c8bcc348d4a05143e1962597b6`). No approval or execution occurred in that check. Authorization for the older patch set does not transfer to the current preview.
 
 ## Summary
 
@@ -49,4 +51,13 @@ Test 4 remains blocked for the live target. The standalone fixture has no active
 
 ## Gaps
 
-[none — the remaining live state-changing test is blocked pending an active connection and a fresh preview matching the explicitly authorized vm1 target and patch IDs]
+- Test 4: effective authorization, configured scoped patch execution, provider-verified result, complete execution audit, and live signoff remain outstanding.
+
+## Required follow-up after any authorized live run
+
+1. Export the standalone canonical evidence package. Recompute the manifest SHA-256 from the exact canonical UTF-8 payload; the package must retain `review_status: pending`.
+2. In a separate, read-only GSD verifier/reviewer session with no Workbench sign-in, inspect the package and write `.planning/phases/03-safe-remediation-execution/03-EVIDENCE-REVIEW.md`.
+3. Record the execution-author session identity, the distinct reviewer session/agent identity, the exact recomputed package digest, review criteria, and verdict. Reject a digest mismatch or shared author/reviewer session identity.
+4. Treat the report as offline artifact review only. It does not substitute for Azure/provider operation history, terminal-state verification, or live signoff.
+
+Provider success cannot update independent-review status, and the Workbench has no review-completion control. Phase 3 remains `human_needed` until actual authorized provider evidence and the separate digest-bound reviewer artifact both exist.

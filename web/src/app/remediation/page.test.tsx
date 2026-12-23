@@ -4,6 +4,11 @@ import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 
 import { ScopeProvider, useScope } from "@/lib/scope-context";
 import { SCOPE_DIMENSIONS, type ScopeSelection } from "@/lib/scope";
+import {
+  buildRemediationEvidenceExport,
+  validateRemediationEvidenceReview,
+} from "@/lib/remediation-evidence";
+import type { RemediationExecution, RemediationWorkflow } from "@/lib/services";
 
 const {
   abandon,
@@ -230,6 +235,12 @@ function renderPage() {
       <RemediationPage />
     </ScopeProvider>,
   );
+}
+
+function fillRunReason(reason = "Operator confirmed this exact test snapshot.") {
+  fireEvent.change(screen.getByLabelText("Run authorization reason"), {
+    target: { value: reason },
+  });
 }
 
 function ChangeScope({ scope }: { scope: ScopeSelection }) {
@@ -496,6 +507,7 @@ describe("Governed remediation workflow", () => {
     renderPage();
     await screen.findByRole("region", { name: "Decision summary" });
     fireEvent.click(screen.getByRole("button", { name: /^4 Run/ }));
+    fillRunReason();
     fireEvent.click(screen.getByRole("button", { name: "Review and run" }));
     fireEvent.click(screen.getByRole("button", { name: "Confirm run" }));
     expect(await screen.findByText(/The returned execution does not belong to this plan/)).toBeInTheDocument();
@@ -515,6 +527,7 @@ describe("Governed remediation workflow", () => {
     const view = renderPage();
     await screen.findByRole("region", { name: "Decision summary" });
     fireEvent.click(screen.getByRole("button", { name: /^4 Run/ }));
+    fillRunReason();
     fireEvent.click(screen.getByRole("button", { name: "Review and run" }));
     fireEvent.click(screen.getByRole("button", { name: "Confirm run" }));
     await waitFor(() => expect(workflow).toHaveBeenCalledTimes(2));
@@ -552,38 +565,34 @@ describe("Governed remediation workflow", () => {
     type Response = ReturnType<typeof envelope<typeof current>>;
     let resolveOld!: (value: Response) => void;
     let rejectOld!: (error: Error) => void;
-    let rejectNew!: (error: Error) => void;
     const oldPending = new Promise<Response>((resolve, reject) => { resolveOld = resolve; rejectOld = reject; });
-    const newPending = new Promise<Response>((_, reject) => { rejectNew = reject; });
     const calls = new Map<string, number>();
     workflow.mockImplementation((id: string) => {
       const count = (calls.get(id) ?? 0) + 1;
       calls.set(id, count);
       return count === 1 ? Promise.resolve(envelope(id === "plan-1" ? current : other))
-        : id === "plan-1" ? oldPending : newPending;
+        : oldPending;
     });
     searchParams.current = new URLSearchParams(`resource_key=${encodeURIComponent(TARGET)}`);
     renderPage();
     await screen.findByRole("region", { name: "Decision summary" });
     fireEvent.click(screen.getByRole("button", { name: /^4 Run/ }));
+    fillRunReason();
     fireEvent.click(screen.getByRole("button", { name: "Review and run" }));
     fireEvent.click(screen.getByRole("button", { name: "Confirm run" }));
     fireEvent.click(screen.getByRole("button", { name: /Review configuration baseline/ }));
     await waitFor(() => expect(workflow).toHaveBeenLastCalledWith("plan-other", {}, []));
     await screen.findByRole("region", { name: "Decision summary" });
     fireEvent.click(screen.getByRole("button", { name: /^4 Run/ }));
+    fillRunReason();
     fireEvent.click(screen.getByRole("button", { name: "Review and run" }));
-    fireEvent.click(screen.getByRole("button", { name: "Confirm run" }));
     expect(screen.getByRole("button", { name: "Submitting…" })).toBeDisabled();
     await act(async () => {
       if (outcome === "resolved") resolveOld(envelope(current));
       else rejectOld(new Error("Obsolete preflight failure"));
     });
-    expect(screen.getByRole("button", { name: "Submitting…" })).toBeDisabled();
     expect(screen.queryByText("Obsolete preflight failure")).not.toBeInTheDocument();
     expect(execute).not.toHaveBeenCalled();
-    await act(async () => rejectNew(new Error("Current preflight failure")));
-    expect(await screen.findByText("Current preflight failure")).toBeInTheDocument();
     expect(within(screen.getByRole("region", { name: "Decision summary" })).queryByRole("status")).not.toBeInTheDocument();
   });
 
@@ -1133,13 +1142,145 @@ describe("Governed remediation workflow", () => {
     renderPage();
     await screen.findAllByText(/KB600001/);
     fireEvent.click(screen.getByRole("button", { name: /Run/ }));
+    fireEvent.change(screen.getByLabelText("Run authorization reason"), {
+      target: { value: "Approved maintenance window for this exact patch set." },
+    });
     fireEvent.click(screen.getByRole("button", { name: "Review and run" }));
-    expect(screen.getByRole("alertdialog")).toHaveTextContent("exact approved snapshot once");
+    expect(screen.getByRole("alertdialog")).toHaveTextContent("Confirm Install Patches");
     fireEvent.click(screen.getByRole("button", { name: "Confirm run" }));
 
-    await waitFor(() => expect(execute).toHaveBeenCalledWith("plan-1", {}));
+    await waitFor(() => expect(execute).toHaveBeenCalledWith("plan-1", {
+      preview_hash: "snapshot-hash-1",
+      authorization_reason: "Approved maintenance window for this exact patch set.",
+      run_mode: "role_approved",
+    }, {}));
     expect(screen.getByText("Provider verification")).toBeInTheDocument();
     expect(screen.getAllByText("RME-1")).not.toHaveLength(0);
+  });
+
+  it("uses the atomic self-approval execution mode without per-role approval calls", async () => {
+    workflow.mockResolvedValue(envelope(workflowFixture({ allowSelfApproval: true })));
+    searchParams.current = new URLSearchParams(`resource_key=${encodeURIComponent(TARGET)}`);
+    renderPage();
+    await screen.findAllByText(/KB600001/);
+    fireEvent.change(screen.getByLabelText("Authorization reason"), {
+      target: { value: "Authorized by the incident commander for this exact change." },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Review one-time authorization" }));
+    expect(screen.getByRole("alertdialog", { name: "Confirm single-operator execution" }))
+      .toHaveTextContent(TARGET);
+    fireEvent.click(screen.getByRole("button", { name: "Authorize and run once" }));
+
+    await waitFor(() => expect(execute).toHaveBeenCalledWith("plan-1", {
+      preview_hash: "snapshot-hash-1",
+      authorization_reason: "Authorized by the incident commander for this exact change.",
+      run_mode: "self_approval",
+    }, {}));
+    expect(approve).not.toHaveBeenCalled();
+  });
+
+  it("synchronously blocks a duplicate single-operator submission before the first request resolves", async () => {
+    let resolveExecute: ((value: ReturnType<typeof envelope>) => void) | undefined;
+    execute.mockImplementation(() => new Promise((resolve) => {
+      resolveExecute = resolve;
+    }));
+    workflow.mockResolvedValue(envelope(workflowFixture({ allowSelfApproval: true })));
+    searchParams.current = new URLSearchParams(`resource_key=${encodeURIComponent(TARGET)}`);
+    renderPage();
+    await screen.findAllByText(/KB600001/);
+    fireEvent.change(screen.getByLabelText("Authorization reason"), {
+      target: { value: "Incident commander confirmed the exact target and patches." },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Review one-time authorization" }));
+    const submit = screen.getByRole("button", { name: "Authorize and run once" });
+    fireEvent.click(submit);
+    fireEvent.click(submit);
+
+    await waitFor(() => expect(execute).toHaveBeenCalledTimes(1));
+    expect(approve).not.toHaveBeenCalled();
+    await act(async () => {
+      resolveExecute?.(envelope(executionRecord()));
+    });
+  });
+
+  it("keeps independent review pending even after provider success", async () => {
+    workflow.mockResolvedValue(envelope(workflowFixture({
+      approvalCurrent: true,
+      execution: executionRecord({ status: "succeeded", outcome: "succeeded", verified_state: "Succeeded" }),
+    })));
+    searchParams.current = new URLSearchParams(`resource_key=${encodeURIComponent(TARGET)}`);
+    renderPage();
+    await screen.findAllByText(/KB600001/);
+    fireEvent.click(screen.getByRole("button", { name: /Verify/ }));
+
+    expect(await screen.findByRole("heading", { name: "Independent review: pending" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Export pending evidence package" })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: /mark.*review.*complete/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /approve.*review/i })).not.toBeInTheDocument();
+  });
+
+  it("exports a digest-bound pending evidence package and rejects mismatched or same-session review reports", async () => {
+    const execution = executionRecord({
+      status: "succeeded",
+      run_mode: "self_approval",
+      authorization_reason: "Incident commander authorized this exact change.",
+      provider_job_id: "provider-operation-42",
+    });
+    const evidenceWorkflow = workflowFixture({
+      approvalCurrent: true,
+      allowSelfApproval: true,
+      execution,
+      approval: {
+        requirements: [],
+        decisions: [{ decision_id: "RMD-1", decision: "approved", approver: "operator@example.com", self_approved: true, self_approval_policy_id: "single-operator-v1" }],
+        latest: null,
+        current: true,
+        status: "current",
+        stale_reasons: [],
+        can_approve: true,
+        allow_self_approval: true,
+      },
+    });
+    const exported = await buildRemediationEvidenceExport(
+      evidenceWorkflow as unknown as RemediationWorkflow,
+      execution as unknown as RemediationExecution,
+      "2026-12-23T00:00:00.000Z",
+    );
+    const recomputed = await crypto.subtle.digest(
+      "SHA-256",
+      new TextEncoder().encode(exported.canonical_payload),
+    );
+    const recomputedHex = Array.from(new Uint8Array(recomputed), (byte) =>
+      byte.toString(16).padStart(2, "0"),
+    ).join("");
+
+    expect(recomputedHex).toBe(exported.manifest.package_sha256);
+    expect(exported.payload.review_status).toBe("pending");
+    expect(exported.payload.run_mode).toBe("self_approval");
+    expect(exported.payload.authorization_reason).toBe(
+      "Incident commander authorized this exact change.",
+    );
+    expect(validateRemediationEvidenceReview({
+      execution_author_session_identity: "operator-session-1",
+      reviewer_session_identity: "reviewer-session-2",
+      package_sha256: exported.manifest.package_sha256,
+      criteria: ["provider result is independently verified"],
+      verdict: "pass",
+    }, exported.manifest.package_sha256)).toBe(true);
+    expect(validateRemediationEvidenceReview({
+      execution_author_session_identity: "same-session",
+      reviewer_session_identity: "same-session",
+      package_sha256: exported.manifest.package_sha256,
+      criteria: ["provider result is independently verified"],
+      verdict: "pass",
+    }, exported.manifest.package_sha256)).toBe(false);
+    expect(validateRemediationEvidenceReview({
+      execution_author_session_identity: "operator-session-1",
+      reviewer_session_identity: "reviewer-session-2",
+      package_sha256: "wrong-digest",
+      criteria: ["provider result is independently verified"],
+      verdict: "pass",
+    }, exported.manifest.package_sha256)).toBe(false);
   });
 
   it("revalidates can_operate immediately before execution and fails closed when it changed", async () => {
@@ -1161,6 +1302,7 @@ describe("Governed remediation workflow", () => {
     renderPage();
     await screen.findAllByText(/KB600001/);
     fireEvent.click(screen.getByRole("button", { name: /Run/ }));
+    fillRunReason();
     fireEvent.click(screen.getByRole("button", { name: "Review and run" }));
     fireEvent.click(screen.getByRole("button", { name: "Confirm run" }));
 
@@ -1535,10 +1677,15 @@ describe("Governed remediation workflow", () => {
       await screen.findByRole("dialog", { name: "Operations Copilot" });
 
       fireEvent.click(screen.getByRole("button", { name: /Run/ }));
+      fillRunReason();
       fireEvent.click(screen.getByRole("button", { name: "Review and run" }));
       fireEvent.click(screen.getByRole("button", { name: "Confirm run" }));
 
-      await waitFor(() => expect(execute).toHaveBeenCalledWith("plan-1", {}));
+      await waitFor(() => expect(execute).toHaveBeenCalledWith("plan-1", {
+        preview_hash: "snapshot-hash-1",
+        authorization_reason: "Operator confirmed this exact test snapshot.",
+        run_mode: "role_approved",
+      }, {}));
     });
 
     it("keeps deterministic cited evidence and the governed workflow available without Copilot narration", async () => {
@@ -1642,9 +1789,8 @@ describe("Phase 03.5: approval requirement satisfaction and authorization", () =
     searchParams.current = new URLSearchParams(`resource_key=${encodeURIComponent(TARGET)}`);
     renderPage();
     await screen.findAllByText(/KB600001/);
-    fireEvent.click(screen.getByRole("button", { name: /Approve/ }));
 
-    expect(screen.getByText(/Demo policy exception: self-approval is enabled/)).toBeInTheDocument();
+    expect(screen.getByText(/Single-operator mode is enabled by environment policy/)).toBeInTheDocument();
   });
 
   it("renders no self-approval banner at all when the policy flag is false", async () => {
@@ -1678,9 +1824,9 @@ describe("Phase 03.5: approval requirement satisfaction and authorization", () =
     searchParams.current = new URLSearchParams(`resource_key=${encodeURIComponent(TARGET)}`);
     renderPage();
     await screen.findAllByText(/KB600001/);
-    fireEvent.click(screen.getByRole("button", { name: /Verify/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Track outcome/ }));
 
-    expect(screen.getAllByText("Self-approved (demo exception)")).toHaveLength(1);
+    expect(screen.getAllByText("Self-approved")).toHaveLength(1);
   });
 
   it("disables Record decision with its exact reason when can_approve is false", async () => {
@@ -2310,6 +2456,7 @@ describe("Phase 03.6 Plan 05: Recovery Controls, Reconciliation Summary, and Lin
     expect(screen.getByText("Enter the approval rationale.")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /Run/ }));
+    fillRunReason();
     fireEvent.click(screen.getByRole("button", { name: "Review and run" }));
     expect(screen.getByRole("alertdialog", { name: "Confirm governed execution" })).toBeInTheDocument();
 

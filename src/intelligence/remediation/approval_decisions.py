@@ -6,7 +6,7 @@ import json
 import os
 import tempfile
 import threading
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal, Protocol
 
@@ -14,6 +14,8 @@ from storage.onelake_documents import DocumentConflictError
 
 DecisionKind = Literal["approved", "rejected", "expired"]
 CONTROLLED_PATCH_RECOVERY = "controlled-patch-recovery"
+SELF_APPROVAL_POLICY_ID = "single-operator-self-approval"
+EXECUTION_PREVIEW_TTL = timedelta(minutes=15)
 _SNAPSHOT_FIELDS = (
     "target_id",
     "patch_ids",
@@ -178,12 +180,11 @@ class RevisionedDocumentStore(Protocol):
 class RemediationDecisionStore:
     """Append-only durable store for recommendation approval decisions."""
 
-    # 1.2.0 (Phase 03.5 CR-05 fix): adds approval_role_id/admin_override
-    # (written only by append(), only on approved decisions -- same WR-04
-    # precedent as approver_roles). Legacy 1.1.0/1.0.0 documents read back
-    # with both fields defaulted, never rewritten in place -- same
-    # precedent as RemediationExecutionStore's 2.2.0 bump in Phase 03.4.
-    _SCHEMA_VERSION = "1.2.0"
+    # 1.3.0 adds expiring, identity/scope-bound execution preview bindings
+    # and atomic multi-role self-approval decision batches. Older documents
+    # read with an empty binding collection and are never rewritten until
+    # the next legitimate store update.
+    _SCHEMA_VERSION = "1.3.0"
 
     def __init__(
         self,
@@ -361,6 +362,271 @@ class RemediationDecisionStore:
                 return copy.deepcopy(match)
         raise DocumentConflictError("Remediation decision store changed during update")
 
+    def bind_execution_preview(
+        self,
+        *,
+        plan_id: str,
+        operator: str,
+        scope: dict[str, Any],
+        snapshot: dict[str, Any],
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        """Persist the exact short-lived preview for one operator and scope."""
+        actor = str(operator or "").strip()
+        preview_hash = str(snapshot.get("snapshot_hash") or "")
+        if not plan_id or not actor or not preview_hash:
+            raise ValueError("A plan, operator, and preview hash are required")
+        if execution_snapshot_hash(snapshot) != preview_hash:
+            raise ValueError("Execution preview hash does not match its server snapshot")
+        moment = now or datetime.now(UTC)
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=UTC)
+        stamp = moment.isoformat()
+        binding = {
+            "plan_id": str(plan_id),
+            "operator": actor,
+            "scope": copy.deepcopy(scope),
+            "preview_hash": preview_hash,
+            "snapshot": copy.deepcopy(snapshot),
+            "created_at": stamp,
+            "expires_at": (moment + EXECUTION_PREVIEW_TTL).isoformat(),
+        }
+        with self._lock:
+            for _ in range(3):
+                state = copy.deepcopy(self._read_state())
+                bindings = state["preview_bindings"]
+                matching = next(
+                    (
+                        row
+                        for row in bindings
+                        if _same_preview_binding_identity(
+                            row,
+                            plan_id=str(plan_id),
+                            operator=actor,
+                            scope=scope,
+                            preview_hash=preview_hash,
+                        )
+                    ),
+                    None,
+                )
+                if matching is not None and not _is_expired_at(
+                    matching.get("expires_at"), moment
+                ):
+                    if matching.get("snapshot") != snapshot:
+                        raise ValueError(
+                            "The same preview hash resolved to a different snapshot"
+                        )
+                    return copy.deepcopy(matching)
+                state["preview_bindings"] = [
+                    row
+                    for row in bindings
+                    if not _is_expired_at(row.get("expires_at"), moment)
+                    and not _same_preview_binding_identity(
+                        row,
+                        plan_id=str(plan_id),
+                        operator=actor,
+                        scope=scope,
+                        preview_hash=preview_hash,
+                    )
+                ]
+                state["preview_bindings"].append(copy.deepcopy(binding))
+                state["preview_bindings"] = state["preview_bindings"][
+                    -self.max_decisions :
+                ]
+                state["revision"] += 1
+                state["updated_at"] = stamp
+                try:
+                    self._write_state(state, expected_revision=state["revision"] - 1)
+                except DocumentConflictError:
+                    continue
+                return copy.deepcopy(binding)
+        raise DocumentConflictError("Remediation decision store changed during update")
+
+    def get_execution_preview(
+        self,
+        *,
+        plan_id: str,
+        operator: str,
+        scope: dict[str, Any],
+        preview_hash: str,
+        now: datetime | None = None,
+    ) -> dict[str, Any] | None:
+        """Read a current exact preview only for its bound identity and scope."""
+        moment = now or datetime.now(UTC)
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=UTC)
+        with self._lock:
+            bindings = self._read_state()["preview_bindings"]
+        match = next(
+            (
+                row
+                for row in reversed(bindings)
+                if _same_preview_binding_identity(
+                    row,
+                    plan_id=plan_id,
+                    operator=operator,
+                    scope=scope,
+                    preview_hash=preview_hash,
+                )
+            ),
+            None,
+        )
+        if match is None or _is_expired_at(match.get("expires_at"), moment):
+            return None
+        return copy.deepcopy(match)
+
+    def record_self_approval_batch(
+        self,
+        *,
+        plan: dict[str, Any],
+        operator: str,
+        reason: str,
+        scope: dict[str, Any],
+        preview_hash: str,
+        snapshot: dict[str, Any],
+        approval_policy_version: str,
+        now: datetime,
+    ) -> list[dict[str, Any]]:
+        """Atomically persist all role-specific self-approval facts for a bound preview."""
+        actor = str(operator or "").strip()
+        plan_id = str(plan.get("plan_id") or "")
+        if not actor or not plan_id or not str(reason or "").strip():
+            raise ValueError("A plan, operator, and authorization reason are required")
+        if execution_snapshot_hash(snapshot) != str(preview_hash):
+            raise ValueError("Execution preview hash does not match its server snapshot")
+        requirements = plan.get("approval_requirements") or []
+        role_ids = [
+            str(row.get("role_id") or row.get("role") or "").strip().casefold()
+            for row in requirements
+            if isinstance(row, dict)
+        ]
+        if not role_ids or any(not role_id for role_id in role_ids):
+            raise ValueError("Every self-approval requirement must have a stable role id")
+        if len(set(role_ids)) != len(role_ids):
+            raise ValueError("Self-approval requirements must have distinct role ids")
+        moment = now if now.tzinfo is not None else now.replace(tzinfo=UTC)
+        binding_identity = {
+            "plan_id": plan_id,
+            "operator": actor,
+            "scope": copy.deepcopy(scope),
+            "preview_hash": str(preview_hash),
+        }
+        batch_id = hashlib.sha256(
+            _canonical_json(
+                {
+                    **binding_identity,
+                    "approval_policy_version": str(approval_policy_version or ""),
+                }
+            ).encode("utf-8")
+        ).hexdigest()
+
+        with self._lock:
+            for _ in range(3):
+                state = copy.deepcopy(self._read_state())
+                binding = next(
+                    (
+                        row
+                        for row in reversed(state["preview_bindings"])
+                        if _same_preview_binding_identity(
+                            row,
+                            plan_id=plan_id,
+                            operator=actor,
+                            scope=scope,
+                            preview_hash=preview_hash,
+                        )
+                    ),
+                    None,
+                )
+                if binding is None or _is_expired_at(binding.get("expires_at"), moment):
+                    raise ValueError("The exact operator preview binding is missing or expired")
+                if binding.get("snapshot") != snapshot:
+                    raise ValueError("The stored operator preview differs from current server state")
+                existing = [
+                    row
+                    for row in state["decisions"]
+                    if row.get("self_approval_batch_id") == batch_id
+                    and not _is_expired_at(row.get("expires_at"), moment)
+                ]
+                if len(existing) == len(role_ids) and {
+                    str(row.get("approval_role_id") or "") for row in existing
+                } == set(role_ids):
+                    return copy.deepcopy(existing)
+                decisions = state["decisions"]
+                if len(decisions) + len(role_ids) > self.max_decisions:
+                    raise ValueError("Remediation decision store is full")
+                previous_times = [
+                    _parse_aware_datetime(row.get("decided_at"))
+                    for row in decisions
+                    if row.get("plan_id") == plan_id
+                ]
+                last_decision = max(
+                    (value for value in previous_times if value is not None),
+                    default=None,
+                )
+                decided_at = moment
+                if last_decision is not None and decided_at <= last_decision:
+                    decided_at = last_decision + timedelta(microseconds=1)
+                timestamp = decided_at.isoformat()
+                expires_at = str(binding["expires_at"])
+                snapshot_with_approver = {**snapshot, "approver": actor}
+                batch_binding = {
+                    **binding_identity,
+                    "snapshot": copy.deepcopy(snapshot),
+                    "expires_at": expires_at,
+                    "policy_id": SELF_APPROVAL_POLICY_ID,
+                }
+                records = []
+                for role_id in role_ids:
+                    sequence = len(decisions) + len(records) + 1
+                    decision_id = "RMD-" + hashlib.sha256(
+                        f"{batch_id}|{role_id}|{timestamp}|{sequence}".encode()
+                    ).hexdigest()[:16].upper()
+                    record = {
+                        "decision_id": decision_id,
+                        "plan_id": plan_id,
+                        "decision": "approved",
+                        "approver": actor,
+                        "decided_at": timestamp,
+                        "reason": str(reason).strip(),
+                        "scope": copy.deepcopy(scope),
+                        "action_version": str(plan.get("action_version") or ""),
+                        "expires_at": expires_at,
+                        "revalidation": {
+                            "status": "passed",
+                            "checks": [
+                                "plan_exists",
+                                "scope_authorized",
+                                "approve_authorized",
+                                "execution_preview_binding_current",
+                                "execution_snapshot_current",
+                                "self_approval_policy_enabled",
+                            ],
+                        },
+                        "execution_authorized": False,
+                        "execution_performed": False,
+                        "read_only": True,
+                        "execution_snapshot": copy.deepcopy(snapshot_with_approver),
+                        "approver_roles": [],
+                        "approval_policy_version": str(approval_policy_version or ""),
+                        "approval_role_id": role_id,
+                        "admin_override": False,
+                        "self_approved": True,
+                        "self_approval_policy_id": SELF_APPROVAL_POLICY_ID,
+                        "self_approval_batch_id": batch_id,
+                        "self_approval_binding": copy.deepcopy(batch_binding),
+                        "run_mode": "self_approval",
+                    }
+                    records.append(record)
+                state["decisions"].extend(copy.deepcopy(records))
+                state["revision"] += 1
+                state["updated_at"] = timestamp
+                try:
+                    self._write_state(state, expected_revision=state["revision"] - 1)
+                except DocumentConflictError:
+                    continue
+                return copy.deepcopy(records)
+        raise DocumentConflictError("Remediation decision store changed during update")
+
     def list(self, plan_id: str | None = None) -> list[dict[str, Any]]:
         with self._lock:
             rows = list(self._read_state()["decisions"])
@@ -391,9 +657,15 @@ class RemediationDecisionStore:
             not isinstance(item, dict) for item in decisions
         ):
             raise TypeError("Remediation decision decisions must be a list of objects")
+        preview_bindings = payload.get("preview_bindings", [])
+        if not isinstance(preview_bindings, list) or any(
+            not isinstance(item, dict) for item in preview_bindings
+        ):
+            raise TypeError("Remediation preview bindings must be a list of objects")
         return {
             "revision": _nonnegative_int(payload.get("revision", 0)),
             "decisions": [_with_v1_2_defaults(item) for item in decisions],
+            "preview_bindings": copy.deepcopy(preview_bindings),
             "updated_at": str(payload.get("updated_at") or ""),
         }
 
@@ -402,6 +674,7 @@ class RemediationDecisionStore:
             "schema_version": self._SCHEMA_VERSION,
             "revision": state["revision"],
             "decisions": state["decisions"],
+            "preview_bindings": state["preview_bindings"],
             "updated_at": state["updated_at"],
         }
         if self.document_store is not None:
@@ -429,7 +702,55 @@ class RemediationDecisionStore:
 
 
 def _initial_state() -> dict[str, Any]:
-    return {"revision": 0, "decisions": [], "updated_at": ""}
+    return {
+        "revision": 0,
+        "decisions": [],
+        "preview_bindings": [],
+        "updated_at": "",
+    }
+
+
+def _canonical_json(value: Any) -> str:
+    return json.dumps(
+        value,
+        ensure_ascii=False,
+        separators=(",", ":"),
+        sort_keys=True,
+    )
+
+
+def _same_preview_binding_identity(
+    binding: dict[str, Any],
+    *,
+    plan_id: str,
+    operator: str,
+    scope: dict[str, Any],
+    preview_hash: str,
+) -> bool:
+    return (
+        str(binding.get("plan_id") or "") == str(plan_id)
+        and str(binding.get("operator") or "").strip().casefold()
+        == str(operator or "").strip().casefold()
+        and _canonical_json(binding.get("scope") or {})
+        == _canonical_json(scope or {})
+        and str(binding.get("preview_hash") or "") == str(preview_hash)
+    )
+
+
+def _parse_aware_datetime(value: Any) -> datetime | None:
+    try:
+        parsed = datetime.fromisoformat(str(value or ""))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC)
+
+
+def _is_expired_at(value: Any, now: datetime) -> bool:
+    expires = _parse_aware_datetime(value)
+    moment = now if now.tzinfo is not None else now.replace(tzinfo=UTC)
+    return expires is None or expires <= moment.astimezone(UTC)
 
 
 def _with_v1_2_defaults(item: dict[str, Any]) -> dict[str, Any]:

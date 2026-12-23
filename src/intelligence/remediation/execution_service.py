@@ -198,7 +198,17 @@ class RemediationExecutionService:
             "verification_attempts": 0,
         }
 
-    def execute(self, plan_id: str, *, requested_by: str) -> dict[str, Any]:
+    def execute(
+        self,
+        plan_id: str,
+        *,
+        requested_by: str,
+        confirmed_preview_hash: str | None = None,
+        authorization_reason: str = "",
+        run_mode: str = "role_approved",
+        approve_authorized: bool = False,
+        scope: Any = None,
+    ) -> dict[str, Any]:
         """Execute ``plan_id`` if -- and only if -- it is currently approved.
 
         Takes no target/patch/operation parameter: everything comes from
@@ -220,10 +230,58 @@ class RemediationExecutionService:
                 details={"plan_id": plan_id},
             )
 
+        if run_mode == "self_approval":
+            self._record_bound_self_approvals(
+                plan,
+                requested_by=requested_by,
+                confirmed_preview_hash=confirmed_preview_hash,
+                authorization_reason=authorization_reason,
+                approve_authorized=approve_authorized,
+                scope=scope,
+            )
         decision, self_approved_decision_ids = self._check_approval_gate(
             plan, requested_by=requested_by
         )
-        snapshot = self._validated_execution_snapshot(plan, decision)
+        if self_approved_decision_ids and run_mode != "self_approval":
+            raise RemediationExecutionError(
+                "A self-approved decision requires the explicit self_approval run mode",
+                reason="self_approval_run_mode_required",
+                details={"plan_id": plan_id},
+            )
+        approved_snapshot = self._validated_execution_snapshot(plan, decision)
+        try:
+            current_snapshot = self.build_execution_snapshot(
+                plan,
+                scope=scope,
+                selected_patch_ids=(
+                    list(approved_snapshot.get("patch_ids") or [])
+                    if approved_snapshot.get("snapshot_kind") != "defender_configuration"
+                    else None
+                ),
+            )
+        except ExecutionSnapshotError as exc:
+            raise RemediationExecutionError(
+                str(exc), reason=exc.reason, details=exc.details
+            ) from exc
+        current_hash = str(current_snapshot.get("snapshot_hash") or "")
+        client_hash = str(confirmed_preview_hash or current_hash)
+        if not current_hash or not hmac.compare_digest(current_hash, client_hash):
+            raise RemediationExecutionError(
+                "The current execution preview no longer matches the operator confirmation",
+                reason="stale_execution_preview",
+                details={"plan_id": plan_id},
+            )
+        approved_hash = str(approved_snapshot.get("snapshot_hash") or "")
+        if not hmac.compare_digest(current_hash, approved_hash):
+            raise RemediationExecutionError(
+                "The approved execution snapshot no longer matches the current preview",
+                reason="execution_snapshot_drift",
+                details={"plan_id": plan_id},
+            )
+        snapshot = {
+            **current_snapshot,
+            "approver": str(decision.get("approver") or ""),
+        }
 
         execution_id = None
         if self._store is not None:
@@ -238,6 +296,8 @@ class RemediationExecutionService:
                     approval_decision_id=str(decision.get("decision_id") or ""),
                     approval_decided_at=str(decision.get("decided_at") or ""),
                     execution_snapshot=snapshot,
+                    authorization_reason=authorization_reason,
+                    run_mode=run_mode,
                     rollback_guidance=rollback_guidance,
                     scope_attributes={
                         **scope_attributes(plan.get("resource") or {}),
@@ -273,6 +333,182 @@ class RemediationExecutionService:
             requested_by=requested_by,
             execution_id=execution_id,
         )
+
+    def persist_execution_preview(
+        self,
+        plan: dict[str, Any],
+        *,
+        requested_by: str,
+        scope: Any,
+        snapshot: dict[str, Any],
+    ) -> dict[str, Any] | None:
+        """Persist a short-lived preview only for an authorized single-operator path."""
+        if not self.allow_self_approval():
+            return None
+        if self._plans is None or not hasattr(self._plans, "decisions"):
+            raise RemediationExecutionError(
+                "Durable self-approval preview storage is unavailable",
+                reason="self_approval_store_unavailable",
+            )
+        scope_payload = _scope_payload(scope)
+        try:
+            return self._plans.decisions.bind_execution_preview(
+                plan_id=str(plan.get("plan_id") or ""),
+                operator=requested_by,
+                scope=scope_payload,
+                snapshot=snapshot,
+                now=self._now(),
+            )
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise RemediationExecutionError(
+                "Could not persist the server-owned execution preview",
+                reason="self_approval_store_unavailable",
+            ) from exc
+
+    def _record_bound_self_approvals(
+        self,
+        plan: dict[str, Any],
+        *,
+        requested_by: str,
+        confirmed_preview_hash: str | None,
+        authorization_reason: str,
+        approve_authorized: bool,
+        scope: Any,
+    ) -> None:
+        plan_id = str(plan.get("plan_id") or "")
+        if not self.allow_self_approval():
+            raise RemediationExecutionError(
+                "Single-operator self-approval is not permitted by current policy",
+                reason="self_approval_not_permitted",
+                details={"plan_id": plan_id},
+            )
+        if not approve_authorized:
+            raise RemediationExecutionError(
+                "Self-approval requires the caller's existing approve authorization",
+                reason="approval_authorization_required",
+                details={"plan_id": plan_id},
+            )
+        if not str(authorization_reason or "").strip():
+            raise RemediationExecutionError(
+                "A bounded authorization reason is required",
+                reason="authorization_reason_required",
+                details={"plan_id": plan_id},
+            )
+        if self._plans is None or not hasattr(self._plans, "decisions"):
+            raise RemediationExecutionError(
+                "Durable self-approval storage is unavailable",
+                reason="self_approval_store_unavailable",
+                details={"plan_id": plan_id},
+            )
+        store = self._plans.decisions
+        action_id = str(plan.get("action_id") or plan.get("opportunity_type") or "")
+        if action_id not in EXECUTABLE_ACTION_IDS:
+            raise RemediationExecutionError(
+                "This recommendation has no supported direct execution action",
+                reason="action_not_executable",
+                details={"plan_id": plan_id, "action_id": action_id},
+            )
+        scope_payload = _scope_payload(scope)
+        preview_hash = str(confirmed_preview_hash or "")
+        binding = store.get_execution_preview(
+            plan_id=plan_id,
+            operator=requested_by,
+            scope=scope_payload,
+            preview_hash=preview_hash,
+            now=self._now(),
+        )
+        if binding is None:
+            raise RemediationExecutionError(
+                "The exact operator preview binding is missing, expired, or outside this scope",
+                reason="preview_binding_missing_or_expired",
+                details={"plan_id": plan_id},
+            )
+        bound_snapshot = binding.get("snapshot")
+        if not isinstance(bound_snapshot, dict) or not hmac.compare_digest(
+            str(bound_snapshot.get("snapshot_hash") or ""),
+            preview_hash,
+        ):
+            raise RemediationExecutionError(
+                "The server-owned preview binding does not match the confirmed hash",
+                reason="stale_execution_preview",
+                details={"plan_id": plan_id},
+            )
+        try:
+            validate_business_eligibility(plan)
+            current_snapshot = self.build_execution_snapshot(
+                plan,
+                scope=scope,
+                selected_patch_ids=(
+                    list(bound_snapshot.get("patch_ids") or [])
+                    if bound_snapshot.get("snapshot_kind") != "defender_configuration"
+                    else None
+                ),
+            )
+        except ExecutionSnapshotError as exc:
+            raise RemediationExecutionError(
+                str(exc), reason=exc.reason, details=exc.details
+            ) from exc
+        if current_snapshot != bound_snapshot or not hmac.compare_digest(
+            str(current_snapshot.get("snapshot_hash") or ""),
+            preview_hash,
+        ):
+            raise RemediationExecutionError(
+                "The current server preview no longer matches the operator-bound preview",
+                reason="stale_execution_preview",
+                details={"plan_id": plan_id},
+            )
+        try:
+            store.record_self_approval_batch(
+                plan=plan,
+                operator=requested_by,
+                reason=authorization_reason,
+                scope=scope_payload,
+                preview_hash=preview_hash,
+                snapshot=current_snapshot,
+                approval_policy_version=self._policy_version_resolver(),
+                now=self._now(),
+            )
+        except ValueError as exc:
+            message = str(exc)
+            reason = (
+                "preview_binding_missing_or_expired"
+                if "binding is missing or expired" in message
+                else "stale_execution_preview"
+            )
+            raise RemediationExecutionError(
+                "The exact server preview could not be authorized",
+                reason=reason,
+                details={"plan_id": plan_id},
+            ) from exc
+        except (OSError, RuntimeError) as exc:
+            raise RemediationExecutionError(
+                "Atomic self-approval persistence failed; no execution was submitted",
+                reason="self_approval_store_unavailable",
+                details={"plan_id": plan_id},
+            ) from exc
+        try:
+            rechecked_snapshot = self.build_execution_snapshot(
+                plan,
+                scope=scope,
+                selected_patch_ids=(
+                    list(bound_snapshot.get("patch_ids") or [])
+                    if bound_snapshot.get("snapshot_kind") != "defender_configuration"
+                    else None
+                ),
+            )
+        except ExecutionSnapshotError as exc:
+            raise RemediationExecutionError(
+                str(exc), reason=exc.reason, details=exc.details
+            ) from exc
+        if rechecked_snapshot != bound_snapshot or not hmac.compare_digest(
+            str(rechecked_snapshot.get("snapshot_hash") or ""),
+            preview_hash,
+        ):
+            raise RemediationExecutionError(
+                "The current server preview changed before execution could be claimed",
+                reason="stale_execution_preview",
+                details={"plan_id": plan_id},
+            )
 
     def _check_approval_gate(
         self, plan: dict[str, Any], *, requested_by: str = ""
@@ -447,7 +683,17 @@ class RemediationExecutionService:
         """
         if not decision_ids or not hasattr(self._plans, "decisions"):
             return
+        existing = {
+            str(row.get("decision_id") or ""): row
+            for row in self._plans.decisions.list()
+        }
         for decision_id in decision_ids:
+            row = existing.get(decision_id)
+            if row is not None and row.get("self_approved") is True:
+                # The atomic single-operator batch already recorded its
+                # configured policy identity; do not rewrite it with the
+                # legacy/demo marker during the post-claim finalization.
+                continue
             self._plans.decisions.record_self_approval(
                 decision_id, policy_id="demo-self-approval"
             )
@@ -2157,6 +2403,20 @@ class RemediationExecutionService:
                 },
             )
         return target, patch_ids
+
+
+def _scope_payload(scope: Any) -> dict[str, Any]:
+    if scope is None:
+        return {}
+    if hasattr(scope, "to_dict"):
+        value = scope.to_dict()
+    elif isinstance(scope, dict):
+        value = scope
+    else:
+        raise TypeError("Execution preview scope must be a mapping")
+    if not isinstance(value, dict):
+        raise TypeError("Execution preview scope must be a mapping")
+    return copy.deepcopy(value)
 
 
 def _append_note(existing_message: Any, note: str) -> str:
