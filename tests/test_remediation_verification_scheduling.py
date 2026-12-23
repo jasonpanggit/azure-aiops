@@ -10,7 +10,10 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime, timedelta
 
-from intelligence.remediation.execution_store import RemediationExecutionStore
+from intelligence.remediation.execution_store import (
+    RECONCILIATION_RULE_VERSION,
+    RemediationExecutionStore,
+)
 
 TARGET_ID = "/subscriptions/sub-1/resourcegroups/rg-prod/providers/microsoft.compute/virtualmachines/vm-payments"
 NOW = datetime(2026, 9, 4, 12, 0, tzinfo=UTC)
@@ -158,6 +161,7 @@ def test_succeeded_with_terminal_reconciliation_status_is_never_due_again():
             status="succeeded",
             actor="execution-verifier",
             evidence_reconciliation={
+                "rule": RECONCILIATION_RULE_VERSION,
                 "status": terminal_status,
                 "kbs_cleared": [],
                 "kbs_remaining": [],

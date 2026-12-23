@@ -36,10 +36,12 @@ from operations.patching.service import PatchingService, PatchValidationError
 from operations.patching.sre_agent_adapter import SRE_AGENT_PROVIDER
 
 from .execution_store import (
+    RECONCILIATION_RULE_VERSION,
     ExecutionClaimConflict,
     _is_patch_evidence_candidate,
     execution_scope_attributes,
     is_submission_ambiguous,
+    reconciliation_is_stale,
     submitted_attempt_count,
 )
 from .execution_verifier import ExecutionVerificationUnavailable, ExecutionVerifier
@@ -1988,7 +1990,10 @@ class RemediationExecutionService:
         if record.get("status") != "succeeded" or not _is_patch_evidence_candidate(record):
             return self.execution_view(record)
         reconciliation = record.get("evidence_reconciliation") or {}
-        if str(reconciliation.get("status") or "") in _RECONCILIATION_TERMINAL_STATUSES:
+        if (
+            str(reconciliation.get("status") or "") in _RECONCILIATION_TERMINAL_STATUSES
+            and not reconciliation_is_stale(record)
+        ):
             return self.execution_view(record)
 
         selected = set(record["execution_snapshot"].get("patch_ids") or [])
@@ -2009,6 +2014,7 @@ class RemediationExecutionService:
                 status="succeeded",
                 actor="execution-verifier",
                 evidence_reconciliation={
+                    "rule": RECONCILIATION_RULE_VERSION,
                     "status": new_status,
                     "kbs_cleared": kbs_cleared,
                     "kbs_remaining": kbs_remaining,
@@ -2030,6 +2036,7 @@ class RemediationExecutionService:
                 status="succeeded",
                 actor="execution-verifier",
                 evidence_reconciliation={
+                    "rule": RECONCILIATION_RULE_VERSION,
                     "status": "unreconciled",
                     "kbs_cleared": [],
                     "kbs_remaining": sorted(selected),
@@ -2051,6 +2058,7 @@ class RemediationExecutionService:
             status="succeeded",
             actor="execution-verifier",
             evidence_reconciliation={
+                "rule": RECONCILIATION_RULE_VERSION,
                 "status": "pending",
                 "kbs_cleared": [],
                 "kbs_remaining": sorted(selected),
@@ -2111,6 +2119,7 @@ class RemediationExecutionService:
                     failure_class="",
                     verified_state="reconciled_from_target_evidence",
                     evidence_reconciliation={
+                        "rule": RECONCILIATION_RULE_VERSION,
                         "status": "reconciled_clean",
                         "kbs_cleared": sorted(selected),
                         "kbs_remaining": [],
@@ -2133,6 +2142,7 @@ class RemediationExecutionService:
                     failure_class="submission_ambiguous",
                     verified_state="sre_agent_manual_resolution_required",
                     evidence_reconciliation={
+                        "rule": RECONCILIATION_RULE_VERSION,
                         "status": "unreconciled_manual_resolution",
                         "kbs_cleared": [],
                         "kbs_remaining": sorted(selected),
@@ -2162,6 +2172,7 @@ class RemediationExecutionService:
                 failure_class="submission_unconfirmed",
                 verified_state="reconciliation_timed_out",
                 evidence_reconciliation={
+                    "rule": RECONCILIATION_RULE_VERSION,
                     "status": "unreconciled_timed_out",
                     "kbs_cleared": [],
                     "kbs_remaining": sorted(selected),
@@ -2676,6 +2687,8 @@ def _supersede_eligibility(record: dict[str, Any]) -> str:
     if (record.get("execution_snapshot") or {}).get("rollout"):
         return "rollout_requires_new_plan"
     status = str(record.get("status") or "")
+    if status == "succeeded":
+        return "execution_succeeded"
     if status not in {"failed", "cancelled"}:
         return "execution_active"
     if record.get("superseded_by"):
