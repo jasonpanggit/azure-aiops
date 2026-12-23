@@ -4,10 +4,10 @@ milestone: v1.0
 current_plan: Phase 4 milestone target; active work is Fabric publication and reader prerequisite repair
 status: in_progress
 stopped_at: Phase 4 context captured; offline implementation authorized after verified Git integration. Phase 3 remains human_needed for live UAT.
-last_updated: "2026-12-22T08:06:04.685Z"
+last_updated: "2026-12-23T08:23:46.026Z"
 last_activity: 2026-09-20
 last_activity_desc: "Completed quick task 260920-f9f: required-first provider startup ordering with fail-closed readiness"
-state_head: 753d629cb7dbacfcaa293915ccfee0d156802187
+state_head: 353c458faaca1936028856f012cbfe520a64b246
 progress:
   total_phases: 24
   completed_phases: 11
@@ -203,8 +203,9 @@ No native Fabric definition, schedule, active pointer or gate was changed.
 | 260910-f2h | Persist combined activation snapshots in OneLake and replay one exact generation without upstream discovery | 2026-09-10 | 89fcb0102 | Verified | [260910-f2h-persist-combined-activation-snapshots-in](./quick/260910-f2h-persist-combined-activation-snapshots-in/) |
 | 260920-cvi | Load the resource-health page before live metrics by fetching each resource card health asynchronously with bounded concurrency and isolated loading/error states | 2026-09-20 | 01860673 | Verified | [260920-cvi-load-the-resource-health-page-before-liv](./quick/260920-cvi-load-the-resource-health-page-before-liv/) |
 | 260920-f9f | Prioritize scheduled required providers before optional providers in ProviderRuntime startup refresh while preserving stable order, with readiness fail-closed tests and focused validation | 2026-09-20 | 4b4e95cb | Verified | [260920-f9f-prioritize-scheduled-required-providers-](./quick/260920-f9f-prioritize-scheduled-required-providers-/) |
+| 261223-lh8 | Implemented preview-bound single-operator remediation with durable rationale and an offline evidence-review package; visual review and live verification remain pending. | 2026-12-23 | 353c458fa | Needs Review | [261223-lh8-implement-single-operator-remediation-wi](./quick/261223-lh8-implement-single-operator-remediation-wi/) |
 
-Last activity: 2026-09-20 - Completed quick task 260920-f9f: required-first provider startup ordering with fail-closed readiness
+Last activity: 2026-12-23 - Completed quick task 261223-lh8: single-operator remediation and offline evidence review
 
 ## Performance Metrics
 
