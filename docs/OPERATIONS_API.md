@@ -932,32 +932,39 @@ The source-only Governance Copilot does not ingest local drafts or this review.
 
 ### Remediation execution policy
 
-With `AIOPS_PATCH_EXECUTION` unset, **Settings > Remediation execution** lets
-an unrestricted administrator open or close a patch window
-without redeploying. `PATCH /api/v1/governance/settings` accepts
-`changes.agent_policy.patch_execution` as a complete object:
-`{enabled, connection_id, target_id, expires_at}`. To enable it, use an active
-connection for the subscription in the exact Azure VM or Arc machine resource
-ID and a future ISO 8601 expiry with a time zone. The browser presents the
-expiry in local time. No configuration, an expired window, or an unreadable
-policy permits no new patch submissions.
+**Settings > Remediation > Patch execution** is a workspace-wide switch,
+also linked from the Remediation page. It has no subscription or connection
+override, and inventory filters do not change its scope. With
+`AIOPS_PATCH_EXECUTION` unset, an unrestricted administrator can review and
+save `changes.agent_policy.patch_execution_enabled` (`true` or `false`) in
+`PATCH /api/v1/governance/settings`. Its default is off; an unreadable or
+nonpersistent setting also prevents new portal-managed submissions.
 
-The API looks up the current policy before submitting the already-approved
-patch and requires the exact target and its recorded connection. It does not
-permit AKS node image upgrades through this policy. Saving does not submit a
-patch, grant Azure permissions, or change who can approve or operate. Disabling
-or expiring a window does not cancel a request already handed to Azure.
-An enabled status confirms policy and registry eligibility, not provider RBAC
-or patch applicability.
+The switch gates already-approved Azure VM and Arc patch runs, not AKS node
+image upgrades. The exact target, connection and selected patches come from
+the Remediation run. Scope, permissions, approval and explicit Run are still
+required. The API checks the switch before credential resolution and again
+before submitting to Azure. Saving does not start a patch, grant permissions,
+or cancel an operation already submitted to Azure.
 
-The same atomic settings write records the latest patch-specific before/after
-values, actor, reason, time and revision. Exact target details and the patch
-policy receipt are returned only to unrestricted administrators. Explicit
-deployment modes take precedence: the editor is read-only for this policy
-when a mode is set (`off` explicitly refuses execution). Keep the setting
-unset to use the portal-managed policy. An older API revision does not enforce
-the new policy and a settings save on that revision clears the portal-managed
-policy and its latest receipt; keep a copy of the receipt before rollback.
+Remediation uses one operator's explicit confirmation of the exact preview
+for approval and execution. The caller must have both approve and operate
+authorization; role-specific approval facts are recorded for the same
+confirmation, not presented as separate independent approvals. The former
+`agent_policy.allow_self_approval` setting is retired and no longer controls
+this flow. Existing false values cannot disable it, and settings updates
+attempting to change it are rejected.
+
+Each change atomically records the prior and new values, actor, reason, time
+and revision. The switch and its receipt are returned only to unrestricted
+administrators. Explicit deployment modes still take precedence, making
+the control read-only (`off` refuses execution).
+
+The retired single-target policy never enables the workspace-wide switch.
+The next settings write archives its saved values and receipt as document
+metadata. Roll back the Web and API together: older revisions ignore the new
+switch and can clear its metadata on write. Before rolling back, check for
+an unarchived legacy policy and retain any needed receipts.
 
 ## Declared component request objectives
 

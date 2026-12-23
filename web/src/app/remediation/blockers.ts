@@ -9,12 +9,15 @@
 
 export type WorkflowStep = "select" | "review" | "approve" | "run" | "verify";
 
+/**
+ * The operator sees three steps. The server still reports `approve` and
+ * `run` steps; the page folds them into "Review & run" because one operator
+ * approves the exact preview and runs it in a single confirmation.
+ */
 export const WORKFLOW_STEPS: Array<{ id: WorkflowStep; label: string }> = [
   { id: "select", label: "Select fix" },
-  { id: "review", label: "Review impact" },
-  { id: "approve", label: "Approve" },
-  { id: "run", label: "Run" },
-  { id: "verify", label: "Verify" },
+  { id: "review", label: "Review & run" },
+  { id: "verify", label: "Track outcome" },
 ];
 
 /**
@@ -151,25 +154,25 @@ export const BLOCKER_VOCABULARY: Record<
     severity: "warning",
     message: "No valid executable snapshot is attached to this approval.",
     step: "approve",
-    nextAction: "Return to Review impact to regenerate a current preview.",
+    nextAction: "Return to Review & run to regenerate a current preview.",
   },
   execution_snapshot_invalid: {
     severity: "warning",
     message: "No valid executable snapshot is attached to this approval.",
     step: "approve",
-    nextAction: "Return to Review impact to regenerate a current preview.",
+    nextAction: "Return to Review & run to regenerate a current preview.",
   },
   execution_snapshot_changed: {
     severity: "warning",
     message: "The approved snapshot no longer matches the plan's current executable preview.",
     step: "run",
-    nextAction: "Return to Review impact, confirm the refreshed preview, and record a new approval.",
+    nextAction: "Review the refreshed preview in Review & run and approve it again.",
   },
   execution_snapshot_drift: {
     severity: "warning",
     message: "The approved snapshot no longer matches the plan's current executable preview.",
     step: "run",
-    nextAction: "Return to Review impact, confirm the refreshed preview, and record a new approval.",
+    nextAction: "Review the refreshed preview in Review & run and approve it again.",
   },
   store_not_configured: {
     severity: "critical",

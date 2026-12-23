@@ -171,16 +171,13 @@ function workflowFixture(overrides: Record<string, unknown> = {}) {
       status: overrides.approvalCurrent ? "current" : "none",
       stale_reasons: [],
       can_approve: true,
-      allow_self_approval: false,
     },
     execution,
     executions: execution ? [execution] : [],
     steps: [
       { id: "select", label: "Select fix", status: "complete" },
-      { id: "review", label: "Review impact", status: "complete" },
-      { id: "approve", label: "Approve", status: overrides.approvalCurrent ? "complete" : "current" },
-      { id: "run", label: "Run", status: execution ? "complete" : overrides.approvalCurrent ? "current" : "pending" },
-      { id: "verify", label: "Verify", status: execution ? "current" : "pending" },
+      { id: "review", label: "Review & run", status: execution ? "complete" : "current" },
+      { id: "verify", label: "Track outcome", status: execution ? "current" : "pending" },
     ],
     recommended_step: execution ? "verify" : overrides.approvalCurrent ? "run" : "approve",
     blockers: overrides.blockers ?? [],
@@ -195,12 +192,54 @@ function workflowFixture(overrides: Record<string, unknown> = {}) {
 }
 
 test.describe("Phase 03.6 workflow-safety surface (real browser)", () => {
-  test("renders the blocker panel and degradation panel, with degradation preceding the Approve control in DOM order", async ({ page }) => {
+  test("one operator reviews the selected patch and confirms one run without per-role decisions", async ({ page }) => {
+    let approvalCalls = 0;
+    await page.route("**/api/v1/**", route => route.fulfill({ json: envelope({}) }));
+    await page.route("**/remediation-plans**", route => route.fulfill({ json: envelope(planListFixture()) }));
+    await page.route("**/remediation/plans/*/workflow**", route => route.fulfill({
+      json: envelope(workflowFixture({
+        availablePatches: [
+          { patch_id: "KB600001", title: "Selected security update" },
+          { patch_id: "KB600002", title: "Another update" },
+        ],
+      })),
+    }));
+    await page.route("**/remediation/plans/*/decisions**", route => {
+      approvalCalls += 1;
+      return route.fulfill({ json: envelope({}) });
+    });
+    await page.route("**/remediation/plans/*/execute**", route =>
+      route.fulfill({ status: 202, json: envelope(executionRecord()) }));
+
+    await page.goto(`/remediation?kb=KB600001&resource_key=${encodeURIComponent(TARGET)}`);
+    await expect(page.getByRole("checkbox").nth(0)).toBeChecked();
+    await expect(page.getByRole("checkbox").nth(1)).not.toBeChecked();
+    await expect(page.getByRole("heading", { name: "Approval requirements" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /^\d (Approve|Run) / })).toHaveCount(0);
+    await page.getByLabel("Authorization reason").fill("Approved selected patch for this VM.");
+    await page.getByRole("button", { name: "Review patch approval" }).click();
+    const confirmation = page.getByRole("alertdialog", { name: "Confirm single-operator execution" });
+    await expect(confirmation).toContainText(TARGET);
+    await expect(confirmation).toContainText("KB600001");
+    await expect(confirmation).not.toContainText("KB600002");
+    const submission = page.waitForRequest(request =>
+      request.method() === "POST" && request.url().includes("/remediation/plans/plan-1/execute"));
+    await confirmation.getByRole("button", { name: "Approve patches and run once" }).click();
+    expect((await submission).postDataJSON()).toEqual({
+      preview_hash: "snapshot-hash-1",
+      authorization_reason: "Approved selected patch for this VM.",
+      run_mode: "self_approval",
+    });
+    await expect(page.locator("code:visible").filter({ hasText: "RME-1" })).toBeVisible();
+    expect(approvalCalls).toBe(0);
+  });
+
+  test("renders the blocker panel and degradation panel, with degradation preceding the approval control in DOM order", async ({ page }) => {
     await page.route("**/remediation-plans**", (route) =>
       route.fulfill({ json: envelope(planListFixture()) }));
     await page.route("**/remediation/plans/*/workflow**", (route) =>
       route.fulfill({ json: envelope(workflowFixture({
-        blockers: [{ code: "not_approved", step: "approve" }],
+        blockers: [{ code: "plan_evidence_missing", step: "review" }],
         degradation: [
           {
             source: "AUM patch inventory",
@@ -215,16 +254,15 @@ test.describe("Phase 03.6 workflow-safety surface (real browser)", () => {
 
     await page.getByText("1 reported blockers; eligibility reason recorded", { exact: true }).click();
     await expect(page.getByText("not_approved", { exact: true })).toBeVisible();
+    await expect(page.getByText(/Plan Evidence Missing/)).toBeVisible();
     await expect(page.getByText("AUM patch inventory evidence is unavailable.", { exact: true })).toBeVisible();
 
-    await page.getByRole("button", { name: "Approve", exact: false }).first().click();
-
     const degradationBox = await page.locator(".remediation-degradation").boundingBox();
-    const recordDecisionBox = await page.getByRole("button", { name: "Record decision" }).boundingBox();
+    const approvalBox = await page.getByRole("button", { name: "Review patch approval" }).boundingBox();
     expect(degradationBox).not.toBeNull();
-    expect(recordDecisionBox).not.toBeNull();
-    if (degradationBox && recordDecisionBox) {
-      expect(degradationBox.y).toBeLessThan(recordDecisionBox.y);
+    expect(approvalBox).not.toBeNull();
+    if (degradationBox && approvalBox) {
+      expect(degradationBox.y).toBeLessThan(approvalBox.y);
     }
   });
 
@@ -267,11 +305,11 @@ test.describe("Phase 03.6 workflow-safety surface (real browser)", () => {
         });
         await page.goto(`/remediation?kb=KB600001&resource_key=${encodeURIComponent(TARGET)}`);
         await expect(page.getByText("Decision evidence needs review", { exact: true })).toBeVisible();
-        await expect(page.getByRole("button", { name: /3 Approve Blocked/ })).toBeVisible();
+        await expect(page.getByRole("button", { name: /2 Review & run Blocked/ })).toBeVisible();
         expect(patchQueries).toEqual([["KB600001"]]);
         await expect(page.getByRole("checkbox").nth(0)).toBeChecked();
         await expect(page.getByRole("checkbox").nth(1)).not.toBeChecked();
-        await expect(page.getByRole("button", { name: "Continue to approval", exact: true })).toHaveCount(0);
+        await expect(page.getByRole("button", { name: "Review patch approval", exact: true })).toHaveCount(0);
         expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
         await page.screenshot({ path: test.info().outputPath(`kb-owner-review-${width}.png`), fullPage: true });
       });
@@ -316,7 +354,7 @@ test.describe("Phase 03.6 workflow-safety surface (real browser)", () => {
 
     await page.goto("/remediation");
     await page.getByRole("button", { name: "Patch payroll database" }).click();
-    await page.getByRole("button", { name: "Verify", exact: false }).first().click();
+    await page.getByRole("button", { name: /Track outcome/ }).first().click();
 
     await expect(page.getByRole("button", { name: "Cancel request", exact: true })).toBeVisible();
     await expect(page.getByRole("button", { name: "Retry approved snapshot" })).toHaveCount(0);

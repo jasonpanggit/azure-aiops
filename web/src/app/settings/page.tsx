@@ -11,7 +11,7 @@ export default function SettingsPage() {
     <div className="page-container operational-page settings-workspace">
       <PageHeader
         title="Settings"
-        description="Review what each Workbench policy does, then apply changes from one place."
+        description="Review and change operational policies grouped by Workbench page."
       />
       <section className="card" aria-labelledby="operational-policy-heading">
         <div className="card-header">

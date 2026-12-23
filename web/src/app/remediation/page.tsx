@@ -35,7 +35,6 @@ import {
 import type {
   ExposureRemediationCase,
   RemediationApprovalDecision,
-  RemediationApprovalRequirement,
   RemediationAvailablePatch,
   RemediationBlocker,
   RemediationDegradation,
@@ -46,7 +45,6 @@ import type {
 import { ApiError } from "@/lib/types";
 import type {
   Envelope,
-  RemediationDecision,
   RemediationPlan,
   RemediationPlanReport,
 } from "@/lib/types";
@@ -345,90 +343,6 @@ function resourceName(plan: RemediationPlan | RemediationWorkflow["plan"]): stri
   return String(plan.resource ?? "");
 }
 
-// Closed, machine-readable vocabulary -- exact locked copy from
-// 03.5-UI-SPEC.md's "Approval Requirement Contract" table. Never
-// paraphrased.
-const UNMET_REASON_COPY: Record<string, string> = {
-  pending: "No decision recorded yet for this role.",
-  wrong_role_decision: "A decision exists, but not from the required {role}. This requirement remains unmet.",
-  stale_action_version: "The plan's action version changed since the last decision for this role.",
-  stale_evidence_snapshot: "The executable preview changed since the last decision for this role.",
-  stale_policy_version: "The approval policy was updated since the last decision for this role.",
-  expired: "The last decision for this role expired.",
-};
-
-// Exact locked copy fragments for joining `stale_reasons` in the
-// plan-level Stale Approval State Contract -- same closed vocabulary as
-// the per-row unmet_reason table above, just phrased as a fragment.
-const STALE_REASON_FRAGMENT: Record<string, string> = {
-  stale_action_version: "the plan's action version changed",
-  stale_evidence_snapshot: "the executable preview changed",
-  stale_policy_version: "the approval policy was updated",
-};
-
-function joinStaleReasons(reasons: string[]): string {
-  const fragments = reasons.map((reason) => STALE_REASON_FRAGMENT[reason] ?? reason);
-  if (fragments.length === 0) return "";
-  if (fragments.length === 1) return fragments[0];
-  return `${fragments.slice(0, -1).join(", ")} and ${fragments[fragments.length - 1]}`;
-}
-
-function ApprovalRequirementsList({ requirements }: { requirements: RemediationApprovalRequirement[] }) {
-  const satisfiedCount = requirements.filter((row) => row.satisfied).length;
-  return (
-    <section className="remediation-approval-requirements">
-      <div className="remediation-section-heading">
-        <h3>Approval requirements</h3>
-        <span>{satisfiedCount} of {requirements.length} requirements satisfied</span>
-      </div>
-      {requirements.map((row, index) => (
-        <div key={`${row.policy_id}-${row.stage}-${index}`} className="remediation-approval-requirement-row">
-          <div className="remediation-approval-requirement-heading">
-            <StatusBadge
-              label={row.satisfied ? "Satisfied" : "Unmet"}
-              tone={row.satisfied ? "success" : "warning"}
-            />
-            <strong className="remediation-approval-requirement-role">{row.role}</strong>
-          </div>
-          <dl className="remediation-approval-requirement-meta">
-            <div>
-              <dt>Policy</dt>
-              <dd><code title={row.policy_id}>{row.policy_id}</code></dd>
-            </div>
-            <div>
-              <dt>Stage</dt>
-              <dd>{row.stage}</dd>
-            </div>
-          </dl>
-          {!row.satisfied && row.unmet_reason && (
-            <p className="remediation-approval-requirement-message">
-              {(UNMET_REASON_COPY[row.unmet_reason] ?? row.unmet_reason).replace("{role}", row.role)}
-            </p>
-          )}
-          {row.satisfied && (
-            // Phase 03.5 CR-05 fix: disclose exactly which decision/approver
-            // satisfied this row -- an operator must never mistake one
-            // person's single sign-off for genuine multi-stakeholder
-            // approval across every row that happens to show "Satisfied".
-            <p className="remediation-approval-requirement-satisfied-by">
-              Satisfied by <strong>{row.approver ?? "unknown"}</strong>
-              {row.decision_id && <> (decision <code>{row.decision_id}</code>)</>}
-            </p>
-          )}
-          <details>
-            <summary>Evidence required</summary>
-            <ul>
-              {(row.approval_evidence_required ?? []).map((item) => (
-                <li key={item}>{item}</li>
-              ))}
-            </ul>
-          </details>
-        </div>
-      ))}
-    </section>
-  );
-}
-
 function resourceMatches(plan: RemediationPlan, requested: string): boolean {
   if (!requested) return true;
   const expected = requested.trim().toLowerCase();
@@ -452,15 +366,6 @@ function businessEvidenceReady(workflow: RemediationWorkflow): boolean {
     )
     && (decision.unknowns?.length ?? 0) === 0
   );
-}
-
-function actionSummary(workflow: RemediationWorkflow): string {
-  const snapshot = workflow.preview?.execution_snapshot;
-  if (!snapshot) return "No executable snapshot";
-  if (snapshot.snapshot_kind === "defender_configuration") {
-    return `${snapshot.operation}: ${details(snapshot.desired_properties)}`;
-  }
-  return `${snapshot.operation}: ${snapshot.patch_ids.join(", ")}`;
 }
 
 function safeExposureReturnPath(
@@ -749,15 +654,9 @@ function RemediationWorkspace({ effectiveScope }: { effectiveScope: ScopeSelecti
   const [workflowLoading, setWorkflowLoading] = useState(false);
   const [workflowError, setWorkflowError] = useState("");
   const [workflowRefresh, setWorkflowRefresh] = useState(0);
-  const [decision, setDecision] = useState<RemediationDecision["decision"]>("approved");
-  const [decisionReason, setDecisionReason] = useState("");
-  const [decisionExpiresAt, setDecisionExpiresAt] = useState("");
-  const [selectedRoleId, setSelectedRoleId] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [actionError, setActionError] = useState("");
   const [actionNotice, setActionNotice] = useState("");
-  const [confirmRun, setConfirmRun] = useState(false);
-  const [runAuthorizationReason, setRunAuthorizationReason] = useState("");
   const [confirmSingleOperatorRun, setConfirmSingleOperatorRun] = useState(false);
   const [singleOperatorReason, setSingleOperatorReason] = useState("");
   const [evidenceExportMessage, setEvidenceExportMessage] = useState("");
@@ -781,24 +680,6 @@ function RemediationWorkspace({ effectiveScope }: { effectiveScope: ScopeSelecti
     mounted.current = true;
     return () => { mounted.current = false; };
   }, []);
-
-  // Phase 03.5 CR-05 fix: a decision attests exactly one required role
-  // (approval_role_id), so the operator must pick which unmet requirement
-  // row a new approval decision is for whenever more than one distinct
-  // role is still unmet. Deduped by role_id (falling back to role text
-  // for a legacy requirement row with no role_id at all).
-  const unmetRoleOptions = useMemo(() => {
-    const rows = workflow?.approval.requirements ?? [];
-    const seen = new Map<string, string>();
-    for (const row of rows) {
-      if (row.satisfied) continue;
-      const roleId = String(row.role_id || row.role || "");
-      if (!roleId || seen.has(roleId)) continue;
-      seen.set(roleId, row.role);
-    }
-    return Array.from(seen, ([roleId, role]) => ({ roleId, role }));
-  }, [workflow?.approval.requirements]);
-  const roleSelectionRequired = decision === "approved" && unmetRoleOptions.length > 1;
 
   const planRows = useMemo(
     () => (plans.data?.data.plans ?? []).filter(plan =>
@@ -936,20 +817,14 @@ function RemediationWorkspace({ effectiveScope }: { effectiveScope: ScopeSelecti
   useEffect(() => {
     submissionId.current += 1;
     if (!executionSubmissionLock.current) setSubmitting(false);
-    setDecision("approved");
-    setDecisionReason("");
-    setDecisionExpiresAt("");
     setActiveStep(selectedPlanId ? "review" : "select");
     setActionError("");
     setActionNotice("");
-    setConfirmRun(false);
-    setRunAuthorizationReason("");
     setConfirmSingleOperatorRun(false);
     setSingleOperatorReason("");
     setSupersedeIneligibilityReason("");
     setSelectedPatchIds(null);
     setPatchSelectionRefusal("");
-    setSelectedRoleId("");
   }, [selectedPlanId, fromCve, fromKb]);
 
   useEffect(() => {
@@ -1053,135 +928,6 @@ function RemediationWorkspace({ effectiveScope }: { effectiveScope: ScopeSelecti
     onPoll: () => handlePoll.current(),
   });
 
-  const recordDecision = async () => {
-    const planId = String(workflow?.plan.plan_id ?? "");
-    const actionVersion = String(workflow?.plan.action_version ?? "");
-    if (!planId || !actionVersion || !workflow?.action.executable || submitting) return;
-    if (decision === "approved" && !workflow.preview?.execution_snapshot) {
-      setActionError("A current executable preview is required before approval.");
-      return;
-    }
-    if (!decisionReason.trim()) {
-      setActionError("Enter the approval rationale.");
-      return;
-    }
-    if (decision === "approved" && !decisionExpiresAt) {
-      setActionError("Approved decisions require a future expiry.");
-      return;
-    }
-    if (roleSelectionRequired && !selectedRoleId) {
-      setActionError("Select which required role this decision is for.");
-      return;
-    }
-    const currentRequest = requestId.current;
-    const currentSubmission = ++submissionId.current;
-    setSubmitting(true);
-    setActionError("");
-    try {
-      await remediationApi.approve(
-        planId,
-        {
-          decision,
-          reason: decisionReason.trim(),
-          action_version: actionVersion,
-          expires_at: decision === "approved" ? decisionExpiresAt : "",
-          preview_snapshot_hash: decision === "approved"
-            ? workflow.preview?.execution_snapshot?.snapshot_hash
-            : undefined,
-          selected_patch_ids: decision === "approved" ? (selectedPatchIds ?? []) : [],
-          role_id: decision === "approved"
-            ? (selectedRoleId || unmetRoleOptions[0]?.roleId || "")
-            : "",
-        },
-        effectiveScope,
-      );
-      if (!mounted.current || requestId.current !== currentRequest) return;
-      setDecisionReason("");
-      setSelectedRoleId("");
-      setActionNotice("");
-      setWorkflowRefresh((value) => value + 1);
-      setActiveStep(
-        decision === "approved" && unmetRoleOptions.length <= 1
-          ? "run"
-          : "approve",
-      );
-    } catch (error) {
-      if (!mounted.current || requestId.current !== currentRequest) return;
-      if (error instanceof ApiError && error.details?.reason === "stale_execution_preview") {
-        setActionError("The preview changed. Review the refreshed impact before approving.");
-        setWorkflowRefresh((value) => value + 1);
-        setActiveStep("review");
-      } else {
-        setActionError(error instanceof Error ? error.message : String(error));
-      }
-    } finally {
-      if (mounted.current && submissionId.current === currentSubmission) setSubmitting(false);
-    }
-  };
-
-  const runPlan = async () => {
-    const planId = String(workflow?.plan.plan_id ?? "");
-    const confirmedSnapshotHash = workflow?.preview?.execution_snapshot?.snapshot_hash ?? "";
-    const authorizationReason = runAuthorizationReason.trim();
-    if (
-      !planId
-      || !workflow?.approval.current
-      || !confirmedSnapshotHash
-      || !authorizationReason
-      || submitting
-      || executionSubmissionLock.current
-    ) return;
-    executionSubmissionLock.current = true;
-    const currentRequest = requestId.current;
-    submissionId.current += 1;
-    setSubmitting(true);
-    setActionError("");
-    setActionNotice("");
-    try {
-      const revalidated = await remediationApi.workflow(
-        planId,
-        effectiveScope,
-        selectedPatchIds ?? [],
-      );
-      if (!mounted.current || requestId.current !== currentRequest) return;
-      const latest = revalidated.data;
-      setWorkflow(latest);
-      if (
-        !latest.action.executable ||
-        !latest.action.can_operate ||
-        !latest.approval.current ||
-        !latest.preview?.execution_snapshot ||
-        latest.preview.execution_snapshot.snapshot_hash !== confirmedSnapshotHash ||
-        !latest.plan.executable ||
-        !businessEvidenceReady(latest)
-      ) {
-        setConfirmRun(false);
-        setActionError(
-          latest.action.operate_ineligible_reason ||
-            latest.plan.ineligibility_reason ||
-            "The server no longer considers this exact snapshot eligible to run.",
-        );
-        return;
-      }
-      const response = await remediationApi.execute(planId, {
-        preview_hash: confirmedSnapshotHash,
-        authorization_reason: authorizationReason,
-        run_mode: "role_approved",
-      }, effectiveScope);
-      if (!mounted.current || requestId.current !== currentRequest) return;
-      recordExecution(response.data);
-      setConfirmRun(false);
-      setActiveStep("verify");
-    } catch (error) {
-      if (!mounted.current || requestId.current !== currentRequest) return;
-      setConfirmRun(false);
-      setActionError(error instanceof Error ? error.message : String(error));
-    } finally {
-      executionSubmissionLock.current = false;
-      if (mounted.current) setSubmitting(false);
-    }
-  };
-
   const retryExecution = async (execution: RemediationExecution) => {
     if (!execution.retryable || submitting) return;
     const currentRequest = requestId.current;
@@ -1283,17 +1029,13 @@ function RemediationWorkspace({ effectiveScope }: { effectiveScope: ScopeSelecti
   };
 
   const startNewRun = () => {
-    setConfirmRun(false);
-    setRunAuthorizationReason("");
     setActionError("");
     setWorkflowError("");
     setSupersedeIneligibilityReason("");
-    setDecision("approved");
-    setDecisionReason("");
-    setDecisionExpiresAt("");
-    setSelectedRoleId("");
-    setActionNotice("A fresh approval decision is required before another run can start.");
-    setActiveStep("approve");
+    setSingleOperatorReason("");
+    setConfirmSingleOperatorRun(false);
+    setActionNotice("Select the updates and approve the current preview before starting another run.");
+    setActiveStep("review");
   };
 
   const selectedEvidence = workflow?.evidence ?? [];
@@ -1311,7 +1053,7 @@ function RemediationWorkspace({ effectiveScope }: { effectiveScope: ScopeSelecti
       : undefined)
     ?? (workflow?.preview?.execution_snapshot?.rollout
       ? previewPatchIds
-      : workflow?.preview?.execution_snapshot?.available_patches?.map(row => row.patch_id));
+        : workflow?.preview?.execution_snapshot?.available_patches?.map(row => row.patch_id));
   const patchBindingCurrent = !requestedPatchIds || (
     requestedPatchIds.length === previewPatchIds.length
     && requestedPatchIds.every(id => previewPatchIds.includes(id))
@@ -1319,20 +1061,26 @@ function RemediationWorkspace({ effectiveScope }: { effectiveScope: ScopeSelecti
   const decisionPending = patchRevalidating || !patchBindingCurrent;
   const canRun = Boolean(
     workflow?.action.executable
-    && workflow.approval.current
     && workflow.preview?.execution_snapshot
-    && workflow.plan.executable
+    && workflow.approval.can_approve
+    && workflow.action.can_operate
     && businessEvidenceReady(workflow),
   ) && !decisionPending;
   const pageError = plans.error && planRows.length === 0 ? plans.error : null;
-  const singleOperatorMode = Boolean(workflow?.approval.allow_self_approval);
-  const visibleWorkflowSteps = singleOperatorMode
-    ? [
-        { id: "select" as const, label: "Select fix" },
-        { id: "review" as const, label: "Review & run" },
-        { id: "verify" as const, label: "Track outcome" },
-      ]
-    : WORKFLOW_STEPS;
+  // Approval and execution are one operator action; the server records the
+  // role decisions with it, so they are never shown as separate work.
+  const APPROVAL_BLOCKERS = new Set([
+    "not_approved", "stale_approval", "approval_expired", "approval_requirements_unmet",
+    "self_approval_not_permitted",
+  ]);
+  const flowBlockers = (workflow?.blockers ?? [])
+    .filter(row => !APPROVAL_BLOCKERS.has(row.code))
+    .map(row => row.step === "approve" || row.step === "run" ? { ...row, step: "review" as const } : row);
+  const visibleWorkflowSteps = [
+    { id: "select" as const, label: "Select fix" },
+    { id: "review" as const, label: "Review & run" },
+    { id: "verify" as const, label: "Track outcome" },
+  ];
 
   const runSingleOperatorPlan = async () => {
     const planId = String(workflow?.plan.plan_id ?? "");
@@ -1342,7 +1090,6 @@ function RemediationWorkspace({ effectiveScope }: { effectiveScope: ScopeSelecti
       !planId
       || !snapshot
       || !workflow?.action.executable
-      || !workflow.approval.allow_self_approval
       || !workflow.action.can_operate
       || !patchBindingCurrent
       || patchRevalidating
@@ -1383,7 +1130,6 @@ function RemediationWorkspace({ effectiveScope }: { effectiveScope: ScopeSelecti
         || !latest.action.can_operate
         || !latest.preview?.execution_snapshot
         || !businessEvidenceReady(latest)
-        || !latest.approval.allow_self_approval
         || !latest.approval.can_approve
       ) {
         setActionError(
@@ -1651,12 +1397,15 @@ function RemediationWorkspace({ effectiveScope }: { effectiveScope: ScopeSelecti
       <PageHeader
         eyebrow="Governed remediation"
         title="Fix safely, one step at a time"
-        description="Select a governed fix, review its impact, approve the exact snapshot, run it once, and verify the provider outcome."
+        description="Select a fix and its updates, approve that exact selection once, run it, and track the provider outcome."
         actions={
-          <CopilotDrawerButton
-            onClick={() => setCopilotOpen(true)}
-            label="Ask Copilot about remediation"
-          />
+          <>
+            <Link href="/settings#remediation-settings" className="button">Remediation settings</Link>
+            <CopilotDrawerButton
+              onClick={() => setCopilotOpen(true)}
+              label="Ask Copilot about remediation"
+            />
+          </>
         }
         metadata={
           <>
@@ -1747,15 +1496,10 @@ function RemediationWorkspace({ effectiveScope }: { effectiveScope: ScopeSelecti
           {visibleWorkflowSteps.map((step, index) => {
             const projected = workflow?.steps.find((item) => item.id === step.id)?.status;
             const rawStatus = step.id === "select" ? (selectedPlan ? "complete" : "current")
-              : singleOperatorMode && step.id === "review"
-                ? !workflow || !businessEvidenceReady(workflow) ? "blocked" : workflow.execution ? "complete" : "current"
-              : workflow && !businessEvidenceReady(workflow)
-                && (step.id === "review" || step.id === "approve" || (step.id === "run" && !workflow.execution)) ? "blocked"
+              : step.id === "review"
+                ? !workflow || !businessEvidenceReady(workflow) || !canRun && !workflow.execution ? "blocked" : workflow.execution ? "complete" : "current"
               : projected ?? "pending";
-            const relatedSteps = singleOperatorMode && step.id === "review"
-              ? ["review", "approve", "run"]
-              : [step.id];
-            const stepBlockers = (workflow?.blockers ?? []).filter((row) => relatedSteps.includes(row.step));
+            const stepBlockers = flowBlockers.filter((row) => row.step === step.id);
             const status = rawStatus;
             const blockedSeverityStyle = status === "blocked"
               ? {
@@ -1781,8 +1525,8 @@ function RemediationWorkspace({ effectiveScope }: { effectiveScope: ScopeSelecti
         </nav>
       )}
 
-      {workflow && workflow.blockers.length > 0 && (
-        <WorkflowBlockers blockers={workflow.blockers} activeStep={activeStep} />
+      {workflow && flowBlockers.length > 0 && (
+        <WorkflowBlockers blockers={flowBlockers} activeStep={activeStep} />
       )}
 
       {complianceReview ? (
@@ -1898,7 +1642,7 @@ function RemediationWorkspace({ effectiveScope }: { effectiveScope: ScopeSelecti
 
                   {activeStep === "review" && (
                     <>
-                      {stepBlockerEcho(workflow.blockers, "review")}
+                      {stepBlockerEcho(flowBlockers, "review")}
                       {!businessEvidenceReady(workflow) && (
                         <StatePanel
                           title="Decision evidence needs review"
@@ -2106,18 +1850,22 @@ function RemediationWorkspace({ effectiveScope }: { effectiveScope: ScopeSelecti
                         )}
                       </section>
                       {workflow.action.executable && workflow.preview?.execution_snapshot && businessEvidenceReady(workflow) && (
-                        workflow.approval.allow_self_approval && workflow.action.can_operate ? (
+                        (
                           <section className="remediation-single-operator">
-                            <h3>Authorize and run once</h3>
+                            <h3>{workflow.action.family === "patch" ? "Approve selected patches and run" : "Authorize and run once"}</h3>
                             <p>
-                              Single-operator mode is enabled by environment policy. No second Workbench login is needed.
-                              Any missing role decisions are recorded atomically under your identity, bound to this
-                              exact preview, with a short server-owned expiry. Provider success remains separate from
-                              independent review.
+                              Your approval of this exact selection and its single run are recorded together under
+                              your identity. No second approver or separate approval step is needed. Provider success
+                              remains separate from independent review.
                             </p>
-                            {!workflow.approval.current && !workflow.approval.can_approve && (
+                            {!workflow.approval.can_approve && (
                               <p className="callout callout-warning" role="status">
                                 Your identity cannot approve this plan under its current role grants.
+                              </p>
+                            )}
+                            {!workflow.action.can_operate && (
+                              <p className="callout callout-warning" role="status">
+                                Your identity cannot run this plan under its current role grants.
                               </p>
                             )}
                             <label>
@@ -2130,7 +1878,7 @@ function RemediationWorkspace({ effectiveScope }: { effectiveScope: ScopeSelecti
                                 }}
                                 maxLength={1200}
                                 rows={3}
-                                placeholder="Why is this exact change authorized for a single-operator run?"
+                                placeholder="Why is this exact change approved to run?"
                               />
                             </label>
                             {!confirmSingleOperatorRun ? (
@@ -2141,11 +1889,12 @@ function RemediationWorkspace({ effectiveScope }: { effectiveScope: ScopeSelecti
                                   submitting
                                   || decisionPending
                                   || !singleOperatorReason.trim()
-                                  || (!workflow.approval.current && !workflow.approval.can_approve)
+                                  || !workflow.approval.can_approve
+                                  || !workflow.action.can_operate
                                 }
                                 onClick={() => setConfirmSingleOperatorRun(true)}
                               >
-                                Review one-time authorization
+                                {workflow.action.family === "patch" ? "Review patch approval" : "Review one-time authorization"}
                               </button>
                             ) : (
                               <div className="callout callout-warning" role="alertdialog" aria-label="Confirm single-operator execution">
@@ -2153,14 +1902,15 @@ function RemediationWorkspace({ effectiveScope }: { effectiveScope: ScopeSelecti
                                 <p>
                                   {titleize(workflow.preview.operation)} on{" "}
                                   <code>{workflow.preview.execution_snapshot.target_id}</code>
-                                  {workflow.preview.execution_snapshot.patch_ids.length
-                                    ? ` — ${workflow.preview.execution_snapshot.patch_ids.join(", ")}`
-                                    : ""}
+                                  {workflow.preview.execution_snapshot.snapshot_kind === "defender_configuration"
+                                    ? ` — ${details(workflow.preview.execution_snapshot.desired_properties)}`
+                                    : workflow.preview.execution_snapshot.patch_ids.length
+                                      ? ` — ${workflow.preview.execution_snapshot.patch_ids.join(", ")}`
+                                      : ""}
                                 </p>
                                 <p>
                                   Preview hash <code>{workflow.preview.execution_snapshot.snapshot_hash}</code>
-                                  {" "}Any required self-approval facts are persisted atomically with a short server-owned expiry;
-                                  existing decisions remain visible in the audit.
+                                  {" "}Your approval is recorded with this run and expires shortly after.
                                   {" "}Reason: {singleOperatorReason.trim()}. Submitting may change the Azure target.
                                 </p>
                                 <button
@@ -2169,7 +1919,7 @@ function RemediationWorkspace({ effectiveScope }: { effectiveScope: ScopeSelecti
                                   disabled={submitting || decisionPending}
                                   onClick={() => void runSingleOperatorPlan()}
                                 >
-                                  {submitting ? "Authorizing and submitting…" : "Authorize and run once"}
+                                  {submitting ? "Authorizing and submitting…" : workflow.action.family === "patch" ? "Approve patches and run once" : "Authorize and run once"}
                                 </button>
                                 <button
                                   type="button"
@@ -2181,177 +1931,17 @@ function RemediationWorkspace({ effectiveScope }: { effectiveScope: ScopeSelecti
                                 </button>
                               </div>
                             )}
-                            {actionError && <p className="callout callout-warning" role="alert">{actionError}</p>}
                           </section>
-                        ) : (
-                          <div className="remediation-review-actions">
-                            <button
-                              type="button"
-                              className="button button-primary"
-                              onClick={() => setActiveStep("approve")}
-                            >
-                              Continue to approval
-                            </button>
-                          </div>
                         )
                       )}
                       {!businessEvidenceReady(workflow) ? (
-                        <p>Resolve decision evidence above before continuing to approval.</p>
+                        <p>Resolve decision evidence above before approving and running.</p>
                       ) : !workflow.action.executable ? (
-                        <p>This recommendation cannot enter automated approval or execution. Route it to the owning platform team with the evidence above.</p>
+                        <p>This recommendation cannot be approved and run here. Route it to the owning platform team with the evidence above.</p>
                       ) : !workflow.preview?.execution_snapshot ? (
-                        <p>Approval is unavailable until the provider can produce a current executable preview.</p>
+                        <p>Approval and run are unavailable until the provider can produce a current executable preview.</p>
                       ) : (
                         null
-                      )}
-                    </>
-                  )}
-
-                  {activeStep === "approve" && (
-                    <>
-                      {stepBlockerEcho(workflow.blockers, "approve")}
-                      <WorkflowDegradation degradation={workflow.degradation} />
-                      {!businessEvidenceReady(workflow) ? (
-                        <StatePanel title="Decision evidence required" message="Return to Review impact. Ask the resource owner to resolve the reported ownership, impact or evidence gaps before recording approval." tone="partial" />
-                      ) : !workflow.action.executable ? (
-                        <StatePanel title="Manual review only" message={workflow.action.manual_review_reason} />
-                      ) : !workflow.preview?.execution_snapshot ? (
-                        <StatePanel title="Preview required" message="Return to Review impact and resolve the provider preview before approval." />
-                      ) : (
-                        <>
-                          <p className="callout callout-warning remediation-snapshot-callout">
-                            <span>Approval binds to this exact snapshot. It does not run the change.</span>
-                            <code title={workflow.preview?.execution_snapshot?.snapshot_hash ?? "unavailable"}>
-                              {workflow.preview?.execution_snapshot?.snapshot_hash
-                                ? `${workflow.preview.execution_snapshot.snapshot_hash.slice(0, 12)}…`
-                                : "unavailable"}
-                            </code>
-                          </p>
-                          {workflow.approval.allow_self_approval && (
-                            <p className="callout">
-                              This environment policy permits explicit self-approval only through the confirmed-run
-                              flow; missing role decisions are recorded as self-approval facts, not independent approvals.
-                            </p>
-                          )}
-                          <ApprovalRequirementsList requirements={workflow.approval.requirements} />
-                          <div className="remediation-approval-form">
-                            <ApprovalStatusLine approval={workflow.approval} />
-                            <label>
-                              <span>Decision</span>
-                              <select value={decision} onChange={(event) => setDecision(event.target.value as RemediationDecision["decision"])}>
-                                <option value="approved">Approve</option>
-                                <option value="rejected">Reject</option>
-                                <option value="expired">Expire</option>
-                              </select>
-                            </label>
-                            {decision === "approved" && unmetRoleOptions.length > 0 && (
-                              <label>
-                                <span>Role for this decision</span>
-                                <select
-                                  value={selectedRoleId}
-                                  onChange={(event) => setSelectedRoleId(event.target.value)}
-                                >
-                                  {unmetRoleOptions.length > 1 && (
-                                    <option value="">Select a role…</option>
-                                  )}
-                                  {unmetRoleOptions.map((option) => (
-                                    <option key={option.roleId} value={option.roleId}>{option.role}</option>
-                                  ))}
-                                </select>
-                                {unmetRoleOptions.length > 1 && (
-                                  <span className="remediation-approval-role-hint">
-                                    This decision attests exactly one required role. Multiple unmet roles remain -- a separate decision is needed for each.
-                                  </span>
-                                )}
-                              </label>
-                            )}
-                            <label>
-                              <span>Rationale</span>
-                              <textarea value={decisionReason} onChange={(event) => setDecisionReason(event.target.value)} />
-                            </label>
-                            {decision === "approved" && (
-                              <label>
-                                <span>Expires</span>
-                                <input type="date" value={decisionExpiresAt} onChange={(event) => setDecisionExpiresAt(event.target.value)} />
-                              </label>
-                            )}
-                            <button
-                              type="button"
-                              className="button button-primary"
-                              disabled={submitting || decisionPending || !workflow.approval.can_approve || (roleSelectionRequired && !selectedRoleId)}
-                              onClick={() => void recordDecision()}
-                            >
-                              {submitting ? "Recording…" : "Record decision"}
-                            </button>
-                            {!workflow.approval.can_approve && (
-                              <p>You can review this approval but cannot record a decision. Ask an approver to record it.</p>
-                            )}
-                          </div>
-                        </>
-                      )}
-                    </>
-                  )}
-
-                  {activeStep === "run" && (
-                    <>
-                      {stepBlockerEcho(workflow.blockers, "run")}
-                      <WorkflowDegradation degradation={workflow.degradation} />
-                      <h3>Approved operation</h3>
-                      <p>{actionSummary(workflow)}</p>
-                      <p>Target: <code>{workflow.preview?.execution_snapshot?.target_id ?? resourceId(workflow.plan)}</code></p>
-                      {!workflow.approval.current && <p className="callout callout-warning">A current approval for this exact preview is required.</p>}
-                      {workflow.approval.current && !businessEvidenceReady(workflow) && (
-                        <p className="callout callout-warning">Decision-grade business evidence is incomplete.</p>
-                      )}
-                      {canRun && (
-                        <label>
-                          <span>Run authorization reason</span>
-                          <textarea
-                            value={runAuthorizationReason}
-                            onChange={(event) => {
-                              setRunAuthorizationReason(event.target.value);
-                              setConfirmRun(false);
-                            }}
-                            maxLength={1200}
-                            rows={3}
-                            required
-                          />
-                        </label>
-                      )}
-                      {canRun && !confirmRun && (
-                        <button
-                          type="button"
-                          className="button button-primary"
-                          disabled={!workflow.action.can_operate || !runAuthorizationReason.trim()}
-                          onClick={() => setConfirmRun(true)}
-                        >
-                          Review and run
-                        </button>
-                      )}
-                      {canRun && confirmRun && (
-                        <div className="callout" role="alertdialog" aria-label="Confirm governed execution">
-                          <p>
-                            Confirm {titleize(workflow.preview?.operation ?? "operation")} on{" "}
-                            <code>{workflow.preview?.execution_snapshot?.target_id}</code>
-                            {workflow.preview?.execution_snapshot?.patch_ids.length
-                              ? ` — ${workflow.preview.execution_snapshot.patch_ids.join(", ")}`
-                              : ""}
-                            . Preview hash: <code>{workflow.preview?.execution_snapshot?.snapshot_hash}</code>.
-                            Reason: {runAuthorizationReason.trim()}. Provider verification, not submission, determines success.
-                          </p>
-                          <button
-                            type="button"
-                            className="button button-primary"
-                            disabled={submitting || !workflow.action.can_operate || !runAuthorizationReason.trim()}
-                            onClick={() => void runPlan()}
-                          >
-                            {submitting ? "Submitting…" : "Confirm run"}
-                          </button>
-                          <button type="button" className="button button-quiet" onClick={() => setConfirmRun(false)}>Back</button>
-                        </div>
-                      )}
-                      {canRun && !workflow.action.can_operate && (
-                        <p>You can approve work but cannot run it. Ask an operator to run this approved snapshot.</p>
                       )}
                     </>
                   )}
@@ -2360,7 +1950,7 @@ function RemediationWorkspace({ effectiveScope }: { effectiveScope: ScopeSelecti
                     <>
                       {stepBlockerEcho(workflow.blockers, "verify")}
                       {!workflow.execution ? (
-                        <StatePanel title="Not run yet" message="Complete approval and run before verification." />
+                        <StatePanel title="Not run yet" message="Approve and run the selected updates first." />
                       ) : (
                         <>
                           <ExecutionAudit
@@ -2473,49 +2063,6 @@ function RemediationWorkspace({ effectiveScope }: { effectiveScope: ScopeSelecti
 
       {copilotSupport}
     </div>
-  );
-}
-
-function ApprovalStatusLine({ approval }: { approval: RemediationWorkflow["approval"] }) {
-  const { status, stale_reasons: staleReasons, latest } = approval;
-  const approver = latest?.approver ?? "";
-  const decidedAt = latest?.decided_at ? new Date(latest.decided_at).toLocaleString() : "";
-  if (status === "current") {
-    return (
-      <p>
-        <StatusBadge label="Approved" tone="success" />{" "}
-        {`Approved by ${approver} on ${decidedAt}. This approval matches the current version, evidence, and policy.`}
-      </p>
-    );
-  }
-  if (status === "stale") {
-    return (
-      <p>
-        <StatusBadge label="Stale" tone="warning" />{" "}
-        {`Approved by ${approver} on ${decidedAt}, but ${joinStaleReasons(staleReasons)} since. A new decision is required before running.`}
-      </p>
-    );
-  }
-  if (status === "rejected") {
-    return (
-      <p>
-        <StatusBadge label="Rejected" tone="critical" />{" "}
-        {`Rejected by ${approver} on ${decidedAt}: ${latest?.reason ?? ""}`}
-      </p>
-    );
-  }
-  if (status === "expired") {
-    return (
-      <p>
-        <StatusBadge label="Expired" tone="warning" />{" "}
-        {`Expired on ${latest?.expires_at ?? ""}. A new decision is required.`}
-      </p>
-    );
-  }
-  return (
-    <p>
-      <StatusBadge label="No decision" tone="neutral" /> No decision recorded yet.
-    </p>
   );
 }
 

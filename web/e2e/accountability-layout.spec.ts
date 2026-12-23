@@ -26,7 +26,7 @@ async function mockSources(page: Page, unavailable: string[] = [], emptyInventor
     patch_execution_state: "disabled",
     agent_policy: {
       ...enterprise.agent_policy,
-      patch_execution: { enabled: false, connection_id: "", target_id: "", expires_at: "" },
+      patch_execution_enabled: false,
     },
   };
   await page.route("**/api/v1/**", (route) => {
@@ -55,6 +55,9 @@ async function mockSources(page: Page, unavailable: string[] = [], emptyInventor
       settings = {
         ...settings,
         onboarding_policy: { ...settings.onboarding_policy, ...change.changes.onboarding_policy },
+        agent_policy: { ...settings.agent_policy, ...change.changes.agent_policy },
+        patch_execution_state: (change.changes.agent_policy?.patch_execution_enabled
+          ?? settings.agent_policy.patch_execution_enabled) ? "enabled" : "disabled",
         revision: settings.revision! + 1,
       };
     }
@@ -418,10 +421,12 @@ for (const width of [2560, 1912, 1440, 820, 768, 375, 320]) {
     await administration.getByRole("link", { name: "Open Settings", exact: true }).click();
     await expect(page.getByRole("heading", { name: "Settings", exact: true })).toBeVisible();
     const policy = page.getByRole("region", { name: "Operational policies", exact: true });
-    const execution = policy.getByRole("checkbox", { name: "Enable patch execution", exact: true });
-    await expect(execution).toHaveAccessibleDescription(/one Azure VM or Arc machine/);
+    const remediation = policy.getByRole("region", { name: "Remediation", exact: true });
+    const execution = remediation.getByRole("checkbox", { name: "Patch execution", exact: true });
+    await expect(execution).toHaveAccessibleDescription(/Each run still requires its own targets/);
     await expect(execution).not.toBeChecked();
-    const days = policy.getByRole("spinbutton", { name: "Review Days", exact: true });
+    const days = policy.getByRole("region", { name: "Data & integrations", exact: true })
+      .getByRole("spinbutton", { name: "Review Days", exact: true });
     await expect(days).toHaveAccessibleDescription(/no documented Workbench behavior/);
     await expect(days).toHaveCSS("min-height", width <= 820 ? "44px" : "40px");
     await expect(days).toHaveCSS("border-top-width", "1px");
@@ -443,6 +448,30 @@ for (const width of [2560, 1912, 1440, 820, 768, 375, 320]) {
     if (width === 375) await policy.locator(".policy-editor").screenshot({ path: testInfo.outputPath("settings-policy-375.png") });
   });
 }
+
+test("Remediation opens its Settings group and saves the patch toggle without a target", async ({ page }) => {
+  await mockSources(page);
+  await page.goto("/remediation");
+  await page.getByRole("link", { name: "Remediation settings", exact: true }).click();
+  await expect(page).toHaveURL(/\/settings#remediation-settings$/);
+  const group = page.getByRole("region", { name: "Remediation", exact: true });
+  const toggle = group.getByRole("checkbox", { name: "Patch execution", exact: true });
+  await expect(toggle).toBeInViewport();
+  await expect(group.getByLabel(/connection ID|target resource ID|expires/i)).toHaveCount(0);
+  await toggle.check();
+  await page.getByRole("textbox", { name: "Change reason", exact: true }).fill("Review patch setting");
+  await page.getByRole("button", { name: "Review 1 change", exact: true }).click();
+  const review = page.getByRole("region", { name: "Policy change comparison" });
+  await expect(review.getByText("Off", { exact: true })).toBeVisible();
+  await expect(review.getByText("On", { exact: true })).toBeVisible();
+  const saving = page.waitForRequest(item => item.method() === "PATCH" && item.url().includes("/governance/settings"));
+  await page.getByRole("button", { name: "Confirm enterprise-wide change", exact: true }).click();
+  expect((await saving).postDataJSON()).toEqual({
+    expected_revision: 4, reason: "Review patch setting",
+    changes: { agent_policy: { patch_execution_enabled: true } },
+  });
+  await expect(group.getByText("Current policy: Enabled", { exact: true })).toBeVisible();
+});
 
 test("FinOps keeps unavailable attribution distinct from an empty successful grouping", async ({ page }) => {
   await mockSources(page, ["/governance/finops/attribution"]);
@@ -501,6 +530,6 @@ test("Settings cannot offer editable defaults when the source is unavailable", a
   await page.goto("/settings");
   const policy = page.getByRole("region", { name: "Operational policies", exact: true });
   await expect(policy.getByRole("alert")).toContainText("No editable defaults have been substituted");
-  await expect(policy.getByRole("checkbox", { name: "Enable patch execution" })).toHaveCount(0);
+  await expect(policy.getByRole("checkbox", { name: "Patch execution", exact: true })).toHaveCount(0);
   await expect(policy.getByRole("textbox", { name: "Change reason", exact: true })).toHaveCount(0);
 });

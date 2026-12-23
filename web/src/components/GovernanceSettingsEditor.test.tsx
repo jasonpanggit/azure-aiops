@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { EnterpriseSettings } from "@/lib/types";
 import { GovernanceSettingsEditor } from "./GovernanceSettingsEditor";
@@ -90,50 +90,60 @@ describe("enterprise-wide settings review", () => {
     expect(await screen.findByLabelText("Audit Log Days")).toHaveValue(365);
   });
 
-  it("reviews and saves only the exact expiring patch policy, without running a patch", async () => {
-    const disabled = { enabled: false, connection_id: "", target_id: "", expires_at: "" };
-    const target = "/subscriptions/11111111-2222-4333-8444-555555555555/resourceGroups/example-dev/providers/Microsoft.HybridCompute/machines/example-vm";
-    const localExpiry = "2099-01-15T10:00";
-    const enabled = {
-      enabled: true, connection_id: "example-dev", target_id: target,
-      expires_at: new Date(localExpiry).toISOString(),
-    };
-    api.settings.mockResolvedValue(response({
-      ...initial, agent_policy: { ...initial.agent_policy, patch_execution: disabled },
+  it("reviews and saves the workspace-wide toggle under Remediation", async () => {
+    const disabled: EnterpriseSettings = {
+      ...initial,
+      onboarding_policy: { require_owner: true },
+      architecture_policy: { require_private_endpoints: true },
+      vulnerability_policy: { critical_sla_days: 7 },
+      agent_policy: {
+        ...initial.agent_policy,
+        max_concurrent_investigations: 3,
+        patch_execution_enabled: false,
+        allow_self_approval: false,
+      },
       patch_execution_state: "disabled",
-    }));
+    };
+    api.settings.mockResolvedValue(response(disabled));
     api.updateSettings.mockResolvedValue(response({
-      ...initial, revision: 5, agent_policy: { ...initial.agent_policy, patch_execution: enabled },
-      patch_execution_state: "eligible",
+      ...disabled, revision: 5, agent_policy: { ...disabled.agent_policy, patch_execution_enabled: true },
+      patch_execution_state: "enabled",
     }));
-    render(<GovernanceSettingsEditor scope={{}} />);
-    const toggle = await screen.findByLabelText("Enable patch execution");
-    expect(toggle).toHaveAccessibleDescription(/one Azure VM or Arc machine until the expiry/);
+    render(<GovernanceSettingsEditor scope={{ subscription: ["sub-a"] }} />);
+    const remediation = await screen.findByRole("region", { name: "Remediation" });
+    const toggle = within(remediation).getByLabelText("Patch execution");
+    expect(toggle).toHaveAccessibleDescription(/Each run still requires its own targets, patch selection, approval, and explicit Run/);
+    expect(within(remediation).getByLabelText("Require Human Approval")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Allow Self Approval")).not.toBeInTheDocument();
+    expect(within(screen.getByRole("region", { name: "Operations Copilot" })).getByLabelText("Max Concurrent Investigations")).toBeInTheDocument();
+    expect(within(screen.getByRole("region", { name: "Data & integrations" })).getByLabelText("Require Owner")).toBeInTheDocument();
+    expect(within(screen.getByRole("region", { name: "Compliance" })).getByLabelText("Require Private Endpoints")).toBeInTheDocument();
+    expect(within(screen.getByRole("region", { name: "Vulnerabilities" })).getByLabelText("Critical Sla Days")).toBeInTheDocument();
+    expect(within(screen.getByRole("region", { name: "Workspace-wide retention" })).getByLabelText("Audit Log Days")).toBeInTheDocument();
+    expect(screen.queryByLabelText(/connection ID|target resource ID|expires/i)).not.toBeInTheDocument();
     fireEvent.click(toggle);
-    fireEvent.change(screen.getByLabelText("Change reason"), { target: { value: "Approved test window" } });
-    expect(screen.getByRole("button", { name: "Review 1 change" })).toBeDisabled();
-    fireEvent.change(screen.getByLabelText("Connection ID"), { target: { value: "example-dev" } });
-    fireEvent.change(screen.getByLabelText("Target resource ID"), { target: { value: target } });
-    fireEvent.change(screen.getByLabelText("Expires (local time)"), { target: { value: localExpiry } });
+    fireEvent.change(screen.getByLabelText("Change reason"), { target: { value: "Reviewed patch availability" } });
     fireEvent.click(screen.getByRole("button", { name: "Review 1 change" }));
-    expect(screen.getByRole("region", { name: "Policy change comparison" })).toHaveTextContent(target);
+    const comparison = within(screen.getByRole("region", { name: "Policy change comparison" }));
+    expect(comparison.getByText("Off")).toBeInTheDocument();
+    expect(comparison.getByText("On")).toBeInTheDocument();
     expect(api.updateSettings).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Confirm enterprise-wide change" }));
-    expect(await screen.findByText(/Enabled for this target/)).toBeInTheDocument();
+    expect(await screen.findByText("Current policy: Enabled")).toBeInTheDocument();
     expect(api.updateSettings).toHaveBeenCalledTimes(1);
     expect(api.updateSettings).toHaveBeenCalledWith({
-      expected_revision: 4, reason: "Approved test window",
-      changes: { agent_policy: { patch_execution: enabled } },
+      expected_revision: 4, reason: "Reviewed patch availability",
+      changes: { agent_policy: { patch_execution_enabled: true } },
     }, expect.any(AbortSignal));
   });
 
   it("keeps the patch control read only under a deployment override without locking other settings", async () => {
     api.settings.mockResolvedValue(response({
       ...initial, patch_execution_state: "deployment_managed",
-      agent_policy: { patch_execution: { enabled: false, connection_id: "", target_id: "", expires_at: "" } },
+      agent_policy: { patch_execution_enabled: false },
     }));
     render(<GovernanceSettingsEditor scope={{}} />);
-    expect(await screen.findByLabelText("Enable patch execution")).toBeDisabled();
+    expect(await screen.findByLabelText("Patch execution")).toBeDisabled();
     expect(screen.getByText(/Controlled by the deployment/)).toBeInTheDocument();
     expect(screen.getByLabelText("Audit Log Days")).toBeEnabled();
   });

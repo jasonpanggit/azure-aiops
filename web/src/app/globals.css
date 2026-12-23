@@ -7593,30 +7593,6 @@ body.topology-fullscreen-open {
 .governance-settings-fields legend { font-weight: 600; }
 .governance-settings-reason { display: grid; gap: 8px; max-width: 65ch; margin-top: 24px; }
 .governance-settings-reason textarea { width: 100%; min-width: 0; padding: 10px; font: inherit; color: var(--color-text); background: var(--color-surface); border: 1px solid var(--color-border-strong); border-radius: var(--radius-sm); }
-.patch-policy-fields {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
-  min-width: 0;
-  gap: 0.65rem 1rem;
-  margin: 0.75rem 0 0;
-  padding: 0.75rem 1rem 1rem;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
-}
-.patch-policy-fields > p, .patch-policy-fields > .patch-policy-toggle { grid-column: 1 / -1; margin: 0; }
-.patch-policy-fields label { display: grid; gap: 0.25rem; min-width: 0; font-size: 0.9rem; }
-.patch-policy-fields .patch-policy-toggle { display: flex; align-items: center; gap: 0.5rem; min-height: var(--control-height); }
-.patch-policy-fields input:not([type="checkbox"]) {
-  width: 100%;
-  min-width: 0;
-  min-height: var(--control-height);
-  padding: 7px 10px;
-  color: var(--color-text);
-  background: var(--color-surface);
-  border: 1px solid var(--color-border-strong);
-  border-radius: var(--radius-sm);
-  font: inherit;
-}
 .governance-settings-review { margin-top: 24px; }
 .governance-settings-review .operations-table { min-width: 450px; }
 .governance-settings-review tbody th { font-size: 14px; font-weight: 500; color: var(--color-text); text-transform: none; letter-spacing: normal; }

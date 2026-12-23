@@ -196,9 +196,10 @@ agent-scoped caller role have all been reviewed. Enabling or applying this
 configuration is an Azure write and is outside this source-only change.
 
 When the flag is false, Terraform omits `AIOPS_PATCH_EXECUTION`; it does not
-force direct ARM mode. Patch submission remains disabled unless an unexpired,
-exact-target [Governance policy](OPERATIONS_API.md#remediation-execution-policy)
-allows it. `AIOPS_SRE_AGENT_ENDPOINT` may remain configured during rollback so
+force direct ARM mode. Patch submission defaults off unless an administrator
+enables [Settings > Remediation > Patch execution](OPERATIONS_API.md#remediation-execution-policy).
+The approved run still determines its target, connection, and selected patches.
+`AIOPS_SRE_AGENT_ENDPOINT` may remain configured during rollback so
 already-persisted SRE attempts can continue read-only thread verification.
 
 ## Draft: live-trigger readiness

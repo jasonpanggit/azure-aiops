@@ -44,7 +44,7 @@ from fabric.runtime import FabricRuntime, build_runtime
 from fabric.sql_endpoint import require_exposure_ready
 from fabric_pipelines.gold_grounding_contract import parse_gold_grounded_findings
 from intelligence.governance import EnterpriseSettingsStore
-from intelligence.governance.settings import PATCH_EXECUTION_KEY, PatchExecutionPolicy
+from intelligence.governance.settings import PATCH_EXECUTION_KEY
 from intelligence.health.service import ResourceHealthService
 from intelligence.incidents.incident_engine import IncidentEngine
 from intelligence.vulnerability.connector import (
@@ -4055,24 +4055,43 @@ class _ConnectionScopedPatchExecutionAdapter:
         return adapter.submit(run, target, before_submit=before_submit)
 
 
-class _PolicyScopedPatchExecutionAdapter(_ConnectionScopedPatchExecutionAdapter):
-    """Recheck the durable, exact-target window at each submission."""
+_VM_PATCH_TARGET = re.compile(
+    r"/subscriptions/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})"
+    r"/resourceGroups/(?!\.{1,2}/)[\w.()-]+"
+    r"/providers/(?:Microsoft\.Compute/virtualMachines|Microsoft\.HybridCompute/machines)"
+    r"/(?!\.{1,2}$)[a-z0-9_.-]+",
+    re.IGNORECASE | re.ASCII,
+)
+
+
+class _SettingsGatedPatchExecutionAdapter(_ConnectionScopedPatchExecutionAdapter):
+    """Gate approved VM/Arc patch runs without defining their scope."""
 
     def submit(self, run: PatchRun, target: PatchTarget) -> PatchExecutionResult:
-        def recheck() -> None:
-            self._require_policy(run, target)
-
-        recheck()
-        return self._submit(run, target, before_submit=recheck)
+        self._require_enabled()
+        match = _VM_PATCH_TARGET.fullmatch(target.target_id)
+        if (
+            run.operation != OPERATION_INSTALL_PATCHES
+            or not match
+            or run.target_id.casefold() != target.target_id.casefold()
+            or not target.subscription_connection
+            or not target.subscription_connection.isascii()
+            or run.subscription_connection.casefold() != target.subscription_connection.casefold()
+            or (target.subscription_id or match[1]).casefold() != match[1].casefold()
+            or (run.subscription_id or match[1]).casefold() != match[1].casefold()
+        ):
+            raise PatchExecutionUnavailable(
+                "The approved patch must match one Azure VM or Arc machine and its connection.",
+                provider_submitted=False,
+                failure_class="target_precondition",
+            )
+        return self._submit(run, target, before_submit=self._require_enabled)
 
     @staticmethod
-    def _require_policy(run: PatchRun, target: PatchTarget) -> None:
+    def _require_enabled() -> None:
         try:
             settings = _settings_store().read_versioned()
-            policy = PatchExecutionPolicy.model_validate(
-                settings["agent_policy"][PATCH_EXECUTION_KEY]
-            )
-            state = policy.state(datetime.now(UTC)) if settings["persistent"] else "disabled"
+            enabled = settings["persistent"] and settings["agent_policy"][PATCH_EXECUTION_KEY] is True
         except (AzureError, OSError, RuntimeError, ValueError) as exc:
             _LOGGER.warning("patch execution policy unavailable (%s)", type(exc).__name__)
             raise PatchExecutionUnavailable(
@@ -4080,22 +4099,9 @@ class _PolicyScopedPatchExecutionAdapter(_ConnectionScopedPatchExecutionAdapter)
                 provider_submitted=False,
                 failure_class="internal_validation",
             ) from exc
-        if state != "eligible":
+        if not enabled:
             raise PatchExecutionUnavailable(
-                f"Patch execution policy is {state}; see Settings > Remediation execution.",
-                provider_submitted=False,
-                failure_class="target_precondition",
-            )
-        if (
-            run.operation != OPERATION_INSTALL_PATCHES
-            or not target.target_id.isascii()
-            or not target.subscription_connection.isascii()
-            or target.target_id.casefold() != policy.target_id.casefold()
-            or target.subscription_connection.casefold() != policy.connection_id.casefold()
-            or (target.subscription_id or policy.subscription_id).casefold() != policy.subscription_id.casefold()
-        ):
-            raise PatchExecutionUnavailable(
-                "The approved patch is outside the configured target and connection.",
+                "Patch execution is disabled; see Settings > Remediation.",
                 provider_submitted=False,
                 failure_class="target_precondition",
             )
@@ -4331,13 +4337,13 @@ def _patch_execution_adapter(
 ) -> Any:
     """Resolve the configured execution backend.
 
-    The default permits only an active, exact-target governance policy.
+    The portal switch defaults off and gates approved VM/Arc patch runs.
     Explicit deployment modes retain their existing behavior; an unrecognized
     mode, including ``off``, refuses all submissions.
     """
     mode = patch_execution_deployment_mode()
     if not mode:
-        return _PolicyScopedPatchExecutionAdapter(_ConnectionCredentialRouter(onboarding, scope))
+        return _SettingsGatedPatchExecutionAdapter(_ConnectionCredentialRouter(onboarding, scope))
     if mode == "sre-agent":
         from operations.patching.sre_agent_adapter import (
             SreAgentPatchExecutionAdapter,
@@ -4415,7 +4421,7 @@ def _load_patching_service(vulnerability_loader: Callable[[], Any]) -> Any | Non
         store=_patch_run_store,
         adapter=_patch_execution_adapter(_onboarding_service()),
         require_human_approval=_require_human_approval,
-        allow_self_approval=_allow_self_approval,
+        allow_self_approval=True,
     )
 
 
@@ -4464,27 +4470,6 @@ def _require_human_approval() -> bool:
     if not isinstance(agent_policy, Mapping):
         return True
     return bool(agent_policy.get("require_human_approval", True))
-
-
-def _allow_self_approval() -> bool:
-    """Read ``agent_policy.allow_self_approval`` at the moment of use.
-
-    Fails closed: if the settings document is unreadable or the flag is
-    absent, separation of duties stays enforced (approver != requester).
-    This exists only for single-operator/demo environments that lack a
-    second approver identity; production deployments should leave it off.
-    """
-    try:
-        settings = _settings_store().read()
-    except Exception:
-        _LOGGER.warning(
-            "could not read enterprise settings; not allowing self-approval", exc_info=True
-        )
-        return False
-    agent_policy = settings.get("agent_policy")
-    if not isinstance(agent_policy, Mapping):
-        return False
-    return bool(agent_policy.get("allow_self_approval", False))
 
 
 def _settings_store() -> EnterpriseSettingsStore:
@@ -5554,7 +5539,7 @@ def build_context() -> ApiContext:
                 }),
             ),
             require_human_approval=_require_human_approval,
-            allow_self_approval=_allow_self_approval,
+            allow_self_approval=True,
         )
 
     def exposure_read_port() -> ExposureReadPort | None:
@@ -5674,16 +5659,7 @@ def build_context() -> ApiContext:
             execution_verifier=_execution_verifier(onboarding, scope),
             target_evidence_refresher=_target_evidence_refresher,
             verification_deadline_seconds=deadline_seconds,
-            # CR-03 fix: both PatchingService production factories in this
-            # same file (_load_patching_service, hybrid_patching) already
-            # pass this identical `_allow_self_approval` closure -- this
-            # constructor was the one isolated omission, silently defaulting
-            # the shared gate's own self-approval policy to False forever
-            # regardless of the administrator's real
-            # agent_policy.allow_self_approval setting, even though the
-            # shared gate (Plan 03.5-05) now runs and raises before
-            # PatchingService's own correctly-wired check is ever reached.
-            allow_self_approval=_allow_self_approval,
+            allow_self_approval=True,
             # WR-02 fix: thread this request's live planner's
             # ApprovalEngine.policy_version into the execution gate the same
             # way `policy_version_for(planner)` projects it at the read-side

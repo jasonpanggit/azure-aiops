@@ -170,7 +170,7 @@ class AzureArmPatchExecutionAdapter:
             "Authorization": f"Bearer {self._token()}",
             "Content-Type": "application/json",
         }
-        # Identity resolution can outlast the remaining policy window.
+        # Policy can change while identity resolution is in flight.
         if before_submit is not None:
             before_submit()
         client = self._client or httpx.Client(timeout=self._timeout)

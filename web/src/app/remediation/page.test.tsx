@@ -206,7 +206,6 @@ function workflowFixture(overrides: Record<string, unknown> = {}) {
       status: overrides.approvalStatus ?? (overrides.approvalCurrent ? "current" : "none"),
       stale_reasons: overrides.staleReasons ?? [],
       can_approve: overrides.canApprove ?? true,
-      allow_self_approval: overrides.allowSelfApproval ?? false,
     },
     execution,
     executions: execution ? [execution] : [],
@@ -237,10 +236,13 @@ function renderPage() {
   );
 }
 
-function fillRunReason(reason = "Operator confirmed this exact test snapshot.") {
-  fireEvent.change(screen.getByLabelText("Run authorization reason"), {
-    target: { value: reason },
-  });
+function reviewApproval(reason = "Operator approved this exact test snapshot.") {
+  fireEvent.change(screen.getByLabelText("Authorization reason"), { target: { value: reason } });
+  fireEvent.click(screen.getByRole("button", { name: "Review patch approval" }));
+}
+
+function approveAndRun() {
+  fireEvent.click(screen.getByRole("button", { name: "Approve patches and run once" }));
 }
 
 function ChangeScope({ scope }: { scope: ScopeSelection }) {
@@ -345,12 +347,15 @@ describe("Governed remediation workflow", () => {
     }));
   });
 
-  it("shows the simplified five-step workflow and generated fixes only", async () => {
+  it("shows the single-operator three-step workflow and generated fixes only", async () => {
     renderPage();
 
     expect(await screen.findByRole("heading", { name: "Fix safely, one step at a time" })).toBeInTheDocument();
-    for (const label of ["Select fix", "Review impact", "Approve", "Run", "Verify"]) {
+    for (const label of ["Select fix", "Review & run", "Track outcome"]) {
       expect(screen.getAllByText(label).length).toBeGreaterThan(0);
+    }
+    for (const label of ["Approve", "Run", "Verify"]) {
+      expect(screen.queryByRole("button", { name: new RegExp(`^\\d ${label}`) })).not.toBeInTheDocument();
     }
     expect(screen.getByText("Patch payroll database")).toBeInTheDocument();
     expect(screen.queryByText("Unified remediation backlog")).not.toBeInTheDocument();
@@ -393,21 +398,19 @@ describe("Governed remediation workflow", () => {
     expect(boxes[1]).toBeDisabled();
     expect(screen.getByText(/1 patches fixed by the immutable rollout/)).toBeVisible();
     expect(workflow).toHaveBeenCalledTimes(1);
-    fireEvent.click(screen.getByRole("button", { name: /^3 Approve/ }));
-    expect(screen.queryByText(/Review the pending update selection/)).not.toBeInTheDocument();
   });
 
-  it("keeps exact read-time decision context across all five steps without mutations", async () => {
+  it("keeps exact read-time decision context across all three steps without mutations", async () => {
     searchParams.current = new URLSearchParams(`resource_key=${encodeURIComponent(TARGET)}`);
     renderPage();
     const summary = await screen.findByRole("region", { name: "Decision summary" });
     const navigation = within(screen.getByRole("navigation", { name: "Remediation workflow" }));
-    for (const step of ["Select fix", "Review impact", "Approve", "Run", "Verify"]) {
+    for (const step of ["Select fix", "Review & run", "Track outcome"]) {
       fireEvent.click(navigation.getByRole("button", { name: new RegExp(step) }));
       expect(summary).toBeVisible();
       expect(within(summary).getByText(TARGET)).toBeVisible();
       expect(within(summary).getByText("Install Patches")).toBeVisible();
-      expect(summary).toHaveTextContent("No approval recorded");
+      expect(summary).toHaveTextContent("Approved together with the run");
     }
     fireEvent.click(within(summary).getByText("Preview binding: 1 selected update"));
     expect(within(summary).getByText("snapshot-hash-1")).toBeVisible();
@@ -417,10 +420,9 @@ describe("Governed remediation workflow", () => {
   });
 
   it.each([
-    [{}, "Review approval requirements"],
-    [{ canApprove: false }, "Ask an authorized approver"],
-    [{ approvalCurrent: true }, "Review the approved operation"],
-    [{ approvalCurrent: true, canOperate: false }, "Ask an authorized operator"],
+    [{}, "Approve and run this selection"],
+    [{ canApprove: false }, "Ask an operator with approve and run access"],
+    [{ canOperate: false }, "Ask an operator with approve and run access"],
     [{ preview: null }, "Resolve the executable preview"],
     [{ business_decision: { unknowns: ["Ownership missing"] } }, "Resolve decision evidence"],
     [{ execution: executionRecord({ status: "succeeded" }) }, "Inspect recorded execution"],
@@ -466,18 +468,16 @@ describe("Governed remediation workflow", () => {
     expect(summary).not.toHaveTextContent("Already Succeeded");
   });
 
-  it.each(SCOPE_DIMENSIONS)("discards approval drafts and context on %s scope change", async dimension => {
+  it.each(SCOPE_DIMENSIONS)("discards the approval reason and context on %s scope change", async dimension => {
     workflow.mockResolvedValue(envelope(workflowFixture()));
     searchParams.current = new URLSearchParams(`resource_key=${encodeURIComponent(TARGET)}`);
     render(<ScopeProvider><ChangeScope scope={{ [dimension]: ["changed"] }} /><RemediationPage /></ScopeProvider>);
     await screen.findByRole("region", { name: "Decision summary" });
-    fireEvent.click(screen.getByRole("button", { name: /^3 Approve/ }));
-    fireEvent.change(screen.getByLabelText("Rationale"), { target: { value: "Old scope approval draft" } });
+    fireEvent.change(screen.getByLabelText("Authorization reason"), { target: { value: "Old scope approval draft" } });
     fireEvent.click(screen.getByRole("button", { name: "Change test scope" }));
     await waitFor(() => expect(workflow).toHaveBeenLastCalledWith("plan-1", { [dimension]: ["changed"] }, []));
     await screen.findByRole("region", { name: "Decision summary" });
-    fireEvent.click(screen.getByRole("button", { name: /^3 Approve/ }));
-    expect(screen.getByLabelText("Rationale")).toHaveValue("");
+    expect(screen.getByLabelText("Authorization reason")).toHaveValue("");
     expect(approve).not.toHaveBeenCalled();
   });
 
@@ -506,10 +506,8 @@ describe("Governed remediation workflow", () => {
     searchParams.current = new URLSearchParams(`resource_key=${encodeURIComponent(TARGET)}`);
     renderPage();
     await screen.findByRole("region", { name: "Decision summary" });
-    fireEvent.click(screen.getByRole("button", { name: /^4 Run/ }));
-    fillRunReason();
-    fireEvent.click(screen.getByRole("button", { name: "Review and run" }));
-    fireEvent.click(screen.getByRole("button", { name: "Confirm run" }));
+    reviewApproval();
+    approveAndRun();
     expect(await screen.findByText(/The returned execution does not belong to this plan/)).toBeInTheDocument();
     expect(screen.getByRole("region", { name: "Decision summary" })).not.toHaveTextContent("Recorded execution binding");
   });
@@ -526,10 +524,8 @@ describe("Governed remediation workflow", () => {
     searchParams.current = new URLSearchParams(`resource_key=${encodeURIComponent(TARGET)}`);
     const view = renderPage();
     await screen.findByRole("region", { name: "Decision summary" });
-    fireEvent.click(screen.getByRole("button", { name: /^4 Run/ }));
-    fillRunReason();
-    fireEvent.click(screen.getByRole("button", { name: "Review and run" }));
-    fireEvent.click(screen.getByRole("button", { name: "Confirm run" }));
+    reviewApproval();
+    approveAndRun();
     await waitFor(() => expect(workflow).toHaveBeenCalledTimes(2));
     if (change === "plan") fireEvent.click(screen.getByRole("button", { name: /Review configuration baseline/ }));
     else {
@@ -576,17 +572,13 @@ describe("Governed remediation workflow", () => {
     searchParams.current = new URLSearchParams(`resource_key=${encodeURIComponent(TARGET)}`);
     renderPage();
     await screen.findByRole("region", { name: "Decision summary" });
-    fireEvent.click(screen.getByRole("button", { name: /^4 Run/ }));
-    fillRunReason();
-    fireEvent.click(screen.getByRole("button", { name: "Review and run" }));
-    fireEvent.click(screen.getByRole("button", { name: "Confirm run" }));
+    reviewApproval();
+    approveAndRun();
     fireEvent.click(screen.getByRole("button", { name: /Review configuration baseline/ }));
     await waitFor(() => expect(workflow).toHaveBeenLastCalledWith("plan-other", {}, []));
     await screen.findByRole("region", { name: "Decision summary" });
-    fireEvent.click(screen.getByRole("button", { name: /^4 Run/ }));
-    fillRunReason();
-    fireEvent.click(screen.getByRole("button", { name: "Review and run" }));
-    expect(screen.getByRole("button", { name: "Submitting…" })).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("Authorization reason"), { target: { value: "Operator approved this exact test snapshot." } });
+    expect(screen.getByRole("button", { name: "Review patch approval" })).toBeDisabled();
     await act(async () => {
       if (outcome === "resolved") resolveOld(envelope(current));
       else rejectOld(new Error("Obsolete preflight failure"));
@@ -596,24 +588,22 @@ describe("Governed remediation workflow", () => {
     expect(within(screen.getByRole("region", { name: "Decision summary" })).queryByRole("status")).not.toBeInTheDocument();
   });
 
-  it("clears the rationale and decision when selecting a different plan", async () => {
+  it("clears the approval reason when selecting a different plan", async () => {
     workflow.mockImplementation((id: string) => Promise.resolve(envelope(workflowFixture({
       plan: { ...workflowFixture().plan, plan_id: id },
     }))));
     searchParams.current = new URLSearchParams(`resource_key=${encodeURIComponent(TARGET)}`);
     renderPage();
     await screen.findByRole("region", { name: "Decision summary" });
-    fireEvent.click(screen.getByRole("button", { name: /^3 Approve/ }));
-    fireEvent.change(screen.getByLabelText("Rationale"), { target: { value: "Old plan rationale" } });
+    fireEvent.change(screen.getByLabelText("Authorization reason"), { target: { value: "Old plan rationale" } });
     fireEvent.click(screen.getByRole("button", { name: /Review configuration baseline/ }));
     await waitFor(() => expect(workflow).toHaveBeenLastCalledWith("plan-other", {}, []));
     await screen.findByRole("region", { name: "Decision summary" });
-    fireEvent.click(screen.getByRole("button", { name: /^3 Approve/ }));
-    expect(screen.getByLabelText("Rationale")).toHaveValue("");
+    expect(screen.getByLabelText("Authorization reason")).toHaveValue("");
     expect(approve).not.toHaveBeenCalled();
   });
 
-  it("locks approval and run navigation while narrowed or restored patch selection is debouncing", async () => {
+  it("locks approval while narrowed or restored patch selection is debouncing", async () => {
     const current = workflowFixture({
       approvalCurrent: true, availablePatches: [{ patch_id: "KB600001" }, { patch_id: "KB600002" }],
     });
@@ -625,11 +615,8 @@ describe("Governed remediation workflow", () => {
     fireEvent.click(screen.getAllByRole("checkbox")[1]);
     expect(within(summary).getByRole("status")).toHaveTextContent("Resolve the pending request");
     expect(within(summary).queryByRole("button")).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: /^3 Approve/ }));
-    expect(screen.getByRole("button", { name: "Record decision" })).toBeDisabled();
-    fireEvent.click(screen.getByRole("button", { name: /^4 Run/ }));
-    expect(screen.queryByRole("button", { name: "Review and run" })).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: /^2 Review impact/ }));
+    fireEvent.change(screen.getByLabelText("Authorization reason"), { target: { value: "Reviewed the narrowed selection." } });
+    expect(screen.getByRole("button", { name: "Review patch approval" })).toBeDisabled();
     fireEvent.click(screen.getAllByRole("checkbox")[1]);
     expect(within(summary).getByRole("status")).toBeInTheDocument();
     expect(approve).not.toHaveBeenCalled();
@@ -1117,59 +1104,42 @@ describe("Governed remediation workflow", () => {
     expect(screen.getAllByText(/Missing critical update/).length).toBeGreaterThan(0);
   });
 
-  it("records approval against the exact preview hash", async () => {
+  it("approves and runs only a business-ready exact preview in one confirmation", async () => {
     searchParams.current = new URLSearchParams(`resource_key=${encodeURIComponent(TARGET)}`);
     renderPage();
     await screen.findAllByText(/KB600001/);
-    fireEvent.click(screen.getByRole("button", { name: /Approve/ }));
-    fireEvent.change(screen.getByLabelText("Rationale"), { target: { value: "CAB approved exact snapshot" } });
-    fireEvent.change(screen.getByLabelText("Expires"), { target: { value: "2026-12-31" } });
-    fireEvent.click(screen.getByRole("button", { name: "Record decision" }));
-
-    await waitFor(() => expect(approve).toHaveBeenCalledWith(
-      "plan-1",
-      expect.objectContaining({
-        decision: "approved",
-        preview_snapshot_hash: "snapshot-hash-1",
-      }),
-      {},
-    ));
-  });
-
-  it("runs only a currently approved, business-ready snapshot", async () => {
-    workflow.mockResolvedValue(envelope(workflowFixture({ approvalCurrent: true })));
-    searchParams.current = new URLSearchParams(`resource_key=${encodeURIComponent(TARGET)}`);
-    renderPage();
-    await screen.findAllByText(/KB600001/);
-    fireEvent.click(screen.getByRole("button", { name: /Run/ }));
-    fireEvent.change(screen.getByLabelText("Run authorization reason"), {
-      target: { value: "Approved maintenance window for this exact patch set." },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Review and run" }));
-    expect(screen.getByRole("alertdialog")).toHaveTextContent("Confirm Install Patches");
-    fireEvent.click(screen.getByRole("button", { name: "Confirm run" }));
+    reviewApproval("Approved maintenance window for this exact patch set.");
+    expect(screen.getByRole("alertdialog")).toHaveTextContent("Install Patches");
+    approveAndRun();
 
     await waitFor(() => expect(execute).toHaveBeenCalledWith("plan-1", {
       preview_hash: "snapshot-hash-1",
       authorization_reason: "Approved maintenance window for this exact patch set.",
-      run_mode: "role_approved",
+      run_mode: "self_approval",
     }, {}));
+    expect(approve).not.toHaveBeenCalled();
     expect(screen.getByText("Provider verification")).toBeInTheDocument();
     expect(screen.getAllByText("RME-1")).not.toHaveLength(0);
   });
 
-  it("uses the atomic self-approval execution mode without per-role approval calls", async () => {
-    workflow.mockResolvedValue(envelope(workflowFixture({ allowSelfApproval: true })));
+  it("never asks for separate role approvals, even when the server reports stale approvals", async () => {
+    workflow.mockResolvedValue(envelope(workflowFixture({
+      blockers: [{ code: "stale_approval", step: "approve" }],
+    })));
     searchParams.current = new URLSearchParams(`resource_key=${encodeURIComponent(TARGET)}`);
     renderPage();
     await screen.findAllByText(/KB600001/);
+    expect(screen.getByRole("heading", { name: "Review & run" })).toBeInTheDocument();
+    expect(screen.queryByText("Workflow blockers")).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Approval requirements" })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Role for this decision")).not.toBeInTheDocument();
     fireEvent.change(screen.getByLabelText("Authorization reason"), {
       target: { value: "Authorized by the incident commander for this exact change." },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Review one-time authorization" }));
+    fireEvent.click(screen.getByRole("button", { name: "Review patch approval" }));
     expect(screen.getByRole("alertdialog", { name: "Confirm single-operator execution" }))
       .toHaveTextContent(TARGET);
-    fireEvent.click(screen.getByRole("button", { name: "Authorize and run once" }));
+    fireEvent.click(screen.getByRole("button", { name: "Approve patches and run once" }));
 
     await waitFor(() => expect(execute).toHaveBeenCalledWith("plan-1", {
       preview_hash: "snapshot-hash-1",
@@ -1184,15 +1154,16 @@ describe("Governed remediation workflow", () => {
     execute.mockImplementation(() => new Promise((resolve) => {
       resolveExecute = resolve;
     }));
-    workflow.mockResolvedValue(envelope(workflowFixture({ allowSelfApproval: true })));
+    workflow.mockResolvedValue(envelope(workflowFixture({ })));
     searchParams.current = new URLSearchParams(`resource_key=${encodeURIComponent(TARGET)}`);
     renderPage();
     await screen.findAllByText(/KB600001/);
     fireEvent.change(screen.getByLabelText("Authorization reason"), {
       target: { value: "Incident commander confirmed the exact target and patches." },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Review one-time authorization" }));
-    const submit = screen.getByRole("button", { name: "Authorize and run once" });
+
+    fireEvent.click(screen.getByRole("button", { name: "Review patch approval" }));
+    const submit = screen.getByRole("button", { name: "Approve patches and run once" });
     fireEvent.click(submit);
     fireEvent.click(submit);
 
@@ -1203,6 +1174,23 @@ describe("Governed remediation workflow", () => {
     });
   });
 
+  it.each([
+    [{ canOperate: false }, "Your identity cannot run this plan"],
+    [{ canApprove: false, approvalCurrent: true }, "Your identity cannot approve this plan"],
+  ])("keeps single-operator review visible but blocks submission without both grants", async (overrides, message) => {
+    workflow.mockResolvedValue(envelope(workflowFixture({ ...overrides, })));
+    searchParams.current = new URLSearchParams(`resource_key=${encodeURIComponent(TARGET)}`);
+    renderPage();
+    await screen.findAllByText(/KB600001/);
+    fireEvent.change(screen.getByLabelText("Authorization reason"), {
+      target: { value: "Approve this exact selection." },
+    });
+    expect(screen.getByText(new RegExp(message))).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Review patch approval" })).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "Continue to approval" })).not.toBeInTheDocument();
+    expect(execute).not.toHaveBeenCalled();
+  });
+
   it("keeps independent review pending even after provider success", async () => {
     workflow.mockResolvedValue(envelope(workflowFixture({
       approvalCurrent: true,
@@ -1211,7 +1199,7 @@ describe("Governed remediation workflow", () => {
     searchParams.current = new URLSearchParams(`resource_key=${encodeURIComponent(TARGET)}`);
     renderPage();
     await screen.findAllByText(/KB600001/);
-    fireEvent.click(screen.getByRole("button", { name: /Verify/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Track outcome/ }));
 
     expect(await screen.findByRole("heading", { name: "Independent review: pending" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Export pending evidence package" })).toBeEnabled();
@@ -1228,7 +1216,6 @@ describe("Governed remediation workflow", () => {
     });
     const evidenceWorkflow = workflowFixture({
       approvalCurrent: true,
-      allowSelfApproval: true,
       execution,
       approval: {
         requirements: [],
@@ -1301,10 +1288,8 @@ describe("Governed remediation workflow", () => {
     );
     renderPage();
     await screen.findAllByText(/KB600001/);
-    fireEvent.click(screen.getByRole("button", { name: /Run/ }));
-    fillRunReason();
-    fireEvent.click(screen.getByRole("button", { name: "Review and run" }));
-    fireEvent.click(screen.getByRole("button", { name: "Confirm run" }));
+    reviewApproval();
+    approveAndRun();
 
     expect(
       await screen.findByText("operator_role_required"),
@@ -1319,9 +1304,9 @@ describe("Governed remediation workflow", () => {
 
     await screen.findByText("Impact summary");
     expect(screen.getByText("Exact operation")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: /Approve/ }));
-    expect(screen.getByText("Manual review only")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Record decision" })).not.toBeInTheDocument();
+    expect(screen.getByText(/cannot be approved and run here/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Review patch approval" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Review one-time authorization" })).not.toBeInTheDocument();
   });
 
   it("shows provider verification and immutable attempt history", async () => {
@@ -1339,7 +1324,7 @@ describe("Governed remediation workflow", () => {
     searchParams.current = new URLSearchParams(`resource_key=${encodeURIComponent(TARGET)}`);
     renderPage();
     await screen.findAllByText(/KB600001/);
-    fireEvent.click(screen.getByRole("button", { name: /Verify/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Track outcome/ }));
 
     expect(screen.getAllByText((_, element) => Boolean(element?.textContent?.includes("Provider rejected the update"))).length).toBeGreaterThan(0);
     expect(screen.getAllByText("Attempt 1").length).toBeGreaterThan(0);
@@ -1443,14 +1428,11 @@ describe("Governed remediation workflow", () => {
     searchParams.current = new URLSearchParams({ resource_key: TARGET });
     renderPage();
     await screen.findByText("Decision evidence needs review");
-    expect(screen.getByRole("button", { name: /2 Review impact Blocked/ })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /3 Approve Blocked/ })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Continue to approval" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /2 Review & run Blocked/ })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Review patch approval" })).not.toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Review inventory ownership" })).toHaveAttribute("href", "/inventory?");
-    fireEvent.click(screen.getByRole("button", { name: /^3 Approve/ }));
-    expect(screen.getByText("Decision evidence required")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Record decision" })).not.toBeInTheDocument();
     expect(approve).not.toHaveBeenCalled();
+    expect(execute).not.toHaveBeenCalled();
   });
 
   it.each(["context", "patches"])("rejects a changed %s binding in the returned workflow", async mismatch => {
@@ -1676,15 +1658,13 @@ describe("Governed remediation workflow", () => {
       );
       await screen.findByRole("dialog", { name: "Operations Copilot" });
 
-      fireEvent.click(screen.getByRole("button", { name: /Run/ }));
-      fillRunReason();
-      fireEvent.click(screen.getByRole("button", { name: "Review and run" }));
-      fireEvent.click(screen.getByRole("button", { name: "Confirm run" }));
+      reviewApproval();
+      approveAndRun();
 
       await waitFor(() => expect(execute).toHaveBeenCalledWith("plan-1", {
         preview_hash: "snapshot-hash-1",
-        authorization_reason: "Operator confirmed this exact test snapshot.",
-        run_mode: "role_approved",
+        authorization_reason: "Operator approved this exact test snapshot.",
+        run_mode: "self_approval",
       }, {}));
     });
 
@@ -1701,106 +1681,61 @@ describe("Governed remediation workflow", () => {
         screen.getByRole("button", { name: /Ask Copilot about remediation/i }),
       ).toBeInTheDocument();
       expect(screen.getAllByText(/Missing critical update/).length).toBeGreaterThan(0);
-      expect(screen.getByRole("button", { name: /Run/ })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: /Review & run/ })).toBeInTheDocument();
     });
   });
 });
 
-describe("Phase 03.5: approval requirement satisfaction and authorization", () => {
-  it("renders 0 of 0 requirements satisfied with no rows for a zero-requirement plan", async () => {
-    workflow.mockResolvedValue(envelope(workflowFixture({ approvalRequirements: [] })));
-    searchParams.current = new URLSearchParams(`resource_key=${encodeURIComponent(TARGET)}`);
-    renderPage();
-    await screen.findAllByText(/KB600001/);
-    fireEvent.click(screen.getByRole("button", { name: /Approve/ }));
+describe("Single-operator approval and run", () => {
+  const roleRows = [
+    {
+      policy_id: "change-control", role: "Change Manager", role_id: "change-control:change-manager",
+      stage: "Planning", satisfied: false, unmet_reason: "pending", approval_evidence_required: ["Plan evidence reviewed"],
+    },
+    {
+      policy_id: "stage-gate", role: "Stage Gate Approver", role_id: "stage-gate:planning",
+      stage: "Planning", satisfied: false, unmet_reason: "pending", approval_evidence_required: ["Plan evidence reviewed"],
+    },
+  ];
 
-    expect(screen.getByText("0 of 0 requirements satisfied")).toBeInTheDocument();
-    expect(screen.queryByText("Satisfied")).not.toBeInTheDocument();
-    expect(screen.queryByText("Unmet")).not.toBeInTheDocument();
-  });
-
-  it("renders exactly one satisfied and one unmet row for a two-role SoD fixture", async () => {
+  it("shows no per-role requirements, decision form or approval step when the server reports several unmet roles", async () => {
     workflow.mockResolvedValue(envelope(workflowFixture({
-      approvalRequirements: [
-        {
-          policy_id: "change-control",
-          role: "Change Manager",
-          stage: "Planning",
-          satisfied: false,
-          unmet_reason: "wrong_role_decision",
-          approval_evidence_required: ["Plan evidence reviewed"],
-        },
-        {
-          policy_id: "security-review",
-          role: "Security Response Owner",
-          stage: "Planning",
-          satisfied: true,
-          approval_evidence_required: ["Risk assessment accepted"],
-        },
+      approvalRequirements: roleRows,
+      approvalStatus: "stale",
+      staleReasons: ["stale_action_version", "stale_policy_version"],
+      blockers: [
+        { code: "approval_requirements_unmet", step: "approve" },
+        { code: "stale_approval", step: "approve" },
       ],
     })));
     searchParams.current = new URLSearchParams(`resource_key=${encodeURIComponent(TARGET)}`);
     renderPage();
     await screen.findAllByText(/KB600001/);
-    fireEvent.click(screen.getByRole("button", { name: /Approve/ }));
 
-    expect(screen.getByText("1 of 2 requirements satisfied")).toBeInTheDocument();
-    expect(screen.getAllByText("Satisfied")).toHaveLength(1);
-    expect(screen.getAllByText("Unmet")).toHaveLength(1);
-    expect(
-      screen.getByText(/A decision exists, but not from the required Change Manager\. This requirement remains unmet\./),
-    ).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Approval requirements" })).not.toBeInTheDocument();
+    expect(screen.queryByText("Change Manager")).not.toBeInTheDocument();
+    expect(screen.queryByText("Stage Gate Approver")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/Role for this decision/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Record decision" })).not.toBeInTheDocument();
+    expect(screen.queryByText("Workflow blockers")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /2 Review & run Current/ })).toBeInTheDocument();
   });
 
-  it("joins a single stale reason without a trailing conjunction", async () => {
-    workflow.mockResolvedValue(envelope(workflowFixture({
-      approvalCurrent: true,
-      approvalStatus: "stale",
-      staleReasons: ["stale_action_version"],
-    })));
+  it("approves a multi-role plan and runs it with one confirmation and no role decisions", async () => {
+    workflow.mockResolvedValue(envelope(workflowFixture({ approvalRequirements: roleRows })));
     searchParams.current = new URLSearchParams(`resource_key=${encodeURIComponent(TARGET)}`);
     renderPage();
     await screen.findAllByText(/KB600001/);
-    fireEvent.click(screen.getByRole("button", { name: /Approve/ }));
+    reviewApproval("Approved once for the selected update.");
+    approveAndRun();
 
-    expect(
-      screen.getByText(/but the plan's action version changed since\. A new decision is required before running\./),
-    ).toBeInTheDocument();
-  });
-
-  it("joins two stale reasons with 'and'", async () => {
-    workflow.mockResolvedValue(envelope(workflowFixture({
-      approvalCurrent: true,
-      approvalStatus: "stale",
-      staleReasons: ["stale_action_version", "stale_policy_version"],
-    })));
-    searchParams.current = new URLSearchParams(`resource_key=${encodeURIComponent(TARGET)}`);
-    renderPage();
-    await screen.findAllByText(/KB600001/);
-    fireEvent.click(screen.getByRole("button", { name: /Approve/ }));
-
-    expect(
-      screen.getByText(/the plan's action version changed and the approval policy was updated/),
-    ).toBeInTheDocument();
-  });
-
-  it("shows the self-approval policy banner only when the policy flag is true", async () => {
-    workflow.mockResolvedValue(envelope(workflowFixture({ allowSelfApproval: true })));
-    searchParams.current = new URLSearchParams(`resource_key=${encodeURIComponent(TARGET)}`);
-    renderPage();
-    await screen.findAllByText(/KB600001/);
-
-    expect(screen.getByText(/Single-operator mode is enabled by environment policy/)).toBeInTheDocument();
-  });
-
-  it("renders no self-approval banner at all when the policy flag is false", async () => {
-    workflow.mockResolvedValue(envelope(workflowFixture({ allowSelfApproval: false })));
-    searchParams.current = new URLSearchParams(`resource_key=${encodeURIComponent(TARGET)}`);
-    renderPage();
-    await screen.findAllByText(/KB600001/);
-    fireEvent.click(screen.getByRole("button", { name: /Approve/ }));
-
-    expect(screen.queryByText(/Demo policy exception/)).not.toBeInTheDocument();
+    await waitFor(() => expect(execute).toHaveBeenCalledTimes(1));
+    expect(execute).toHaveBeenCalledWith("plan-1", {
+      preview_hash: "snapshot-hash-1",
+      authorization_reason: "Approved once for the selected update.",
+      run_mode: "self_approval",
+    }, {});
+    expect(approve).not.toHaveBeenCalled();
   });
 
   it("shows the self-approved audit badge only for a decision recorded self_approved:true", async () => {
@@ -1810,7 +1745,7 @@ describe("Phase 03.5: approval requirement satisfaction and authorization", () =
       approval: {
         requirements: [],
         decisions: [
-          { decision_id: "RMD-1", decision: "approved", approver: "self@example.com", decided_at: "2026-09-03T00:00:00Z", self_approved: true, self_approval_policy_id: "demo-self-approval" },
+          { decision_id: "RMD-1", decision: "approved", approver: "self@example.com", decided_at: "2026-09-03T00:00:00Z", self_approved: true, self_approval_policy_id: "single-operator-self-approval" },
           { decision_id: "RMD-2", decision: "approved", approver: "other@example.com", decided_at: "2026-09-02T00:00:00Z", self_approved: false },
         ],
         latest: { decision: "approved", approver: "self@example.com", decided_at: "2026-09-03T00:00:00Z" },
@@ -1818,7 +1753,6 @@ describe("Phase 03.5: approval requirement satisfaction and authorization", () =
         status: "current",
         stale_reasons: [],
         can_approve: true,
-        allow_self_approval: true,
       },
     })));
     searchParams.current = new URLSearchParams(`resource_key=${encodeURIComponent(TARGET)}`);
@@ -1827,153 +1761,6 @@ describe("Phase 03.5: approval requirement satisfaction and authorization", () =
     fireEvent.click(screen.getByRole("button", { name: /Track outcome/ }));
 
     expect(screen.getAllByText("Self-approved")).toHaveLength(1);
-  });
-
-  it("disables Record decision with its exact reason when can_approve is false", async () => {
-    workflow.mockResolvedValue(envelope(workflowFixture({ canApprove: false })));
-    searchParams.current = new URLSearchParams(`resource_key=${encodeURIComponent(TARGET)}`);
-    renderPage();
-    await screen.findAllByText(/KB600001/);
-    fireEvent.click(screen.getByRole("button", { name: /Approve/ }));
-
-    expect(screen.getByRole("button", { name: "Record decision" })).toBeDisabled();
-    expect(
-      screen.getByText("You can review this approval but cannot record a decision. Ask an approver to record it."),
-    ).toBeInTheDocument();
-  });
-
-  it("disables Review and run/Confirm run with its exact reason when can_operate is false, independent of can_approve", async () => {
-    workflow.mockResolvedValue(envelope(workflowFixture({ approvalCurrent: true, canOperate: false })));
-    searchParams.current = new URLSearchParams(`resource_key=${encodeURIComponent(TARGET)}`);
-    renderPage();
-    await screen.findAllByText(/KB600001/);
-    fireEvent.click(screen.getByRole("button", { name: /Run/ }));
-
-    expect(screen.getByRole("button", { name: "Review and run" })).toBeDisabled();
-    expect(
-      screen.getByText("You can approve work but cannot run it. Ask an operator to run this approved snapshot."),
-    ).toBeInTheDocument();
-    // can_approve is independently true in this fixture -- Record decision
-    // (a different step) is unaffected by can_operate being false.
-    fireEvent.click(screen.getByRole("button", { name: /Approve/ }));
-    expect(screen.getByRole("button", { name: "Record decision" })).toBeEnabled();
-  });
-});
-
-describe("Phase 03.5 CR-05: stable per-role attestation in the approval UI", () => {
-  it("requires an explicit role selection and disables Record decision until one is chosen when multiple unmet roles remain", async () => {
-    workflow.mockResolvedValue(envelope(workflowFixture({
-      approvalRequirements: [
-        {
-          policy_id: "change-control",
-          role: "Change Manager",
-          role_id: "change-control:change-manager",
-          stage: "Planning",
-          satisfied: false,
-          unmet_reason: "pending",
-          approval_evidence_required: ["Plan evidence reviewed"],
-        },
-        {
-          policy_id: "security-review",
-          role: "Security Response Owner",
-          role_id: "security-review:security-response-owner",
-          stage: "Planning",
-          satisfied: false,
-          unmet_reason: "pending",
-          approval_evidence_required: ["Risk assessment accepted"],
-        },
-      ],
-    })));
-    searchParams.current = new URLSearchParams(`resource_key=${encodeURIComponent(TARGET)}`);
-    renderPage();
-    await screen.findAllByText(/KB600001/);
-    fireEvent.click(screen.getByRole("button", { name: /Approve/ }));
-
-    // Both unmet roles are offered, and the decision cannot be recorded
-    // until one is explicitly selected (Phase 03.5 CR-05 fix: a decision
-    // attests exactly one required role).
-    expect(screen.getByRole("button", { name: "Record decision" })).toBeDisabled();
-    fireEvent.change(screen.getByLabelText("Rationale"), { target: { value: "CAB approved" } });
-    fireEvent.change(screen.getByLabelText("Expires"), { target: { value: "2026-12-31" } });
-    expect(screen.getByRole("button", { name: "Record decision" })).toBeDisabled();
-
-    fireEvent.change(screen.getByLabelText(/^Role for this decision/), {
-      target: { value: "security-review:security-response-owner" },
-    });
-    expect(screen.getByRole("button", { name: "Record decision" })).toBeEnabled();
-    fireEvent.click(screen.getByRole("button", { name: "Record decision" }));
-
-    await waitFor(() => expect(approve).toHaveBeenCalledWith(
-      "plan-1",
-      expect.objectContaining({
-        decision: "approved",
-        role_id: "security-review:security-response-owner",
-      }),
-      {},
-    ));
-    expect(screen.getByRole("button", { name: "Record decision" })).toBeInTheDocument();
-    expect(screen.queryByText("Approved operation")).not.toBeInTheDocument();
-  });
-
-  it("auto-selects the single unmet role without requiring an explicit choice", async () => {
-    workflow.mockResolvedValue(envelope(workflowFixture()));
-    searchParams.current = new URLSearchParams(`resource_key=${encodeURIComponent(TARGET)}`);
-    renderPage();
-    await screen.findAllByText(/KB600001/);
-    fireEvent.click(screen.getByRole("button", { name: /Approve/ }));
-    fireEvent.change(screen.getByLabelText("Rationale"), { target: { value: "CAB approved" } });
-    fireEvent.change(screen.getByLabelText("Expires"), { target: { value: "2026-12-31" } });
-
-    // Exactly one unmet role (the default single-row fixture) -- no
-    // selection is required, and Record decision is immediately enabled.
-    expect(screen.getByRole("button", { name: "Record decision" })).toBeEnabled();
-    fireEvent.click(screen.getByRole("button", { name: "Record decision" }));
-
-    await waitFor(() => expect(approve).toHaveBeenCalledWith(
-      "plan-1",
-      expect.objectContaining({ decision: "approved", role_id: "Change Manager" }),
-      {},
-    ));
-    expect(screen.getByText("Approved operation")).toBeInTheDocument();
-  });
-
-  it("discloses which decision and approver satisfied each requirement row", async () => {
-    workflow.mockResolvedValue(envelope(workflowFixture({
-      approvalRequirements: [
-        {
-          policy_id: "change-control",
-          role: "Change Manager",
-          role_id: "change-control:change-manager",
-          stage: "Planning",
-          satisfied: true,
-          approver: "change-manager@example.com",
-          decision_id: "RMD-AAAA1111",
-          approval_evidence_required: ["Plan evidence reviewed"],
-        },
-        {
-          policy_id: "security-review",
-          role: "Security Response Owner",
-          role_id: "security-review:security-response-owner",
-          stage: "Planning",
-          satisfied: true,
-          approver: "security-owner@example.com",
-          decision_id: "RMD-BBBB2222",
-          approval_evidence_required: ["Risk assessment accepted"],
-        },
-      ],
-    })));
-    searchParams.current = new URLSearchParams(`resource_key=${encodeURIComponent(TARGET)}`);
-    renderPage();
-    await screen.findAllByText(/KB600001/);
-    fireEvent.click(screen.getByRole("button", { name: /Approve/ }));
-
-    // Two distinct rows, satisfied by two distinct decisions/approvers --
-    // an operator must never be able to mistake one person's sign-off for
-    // two-stakeholder governance (Phase 03.5 CR-05 fix).
-    expect(screen.getByText(/change-manager@example.com/)).toBeInTheDocument();
-    expect(screen.getByText(/RMD-AAAA1111/)).toBeInTheDocument();
-    expect(screen.getByText(/security-owner@example.com/)).toBeInTheDocument();
-    expect(screen.getByText(/RMD-BBBB2222/)).toBeInTheDocument();
   });
 });
 
@@ -2004,7 +1791,7 @@ describe("Phase 03.6 Plan 04: Blocker Contract, Degradation Contract, and Verify
 
   it("shows the workflow blockers instead of hiding unresolved eligibility", async () => {
     workflow.mockResolvedValue(envelope(workflowFixture({
-      blockers: [{ code: "not_approved", step: "approve" }],
+      blockers: [{ code: "decision_evidence_missing", step: "review" }],
     })));
     searchParams.current = new URLSearchParams(`resource_key=${encodeURIComponent(TARGET)}`);
     renderPage();
@@ -2012,7 +1799,7 @@ describe("Phase 03.6 Plan 04: Blocker Contract, Degradation Contract, and Verify
 
     expect(screen.getByText("Workflow blockers")).toBeInTheDocument();
     expect(screen.getAllByText("Blocked").length).toBeGreaterThan(0);
-    expect(screen.getAllByText("Approve").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Review & run").length).toBeGreaterThan(0);
   });
 
   it("shows unrecognized blockers and emits their diagnostic warning", async () => {
@@ -2027,8 +1814,8 @@ describe("Phase 03.6 Plan 04: Blocker Contract, Degradation Contract, and Verify
     expect(screen.getAllByText("An unrecognized workflow condition (totally_novel_code) is blocking this step.").length).toBeGreaterThan(0);
     expect(warnSpy).toHaveBeenCalled();
 
-    fireEvent.click(screen.getByRole("button", { name: /Approve/ }));
-    fireEvent.click(screen.getByRole("button", { name: /Review impact/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Select fix/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Review & run/ }));
 
     expect(warnSpy).toHaveBeenCalled();
     warnSpy.mockRestore();
@@ -2115,7 +1902,7 @@ describe("Phase 03.6 Plan 04: Blocker Contract, Degradation Contract, and Verify
     searchParams.current = new URLSearchParams(`resource_key=${encodeURIComponent(TARGET)}`);
     renderPage();
     await screen.findAllByText(/KB600001/);
-    fireEvent.click(screen.getByRole("button", { name: /Verify/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Track outcome/ }));
 
     expect(screen.getByText(
       "Blocked before submission: No execution identity configured. No change was sent to the provider.",
@@ -2134,7 +1921,7 @@ describe("Phase 03.6 Plan 04: Blocker Contract, Degradation Contract, and Verify
     searchParams.current = new URLSearchParams(`resource_key=${encodeURIComponent(TARGET)}`);
     renderPage();
     await screen.findAllByText(/KB600001/);
-    fireEvent.click(screen.getByRole("button", { name: /Verify/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Track outcome/ }));
 
     expect(screen.getByText("Submitted; provider reported: Provider rejected the update.")).toBeInTheDocument();
   });
@@ -2151,7 +1938,7 @@ describe("Phase 03.6 Plan 04: Blocker Contract, Degradation Contract, and Verify
     searchParams.current = new URLSearchParams(`resource_key=${encodeURIComponent(TARGET)}`);
     renderPage();
     await screen.findAllByText(/KB600001/);
-    fireEvent.click(screen.getByRole("button", { name: /Verify/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Track outcome/ }));
 
     expect(screen.getByText(
       "Blocked before submission: no failure detail was recorded for this attempt. No change was sent to the provider.",
@@ -2170,7 +1957,7 @@ describe("Phase 03.6 Plan 04: Blocker Contract, Degradation Contract, and Verify
     searchParams.current = new URLSearchParams(`resource_key=${encodeURIComponent(TARGET)}`);
     renderPage();
     await screen.findAllByText(/KB600001/);
-    fireEvent.click(screen.getByRole("button", { name: /Verify/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Track outcome/ }));
 
     expect(screen.getByText(
       "Submitted; the provider did not return failure detail for this attempt.",
@@ -2217,7 +2004,7 @@ describe("Phase 03.6 Plan 05: Recovery Controls, Reconciliation Summary, and Lin
     searchParams.current = new URLSearchParams(`resource_key=${encodeURIComponent(TARGET)}`);
     renderPage();
     await screen.findAllByText(/KB600001/);
-    fireEvent.click(screen.getByRole("button", { name: /Verify/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Track outcome/ }));
 
     expect(screen.getByRole("button", { name: "Cancel request" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Retry approved snapshot" })).not.toBeInTheDocument();
@@ -2244,7 +2031,7 @@ describe("Phase 03.6 Plan 05: Recovery Controls, Reconciliation Summary, and Lin
     searchParams.current = new URLSearchParams(`resource_key=${encodeURIComponent(TARGET)}`);
     renderPage();
     await screen.findAllByText(/KB600001/);
-    fireEvent.click(screen.getByRole("button", { name: /Verify/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Track outcome/ }));
 
     fireEvent.click(screen.getByRole("button", { name: "Cancel request" }));
 
@@ -2282,7 +2069,7 @@ describe("Phase 03.6 Plan 05: Recovery Controls, Reconciliation Summary, and Lin
     renderPage();
 
     await screen.findAllByText(/KB600001/);
-    fireEvent.click(screen.getByRole("button", { name: /Verify/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Track outcome/ }));
 
     expect(screen.getAllByText(command)).toHaveLength(2);
     fireEvent.click(screen.getByRole("button", { name: "Approve submission" }));
@@ -2305,7 +2092,7 @@ describe("Phase 03.6 Plan 05: Recovery Controls, Reconciliation Summary, and Lin
     searchParams.current = new URLSearchParams(`resource_key=${encodeURIComponent(TARGET)}`);
     renderPage();
     await screen.findAllByText(/KB600001/);
-    fireEvent.click(screen.getByRole("button", { name: /Verify/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Track outcome/ }));
 
     expect(screen.getByRole("button", { name: "Supersede this execution" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Cancel request" })).not.toBeInTheDocument();
@@ -2328,7 +2115,7 @@ describe("Phase 03.6 Plan 05: Recovery Controls, Reconciliation Summary, and Lin
     searchParams.current = new URLSearchParams(`resource_key=${encodeURIComponent(TARGET)}`);
     renderPage();
     await screen.findAllByText(/KB600001/);
-    fireEvent.click(screen.getByRole("button", { name: /Verify/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Track outcome/ }));
 
     expect(screen.queryByRole("button", { name: "Cancel queued execution" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Retry approved snapshot" })).not.toBeInTheDocument();
@@ -2344,7 +2131,7 @@ describe("Phase 03.6 Plan 05: Recovery Controls, Reconciliation Summary, and Lin
     searchParams.current = new URLSearchParams(`resource_key=${encodeURIComponent(TARGET)}`);
     renderPage();
     await screen.findAllByText(/KB600001/);
-    fireEvent.click(screen.getByRole("button", { name: /Verify/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Track outcome/ }));
     fireEvent.click(screen.getByRole("button", { name: "Supersede this execution" }));
     fireEvent.change(screen.getByLabelText("Reason"), { target: { value: "Attempting supersede" } });
     fireEvent.click(screen.getByRole("button", { name: "Confirm supersede" }));
@@ -2369,7 +2156,7 @@ describe("Phase 03.6 Plan 05: Recovery Controls, Reconciliation Summary, and Lin
     searchParams.current = new URLSearchParams(`resource_key=${encodeURIComponent(TARGET)}`);
     renderPage();
     await screen.findAllByText(/KB600001/);
-    fireEvent.click(screen.getByRole("button", { name: /Verify/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Track outcome/ }));
     fireEvent.click(screen.getByRole("button", { name: "Supersede this execution" }));
     fireEvent.change(screen.getByLabelText("Reason"), { target: { value: "Attempting supersede" } });
     fireEvent.click(screen.getByRole("button", { name: "Confirm supersede" }));
@@ -2397,7 +2184,7 @@ describe("Phase 03.6 Plan 05: Recovery Controls, Reconciliation Summary, and Lin
     searchParams.current = new URLSearchParams(`resource_key=${encodeURIComponent(TARGET)}`);
     renderPage();
     await screen.findAllByText(/KB600001/);
-    fireEvent.click(screen.getByRole("button", { name: /Verify/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Track outcome/ }));
 
     expect(within(screen.getByText("Attempts remaining").closest("div") as HTMLElement).getByText("2")).toBeInTheDocument();
     expect(within(screen.getByText("Submitted attempts").closest("div") as HTMLElement).getByText("1")).toBeInTheDocument();
@@ -2424,25 +2211,20 @@ describe("Phase 03.6 Plan 05: Recovery Controls, Reconciliation Summary, and Lin
     searchParams.current = new URLSearchParams(`resource_key=${encodeURIComponent(TARGET)}`);
     renderPage();
     await screen.findAllByText(/KB600001/);
-    fireEvent.click(screen.getByRole("button", { name: /Verify/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Track outcome/ }));
 
     expect(screen.getByText("Provider reported success, but 1 patch(es) remain present: KB600002.")).toBeInTheDocument();
     expect(screen.getByText("Confirmed cleared: KB600001.")).toBeInTheDocument();
   });
 
-  it("offers Start a new run only for terminal reconciled-incomplete evidence and returns to Approve without executing", async () => {
+  it("offers Start a new run only for terminal reconciled-incomplete evidence and returns to Review & run without executing", async () => {
     workflow.mockResolvedValue(envelope(workflowFixture({
       approvalCurrent: true,
       execution: executionRecord({
-        status: "succeeded",
-        outcome: "succeeded",
-        cancellable: false,
-        retryable: false,
+        status: "succeeded", outcome: "succeeded", cancellable: false, retryable: false,
         supersedable: false,
         evidence_reconciliation: {
-          status: "reconciled_incomplete",
-          kbs_cleared: [],
-          kbs_remaining: ["KB600001"],
+          status: "reconciled_incomplete", kbs_cleared: [], kbs_remaining: ["KB600001"],
           assessed_at: "2026-09-04T00:00:00Z",
         },
       }),
@@ -2450,30 +2232,17 @@ describe("Phase 03.6 Plan 05: Recovery Controls, Reconciliation Summary, and Lin
     searchParams.current = new URLSearchParams(`resource_key=${encodeURIComponent(TARGET)}`);
     renderPage();
     await screen.findAllByText(/KB600001/);
-
-    fireEvent.click(screen.getByRole("button", { name: /Approve/ }));
-    fireEvent.click(screen.getByRole("button", { name: "Record decision" }));
-    expect(screen.getByText("Enter the approval rationale.")).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole("button", { name: /Run/ }));
-    fillRunReason();
-    fireEvent.click(screen.getByRole("button", { name: "Review and run" }));
-    expect(screen.getByRole("alertdialog", { name: "Confirm governed execution" })).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole("button", { name: /Verify/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Track outcome/ }));
     fireEvent.click(screen.getByRole("button", { name: "Start a new run" }));
 
-    expect(screen.getByRole("heading", { name: "Approve" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Review & run" })).toBeInTheDocument();
     expect(screen.getByText(
-      "A fresh approval decision is required before another run can start.",
+      "Select the updates and approve the current preview before starting another run.",
     )).toBeInTheDocument();
-    expect(screen.queryByText("Enter the approval rationale.")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Authorization reason")).toHaveValue("");
+    expect(screen.queryByRole("heading", { name: "Approval requirements" })).not.toBeInTheDocument();
     expect(execute).not.toHaveBeenCalled();
     expect(approve).not.toHaveBeenCalled();
-
-    fireEvent.click(screen.getByRole("button", { name: /Run/ }));
-    expect(screen.getByRole("button", { name: "Review and run" })).toBeInTheDocument();
-    expect(screen.queryByRole("alertdialog", { name: "Confirm governed execution" })).not.toBeInTheDocument();
   });
 
   it.each([
@@ -2492,12 +2261,12 @@ describe("Phase 03.6 Plan 05: Recovery Controls, Reconciliation Summary, and Lin
     renderPage();
     await screen.findAllByText(/KB600001/);
 
-    fireEvent.click(screen.getByRole("button", { name: /Verify/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Track outcome/ }));
     fireEvent.click(screen.getByRole("button", { name: "Start a new run" }));
 
-    expect(screen.getByRole("heading", { name: "Approve" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Review & run" })).toBeInTheDocument();
     expect(screen.getByText(
-      "A fresh approval decision is required before another run can start.",
+      "Select the updates and approve the current preview before starting another run.",
     )).toBeInTheDocument();
     expect(execute).not.toHaveBeenCalled();
     expect(approve).not.toHaveBeenCalled();
@@ -2527,7 +2296,7 @@ describe("Phase 03.6 Plan 05: Recovery Controls, Reconciliation Summary, and Lin
     searchParams.current = new URLSearchParams(`resource_key=${encodeURIComponent(TARGET)}`);
     renderPage();
     await screen.findAllByText(/KB600001/);
-    fireEvent.click(screen.getByRole("button", { name: /Verify/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Track outcome/ }));
 
     expect(screen.queryByRole("button", { name: "Start a new run" })).not.toBeInTheDocument();
   });
@@ -2539,7 +2308,7 @@ describe("Phase 03.6 Plan 05: Recovery Controls, Reconciliation Summary, and Lin
     searchParams.current = new URLSearchParams(`resource_key=${encodeURIComponent(TARGET)}`);
     renderPage();
     await screen.findAllByText(/KB600001/);
-    fireEvent.click(screen.getByRole("button", { name: /Verify/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Track outcome/ }));
 
     expect(screen.queryByText(/Reconciliation/)).not.toBeInTheDocument();
   });
@@ -2555,7 +2324,7 @@ describe("Phase 03.6 Plan 05: Recovery Controls, Reconciliation Summary, and Lin
     searchParams.current = new URLSearchParams(`resource_key=${encodeURIComponent(TARGET)}`);
     renderPage();
     await screen.findAllByText(/KB600001/);
-    fireEvent.click(screen.getByRole("button", { name: /Verify/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Track outcome/ }));
 
     expect(screen.getByText(/Supersedes execution/)).toBeInTheDocument();
     expect(screen.getAllByText("RME-0").length).toBeGreaterThan(0);
@@ -2583,7 +2352,7 @@ describe("Phase 03.6 Plan 05: Recovery Controls, Reconciliation Summary, and Lin
     searchParams.current = new URLSearchParams(`resource_key=${encodeURIComponent(TARGET)}`);
     renderPage();
     await screen.findAllByText(/KB600001/);
-    fireEvent.click(screen.getByRole("button", { name: /Verify/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Track outcome/ }));
 
     const initialCalls = execution.mock.calls.length;
     fireEvent.click(screen.getByRole("button", { name: "Check reconciliation" }));
@@ -2607,7 +2376,7 @@ describe("Phase 03.6 Plan 05: Recovery Controls, Reconciliation Summary, and Lin
     searchParams.current = new URLSearchParams(`resource_key=${encodeURIComponent(TARGET)}`);
     renderPage();
     await screen.findAllByText(/KB600001/);
-    fireEvent.click(screen.getByRole("button", { name: /Verify/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Track outcome/ }));
 
     expect(screen.getByRole("button", { name: "Abandon request" })).toBeInTheDocument();
 
@@ -2643,7 +2412,7 @@ describe("Phase 03.6 Plan 05: Recovery Controls, Reconciliation Summary, and Lin
     searchParams.current = new URLSearchParams(`resource_key=${encodeURIComponent(TARGET)}`);
     renderPage();
     await screen.findAllByText(/KB600001/);
-    fireEvent.click(screen.getByRole("button", { name: /Verify/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Track outcome/ }));
 
     expect(screen.queryByRole("button", { name: "Abandon request" })).not.toBeInTheDocument();
   });
@@ -2670,7 +2439,7 @@ describe("Phase 03.6 Plan 05: Recovery Controls, Reconciliation Summary, and Lin
     searchParams.current = new URLSearchParams(`resource_key=${encodeURIComponent(TARGET)}`);
     renderPage();
     await screen.findAllByText(/KB600001/);
-    fireEvent.click(screen.getByRole("button", { name: /Verify/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Track outcome/ }));
 
     expect(screen.queryByRole("button", { name: "Start a new run" })).not.toBeInTheDocument();
 

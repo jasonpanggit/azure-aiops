@@ -23,25 +23,23 @@ export function DecisionSummary({ workflow, canRun, businessReady, pending, onNa
         ? { label: "Resolve the executable preview", step: "review" }
         : !businessReady
           ? { label: "Resolve decision evidence", step: "review" }
-          : !workflow.approval.current
-            ? { label: workflow.approval.can_approve ? "Review approval requirements" : "Ask an authorized approver", step: "approve" }
-            : !canRun
-              ? { label: "Resolve execution eligibility", step: "review" }
-              : { label: workflow.action.can_operate ? "Review the approved operation" : "Ask an authorized operator", step: "run" };
+          : !workflow.approval.can_approve || !workflow.action.can_operate
+            ? { label: "Ask an operator with approve and run access", step: "review" }
+            : canRun
+              ? { label: "Approve and run this selection", step: "review" }
+              : { label: "Resolve execution eligibility", step: "review" };
   const approval = workflow.approval.current
-    ? "Reported current for this preview"
-    : workflow.approval.status === "none"
-      ? "No approval recorded"
-      : `Not current: ${titleize(workflow.approval.status)}`;
+    ? "Approved for this exact preview"
+    : "Approved together with the run";
 
   return <section className="remediation-decision-summary" aria-labelledby="remediation-decision-summary-title" aria-busy={pending}>
     <h2 id="remediation-decision-summary-title">Decision summary</h2>
     <dl className="remediation-decision-facts">
       <div><dt>Selected operation</dt><dd>{snapshot?.operation ? titleize(snapshot.operation) : "No executable operation in this preview"}</dd></div>
-      <div><dt>Approval at last read</dt><dd>{approval}. {workflow.approval.requirements.filter(row => row.satisfied).length}/{workflow.approval.requirements.length} required roles satisfied.</dd></div>
+      <div><dt>Approval</dt><dd>{approval}</dd></div>
       <div className="remediation-decision-target"><dt>Exact preview target</dt><dd><code>{snapshot?.target_id || "No executable target in this preview"}</code></dd></div>
     </dl>
-    {pending ? <p role="status">Resolve the pending request or update selection before starting another approval or execution action.</p> : <p>
+    {pending ? <p role="status">Resolve the pending request or update selection before approving and running.</p> : <p>
       Next permitted step: <button className="button" type="button" onClick={() => onNavigate(next.step)}>{next.label}</button>
     </p>}
     <div className="remediation-decision-disclosures">
