@@ -20,7 +20,15 @@ async function mockSources(page: Page, unavailable: string[] = [], emptyInventor
     resource_name: index === 0 ? `payments${"production".repeat(12)}` : resource.resource_name,
     resource_group: `resourcegroup${"production".repeat(12)}`,
   } : resource);
-  let settings = buildEnterpriseSettings();
+  const enterprise = buildEnterpriseSettings();
+  let settings = {
+    ...enterprise,
+    patch_execution_state: "disabled",
+    agent_policy: {
+      ...enterprise.agent_policy,
+      patch_execution: { enabled: false, connection_id: "", target_id: "", expires_at: "" },
+    },
+  };
   await page.route("**/api/v1/**", (route) => {
     const request = route.request();
     const url = new URL(request.url());
@@ -88,7 +96,7 @@ async function mockSources(page: Page, unavailable: string[] = [], emptyInventor
   });
 }
 
-async function assertLayout(page: Page, width: number) {
+async function assertOperationalLayout(page: Page, width: number) {
   for (const scroller of await page.locator(".operational-page .table-scroll").filter({ has: page.locator("table.operations-table") }).all()) {
     for (const cell of await scroller.locator("thead th, tbody tr:first-child td").all()) {
       expect((await cell.boundingBox())!.width).toBeGreaterThanOrEqual(100);
@@ -129,6 +137,10 @@ async function assertLayout(page: Page, width: number) {
     expect(overflow).toEqual([]);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width + 1);
   }).toPass({ timeout: 5000 });
+}
+
+async function assertLayout(page: Page, width: number) {
+  await assertOperationalLayout(page, width);
   await expect(page.locator(".copilot-insights")).toHaveCount(1);
 }
 
@@ -355,7 +367,7 @@ for (const width of [2560, 1912, 1440, 820, 768, 375, 320]) {
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width + 1);
   });
 
-  test(`Governance keeps generation, raw evidence and explicit policy saves usable at ${width}px`, async ({ page }, testInfo) => {
+  test(`Governance keeps generation and raw evidence usable at ${width}px`, async ({ page }) => {
     await mockSources(page);
     await page.setViewportSize({ width, height: 900 });
     await page.goto("/governance");
@@ -366,8 +378,10 @@ for (const width of [2560, 1912, 1440, 820, 768, 375, 320]) {
     await expect(generate).toHaveCSS("background-image", "none");
     await generate.click();
     const pack = page.getByRole("region", { name: "Executive pack", exact: true });
-    await expect(pack.getByRole("heading", { name: "This pack is partial", exact: true })).toBeVisible();
-    await expect(pack.getByText("This pack excludes assignments outside the authorized subscription.", { exact: true })).toBeVisible();
+    const partial = pack.getByRole("alert").filter({ has: page.getByRole("heading", { name: "This pack is partial", exact: true }) });
+    await expect(partial).toBeVisible();
+    await expect(partial.getByText(warning, { exact: false })).toBeVisible();
+    await expect(partial.getByText("This pack excludes assignments outside the authorized subscription.", { exact: false })).toBeVisible();
     const disclosure = pack.getByText("Inspect generated JSON", { exact: true });
     await expect(disclosure.locator("..")).not.toHaveAttribute("open");
     await disclosure.focus();
@@ -391,26 +405,42 @@ for (const width of [2560, 1912, 1440, 820, 768, 375, 320]) {
     const administration = page.getByRole("region", { name: "Administration", exact: true });
     await administration.getByRole("button", { name: "Next page", exact: true }).click();
     await expect(administration.locator("tbody tr")).toHaveCount(3);
-    const days = administration.getByRole("spinbutton", { name: "Review Days", exact: true });
+    await assertInsightLast(page, "#generated-pack-heading");
+    await assertLayout(page, width);
+  });
+
+  test(`Settings explains controls and reviews policy changes at ${width}px`, async ({ page }, testInfo) => {
+    await mockSources(page);
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto("/governance");
+    await page.getByRole("button", { name: "Administration", exact: true }).click();
+    const administration = page.getByRole("region", { name: "Administration", exact: true });
+    await administration.getByRole("link", { name: "Open Settings", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "Settings", exact: true })).toBeVisible();
+    const policy = page.getByRole("region", { name: "Operational policies", exact: true });
+    const execution = policy.getByRole("checkbox", { name: "Enable patch execution", exact: true });
+    await expect(execution).toHaveAccessibleDescription(/one Azure VM or Arc machine/);
+    await expect(execution).not.toBeChecked();
+    const days = policy.getByRole("spinbutton", { name: "Review Days", exact: true });
+    await expect(days).toHaveAccessibleDescription(/no documented Workbench behavior/);
     await expect(days).toHaveCSS("min-height", width <= 820 ? "44px" : "40px");
     await expect(days).toHaveCSS("border-top-width", "1px");
     await expect(days).toHaveCSS("border-top-style", "solid");
     await days.fill("45");
-    await administration.getByRole("textbox", { name: "Change reason", exact: true }).fill("Review interval approved for the next governed cycle.");
-    await administration.getByRole("button", { name: "Review 1 change", exact: true }).click();
-    await expect(administration.getByRole("heading", { name: "Review enterprise-wide change", exact: true })).toBeVisible();
+    await policy.getByRole("textbox", { name: "Change reason", exact: true }).fill("Review interval approved for the next governed cycle.");
+    await policy.getByRole("button", { name: "Review 1 change", exact: true }).click();
+    await expect(policy.getByRole("heading", { name: "Review enterprise-wide change", exact: true })).toBeVisible();
     const saving = page.waitForRequest((item) => item.method() === "PATCH" && item.url().includes("/governance/settings"));
-    await administration.getByRole("button", { name: "Confirm enterprise-wide change", exact: true }).click();
+    await policy.getByRole("button", { name: "Confirm enterprise-wide change", exact: true }).click();
     expect((await saving).postDataJSON()).toEqual({
       expected_revision: 4,
       reason: "Review interval approved for the next governed cycle.",
       changes: { onboarding_policy: { review_days: 45 } },
     });
-    await expect(administration.getByText("Enterprise-wide settings saved at revision 5.", { exact: true })).toBeVisible();
+    await expect(policy.getByText("Enterprise-wide settings saved at revision 5.", { exact: true })).toBeVisible();
     await expect(days).toHaveValue("45");
-    await assertInsightLast(page, "#generated-pack-heading");
-    await assertLayout(page, width);
-    if (width === 375) await administration.locator(".policy-editor").screenshot({ path: testInfo.outputPath("governance-policy-375.png") });
+    await assertOperationalLayout(page, width);
+    if (width === 375) await policy.locator(".policy-editor").screenshot({ path: testInfo.outputPath("settings-policy-375.png") });
   });
 }
 
@@ -458,13 +488,19 @@ test("Resource Health retains a named empty task and neutral refresh", async ({ 
   await expect(page.locator(".copilot-insights")).toHaveCount(1);
 });
 
-test("Governance keeps independent catalog and settings errors visible in their selected workspaces", async ({ page }) => {
-  await mockSources(page, ["/governance/access-reviews", "/governance/exports", "/governance/settings"]);
+test("Governance keeps independent catalog errors visible in their selected sections", async ({ page }) => {
+  await mockSources(page, ["/governance/access-reviews", "/governance/exports"]);
   await page.goto("/governance");
   await expect(page.getByRole("heading", { name: "Review audiences are unavailable", exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Audit evidence", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Export kinds are unavailable", exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "Administration", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "Settings are unavailable", exact: true })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Save policy settings", exact: true })).toHaveCount(0);
+});
+
+test("Settings cannot offer editable defaults when the source is unavailable", async ({ page }) => {
+  await mockSources(page, ["/governance/settings"]);
+  await page.goto("/settings");
+  const policy = page.getByRole("region", { name: "Operational policies", exact: true });
+  await expect(policy.getByRole("alert")).toContainText("No editable defaults have been substituted");
+  await expect(policy.getByRole("checkbox", { name: "Enable patch execution" })).toHaveCount(0);
+  await expect(policy.getByRole("textbox", { name: "Change reason", exact: true })).toHaveCount(0);
 });

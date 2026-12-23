@@ -3537,6 +3537,13 @@ export interface EnterpriseRole {
   permissions: string[];
 }
 
+export interface PatchExecutionPolicy {
+  enabled: boolean;
+  connection_id: string;
+  target_id: string;
+  expires_at: string;
+}
+
 export interface EnterpriseSettings {
   revision?: number;
   persistent?: boolean;
@@ -3547,7 +3554,15 @@ export interface EnterpriseSettings {
   onboarding_policy: Record<string, unknown>;
   architecture_policy: Record<string, unknown>;
   vulnerability_policy?: Record<string, unknown>;
-  agent_policy?: Record<string, unknown>;
+  agent_policy?: Record<string, unknown> & {
+    patch_execution?: PatchExecutionPolicy;
+    patch_execution_change?: {
+      revision: number; actor: string; reason: string; recorded_at: string;
+      before: PatchExecutionPolicy; after: PatchExecutionPolicy;
+    };
+  };
+  patch_execution_state?: "disabled" | "eligible" | "expired" | "inactive_connection"
+    | "connection_unavailable" | "deployment_managed" | "storage_unavailable";
   retention_policy?: Record<string, unknown>;
   report_templates?: unknown[];
   [key: string]: unknown;

@@ -2557,7 +2557,8 @@ def test_live_planner_keeps_unmappable_defender_recommendation_manual_review() -
     assert plan["action_id"] == "defender-manual-review"
 
 
-def test_patch_execution_defaults_to_refusing_adapter() -> None:
+def test_unrecognized_deployment_patch_mode_cannot_activate_azure(monkeypatch) -> None:
+    monkeypatch.setenv("AIOPS_PATCH_EXECUTION", "off")
     adapter = _patch_execution_adapter(SimpleNamespace())
 
     assert adapter.name == "unconfigured"

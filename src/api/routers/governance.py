@@ -24,6 +24,7 @@ from contextlib import contextmanager
 from datetime import UTC, date, datetime
 from typing import Annotated, Any, Literal
 
+from azure.core.exceptions import AzureError
 from fastapi import APIRouter, Query
 
 from intelligence.governance import (
@@ -53,7 +54,14 @@ from intelligence.governance.retained_exports import (
     AuditKind,
     RetainedAuditExportStore,
 )
-from intelligence.governance.settings import MAX_SETTINGS_REVISION, SettingsChange
+from intelligence.governance.settings import (
+    MAX_SETTINGS_REVISION,
+    PATCH_EXECUTION_CHANGE_KEY,
+    PATCH_EXECUTION_KEY,
+    PatchExecutionPolicy,
+    SettingsChange,
+    patch_execution_change,
+)
 from intelligence.remediation.execution_store import execution_scope_attributes
 from storage.onelake_documents import DocumentConflictError
 
@@ -72,6 +80,7 @@ from ..governance_snapshot import identity_engine as _identity
 from ..governance_snapshot import identity_warnings as _identity_warnings
 from ..governance_snapshot import spn_engine as _spn
 from ..rbac import ACTION_WRITE
+from ..runtime import patch_execution_deployment_mode
 from ..scope import Scope
 
 # Reuse the operations router's recursive scope filter so plan payloads are
@@ -1025,6 +1034,46 @@ def _remediation_sections(
     return {"plans": plans, "generated_at": generated.get("generated_at", "")}
 
 
+def _patch_connection_state(context: Context, policy: PatchExecutionPolicy) -> str:
+    try:
+        connections = context.onboarding.registry.list(include_disabled=False)
+    except (AzureError, OSError, RuntimeError, ValueError) as exc:
+        _LOGGER.warning("Patch execution connection registry unavailable (%s)", type(exc).__name__)
+        return "connection_unavailable"
+    if sum(
+        connection.connection_id.casefold() == policy.connection_id.casefold()
+        and connection.subscription_id.casefold() == policy.subscription_id.casefold()
+        for connection in connections
+    ) == 1:
+        return "eligible"
+    return "inactive_connection"
+
+
+def _settings_view(
+    context: Context, settings: dict[str, Any], *, administrator: bool,
+) -> dict[str, Any]:
+    settings["can_write"] = (
+        administrator and settings["persistent"] and settings["revision"] < MAX_SETTINGS_REVISION
+    )
+    agent = settings["agent_policy"]
+    if not administrator:
+        # A scoped reader of enterprise settings must not learn another connection's target.
+        agent.pop(PATCH_EXECUTION_KEY, None)
+        agent.pop(PATCH_EXECUTION_CHANGE_KEY, None)
+        return settings
+    if patch_execution_deployment_mode():
+        state = "deployment_managed"
+    elif not settings["persistent"]:
+        state = "storage_unavailable"
+    else:
+        policy = PatchExecutionPolicy.model_validate(agent[PATCH_EXECUTION_KEY])
+        state = policy.state(datetime.now(UTC))
+        if state == "eligible":
+            state = _patch_connection_state(context, policy)
+    settings["patch_execution_state"] = state
+    return settings
+
+
 @router.get("/settings", summary="Enterprise administration settings")
 def read_settings(context: Context, scope: ReadScope, principal: CurrentPrincipal) -> dict[str, Any]:
     store = context.settings_store
@@ -1035,11 +1084,9 @@ def read_settings(context: Context, scope: ReadScope, principal: CurrentPrincipa
     except Exception as exc:
         _LOGGER.warning("Enterprise settings read unavailable (%s)", type(exc).__name__)
         raise ApiError(ErrorCode.PROVIDER_UNAVAILABLE, "Enterprise settings could not be read") from exc
-    settings["can_write"] = settings["persistent"] and settings["revision"] < MAX_SETTINGS_REVISION and any(
-        grant.scope.is_unrestricted() for grant in principal.grants_for("write")
-    )
+    administrator = any(grant.scope.is_unrestricted() for grant in principal.grants_for(ACTION_WRITE))
     return envelope(
-        settings,
+        _settings_view(context, settings, administrator=administrator),
         evidence=Evidence(
             source_engine="intelligence.governance.EnterpriseSettingsStore",
             source_table="enterprise_settings",
@@ -1059,7 +1106,7 @@ def update_settings(
     scope: ReadScope,
     change: SettingsChange,
 ) -> dict[str, Any]:
-    if not any(grant.scope.is_unrestricted() for grant in principal.grants_for("write")):
+    if not any(grant.scope.is_unrestricted() for grant in principal.grants_for(ACTION_WRITE)):
         raise ApiError(
             ErrorCode.FORBIDDEN,
             "Enterprise-wide settings require an unrestricted administrator grant",
@@ -1072,6 +1119,18 @@ def update_settings(
             {"capability": "settings", "provider_state": "unavailable"},
         )
     try:
+        policy = patch_execution_change(change.changes)
+        if policy is not None:
+            if patch_execution_deployment_mode():
+                raise ApiError(
+                    ErrorCode.CONFLICT, "Patch execution is controlled by this deployment",
+                )
+            if policy.enabled:
+                state = _patch_connection_state(context, policy)
+                if state == "connection_unavailable":
+                    raise ApiError(ErrorCode.PROVIDER_UNAVAILABLE, "Connection registry is unavailable")
+                if state != "eligible":
+                    raise SettingsValidationError("Choose an active connection for the target subscription")
         settings = store.update(
             change.changes, expected_revision=change.expected_revision,
             reason=change.reason, actor=principal.subject,
@@ -1082,15 +1141,16 @@ def update_settings(
         raise ApiError(
             ErrorCode.INVALID_REQUEST, str(exc), {"section": sorted(change.changes)}
         ) from exc
+    except ApiError:
+        raise
     except Exception as exc:
         _LOGGER.warning("Enterprise settings write unavailable (%s)", type(exc).__name__)
         raise ApiError(
             ErrorCode.PROVIDER_UNAVAILABLE,
             "Settings save could not be confirmed; reload before reviewing another change",
         ) from exc
-    settings["can_write"] = settings["persistent"] and settings["revision"] < MAX_SETTINGS_REVISION
     return envelope(
-        settings,
+        _settings_view(context, settings, administrator=True),
         evidence=Evidence(
             source_engine="intelligence.governance.EnterpriseSettingsStore",
             source_table="enterprise_settings",

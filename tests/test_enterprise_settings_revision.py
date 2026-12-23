@@ -2,9 +2,12 @@
 
 import json
 from concurrent.futures import ThreadPoolExecutor
-from datetime import UTC, datetime
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from threading import Barrier
+from types import SimpleNamespace
 
+import httpx
 import pytest
 from pydantic import ValidationError
 from test_governance import ADMIN_TOKEN, _client, _headers
@@ -21,6 +24,14 @@ from intelligence.governance.settings import (
     EnterpriseSettingsStore,
     SettingsChange,
     SettingsValidationError,
+)
+from ontology.subscription_connection import CredentialReference, SubscriptionConnection
+from operations.patching.adapters import PatchExecutionUnavailable
+from operations.patching.models import (
+    OPERATION_INSTALL_PATCHES,
+    TARGET_KIND_ARC_SERVER,
+    PatchRun,
+    PatchTarget,
 )
 from storage.onelake_documents import DocumentConflictError, OneLakeDocumentStore
 
@@ -281,3 +292,171 @@ def test_exhausted_revision_is_readable_but_not_writable(tmp_path):
     response = client.get("/api/v1/governance/settings", headers=_headers(ADMIN_TOKEN))
     assert response.status_code == 200
     assert response.json()["data"]["can_write"] is False
+
+
+_PATCH_SUBSCRIPTION = "11111111-2222-4333-8444-555555555555"
+_PATCH_TARGET = (
+    f"/subscriptions/{_PATCH_SUBSCRIPTION}/resourceGroups/example-dev"
+    "/providers/Microsoft.HybridCompute/machines/example-vm"
+)
+_SETTINGS_URL = "/api/v1/governance/settings"
+
+
+@pytest.fixture
+def patch_settings(tmp_path, monkeypatch):
+    monkeypatch.delenv("AIOPS_PATCH_EXECUTION", raising=False)
+    home = tmp_path / "policy"
+    monkeypatch.setattr(runtime, "aiops_home", lambda: home)
+    client = _client(tmp_path)
+    context = client.app.state.context
+    context.settings_store = runtime._settings_store()
+    context.onboarding.registry.add(SubscriptionConnection(
+        connection_id="example-dev",
+        name="Example dev",
+        tenant_id="example-tenant",
+        subscription_id=_PATCH_SUBSCRIPTION,
+        credential=CredentialReference(
+            credential_id="example-credential", tenant_id="example-tenant",
+            client_id="example-client", secret_ref="env://EXAMPLE_AZURE_SECRET",
+        ),
+    ))
+    policy = {
+        "enabled": True,
+        "connection_id": "example-dev",
+        "target_id": _PATCH_TARGET,
+        "expires_at": (datetime.now(UTC) + timedelta(hours=2)).isoformat(),
+    }
+    return client, policy
+
+
+def _save_patch_policy(client, policy, *, revision=0, token=ADMIN_TOKEN):
+    return client.patch(_SETTINGS_URL, headers=_headers(token), json={
+        "expected_revision": revision, "reason": "Reviewed example maintenance window",
+        "changes": {"agent_policy": {"patch_execution": policy}},
+    })
+
+
+def test_patch_policy_is_administrator_only_and_records_the_exact_reviewed_change(patch_settings):
+    client, policy = patch_settings
+    assert client.get(_SETTINGS_URL, headers=_headers(ADMIN_TOKEN)).json()["data"][
+        "patch_execution_state"
+    ] == "disabled"
+    assert client.patch(_SETTINGS_URL, headers=_headers(), json={
+        "expected_revision": 0, "reason": "Not an administrator",
+        "changes": {"agent_policy": {"patch_execution": policy}},
+    }).status_code == 403
+    result = _save_patch_policy(client, policy)
+    assert result.status_code == 200, result.text
+    data = result.json()["data"]
+    assert data["patch_execution_state"] == "eligible"
+    change = data["agent_policy"]["patch_execution_change"]
+    assert change["actor"] == "admin@example.com"
+    assert change["reason"] == "Reviewed example maintenance window"
+    assert change["before"]["enabled"] is False
+    assert change["after"] == policy
+    _write(runtime._settings_store(), revision=1)
+    assert runtime._settings_store().read()["agent_policy"]["patch_execution_change"] == change
+    persisted = json.loads((runtime.aiops_home() / SETTINGS_DOCUMENT).read_text())
+    assert _PATCH_TARGET not in json.dumps(persisted["settings"])
+    reader = client.get(_SETTINGS_URL, headers=_headers()).json()["data"]
+    assert "patch_execution_state" not in reader
+    assert "patch_execution" not in reader["agent_policy"]
+    assert "patch_execution_change" not in reader["agent_policy"]
+
+
+def test_patch_policy_rejects_broad_targets_stale_windows_and_deployment_overrides(
+    patch_settings, monkeypatch,
+):
+    client, policy = patch_settings
+    for invalid in (
+        {"target_id": _PATCH_TARGET.rsplit("/", 1)[0] + "/*"},
+        {"connection_id": "not-registered"},
+        {"expires_at": "2000-01-01T00:00:00Z"},
+        {"expires_at": "2099-01-01T00:00:00"},
+    ):
+        response = _save_patch_policy(client, {**policy, **invalid})
+        assert response.status_code == 400, response.text
+    monkeypatch.setenv("AIOPS_PATCH_EXECUTION", "off")
+    assert _save_patch_policy(client, policy).status_code == 409
+    data = client.get(_SETTINGS_URL, headers=_headers(ADMIN_TOKEN)).json()["data"]
+    assert data["revision"] == 0
+    assert data["patch_execution_state"] == "deployment_managed"
+
+
+def test_existing_executor_observes_policy_updates_and_only_dispatches_the_exact_target(
+    patch_settings, monkeypatch,
+):
+    client, policy = patch_settings
+    onboarding = client.app.state.context.onboarding
+    adapter = runtime._patch_execution_adapter(onboarding)
+    credential_connections = []
+    submissions = []
+    revoke_during_login = False
+
+    class Credential:
+        def get_token(self, _scope):
+            if revoke_during_login:
+                _write(
+                    runtime._settings_store(),
+                    {"agent_policy": {"patch_execution": {**policy, "enabled": False}}},
+                    revision=1,
+                )
+            return SimpleNamespace(token="fixture-token")
+
+    def credential(connection, _resolver):
+        credential_connections.append(connection.connection_id)
+        return Credential()
+
+    def post(_client, url, *, headers, json):
+        submissions.append((httpx.URL(url).path, json["windowsParameters"]))
+        return httpx.Response(202)
+
+    monkeypatch.setattr(runtime, "build_connection_credential", credential)
+    monkeypatch.setattr(httpx.Client, "post", post)
+    target = PatchTarget(
+        target_id=_PATCH_TARGET,
+        inventory_kind=TARGET_KIND_ARC_SERVER,
+        subscription_id=_PATCH_SUBSCRIPTION,
+        subscription_connection="example-dev",
+    )
+    run = PatchRun(
+        "example", _PATCH_TARGET, TARGET_KIND_ARC_SERVER, OPERATION_INSTALL_PATCHES, ("KB123456",),
+    )
+    with pytest.raises(PatchExecutionUnavailable, match="disabled") as disabled:
+        adapter.submit(run, target)
+    assert disabled.value.provider_submitted is False
+
+    result = _save_patch_policy(client, policy)
+    assert result.status_code == 200, result.text
+    assert credential_connections == submissions == []
+    for mismatched in (
+        replace(target, target_id=f"{_PATCH_TARGET}-other"),
+        replace(target, subscription_connection="not-the-approved-connection"),
+        replace(target, subscription_connection=""),
+        replace(target, subscription_id="another-subscription"),
+    ):
+        with pytest.raises(PatchExecutionUnavailable, match="outside the configured target") as denied:
+            adapter.submit(run, mismatched)
+        assert denied.value.provider_submitted is False
+    assert credential_connections == submissions == []
+    adapter.submit(run, target)
+    assert credential_connections == ["example-dev"]
+    assert submissions == [(f"{_PATCH_TARGET}/installPatches", {"kbNumbersToInclude": ["KB123456"]})]
+
+    class ExpiredClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime.fromisoformat(policy["expires_at"])
+
+    with monkeypatch.context() as expired:
+        expired.setattr(runtime, "datetime", ExpiredClock)
+        with pytest.raises(PatchExecutionUnavailable, match="expired"):
+            adapter.submit(run, target)
+    revoke_during_login = True
+    with pytest.raises(PatchExecutionUnavailable, match="disabled") as revoked:
+        adapter.submit(run, target)
+    assert revoked.value.provider_submitted is False
+    with pytest.raises(PatchExecutionUnavailable, match="disabled"):
+        adapter.submit(run, target)
+    assert credential_connections == ["example-dev", "example-dev"]
+    assert len(submissions) == 1

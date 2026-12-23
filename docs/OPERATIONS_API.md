@@ -906,6 +906,8 @@ Legacy revision-free requests are rejected rather than silently overwriting.
 The merged policy is validated, including existing interdependent agent
 approval switches. Positive integer/boolean policy fields are type-checked;
 nonfinite JSON, corrupt saved settings, and unsafe revision values are rejected.
+The Workbench **Settings** page centralizes these controls, describes each
+setting, and distinguishes enforced controls from saved policy declarations.
 The portal shows an explicit before/proposed comparison and reason, followed
 by a separate enterprise-wide confirmation. It sends only changed keys.
 
@@ -927,6 +929,35 @@ the server did not commit it. Reopening reads a fresh revision.
 Last change attribution is not a complete immutable audit history, access review
 campaign, rollout gate, or proof that all policy consumers applied a setting.
 The source-only Governance Copilot does not ingest local drafts or this review.
+
+### Remediation execution policy
+
+With `AIOPS_PATCH_EXECUTION` unset, **Settings > Remediation execution** lets
+an unrestricted administrator open or close a patch window
+without redeploying. `PATCH /api/v1/governance/settings` accepts
+`changes.agent_policy.patch_execution` as a complete object:
+`{enabled, connection_id, target_id, expires_at}`. To enable it, use an active
+connection for the subscription in the exact Azure VM or Arc machine resource
+ID and a future ISO 8601 expiry with a time zone. The browser presents the
+expiry in local time. No configuration, an expired window, or an unreadable
+policy permits no new patch submissions.
+
+The API looks up the current policy before submitting the already-approved
+patch and requires the exact target and its recorded connection. It does not
+permit AKS node image upgrades through this policy. Saving does not submit a
+patch, grant Azure permissions, or change who can approve or operate. Disabling
+or expiring a window does not cancel a request already handed to Azure.
+An enabled status confirms policy and registry eligibility, not provider RBAC
+or patch applicability.
+
+The same atomic settings write records the latest patch-specific before/after
+values, actor, reason, time and revision. Exact target details and the patch
+policy receipt are returned only to unrestricted administrators. Explicit
+deployment modes take precedence: the editor is read-only for this policy
+when a mode is set (`off` explicitly refuses execution). Keep the setting
+unset to use the portal-managed policy. An older API revision does not enforce
+the new policy and a settings save on that revision clears the portal-managed
+policy and its latest receipt; keep a copy of the receipt before rollback.
 
 ## Declared component request objectives
 
