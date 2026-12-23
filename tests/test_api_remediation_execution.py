@@ -1504,3 +1504,62 @@ def test_abandon_out_of_scope_execution_is_404(tmp_path) -> None:
 
     assert response.status_code == 404
     assert response.json()["error"]["code"] == "not_found"
+
+
+def test_execute_rejects_stale_confirmed_preview_before_claim_or_provider_call(
+    tmp_path,
+) -> None:
+    adapter = RecordingPatchExecutionAdapter()
+    client, planner, execution_store = _client(tmp_path, adapter=adapter)
+    plan = _patch_recovery_plan(client)
+    _approve(planner, plan)
+
+    preview = client.get(
+        f"/api/v1/remediation/plans/{plan['plan_id']}/preview", headers=_auth()
+    )
+    assert preview.status_code == 200, preview.text
+    response = client.post(
+        f"/api/v1/remediation/plans/{plan['plan_id']}/execute",
+        headers=_auth(),
+        json={
+            "preview_hash": "0" * 64,
+            "authorization_reason": "Urgent exposure remediation approved for this target.",
+            "run_mode": "role_approved",
+        },
+    )
+
+    assert response.status_code == 409, response.text
+    assert response.json()["error"]["details"]["reason"] == "stale_execution_preview"
+    assert execution_store.list_for_plan(plan["plan_id"]) == []
+    assert adapter.submissions == []
+
+
+def test_execute_requires_body_preview_and_persists_bounded_authorization_reason(
+    tmp_path,
+) -> None:
+    client, planner, execution_store = _client(tmp_path)
+    plan = _patch_recovery_plan(client)
+    _approve(planner, plan)
+
+    preview = client.get(
+        f"/api/v1/remediation/plans/{plan['plan_id']}/preview", headers=_auth()
+    )
+    assert preview.status_code == 200, preview.text
+    preview_hash = preview.json()["data"]["execution_snapshot"]["snapshot_hash"]
+    reason = "Urgent exposure remediation approved for the exact reviewed patch set."
+    response = client.post(
+        f"/api/v1/remediation/plans/{plan['plan_id']}/execute",
+        headers=_auth(),
+        json={
+            "preview_hash": preview_hash,
+            "authorization_reason": reason,
+            "run_mode": "role_approved",
+        },
+    )
+
+    assert response.status_code == 202, response.text
+    assert response.request.url.query == ""
+    records = execution_store.list_for_plan(plan["plan_id"])
+    assert len(records) == 1
+    assert records[0]["authorization_reason"] == reason
+    assert records[0]["run_mode"] == "role_approved"
