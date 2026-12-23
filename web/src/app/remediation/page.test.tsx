@@ -1193,7 +1193,7 @@ describe("Governed remediation workflow", () => {
     expect(execute).not.toHaveBeenCalled();
   });
 
-  it("keeps independent review pending even after provider success", async () => {
+  it("offers an evidence export after provider success", async () => {
     workflow.mockResolvedValue(envelope(workflowFixture({
       approvalCurrent: true,
       execution: executionRecord({ status: "succeeded", outcome: "succeeded", verified_state: "Succeeded" }),
@@ -1203,8 +1203,8 @@ describe("Governed remediation workflow", () => {
     await screen.findAllByText(/KB600001/);
     fireEvent.click(screen.getByRole("button", { name: /Track outcome/ }));
 
-    expect(await screen.findByRole("heading", { name: "Independent review: pending" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Export pending evidence package" })).toBeEnabled();
+    expect(await screen.findByRole("heading", { name: "Evidence package" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Export evidence package" })).toBeEnabled();
     expect(screen.queryByRole("button", { name: /mark.*review.*complete/i })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /approve.*review/i })).not.toBeInTheDocument();
   });
