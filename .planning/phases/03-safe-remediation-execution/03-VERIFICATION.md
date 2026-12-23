@@ -1,7 +1,7 @@
 ---
 phase: 03-safe-remediation-execution
 verified: 2026-09-01T15:48:57Z
-status: human_needed
+status: passed
 score: 19/19 must-haves verified
 behavior_unverified: 0
 overrides_applied: 0
@@ -23,7 +23,7 @@ human_verification:
 
 **Phase Goal:** As a platform operator, I want to run an approved remediation as a bounded, observable Azure job, so that I receive a verified and auditable outcome.
 **Verified:** 2026-09-01T15:48:57Z
-**Status:** human_needed
+**Status:** passed (human verification signed off by the owner on 2026-12-23; see the last section)
 **Re-verification:** Yes — after the scoped execution-provider lifetime fix.
 
 ## User Flow Coverage
@@ -165,3 +165,9 @@ On 2026-12-22, the project owner requested a conditional implementation closeout
 
 _Verified: 2026-09-01T15:48:57Z_
 _Verifier: the agent (gsd-verifier)_
+
+## 2026-12-23 human verification and owner sign-off
+
+The one human-verification item in this report's frontmatter (a live, authorized, least-privileged operator flow: preview, approve the exact server preview, execute once, observe the running state, verify the provider-sourced terminal outcome, inspect the audit history) was performed on the dev Workbench against Arc `vm1` and signed off by the project owner on 2026-12-23. The evidence is execution `RME-A89147F763C6CF3C` (KB 5007651; Azure Update Manager run `28553b5d-608f-4fed-9d9c-584241359667` Succeeded; Workbench provider verification matched it; reconciliation `reconciled_clean`; rollback guidance recorded). See [03-UAT.md](03-UAT.md) test 4 and [03-CLOSURE.md](03-CLOSURE.md#owner-sign-off-2026-12-23) for the evidence, the earlier live runs and their defects, and the deferred items accepted at sign-off.
+
+The owner also removed the earlier requirement for a separate reviewer session to write `03-EVIDENCE-REVIEW.md`. This section records the owner's human verification; it does not run the GSD phase-completion transition and does not edit `STATE.md` or `ROADMAP.md`.
