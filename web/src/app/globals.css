@@ -11838,10 +11838,6 @@ body.topology-fullscreen-open {
   gap: 10px;
 }
 
-.remediation-workflow-selection .remediation-search-field {
-  max-width: 28rem;
-}
-
 .remediation-workflow-selection .plan-list {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 17rem), 1fr));
@@ -12038,7 +12034,7 @@ body.topology-fullscreen-open {
 
 .remediation-workflow-selection .remediation-search-field {
   flex: 1 1 100%;
-  max-width: 28rem;
+  max-width: none;
 }
 
 .remediation-workflow-selection .plan-list {
