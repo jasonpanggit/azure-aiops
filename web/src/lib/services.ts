@@ -1214,6 +1214,8 @@ export interface RemediationExecution {
   status: RemediationExecutionStatus;
   requested_by: string;
   approved_by: string;
+  authorization_reason?: string;
+  run_mode?: "role_approved" | "self_approval";
   created_at: string;
   updated_at: string;
   provider_job_id: string;
@@ -1480,11 +1482,23 @@ export const remediationApi = {
         role_id: payload.role_id ?? "",
       },
     }),
-  execute: (planId: string, scope: ScopeSelection = {}) =>
-    apiRequest<RemediationExecution>(`/remediation/plans/${encodeURIComponent(planId)}/execute`, {
-      method: "POST",
-      query: scopeToSearchParams(scope),
-    }),
+  execute: (
+    planId: string,
+    payload: {
+      preview_hash: string;
+      authorization_reason: string;
+      run_mode: "role_approved" | "self_approval";
+    },
+    scope: ScopeSelection = {},
+  ) =>
+    apiRequest<RemediationExecution>(
+      `/remediation/plans/${encodeURIComponent(planId)}/execute`,
+      {
+        method: "POST",
+        query: scopeToSearchParams(scope),
+        body: payload,
+      },
+    ),
   execution: (executionId: string, scope: ScopeSelection = {}) =>
     apiRequest<RemediationExecution>(`/remediation/executions/${encodeURIComponent(executionId)}`, {
       query: scopeToSearchParams(scope),
