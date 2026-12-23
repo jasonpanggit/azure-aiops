@@ -7,16 +7,8 @@ export interface RemediationEvidenceExport {
     package_sha256: string;
     payload_encoding: "canonical-utf8-json";
   };
-  payload: Record<string, unknown> & { review_status: "pending" };
+  payload: Record<string, unknown>;
   canonical_payload: string;
-}
-
-export interface RemediationEvidenceReview {
-  execution_author_session_identity: string;
-  reviewer_session_identity: string;
-  package_sha256: string;
-  criteria: string[];
-  verdict: "pass" | "fail" | "inconclusive";
 }
 
 function canonicalJson(value: unknown): string {
@@ -45,7 +37,7 @@ function digestHex(bytes: ArrayBuffer): string {
   return Array.from(new Uint8Array(bytes), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
-/** Build the canonical, pending-only artifact; digest covers payload bytes, never its manifest. */
+/** Build the canonical evidence artifact; the digest covers the payload bytes, never the manifest. */
 export async function buildRemediationEvidenceExport(
   workflow: RemediationWorkflow,
   execution: RemediationExecution,
@@ -74,7 +66,6 @@ export async function buildRemediationEvidenceExport(
       evidence: execution.verification_evidence ?? {},
       reconciliation: execution.evidence_reconciliation ?? null,
     },
-    review_status: "pending" as const,
   };
   const canonical_payload = canonicalJson(payload);
   const bytes = new TextEncoder().encode(canonical_payload);
@@ -89,29 +80,4 @@ export async function buildRemediationEvidenceExport(
     payload,
     canonical_payload,
   };
-}
-
-/** Read-only reviewer contract: a distinct session and exact recomputed package digest are mandatory. */
-export function validateRemediationEvidenceReview(
-  report: RemediationEvidenceReview,
-  expectedPackageSha256: string,
-): boolean {
-  if (
-    !report
-    || typeof report.execution_author_session_identity !== "string"
-    || typeof report.reviewer_session_identity !== "string"
-    || typeof report.package_sha256 !== "string"
-    || !Array.isArray(report.criteria)
-    || typeof report.verdict !== "string"
-  ) return false;
-  return Boolean(
-    report.execution_author_session_identity.trim()
-    && report.reviewer_session_identity.trim()
-    && report.execution_author_session_identity.trim() !== report.reviewer_session_identity.trim()
-    && /^[a-f0-9]{64}$/i.test(expectedPackageSha256)
-    && report.package_sha256.toLowerCase() === expectedPackageSha256.toLowerCase()
-    && report.criteria.length > 0
-    && report.criteria.every((criterion) => typeof criterion === "string" && criterion.trim().length > 0)
-    && ["pass", "fail", "inconclusive"].includes(report.verdict),
-  );
 }
