@@ -4,6 +4,10 @@ import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 
 import { ScopeProvider, useScope } from "@/lib/scope-context";
 import { SCOPE_DIMENSIONS, type ScopeSelection } from "@/lib/scope";
+import {
+  buildRemediationEvidenceExport,
+  validateRemediationEvidenceReview,
+} from "@/lib/remediation-evidence";
 import type { RemediationExecution, RemediationWorkflow } from "@/lib/services";
 
 const {
@@ -65,10 +69,6 @@ vi.mock("@/lib/services", async () => {
 });
 
 import RemediationPage from "./page";
-import {
-  buildRemediationEvidenceExport,
-  validateRemediationEvidenceReview,
-} from "./page";
 import { usePollingBackoff } from "./polling";
 import { ApiError } from "@/lib/types";
 
