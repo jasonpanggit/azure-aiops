@@ -252,8 +252,8 @@ test.describe("Phase 03.6 workflow-safety surface (real browser)", () => {
     await page.goto("/remediation");
     await page.getByRole("button", { name: "Patch payroll database" }).click();
 
-    await page.getByText("1 reported blockers; eligibility reason recorded", { exact: true }).click();
-    await expect(page.getByText("not_approved", { exact: true })).toBeVisible();
+    await page.getByText("1 reported blockers", { exact: true }).click();
+    await expect(page.getByText("not_approved", { exact: true })).toHaveCount(0);
     await expect(page.getByText(/Plan Evidence Missing/)).toBeVisible();
     await expect(page.getByText("AUM patch inventory evidence is unavailable.", { exact: true })).toBeVisible();
 

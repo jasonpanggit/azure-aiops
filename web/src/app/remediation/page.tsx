@@ -51,7 +51,7 @@ import type {
 
 import { usePollingBackoff } from "./polling";
 
-import { BLOCKER_VOCABULARY, WORKFLOW_STEPS, blockerCopyWithTelemetry } from "./blockers";
+import { APPROVAL_RESOLVED_BY_RUN, BLOCKER_VOCABULARY, WORKFLOW_STEPS, blockerCopyWithTelemetry } from "./blockers";
 import type { WorkflowStep } from "./blockers";
 import { CopilotInsights } from "@/components/ui/CopilotInsights";
 import { RemediationVerificationInbox } from "@/components/RemediationVerificationInbox";
@@ -1069,12 +1069,8 @@ function RemediationWorkspace({ effectiveScope }: { effectiveScope: ScopeSelecti
   const pageError = plans.error && planRows.length === 0 ? plans.error : null;
   // Approval and execution are one operator action; the server records the
   // role decisions with it, so they are never shown as separate work.
-  const APPROVAL_BLOCKERS = new Set([
-    "not_approved", "stale_approval", "approval_expired", "approval_requirements_unmet",
-    "self_approval_not_permitted",
-  ]);
   const flowBlockers = (workflow?.blockers ?? [])
-    .filter(row => !APPROVAL_BLOCKERS.has(row.code))
+    .filter(row => !APPROVAL_RESOLVED_BY_RUN.has(row.code))
     .map(row => row.step === "approve" || row.step === "run" ? { ...row, step: "review" as const } : row);
   const visibleWorkflowSteps = [
     { id: "select" as const, label: "Select fix" },
