@@ -67,7 +67,7 @@ def test_data_agent_backs_fabric_iq_with_generation_and_scope(
         get_token=lambda *_scopes: SimpleNamespace(token="managed-token")
     )
 
-    def query_data_agent(**kwargs):
+    async def query_data_agent(**kwargs):
         calls.append(kwargs)
         finding = {
             "finding_id": "relationship-1",
@@ -99,7 +99,7 @@ def test_data_agent_backs_fabric_iq_with_generation_and_scope(
         lambda: runtime,
     )
     monkeypatch.setattr(api_runtime, "build_credential", lambda _auth: credential)
-    monkeypatch.setattr(api_runtime, "query_gold_grounding", query_data_agent)
+    monkeypatch.setattr(api_runtime, "query_data_agent_as_workload", query_data_agent)
 
     adapter = api_runtime._load_fabric_iq_adapter()
 
@@ -187,12 +187,11 @@ def test_data_agent_grounding_rejects_out_of_scope_resources(
         lambda: runtime,
     )
     monkeypatch.setattr(api_runtime, "build_credential", lambda _auth: credential)
+    async def cross_scope_result(**_kwargs):
+        return {"content": [{"type": "text", "text": json.dumps(finding)}]}
+
     monkeypatch.setattr(
-        api_runtime,
-        "query_gold_grounding",
-        lambda **_kwargs: {
-            "content": [{"type": "text", "text": json.dumps(finding)}]
-        },
+        api_runtime, "query_data_agent_as_workload", cross_scope_result
     )
 
     adapter = api_runtime._load_fabric_iq_adapter()
@@ -205,3 +204,118 @@ def test_data_agent_grounding_rejects_out_of_scope_resources(
     )
     assert result.status == STATUS_DENIED
     assert result.warning == "Fabric IQ access is not authorized"
+
+
+class _RecordingMetrics:
+    def __init__(self) -> None:
+        self.calls: list[dict[str, object]] = []
+
+    def record_call(self, **kwargs: object) -> None:
+        self.calls.append(kwargs)
+
+
+def _enable_data_agent(monkeypatch: pytest.MonkeyPatch, service: object) -> _RecordingMetrics:
+    runtime = SimpleNamespace(
+        config=SimpleNamespace(auth=object(), workspace_id="workspace-id"),
+        service=service,
+    )
+    metrics = _RecordingMetrics()
+    monkeypatch.setenv("AIOPS_ENABLE_FABRIC_IQ", "true")
+    monkeypatch.setenv("AIOPS_ENABLE_FABRIC_DATA_AGENT_GROUNDING", "true")
+    monkeypatch.setenv("FABRIC_GOLD_GROUNDING_AGENT_ID", "agent-id")
+    monkeypatch.setattr(api_runtime, "_fabric_runtime_from_environment", lambda: runtime)
+    monkeypatch.setattr(api_runtime, "build_credential", lambda _auth: object())
+    monkeypatch.setattr(api_runtime, "_fabric_iq_metrics", lambda: metrics)
+    return metrics
+
+
+def test_unavailable_data_agent_falls_back_to_the_named_projection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service = SimpleNamespace(
+        ontology_query=lambda question, entity: {
+            "entities": [{"resource_id": "/subscriptions/sub-a/x"}],
+            "freshness": "runtime",
+        }
+    )
+    metrics = _enable_data_agent(monkeypatch, service)
+
+    async def unavailable(**_kwargs):
+        raise api_runtime.DataAgentMcpUnavailable("timed out")
+
+    monkeypatch.setattr(api_runtime, "query_data_agent_as_workload", unavailable)
+
+    result = api_runtime._load_fabric_iq_adapter().run(
+        "topology",
+        {"subject": "vm-a", "generation_id": "generation:abc"},
+        Scope.from_mapping({"subscription": ["sub-a"]}),
+    )
+
+    assert result.status == STATUS_OK
+    metadata = result.data["metadata"]
+    assert metadata["source"] == "onelake-ontology-projection"
+    assert metadata["provenance"] == "onelake-ontology-projection"
+    assert [(c["provenance"], c["outcome"]) for c in metrics.calls] == [
+        ("fabric-data-agent", "fallback")
+    ]
+
+
+def test_native_calls_record_outcome_citations_and_latency(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    metrics = _enable_data_agent(monkeypatch, SimpleNamespace())
+    finding = {
+        "finding_id": "f-1",
+        "resource_ids": ["/subscriptions/sub-a/resourceGroups/rg/providers/p/t/n"],
+        "citations": [
+            {
+                "gold_table": "ontology_entities",
+                "row_key": "k",
+                "as_of": "2026-12-22T07:46:22Z",
+                "confidence": 1,
+            }
+        ],
+        "scope_ok": True,
+        "summary": "ok",
+    }
+
+    async def answer(**_kwargs):
+        return {"content": [{"type": "text", "text": json.dumps(finding)}]}
+
+    monkeypatch.setattr(api_runtime, "query_data_agent_as_workload", answer)
+
+    result = api_runtime._load_fabric_iq_adapter().run(
+        "policy",
+        {"subject": "vm-a", "generation_id": "generation:abc"},
+        Scope.from_mapping({"subscription": ["sub-a"]}),
+    )
+
+    assert result.data["metadata"]["source"] == "fabric-data-agent"
+    (call,) = metrics.calls
+    assert (call["kind"], call["outcome"], call["citations"]) == ("policy", "ok", 1)
+    assert call["duration_ms"] >= 0
+
+
+def test_data_agent_timeout_default_covers_the_observed_latency(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("FABRIC_DATA_AGENT_TIMEOUT_SECONDS", raising=False)
+    assert api_runtime._fabric_data_agent_timeout_seconds() >= 60.0
+    monkeypatch.setenv("FABRIC_DATA_AGENT_TIMEOUT_SECONDS", "120")
+    assert api_runtime._fabric_data_agent_timeout_seconds() == 120.0
+    for invalid in ("0", "-5", "nan", "abc", "9999"):
+        monkeypatch.setenv("FABRIC_DATA_AGENT_TIMEOUT_SECONDS", invalid)
+        assert api_runtime._fabric_data_agent_timeout_seconds() == 90.0
+
+
+def test_sync_bridge_works_inside_a_running_event_loop() -> None:
+    import asyncio
+
+    async def value() -> int:
+        return 7
+
+    async def caller() -> int:
+        return api_runtime._run_coroutine_sync(value)
+
+    assert asyncio.run(caller()) == 7
+    assert api_runtime._run_coroutine_sync(value) == 7

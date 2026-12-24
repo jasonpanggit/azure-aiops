@@ -226,7 +226,7 @@ class FabricIQToolAdapter:
         if payload is _HIDDEN or not payload:
             return ToolResult(status=STATUS_EMPTY)
         metadata = {
-            "source": self.source,
+            "source": str(raw.get("source") or self.source),
             "freshness": str(raw.get("freshness") or "unknown"),
             "authorization": str(raw.get("authorization") or "scope-checked"),
             "provenance": str(raw.get("provenance") or self.source),
