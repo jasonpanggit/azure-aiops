@@ -3302,10 +3302,15 @@ def _load_fabric_iq_adapter() -> FabricIQToolAdapter | None:
         except (DataAgentMcpUnavailable, ValueError, TypeError, RuntimeError) as exc:
             # Native evidence is enrichment only: fall back to the separately
             # named OneLake projection instead of failing the investigation.
+            # DataAgentMcpUnavailable messages are sanitized by design and are
+            # drawn from a fixed set, so they are safe to log and to emit.
+            reason = (
+                str(exc)
+                if isinstance(exc, DataAgentMcpUnavailable)
+                else type(exc).__name__
+            )
             _LOGGER.warning(
-                "fabric_iq_native_unavailable_fallback kind=%s reason=%s",
-                kind,
-                type(exc).__name__,
+                "fabric_iq_native_unavailable_fallback kind=%s reason=%s", kind, reason
             )
             fallback = projection(kind, subject)
             fallback["fallback_from"] = _FABRIC_DATA_AGENT_PROVENANCE
@@ -3314,6 +3319,7 @@ def _load_fabric_iq_adapter() -> FabricIQToolAdapter | None:
                 provenance=_FABRIC_DATA_AGENT_PROVENANCE,
                 outcome="fallback",
                 duration_ms=elapsed_ms(),
+                reason=reason,
             )
             return fallback
         metrics.record_call(

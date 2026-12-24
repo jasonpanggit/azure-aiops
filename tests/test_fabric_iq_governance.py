@@ -255,8 +255,8 @@ def test_unavailable_data_agent_falls_back_to_the_named_projection(
     metadata = result.data["metadata"]
     assert metadata["source"] == "onelake-ontology-projection"
     assert metadata["provenance"] == "onelake-ontology-projection"
-    assert [(c["provenance"], c["outcome"]) for c in metrics.calls] == [
-        ("fabric-data-agent", "fallback")
+    assert [(c["provenance"], c["outcome"], c["reason"]) for c in metrics.calls] == [
+        ("fabric-data-agent", "fallback", "timed out")
     ]
 
 
