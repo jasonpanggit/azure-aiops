@@ -8,6 +8,7 @@ root and validated with an injected clock.
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
@@ -18,6 +19,8 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from scripts import validate_native_fabric_live as v
 
@@ -32,6 +35,7 @@ VERBS = (
     "readiness-gate",
     "native-connection-readiness",
     "image-gate",
+    "cloud-change-inspect",
     "cloud-change-gate",
     "obo-probe",
     "native-shape-probe",
@@ -60,6 +64,66 @@ def iso(value: datetime) -> str:
     return v.iso(value)
 
 
+# Ephemeral Ed25519 approver keys: generated fresh per test run, held in memory,
+# written (public half only) to a tmp-dir registry.  No private key is ever
+# persisted or committed.
+_APPROVERS: dict[str, tuple[Ed25519PrivateKey, set[str]]] = {}
+
+
+def approver_key(approver_id: str, role: str) -> Ed25519PrivateKey:
+    key, roles = _APPROVERS.setdefault(approver_id, (Ed25519PrivateKey.generate(), set()))
+    roles.add(role)
+    return key
+
+
+def public_b64(key: Ed25519PrivateKey) -> str:
+    raw = key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+    return base64.b64encode(raw).decode()
+
+
+def approvers_doc(expires: dict[str, str] | None = None) -> dict[str, Any]:
+    items = []
+    for approver_id, (key, roles) in sorted(_APPROVERS.items()):
+        item: dict[str, Any] = {
+            "approver_id": approver_id,
+            "roles": sorted(roles),
+            "public_key_ed25519": public_b64(key),
+        }
+        if expires and approver_id in expires:
+            item["expires_at"] = expires[approver_id]
+        items.append(item)
+    return {"schema_version": "fabric-iq-approvers.v1", "approvers": items}
+
+
+def write_approvers(root: Path, doc: Any | None = None) -> None:
+    put(root, v.APPROVERS_PATH, approvers_doc() if doc is None else doc)
+
+
+def sign_entry(
+    doc: dict[str, Any],
+    role: str,
+    *,
+    signed_at: str,
+    signer: str = "",
+    approver_id: str | None = None,
+    signing_key: Ed25519PrivateKey | None = None,
+    digest: str | None = None,
+) -> dict[str, Any]:
+    approver = approver_id or f"approver-{role}{signer}"
+    key = approver_key(approver, role)
+    entry = {
+        "role": role,
+        "signer_id": approver,
+        "signer_hash": h(approver),
+        "signed_at": signed_at,
+        "signed_content_sha256": doc["content_sha256"],
+    }
+    entry["signature"] = base64.b64encode((signing_key or key).sign(v.approval_signing_bytes(doc, entry))).decode()
+    if digest is not None:
+        entry["signed_content_sha256"] = digest
+    return entry
+
+
 def make(
     schema_id: str,
     body: dict[str, Any],
@@ -85,15 +149,8 @@ def make(
     )
     use_roles = schema.get("signature_roles", []) if roles is None else roles
     if use_roles and sign:
-        doc["signatures"] = [
-            {
-                "role": role,
-                "signer_hash": h("signer-" + role + signer),
-                "signed_at": iso(created + timedelta(minutes=5)),
-                "signed_content_sha256": doc["content_sha256"],
-            }
-            for role in use_roles
-        ]
+        signed_at = iso(created + timedelta(minutes=5))
+        doc["signatures"] = [sign_entry(doc, role, signed_at=signed_at, signer=signer) for role in use_roles]
     return doc
 
 
@@ -109,14 +166,23 @@ def put(root: Path, rel: str, doc: Any) -> str:
     return rel
 
 
-@pytest.fixture
-def cli(tmp_path, capsys):
+def make_cli(tmp_path: Path, capsys: Any) -> Any:
+    """Build the in-process CLI runner used by every validator test module."""
+
     def run(*argv: str, now: datetime | None = None) -> tuple[int, dict[str, Any]]:
+        if run.manage_registry:  # type: ignore[attr-defined]
+            write_approvers(tmp_path)
         code = v.main(list(argv), root=tmp_path, now=now or NOW)
         return code, json.loads(capsys.readouterr().out)
 
     run.root = tmp_path  # type: ignore[attr-defined]
+    run.manage_registry = True  # type: ignore[attr-defined]
     return run
+
+
+@pytest.fixture
+def cli(tmp_path, capsys):
+    return make_cli(tmp_path, capsys)
 
 
 def blocked(result: tuple[int, dict[str, Any]], code: str) -> None:
@@ -198,10 +264,10 @@ PRESERVED = {key: h("preserved-" + key) for key in sorted(v.PRESERVED_KEYS)}
 # --------------------------------------------------------------------------- #
 
 
-def test_cli_exposes_exactly_the_nineteen_verbs() -> None:
+def test_cli_exposes_exactly_the_twenty_verbs() -> None:
     assert tuple(v.VERBS) == VERBS
     assert set(REG["verbs"]) == set(VERBS)
-    assert len(VERBS) == 19
+    assert len(VERBS) == 20
 
 
 def test_help_lists_every_verb_and_exits_zero(capsys) -> None:
@@ -918,6 +984,59 @@ def test_readiness_gate_requires_each_receipt_and_the_mandatory_switches(cli) ->
 # --------------------------------------------------------------------------- #
 
 
+TF_ACTIONS = {
+    "create": ["create"],
+    "update": ["update"],
+    "delete": ["delete"],
+    "replace": ["delete", "create"],
+    "read": ["read"],
+    "no-op": ["no-op"],
+}
+
+
+def tf_show(changes: list[tuple[str, str, Any]], **extra: Any) -> dict[str, Any]:
+    """A minimal but structurally faithful `terraform show -json` plan document."""
+
+    return {
+        "format_version": "1.2",
+        "terraform_version": "1.9.8",
+        "resource_changes": [
+            {
+                "address": address,
+                "mode": "managed",
+                "type": address.split(".")[0],
+                "name": address.split(".", 1)[1],
+                "change": {
+                    "actions": TF_ACTIONS[action],
+                    "before": None,
+                    "after": after,
+                    "after_unknown": {},
+                    "before_sensitive": False,
+                    "after_sensitive": {},
+                },
+            }
+            for address, action, after in changes
+        ],
+        **extra,
+    }
+
+
+def dependency_receipt(root: Path) -> dict[str, Any]:
+    receipt = make(
+        "fabric-iq-dependency-preflight.v1",
+        {
+            "status": "PASSED",
+            "phases": [
+                {"phase": phase, "plans": 2, "summaries": 2, "verification_status": "passed", "verification_sha256": h("ver-" + phase)}
+                for phase in ("03.7", "11", "13")
+            ],
+        },
+        producer="plan-01",
+    )
+    put(root, PREFLIGHT, receipt)
+    return receipt
+
+
 def cloud_set(
     root: Path,
     name: str,
@@ -937,19 +1056,36 @@ def cloud_set(
     plan_over: dict[str, Any] | None = None,
     approval_over: dict[str, Any] | None = None,
     apply_over: dict[str, Any] | None = None,
+    tf_actions: dict[str, str] | None = None,
+    tf_extra: list[tuple[str, str, Any]] | None = None,
+    tf_after: dict[str, Any] | None = None,
+    tf_raw: bytes | None = None,
+    inspection_over: dict[str, Any] | None = None,
+    dependency: bool = True,
+    approval_inspected: bool = True,
 ) -> SimpleNamespace:
+    if dependency:
+        dependency_receipt(root)
+    addresses = {kind: f"azapi_resource.{kind.replace('-', '_')}_main" for kind in kinds}
+    changes = [
+        (addresses[kind], (tf_actions or {}).get(kind, action), (tf_after or {}).get(kind, {"cfg": "cfg-" + kind}))
+        for kind in kinds
+    ] + list(tf_extra or [])
+    show_raw = tf_raw if tf_raw is not None else json.dumps(tf_show(changes), sort_keys=True).encode()
+    saved_bytes = f"concrete-saved-plan-{name}".encode()
+    saved = v.sha256_bytes(saved_bytes)
+    inspected = v.inspect_terraform_plan(show_raw, saved) if tf_raw is None else None
+    inspected_configs = {r["address"]: r["config_sha256"] for r in (inspected or {}).get("resources", [])}
     actions = [
         {
-            "resource_address": f"azapi_resource.{kind.replace('-', '_')}_main",
+            "resource_address": addresses[kind],
             "kind": kind,
             "action": action,
-            "config_sha256": h("cfg-" + kind),
+            "config_sha256": inspected_configs.get(addresses[kind], h("cfg-" + kind)),
         }
         for kind in kinds
     ]
     hashes = v.normalized_hashes(actions)
-    saved_bytes = f"concrete-saved-plan-{name}".encode()
-    saved = v.sha256_bytes(saved_bytes)
     common = {
         "predecessor_sha256": h("pred"),
         "image_sha256": image_sha or h("image"),
@@ -974,6 +1110,9 @@ def cloud_set(
     }
     plan_body.update(plan_over or {})
     plan = make("fabric-iq-cloud-plan.v1", plan_body)
+    inspection_doc = None
+    if inspected is not None:
+        inspection_doc = make("fabric-iq-plan-inspection.v1", {**inspected, **(inspection_over or {})})
     approval_body = {
         "status": "APPROVED",
         "scope": scope,
@@ -982,6 +1121,8 @@ def cloud_set(
         **hashes,
         **common,
     }
+    if inspected is not None and approval_inspected:
+        approval_body["inspected_digest"] = inspected["inspected_digest"]
     approval_body.update(approval_over or {})
     approval = make("fabric-iq-cloud-change-approval.v1", approval_body, sign=sign_approval)
     apply_body = {
@@ -1002,16 +1143,27 @@ def cloud_set(
     apply = make("fabric-iq-cloud-apply.v1", apply_body)
     paths = SimpleNamespace(
         tf=f"{EV}/cloud-plans/{name}.tfplan",
+        show=f"{EV}/cloud-plans/{name}.show.json",
+        inspection=f"{EV}/cloud-plans/{name}.inspection.json",
         plan=f"{EV}/cloud-plans/{name}.plan.json",
         approval=approval_rel,
         apply=f"{EV}/cloud-applies/{name}.apply.json",
     )
     put(root, paths.tf, saved_bytes)
+    put(root, paths.show, show_raw)
+    if inspection_doc is not None:
+        put(root, paths.inspection, inspection_doc)
     put(root, paths.plan, plan)
     put(root, paths.approval, approval)
     put(root, paths.apply, apply)
     return SimpleNamespace(
-        plan_doc=plan, approval_doc=approval, apply_doc=apply, saved=saved, hashes=hashes, **vars(paths)
+        plan_doc=plan,
+        approval_doc=approval,
+        apply_doc=apply,
+        inspection_doc=inspection_doc,
+        saved=saved,
+        hashes=hashes,
+        **vars(paths),
     )
 
 
@@ -1034,6 +1186,7 @@ def _gate_argv(cs: SimpleNamespace, *extra: str, apply: bool = True) -> list[str
         "cloud-change-gate",
         "--saved-plan", cs.tf,
         "--plan-json", cs.plan,
+        "--inspection", cs.inspection,
         "--approval", cs.approval,
         "--require-exact-match", "--require-signature", "--require-no-delete", "--read-only",
         *extra,
@@ -1062,6 +1215,7 @@ def test_cloud_change_gate_works_before_apply(cli) -> None:
 
 def test_cloud_change_gate_never_mutates_the_repository(cli) -> None:
     cs = _rollout_set(cli.root)
+    write_approvers(cli.root)  # the harness registry is test setup, not a validator write
     before = sorted(p.relative_to(cli.root).as_posix() for p in cli.root.rglob("*") if p.is_file())
     passed(cli(*_gate_argv(cs)))
     assert sorted(p.relative_to(cli.root).as_posix() for p in cli.root.rglob("*") if p.is_file()) == before
@@ -1553,7 +1707,7 @@ LABELS_A = "evals/phase_03_8/labels/release-88.reviewer-a.v1.json"
 LABELS_B = "evals/phase_03_8/labels/release-88.reviewer-b.v1.json"
 
 
-def labels(count: int = 88, *, reviewer: str = "a", **overrides: Any) -> dict[str, Any]:
+def labels(count: int = 88, *, reviewer: str = "a", signer: str | None = None, **overrides: Any) -> dict[str, Any]:
     body = {
         "status": "SIGNED",
         "items": [{"case_id": f"case-{i}", "label_sha256": h(f"{reviewer}-{i}")} for i in range(count)],
@@ -1562,7 +1716,7 @@ def labels(count: int = 88, *, reviewer: str = "a", **overrides: Any) -> dict[st
         "blinded": True,
     }
     body.update(overrides)
-    return make("fabric-iq-release-labels.v1", body, signer=reviewer)
+    return make("fabric-iq-release-labels.v1", body, signer=reviewer if signer is None else signer)
 
 
 def _signed_argv(*extra: str) -> list[str]:
@@ -1591,10 +1745,10 @@ def test_signed_artifact_enforces_counts_roles_and_independence(cli) -> None:
     blocked(cli(*_signed_argv()), "reviewer_not_independent")
     put(cli.root, LABELS_B, labels(reviewer="b", order_digest=h("order-a")))
     blocked(cli(*_signed_argv()), "reviewer_not_independent")
-    same_signer = labels(reviewer="b")
-    same_signer["signatures"] = json.loads(json.dumps(labels()["signatures"]))
-    for entry in same_signer["signatures"]:
-        entry["signed_content_sha256"] = same_signer["content_sha256"]
+    # Stricter equivalent of the old copied-signer-hash case: reviewer B's artifact is
+    # genuinely signed by reviewer A's approver identity, so it authenticates but is
+    # not independent.
+    same_signer = labels(reviewer="b", signer="a")
     put(cli.root, LABELS_B, same_signer)
     blocked(cli(*_signed_argv()), "reviewer_not_independent")
 
@@ -2109,12 +2263,12 @@ SIGNATURES = f"{EV}/signatures/canary1.json"
 FOUR = ["sre", "security", "governance", "fabric-steward"]
 
 
-def promotion_fixture(root: Path, *, shadow_over: dict[str, Any] | None = None, sign_digest: str | None = None, roles: list[str] | None = None, plan_stage: str = "canary1") -> SimpleNamespace:
+def promotion_fixture(root: Path, *, shadow_over: dict[str, Any] | None = None, sign_digest: str | None = None, roles: list[str] | None = None, plan_stage: str = "canary1", dependency: bool = True) -> SimpleNamespace:
     shadow = shadow_final(root, **(shadow_over or {}))
     cost = cost_doc(root, shadow)
     cs = cloud_set(
         root, "canary1-01", scope="canary", stage=plan_stage, kinds=["stage", "rate"],
-        approval_rel=f"{EV}/approvals/cloud-change-set.v1.json", rates={"main": 0.01},
+        approval_rel=f"{EV}/approvals/cloud-change-set.v1.json", rates={"main": 0.01}, dependency=dependency,
     )
     created = NOW - HOUR
     expires = created + timedelta(days=14)
@@ -2124,16 +2278,19 @@ def promotion_fixture(root: Path, *, shadow_over: dict[str, Any] | None = None, 
             "status": "APPROVED", "stage": "canary1", "max_rate": 0.01,
             "plan_content_sha256": cs.plan_doc["content_sha256"], "saved_plan_sha256": cs.saved,
             "shadow_final_content_sha256": shadow["content_sha256"], "cost_content_sha256": cost["content_sha256"],
+            "inspected_digest": cs.inspection_doc["inspected_digest"],
         },
         REG, NOW, producer="plan-33",
-        input_digests={"shadow": shadow["content_sha256"], "cost": cost["content_sha256"], "plan": cs.plan_doc["content_sha256"]},
+        input_digests={
+            "shadow": shadow["content_sha256"], "cost": cost["content_sha256"],
+            "plan": cs.plan_doc["content_sha256"], "inspection": cs.inspection_doc["content_sha256"],
+        },
         created_at=created, expires_at=expires,
     )
     signature_set = {
         "schema_version": "fabric-iq-signature-set.v1", "created_at": iso(created), "expires_at": iso(expires),
         "signatures": [
-            {"role": role, "signer_hash": h("signer-" + role), "signed_at": iso(created + timedelta(minutes=5)),
-             "signed_content_sha256": sign_digest or expected["content_sha256"]}
+            sign_entry(expected, role, signed_at=iso(created + timedelta(minutes=5)), digest=sign_digest)
             for role in (roles or FOUR)
         ],
     }
@@ -2144,7 +2301,7 @@ def promotion_fixture(root: Path, *, shadow_over: dict[str, Any] | None = None, 
 def _promotion_argv(fx: SimpleNamespace, *, signatures: bool = True, approvers: str = ",".join(FOUR), max_rate: str = "0.01") -> list[str]:
     argv = [
         "promotion-gate", "--stage", "canary1", "--shadow", SHADOW_FINAL, "--cost", COST,
-        "--saved-plan", fx.cs.tf, "--plan-json", fx.cs.plan, "--output", AUTH_OUT,
+        "--saved-plan", fx.cs.tf, "--plan-json", fx.cs.plan, "--inspection", fx.cs.inspection, "--output", AUTH_OUT,
         "--max-rate", max_rate, "--require-approvers", approvers, "--require-new-path",
     ]
     if signatures:
@@ -2160,7 +2317,7 @@ def test_promotion_gate_creates_a_signed_authorization_bound_to_the_exact_plan(c
     assert auth["saved_plan_sha256"] == fx.cs.saved
     assert {s["role"] for s in auth["signatures"]} == set(FOUR)
     # The cloud-change gate then accepts it as the signed approval for the saved plan.
-    passed(cli("cloud-change-gate", "--saved-plan", fx.cs.tf, "--plan-json", fx.cs.plan, "--approval", AUTH_OUT, "--read-only", "--max-rate", "0.01"))
+    passed(cli("cloud-change-gate", "--saved-plan", fx.cs.tf, "--plan-json", fx.cs.plan, "--inspection", fx.cs.inspection, "--approval", AUTH_OUT, "--read-only", "--max-rate", "0.01"))
     blocked(cli(*_promotion_argv(fx)), "output_exists")
 
 
