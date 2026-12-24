@@ -12,17 +12,23 @@ Data Agent access) with its own dedicated-audience OBO exchange and
 ``create_*_fabric_user_delegation`` factories; ``src/api/fabric_iq_delegation.py``
 and the branch-neutral ``FabricIQRequestAssertion`` do NOT exist.  The PATTERNS
 registry treats the pair as new/conditional, so Plan 02's decision artifact must
-record ``fabric_iq_auth.py`` as an ``EXISTING`` baseline (SHA-256) and
-``fabric_iq_delegation.py`` as ``ABSENT`` (parent-directory digest).  These
-tests encode that reality rather than pretending the file is absent.
+record ``fabric_iq_auth.py`` as an ``EXISTING`` baseline.  These tests encode
+that reality rather than pretending the file is absent.
+
+DECISION-AWARE (plan 15 review correction): branch expectations depend on the
+recorded decision at ``.planning/eval/fabric-iq/obo/decision.v1.json`` (shape and
+per-state rules in ``_obo_decision.py``), not on file presence or a fixed hash.
+NO DECISION (today): ``fabric_iq_auth.py`` present, ``fabric_iq_delegation.py`` and
+the gateway files absent.  API selected: the API files may change; gateway files
+stay absent.  GATEWAY selected: the API EXISTING file keeps its recorded sha256.
 
 GREEN today: the existing delegation's security properties (token-free
 identity, single-use request-lifetime exchange, closed errors, no module-level
-token cache) and the ownership/baseline invariants.
-RED by design: ``test_selected_api_branch_*`` -- Plan 03 has not delivered the
-branch-neutral ``FabricIQRequestAssertion`` / ``FabricIQDelegationProvider``;
-they fail with "Plan 03 branch not delivered / interface missing" and SKIP once
-the gateway branch is the selected one.
+token cache), the ownership invariants and the decision-state matrix.
+RED by design: ``test_selected_api_branch_*`` -- until a decision selects the API
+branch and Plan 03 delivers the branch-neutral ``FabricIQRequestAssertion`` /
+``FabricIQDelegationProvider`` they are expected failures (hard failures under
+``PHASE_03_8_EXIT=1``); they SKIP once the gateway branch is the selected one.
 
 Nothing here contacts Entra, Fabric or Azure; ``get_fabric_token`` is never
 awaited against a real credential.
@@ -43,8 +49,11 @@ import pytest
 from api import fabric_iq_auth
 from scripts import validate_native_fabric_live as validator
 
+from . import _obo_decision as obo
+
 ROOT = Path(__file__).resolve().parents[2]
 REGISTRY = validator.load_registry()
+OWNERSHIP = REGISTRY["ownership"]
 GATEWAY_TF, GATEWAY_XML, GATEWAY_TEST = REGISTRY["ownership"]["GATEWAY"]
 API_AUTH, API_DELEGATION, API_TEST = REGISTRY["ownership"]["API"]
 SHARED = tuple(REGISTRY["ownership"]["SHARED"])
@@ -65,21 +74,24 @@ def _exists(rel: str) -> bool:
     return (ROOT / rel).exists()
 
 
-def gateway_selected() -> bool:
-    return any(_exists(rel) for rel in (GATEWAY_TF, GATEWAY_XML))
+def _decision() -> obo.Decision | None:
+    """The recorded decision; an invalid artifact is an error, never "no decision"."""
 
-
-def api_selected() -> bool:
-    return _exists(API_DELEGATION)
+    return obo.load_decision(ROOT, OWNERSHIP)
 
 
 def _require_selected_api() -> None:
-    if gateway_selected() and not api_selected():
+    state = obo.selected_state(_decision())
+    if state == "GATEWAY":
         pytest.skip("Gateway branch is the selected OBO branch; API branch intentionally unchanged")
-    if not api_selected():
+    if state == "NONE":
         pytest.fail(
-            "Phase 03.8 Plan 03 branch not delivered: neither the API nor the gateway OBO "
-            f"branch is implemented ({API_DELEGATION})",
+            f"Phase 03.8 Plan 03 branch not delivered: no OBO decision is recorded ({obo.DECISION_REL})",
+            pytrace=False,
+        )
+    if not _exists(API_DELEGATION):
+        pytest.fail(
+            f"Phase 03.8 Plan 03 branch not delivered: API selected but {API_DELEGATION} is missing",
             pytrace=False,
         )
 
@@ -109,22 +121,60 @@ def test_api_branch_is_disjoint_from_gateway_branch_and_shared_files() -> None:
 
 
 def test_exactly_one_branch_or_none_is_implemented_never_a_hybrid() -> None:
-    assert not (api_selected() and gateway_selected()), "hybrid OBO implementation is forbidden"
+    hybrid = _exists(API_DELEGATION) and any(_exists(rel) for rel in (GATEWAY_TF, GATEWAY_XML))
+    assert not hybrid, "hybrid OBO implementation is forbidden"
 
 
-def test_baseline_states_match_the_repository_wave0_reality() -> None:
-    """Plan 02 must record EXISTING for fabric_iq_auth.py and ABSENT for the dedicated new file."""
+def test_baseline_states_match_the_recorded_decision_state() -> None:
+    """NO DECISION: EXISTING auth file, ABSENT delegation file; the matrix is in the next tests."""
 
     assert _exists(API_AUTH), "fabric_iq_auth.py is an EXISTING baseline (commit 01f4d65c1)"
-    if not api_selected():
-        assert not _exists(API_DELEGATION), "fabric_iq_delegation.py is an ABSENT baseline"
+    decision = _decision()
+    assert obo.api_findings(ROOT, OWNERSHIP, decision) == []
+    if obo.selected_state(decision) != "API":
+        assert not _exists(API_DELEGATION), "fabric_iq_delegation.py is not selected, so it is absent"
 
 
 def test_gateway_dedicated_files_stay_absent_while_api_is_selected_or_none() -> None:
-    if gateway_selected():
+    if obo.selected_state(_decision()) == "GATEWAY":
         pytest.skip("Gateway branch selected; its files are legitimately present")
     assert not _exists(GATEWAY_TF)
     assert not _exists(GATEWAY_XML)
+
+
+def _synthetic(tmp_path: Path, selected: str | None, **kwargs: bool) -> list[str]:
+    obo.build_repo(tmp_path, OWNERSHIP, **kwargs)
+    if selected is not None:
+        obo.write_decision(tmp_path, OWNERSHIP, selected, api_auth_sha256=obo.sha256_file(tmp_path / API_AUTH))  # type: ignore[arg-type]
+    return obo.api_findings(tmp_path, OWNERSHIP, obo.load_decision(tmp_path, OWNERSHIP))
+
+
+def test_api_side_expectations_per_decision_state(tmp_path: Path) -> None:
+    # NO DECISION: Wave 0 reality is clean; a dedicated file without a decision is not.
+    assert _synthetic(tmp_path / "none", None) == []
+    assert _synthetic(tmp_path / "none-impl", None, api_delegation=True)
+    # API selected: the API delegation file legitimately appears and auth may change.
+    assert _synthetic(tmp_path / "api", "API", api_delegation=True) == []
+    edited = tmp_path / "api-edit"
+    assert _synthetic(edited, "API", api_delegation=True) == []
+    (edited / API_AUTH).write_bytes(b"# changed by the selected API branch\n")
+    assert obo.api_findings(edited, OWNERSHIP, obo.load_decision(edited, OWNERSHIP)) == []
+    # GATEWAY selected: the API EXISTING file is pinned to its recorded bytes ...
+    pinned = tmp_path / "gateway"
+    assert _synthetic(pinned, "GATEWAY", gateway=True) == []
+    (pinned / API_AUTH).write_bytes(b"# tampered\n")
+    assert any("changed from its recorded baseline" in f for f in obo.api_findings(pinned, OWNERSHIP, obo.load_decision(pinned, OWNERSHIP)))
+    # ... and the API delegation file may not appear.
+    gateway_impl = tmp_path / "gateway-delegation"
+    assert _synthetic(gateway_impl, "GATEWAY", gateway=True, api_delegation=True)
+
+
+def test_api_branch_is_not_invalidated_by_unrelated_files(tmp_path: Path) -> None:
+    assert _synthetic(tmp_path, "GATEWAY", gateway=True) == []
+    for rel in ("tests/phase_03_8/test_future_sibling.py", "src/api/unrelated.py", "infra/terraform/other.tf"):
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text("# unrelated\n", encoding="utf-8")
+    assert obo.api_findings(tmp_path, OWNERSHIP, obo.load_decision(tmp_path, OWNERSHIP)) == []
 
 
 def test_api_delegation_new_file_is_not_a_shared_file() -> None:

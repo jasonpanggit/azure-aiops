@@ -17,6 +17,7 @@ Seam names for ``admit_native_result`` match Plan 01's tracer
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import inspect
 from datetime import UTC, datetime, timedelta
@@ -26,6 +27,7 @@ import pytest
 
 from api.rbac import Principal
 from api.scope import Scope
+from fabric import data_agent_mcp_client as data_agent_client
 from intelligence.inventory.read_port import InventoryReadPort
 
 NOW = datetime(2026, 9, 24, 8, 5, tzinfo=UTC)
@@ -107,6 +109,80 @@ def test_inventory_fake_resolves_case_insensitively_and_denies_unknown(fakes: An
         fakes.SEED_ID.casefold(),
         fakes.OUT_OF_SCOPE_ID.casefold(),
     ]
+
+
+# --------------------------------------------------------------------------- #
+# GREEN: scope and target boundaries of the EXISTING Data Agent entry point
+# --------------------------------------------------------------------------- #
+
+_WORKSPACE = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+_AGENT = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+_TOOL = "DataAgent_AI_Ops_Data_Agent"
+
+
+class _CountingDelegation:
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def get_fabric_token(self) -> str:
+        self.calls += 1
+        return "synthetic-delegated-token-0123456789"
+
+
+def _guarded_query(delegation: _CountingDelegation, **overrides: Any) -> Any:
+    arguments: dict[str, Any] = {
+        "workspace_id": _WORKSPACE,
+        "data_agent_id": _AGENT,
+        "tool_name": _TOOL,
+        "question": "What changed?",
+        "delegation": delegation,
+        "effective_scope": Scope.unrestricted(),
+        "before_network": lambda: False,  # nothing in these tests may reach the network
+    }
+    arguments.update(overrides)
+    return data_agent_client.query_data_agent(**arguments)
+
+
+@pytest.mark.parametrize(
+    "dimension",
+    [("subscription", ["sub-a"]), ("environment", ["prod"]), ("region", ["westeurope"])],
+)
+def test_data_agent_refuses_any_restricted_effective_scope_before_a_token_is_requested(
+    dimension: tuple[str, list[str]],
+) -> None:
+    """Source-level scope isolation is unproven, so only an unrestricted scope may proceed."""
+
+    delegation = _CountingDelegation()
+    restricted = Scope.unrestricted().with_dimension(*dimension)
+
+    with pytest.raises(data_agent_client.DataAgentMcpUnavailable, match="unrestricted"):
+        asyncio.run(_guarded_query(delegation, effective_scope=restricted))
+
+    assert delegation.calls == 0
+
+
+@pytest.mark.parametrize("bad_scope", [None, "subscription:sub-a", {"subscription": ["sub-a"]}, object()])
+def test_data_agent_refuses_a_client_supplied_scope_object(bad_scope: Any) -> None:
+    delegation = _CountingDelegation()
+
+    with pytest.raises(data_agent_client.DataAgentMcpUnavailable):
+        asyncio.run(_guarded_query(delegation, effective_scope=bad_scope))
+
+    assert delegation.calls == 0
+
+
+def test_data_agent_target_that_conflicts_with_the_setup_binding_is_rejected_before_a_token(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The workspace is bound by setup, never chosen by the caller's input."""
+
+    monkeypatch.setenv("FABRIC_WORKSPACE_ID", "cccccccc-cccc-4ccc-8ccc-cccccccccccc")
+    delegation = _CountingDelegation()
+
+    with pytest.raises(data_agent_client.DataAgentMcpUnavailable, match="target"):
+        asyncio.run(_guarded_query(delegation))
+
+    assert delegation.calls == 0
 
 
 # --------------------------------------------------------------------------- #

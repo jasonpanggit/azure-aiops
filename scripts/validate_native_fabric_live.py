@@ -20,15 +20,29 @@ Contract (see ``evals/phase_03_8/live-validator-schemas.v1.json``):
 * failures retain only a closed reason code, a static check label and a hash of
   the internal detail -- never raw values or exception text.
 
-Signature records are structurally bound to the artifact digest, role set,
-signer uniqueness and freshness.  Cryptographic verification of signer identity
-is NOT performed here; it is the responsibility of the signing checkpoint.
+Signature records are bound to the artifact digest, role set, signer
+uniqueness and freshness AND are cryptographically authenticated: every entry
+carries a detached Ed25519 signature that is verified against the trusted
+approver public-key registry ``.planning/eval/fabric-iq/approvers.v1.json``
+(see :func:`verify_approval_signature`, the single swappable verification
+function).  A missing or unparsable registry, an unknown or expired signer, a
+role the signer is not registered for, a reused key or a signature that does
+not verify all fail closed with a closed reason code.  The signature mechanism
+(an Ed25519 registry) is a default design choice awaiting owner confirmation.
+
+Mutation gates additionally require either an immutable dependency receipt
+with status PASSED or a signed, scoped and expiring ``--owner-exception``;
+``cloud-change-inspect`` independently recomputes the saved-plan change set
+from ``terraform show -json`` output so the gate never trusts the manifest's
+self-reported actions.
 """
 
 from __future__ import annotations
 
 import argparse
 import ast
+import base64
+import binascii
 import hashlib
 import json
 import math
@@ -43,6 +57,9 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from xml.etree import ElementTree
+
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 ROOT = Path(__file__).resolve().parents[1]
 REGISTRY_PATH = ROOT / "evals" / "phase_03_8" / "live-validator-schemas.v1.json"
@@ -89,6 +106,17 @@ FINAL_EVIDENCE_KEYS = frozenset(
 DEPENDENCY_PATH = ".planning/eval/fabric-iq/dependencies/preflight.v1.json"
 DEPENDENCY_PHASES = (("03.7", "03.7-*"), ("11", "11-*"), ("13", "13-*"))
 AUTHORIZATION_TTL = timedelta(days=14)
+APPROVERS_PATH = ".planning/eval/fabric-iq/approvers.v1.json"
+# Domain separation: an approval signature is not valid for any other message kind.
+APPROVAL_SIGNATURE_DOMAIN = b"aiops.fabric-iq.approval.v1\n"
+B64_RE = re.compile(r"^[A-Za-z0-9+/]{1,160}={0,2}$")
+MUTATION_VERBS = (
+    "cloud-change-gate",
+    "image-gate",
+    "stage-start",
+    "promotion-gate",
+    "kill-switch-drill",
+)
 
 
 class ValidatorError(Exception):
@@ -256,6 +284,12 @@ def _scalar(spec: str, value: object) -> None:
     elif spec == "timestamp":
         parse_timestamp(value)
         ok = True
+    elif spec == "b64":
+        # Shape only (bounded string): decoding/verifying is the signature check, so a
+        # malformed value fails as signature_unverified rather than a schema error.
+        ok = isinstance(value, str) and 1 <= len(value) <= 400
+    elif spec == "ed25519_key":
+        ok = isinstance(value, str) and len(_strict_b64(value)) == 32
     elif spec == "bool":
         ok = type(value) is bool
     elif spec == "true":
@@ -279,6 +313,18 @@ def _scalar(spec: str, value: object) -> None:
     else:
         raise ValidatorError("internal_error", "unknown_scalar_spec")
     require(ok, "schema_invalid", label)
+
+
+def _strict_b64(text: str) -> bytes:
+    """Canonical standard base64 only; anything else is empty (never accepted)."""
+
+    if not isinstance(text, str) or not B64_RE.fullmatch(text):
+        return b""
+    try:
+        raw = base64.b64decode(text, validate=True)
+    except (binascii.Error, ValueError):
+        return b""
+    return raw if base64.b64encode(raw).decode("ascii") == text else b""
 
 
 def _safe_relative(text: str) -> bool:
@@ -336,8 +382,13 @@ def validate_document(
     now: datetime,
     *,
     require_executable: bool = True,
+    root: Path | None = None,
 ) -> dict[str, Any]:
-    """Validate one artifact against its registry schema; return it unchanged."""
+    """Validate one artifact against its registry schema; return it unchanged.
+
+    ``root`` locates the trusted approver registry; a signed, executable artifact
+    validated without it fails closed (it can never be authenticated).
+    """
 
     schemas = registry["schemas"]
     require(schema_id in schemas, "schema_invalid", "unknown_schema")
@@ -400,12 +451,101 @@ def validate_document(
 
     executable = status_value in status_spec["executable"]
     if executable and roles:
-        _check_signatures(doc, roles, created, expires, now, skew, defs)
+        _check_signatures(doc, roles, created, expires, now, skew, defs, root=root, registry=registry)
     elif "signatures" in doc:
         check_spec({"type": "list", "items": "ref:signature_entry", "min": 0, "max": 16}, doc["signatures"], defs)
     if require_executable and not executable:
         raise ValidatorError("status_not_executable", "status", status=str(status_value))
     return doc
+
+
+@dataclass(frozen=True)
+class Approver:
+    """One trusted approver from the approver public-key registry."""
+
+    approver_id: str
+    roles: frozenset[str]
+    public_key: bytes
+    expires_at: datetime | None
+
+
+def load_approver_registry(root: Path | None, registry: Mapping[str, Any]) -> dict[str, Approver]:
+    """Load the trusted approver registry; any defect fails closed."""
+
+    def invalid(label: str) -> ValidatorError:
+        return ValidatorError("approver_registry_invalid", label)
+
+    if root is None:
+        raise invalid("root_unavailable")
+    try:
+        raw = read_regular(root, APPROVERS_PATH, limit=registry["limits"]["max_json_bytes"])
+        document = _strict_json(raw)
+        spec = registry["approver_registry"]["spec"]
+        check_spec(spec, document, registry["defs"])
+    except ValidatorError as exc:
+        raise invalid("missing" if exc.code == "input_missing" else exc.label or "invalid") from exc
+    approvers: dict[str, Approver] = {}
+    keys: set[bytes] = set()
+    for item in document["approvers"]:
+        approver_id = item["approver_id"]
+        key = _strict_b64(item["public_key_ed25519"])
+        if approver_id in approvers or key in keys or len(set(item["roles"])) != len(item["roles"]):
+            raise invalid("duplicate_entry")
+        try:
+            Ed25519PublicKey.from_public_bytes(key)
+        except ValueError as exc:
+            raise invalid("public_key") from exc
+        expires = parse_timestamp(item["expires_at"]) if "expires_at" in item else None
+        approvers[approver_id] = Approver(approver_id, frozenset(item["roles"]), key, expires)
+        keys.add(key)
+    return approvers
+
+
+def approval_signing_bytes(document: Mapping[str, Any], entry: Mapping[str, Any]) -> bytes:
+    """Exact bytes an approver signs: the canonical JSON of the approval document
+    (everything but ``signatures``) bound to this entry's role, signer and time."""
+
+    body = {k: v for k, v in document.items() if k != "signatures"}
+    claims = {
+        "approval": body,
+        "role": entry["role"],
+        "signed_at": entry["signed_at"],
+        "signer_id": entry["signer_id"],
+    }
+    return APPROVAL_SIGNATURE_DOMAIN + canonical(claims)
+
+
+def verify_approval_signature(
+    document: Mapping[str, Any],
+    entry: Mapping[str, Any],
+    approvers: Mapping[str, Approver],
+    now: datetime,
+) -> str:
+    """Authenticate one signature entry; return the signing key fingerprint.
+
+    This is the single, swappable verification function: replace it (or the
+    registry it reads) to change the authentication mechanism without touching
+    any verb.  It must raise ``ValidatorError`` on any doubt and must never
+    return for an unauthenticated entry.
+    """
+
+    approver = approvers.get(entry["signer_id"])
+    require(approver is not None, "approver_unknown", "signer")
+    assert approver is not None
+    require(entry["signer_hash"] == sha256_bytes(entry["signer_id"].encode()), "signature_invalid", "signer_hash")
+    signed_at = parse_timestamp(entry["signed_at"])
+    if approver.expires_at is not None:
+        require(approver.expires_at > now and signed_at < approver.expires_at, "approver_key_expired", "key_expiry")
+    require(entry["role"] in approver.roles, "approver_role_mismatch", "role")
+    signature = _strict_b64(entry["signature"])
+    require(len(signature) == 64, "signature_unverified", "malformed")
+    try:
+        Ed25519PublicKey.from_public_bytes(approver.public_key).verify(
+            signature, approval_signing_bytes(document, entry)
+        )
+    except (InvalidSignature, ValueError) as exc:
+        raise ValidatorError("signature_unverified", "bad_signature") from exc
+    return sha256_bytes(approver.public_key)
 
 
 def _check_signatures(
@@ -416,15 +556,21 @@ def _check_signatures(
     now: datetime,
     skew: timedelta,
     defs: Mapping[str, Any],
+    *,
+    root: Path | None = None,
+    registry: Mapping[str, Any] | None = None,
 ) -> None:
     signatures = doc.get("signatures")
     require(isinstance(signatures, list) and signatures, "signature_invalid", "missing")
     check_spec({"type": "list", "items": "ref:signature_entry", "min": 1, "max": 16}, signatures, defs)
     seen_roles: set[str] = set()
     seen_signers: set[str] = set()
+    seen_ids: set[str] = set()
     for entry in signatures:
         require(entry["role"] in roles, "signature_invalid", "role_not_allowed")
         require(entry["role"] not in seen_roles, "signature_invalid", "duplicate_role")
+        # One identity (hence one key) may not sign two roles on the same artifact.
+        require(entry["signer_id"] not in seen_ids, "approver_key_reused", "signer_two_roles")
         require(entry["signer_hash"] not in seen_signers, "signature_invalid", "duplicate_signer")
         require(entry["signed_content_sha256"] == doc["content_sha256"], "signature_invalid", "digest")
         signed_at = parse_timestamp(entry["signed_at"])
@@ -433,7 +579,17 @@ def _check_signatures(
             require(signed_at <= expires, "signature_invalid", "signed_after_expiry")
         seen_roles.add(entry["role"])
         seen_signers.add(entry["signer_hash"])
+        seen_ids.add(entry["signer_id"])
     require(set(roles) <= seen_roles, "role_missing", "required_roles")
+    # Authentication: structure alone is never human authorization.
+    require(registry is not None, "approver_registry_invalid", "registry_unavailable")
+    assert registry is not None
+    approvers = load_approver_registry(root, registry)
+    fingerprints: set[str] = set()
+    for entry in signatures:
+        fingerprint = verify_approval_signature(doc, entry, approvers, now)
+        require(fingerprint not in fingerprints, "approver_key_reused", "key_two_roles")
+        fingerprints.add(fingerprint)
 
 
 # --------------------------------------------------------------------------- #
@@ -563,14 +719,14 @@ class Context:
         schema_id = raw.get("schema_version")
         require(schema_id in schemas, "schema_invalid", "schema_not_allowed_for_flag")
         document = validate_document(
-            raw, str(schema_id), self.registry, self.now, require_executable=executable
+            raw, str(schema_id), self.registry, self.now, require_executable=executable, root=self.root
         )
         self.cache[key] = document
         digest = document.get("content_sha256") or content_digest(document)
         self.artifacts[flag] = {"schema": str(schema_id), "content_sha256": digest}
         return document
 
-    def raw_digest(self, flag: str) -> str:
+    def raw_bytes(self, flag: str) -> bytes:
         require(self.has(flag), "evidence_missing", "flag_absent")
         rel = self.rel_paths[flag]
         kind, _, key = self.flag_specs[flag].partition(":")
@@ -578,9 +734,12 @@ class Context:
         require(matches_any(rel, self.registry["raw_paths"][key]), "path_unknown", "not_declared")
         data = read_regular(self.root, rel, limit=self.registry["limits"]["max_binary_bytes"])
         require(len(data) > 0, "evidence_missing", "empty_saved_plan")
-        digest = sha256_bytes(data)
-        self.artifacts[flag] = {"schema": "terraform-saved-plan", "content_sha256": digest}
-        return digest
+        label = "terraform-saved-plan" if key == "tfplan" else f"raw-{key}"
+        self.artifacts[flag] = {"schema": label, "content_sha256": sha256_bytes(data)}
+        return data
+
+    def raw_digest(self, flag: str) -> str:
+        return sha256_bytes(self.raw_bytes(flag))
 
     def fixed_doc(self, rel: str, schema_id: str, missing_code: str) -> dict[str, Any]:
         """Load a receipt at its one registry-declared path (not flag-supplied)."""
@@ -589,7 +748,7 @@ class Context:
         require(absolute.is_file(), missing_code, "receipt_absent")
         require(matches_any(rel, self.registry["schemas"][schema_id]["paths"]), "path_unknown", "not_declared")
         raw = _strict_json(read_regular(self.root, rel, limit=self.registry["limits"]["max_json_bytes"]))
-        document = validate_document(raw, schema_id, self.registry, self.now)
+        document = validate_document(raw, schema_id, self.registry, self.now, root=self.root)
         self.artifacts[f"fixed:{schema_id}"] = {
             "schema": schema_id,
             "content_sha256": document["content_sha256"],
@@ -613,7 +772,9 @@ class Context:
             require(rel == expected_path, "path_unknown", "stage_path")
         require(not self.has("--read-only"), "usage", "read_only_conflict")
         require(self.has("--require-new-path"), "switch_missing", "require_new_path")
-        validate_document(document, schema_id, self.registry, self.now, require_executable=False)
+        validate_document(
+            document, schema_id, self.registry, self.now, require_executable=False, root=self.root
+        )
         create_if_absent(self.root, rel, json.dumps(document, indent=2, sort_keys=True).encode() + b"\n")
         self.artifacts[flag] = {
             "schema": schema_id,
@@ -890,6 +1051,318 @@ def verb_dependency_preflight(ctx: Context) -> None:
 
 
 # --------------------------------------------------------------------------- #
+# Independent saved-plan inspection (cloud-change-inspect)
+# --------------------------------------------------------------------------- #
+
+_TF_ACTIONS = {
+    ("no-op",): "no-op",
+    ("create",): "create",
+    ("update",): "update",
+    ("read",): "read",
+    ("delete",): "delete",
+    ("create", "delete"): "replace",
+    ("delete", "create"): "replace",
+}
+_MASK_KEYS = frozenset({"before_sensitive", "after_sensitive", "sensitive_values"})
+_OUTPUT_KEYS = frozenset({"output_changes", "outputs"})
+_CREDENTIAL_KEYS = frozenset(
+    {
+        "token",
+        "access_token",
+        "refresh_token",
+        "id_token",
+        "bearer",
+        "password",
+        "secret",
+        "client_secret",
+        "credential",
+        "credentials",
+        "authorization_header",
+        "signed_url",
+        "sas",
+    }
+)
+_TF_DEPTH = 64
+_DROP = object()
+
+
+def _tf_depth(depth: int) -> None:
+    require(depth <= _TF_DEPTH, "plan_inspection_invalid", "depth")
+
+
+def _sensitive_leaf(mask: object, depth: int = 0) -> bool:
+    _tf_depth(depth)
+    if mask is True:
+        return True
+    if isinstance(mask, dict):
+        return any(_sensitive_leaf(child, depth + 1) for child in mask.values())
+    if isinstance(mask, list):
+        return any(_sensitive_leaf(child, depth + 1) for child in mask)
+    return False
+
+
+def _has_sensitive(node: object, depth: int = 0) -> bool:
+    """True if Terraform marks ANY value in the plan JSON as sensitive."""
+
+    _tf_depth(depth)
+    if isinstance(node, dict):
+        for key, child in node.items():
+            if key in _MASK_KEYS:
+                if _sensitive_leaf(child):
+                    return True
+                continue
+            if (
+                key in _OUTPUT_KEYS
+                and isinstance(child, dict)
+                and any(isinstance(out, dict) and out.get("sensitive") is True for out in child.values())
+            ):
+                return True
+            if _has_sensitive(child, depth + 1):
+                return True
+    elif isinstance(node, list):
+        return any(_has_sensitive(child, depth + 1) for child in node)
+    return False
+
+
+def _secret_like(node: object, depth: int = 0, *, credential_keys: bool = False) -> bool:
+    """Secret-shaped strings anywhere; credential-named keys with values in change bodies."""
+
+    _tf_depth(depth)
+    if isinstance(node, str):
+        return any(pattern.search(node) for pattern in _SOURCE_SECRET_PATTERNS)
+    if isinstance(node, dict):
+        for key, child in node.items():
+            if credential_keys and str(key).casefold() in _CREDENTIAL_KEYS and child not in (None, "", [], {}):
+                return True
+            if _secret_like(child, depth + 1, credential_keys=credential_keys):
+                return True
+    elif isinstance(node, list):
+        return any(_secret_like(child, depth + 1, credential_keys=credential_keys) for child in node)
+    return False
+
+
+def _drop_sensitive(value: object, mask: object, depth: int = 0) -> object:
+    """Remove every value Terraform flags sensitive (defence in depth: such plans
+    are rejected before hashing, so this only ever sees an all-false mask)."""
+
+    _tf_depth(depth)
+    if mask is True:
+        return _DROP
+    if isinstance(value, dict) and isinstance(mask, dict):
+        kept = {k: _drop_sensitive(child, mask.get(k, False), depth + 1) for k, child in value.items()}
+        return {k: child for k, child in kept.items() if child is not _DROP}
+    if isinstance(value, list) and isinstance(mask, list):
+        kept_items = [
+            _drop_sensitive(child, mask[i] if i < len(mask) else False, depth + 1)
+            for i, child in enumerate(value)
+        ]
+        return [child for child in kept_items if child is not _DROP]
+    return value
+
+
+def normalized_config(change: Mapping[str, Any]) -> dict[str, Any]:
+    """Secret-free, key-order-independent configuration of one resource change."""
+
+    after = _drop_sensitive(change.get("after"), change.get("after_sensitive"))
+    return {"after": None if after is _DROP else after, "after_unknown": change.get("after_unknown")}
+
+
+def derive_inspection(saved_plan_sha256: str, resources: Sequence[Mapping[str, Any]]) -> dict[str, str]:
+    """Every hash of an inspection, recomputed from its resources and saved-plan digest."""
+
+    ordered = sorted(resources, key=lambda item: item["address"])
+    addresses = sha256_canonical([item["address"] for item in ordered])
+    change_set = sha256_canonical([[item["address"], item["action"]] for item in ordered])
+    config = sha256_canonical([[item["address"], item["config_sha256"]] for item in ordered])
+    return {
+        "addresses_sha256": addresses,
+        "change_set_sha256": change_set,
+        "config_sha256": config,
+        "inspected_digest": sha256_canonical(
+            {
+                "saved_plan_sha256": saved_plan_sha256,
+                "addresses_sha256": addresses,
+                "change_set_sha256": change_set,
+                "config_sha256": config,
+            }
+        ),
+    }
+
+
+def inspect_terraform_plan(raw: bytes, saved_plan_sha256: str) -> dict[str, Any]:
+    """Compute the inspection body from ``terraform show -json`` bytes (pure, offline)."""
+
+    try:
+        plan = _strict_json(raw)
+    except ValidatorError as exc:
+        raise ValidatorError("plan_inspection_invalid", "json") from exc
+    require(
+        isinstance(plan, dict)
+        and isinstance(plan.get("format_version"), str)
+        and isinstance(plan.get("terraform_version"), str)
+        and isinstance(plan.get("resource_changes"), list),
+        "plan_inspection_invalid",
+        "not_terraform_plan",
+    )
+    require(ID_RE.fullmatch(plan["format_version"]) and ID_RE.fullmatch(plan["terraform_version"]), "plan_inspection_invalid", "version")
+    require(plan.get("errored") is not True, "plan_inspection_invalid", "errored_plan")
+    require(not _has_sensitive(plan), "sensitive_value_present", "sensitive_marked")
+    configuration = plan.get("configuration")
+    declared = {}
+    if isinstance(configuration, dict) and isinstance(configuration.get("root_module"), dict):
+        declared = configuration["root_module"].get("variables") or {}
+    supplied = plan.get("variables") or {}
+    if isinstance(declared, dict) and isinstance(supplied, dict):
+        require(
+            not any(isinstance(spec, dict) and spec.get("sensitive") is True and name in supplied for name, spec in declared.items()),
+            "sensitive_value_present",
+            "sensitive_variable",
+        )
+    require(not _secret_like(plan), "sensitive_value_present", "secret_pattern")
+    resources: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    no_op = 0
+    for item in plan["resource_changes"]:
+        require(isinstance(item, dict) and isinstance(item.get("address"), str), "plan_inspection_invalid", "resource_change")
+        change = item.get("change")
+        require(isinstance(change, dict) and isinstance(change.get("actions"), list), "plan_inspection_invalid", "change")
+        address = item["address"]
+        require(ADDRESS_RE.fullmatch(address) is not None, "plan_inspection_invalid", "address")
+        require(address not in seen, "plan_inspection_invalid", "duplicate_address")
+        seen.add(address)
+        require(all(isinstance(a, str) for a in change["actions"]), "plan_inspection_invalid", "actions")
+        action = _TF_ACTIONS.get(tuple(change["actions"]))
+        require(action is not None, "plan_inspection_invalid", "action_set")
+        require(
+            not _secret_like(
+                [change.get("before"), change.get("after")], credential_keys=True
+            ),
+            "sensitive_value_present",
+            "credential_value",
+        )
+        if action == "no-op":
+            no_op += 1
+            continue
+        resources.append(
+            {
+                "address": address,
+                "action": action,
+                "config_sha256": sha256_canonical(normalized_config(change)),
+            }
+        )
+    resources.sort(key=lambda entry: entry["address"])
+    return {
+        "status": "INSPECTED",
+        "saved_plan_sha256": saved_plan_sha256,
+        "plan_json_sha256": sha256_bytes(raw),
+        "terraform_version": plan["terraform_version"],
+        "format_version": plan["format_version"],
+        "resources": resources,
+        "no_op_count": no_op,
+        **derive_inspection(saved_plan_sha256, resources),
+    }
+
+
+def bind_inspection(
+    ctx: Context,
+    plan: Mapping[str, Any],
+    inspection: Mapping[str, Any],
+    approval: Mapping[str, Any] | None,
+) -> str:
+    """Bind the manifest (and the approval, when given) to the independent inspection.
+
+    Returns the independently recomputed inspected digest.
+    """
+
+    require(inspection["saved_plan_sha256"] == plan["saved_plan_sha256"], "plan_mismatch", "inspection_saved_plan")
+    derived = derive_inspection(inspection["saved_plan_sha256"], inspection["resources"])
+    for key, value in derived.items():
+        require(inspection[key] == value, "digest_mismatch", "inspection_derived")
+    if ctx.has("--plan-show-json"):
+        fresh = inspect_terraform_plan(ctx.raw_bytes("--plan-show-json"), plan["saved_plan_sha256"])
+        require(
+            fresh["resources"] == inspection["resources"] and fresh["inspected_digest"] == derived["inspected_digest"],
+            "digest_mismatch",
+            "inspection_recompute",
+        )
+    manifest = {a["resource_address"]: a for a in plan["actions"] if a["action"] != "no-op"}
+    inspected = {r["address"]: r for r in inspection["resources"]}
+    require(
+        {address: a["action"] for address, a in manifest.items()}
+        == {address: r["action"] for address, r in inspected.items()},
+        "plan_mismatch",
+        "inspected_actions",
+    )
+    require(
+        all(a["config_sha256"] == inspected[address]["config_sha256"] for address, a in manifest.items()),
+        "plan_mismatch",
+        "inspected_config",
+    )
+    if approval is not None:
+        for key in ("addresses_sha256", "config_sha256"):
+            if key in approval:
+                require(approval[key] == derived[key], "plan_mismatch", "approval_vs_inspected")
+        require("inspected_digest" in approval, "evidence_missing", "approval_inspected_digest")
+        require(approval["inspected_digest"] == derived["inspected_digest"], "binding_mismatch", "inspected_digest")
+    return derived["inspected_digest"]
+
+
+def verb_cloud_change_inspect(ctx: Context) -> None:
+    require(ctx.has("--saved-plan") != ctx.has("--saved-plan-sha256"), "usage", "saved_plan_source")
+    raw = ctx.raw_bytes("--plan-show-json")
+    if ctx.has("--saved-plan"):
+        saved = ctx.raw_digest("--saved-plan")
+    else:
+        saved = str(ctx.value("--saved-plan-sha256"))
+        _scalar("sha256", saved)
+    body = inspect_terraform_plan(raw, saved)
+    ctx.extra["inspected_digest"] = body["inspected_digest"]
+    document = finalize_document(
+        "fabric-iq-plan-inspection.v1",
+        body,
+        ctx.registry,
+        ctx.now,
+        producer=ctx.producer("fabric-iq-plan-inspection.v1"),
+        input_digests={"saved_plan": saved, "plan_json": body["plan_json_sha256"]},
+    )
+    ctx.create("--output", document)
+    ctx.check("terraform_plan_inspected_independently")
+
+
+# --------------------------------------------------------------------------- #
+# Prerequisite enforcement at mutation gates
+# --------------------------------------------------------------------------- #
+
+
+def require_prerequisites(ctx: Context, saved_plan_sha256: str) -> None:
+    """A mutation gate needs a PASSED dependency receipt OR a scoped owner exception."""
+
+    try:
+        ctx.fixed_doc(DEPENDENCY_PATH, "fabric-iq-dependency-preflight.v1", "dependency_unqualified")
+    except ValidatorError:
+        if not ctx.has("--owner-exception"):
+            raise
+        use_owner_exception(ctx, saved_plan_sha256)
+        ctx.extra["prerequisite_basis"] = "owner_exception"
+        ctx.check("owner_exception_scoped_signed_current")
+        return
+    ctx.extra["prerequisite_basis"] = "dependency_receipt"
+    ctx.check("dependency_receipt_passed")
+
+
+def use_owner_exception(ctx: Context, saved_plan_sha256: str) -> None:
+    exception = ctx.doc("--owner-exception")  # schema, freshness, owner signature
+    scope = exception["action_scope"]
+    require(scope["verb"] == ctx.verb, "owner_exception_invalid", "verb_scope")
+    require(scope["saved_plan_sha256"] == saved_plan_sha256, "owner_exception_invalid", "plan_scope")
+    unpassed = {state["phase"] for state in inspect_dependency_state(ctx.root) if not state["passed"]}
+    require(unpassed <= set(exception["prerequisites"]), "owner_exception_invalid", "prerequisite_scope")
+    lifetime = parse_timestamp(exception["expires_at"]) - parse_timestamp(exception["created_at"])
+    limit = timedelta(days=ctx.registry["limits"]["owner_exception_max_days"])
+    require(lifetime <= limit, "owner_exception_invalid", "lifetime")
+
+
+# --------------------------------------------------------------------------- #
 # OBO design / branch
 # --------------------------------------------------------------------------- #
 
@@ -1109,6 +1582,7 @@ def verb_image_gate(ctx: Context) -> None:
     plan = ctx.doc("--plan-json")
     approval = ctx.doc("--approval")
     apply = ctx.doc("--apply-receipt") if ctx.has("--apply-receipt") else None
+    require_prerequisites(ctx, plan["saved_plan_sha256"])
     require(plan["scope"] == "image-only", "plan_mismatch", "scope_image_only")
     check_plan_internal(plan, ctx.registry)
     check_cloud_bindings(plan, approval, apply)
@@ -1161,9 +1635,11 @@ def verb_cloud_change_gate(ctx: Context) -> None:
     plan = ctx.doc("--plan-json")
     approval = ctx.doc("--approval")
     apply = ctx.doc("--apply-receipt") if ctx.has("--apply-receipt") else None
+    require_prerequisites(ctx, plan["saved_plan_sha256"])
     require(ctx.raw_digest("--saved-plan") == plan["saved_plan_sha256"], "digest_mismatch", "saved_plan_file")
     check_plan_internal(plan, ctx.registry)
     check_cloud_bindings(plan, approval, apply)
+    bind_inspection(ctx, plan, ctx.doc("--inspection"), approval)
     if ctx.has("--stage"):
         require(plan["stage"] == ctx.value("--stage"), "plan_mismatch", "stage")
     if ctx.has("--require-stage"):
@@ -1186,6 +1662,7 @@ def verb_cloud_change_gate(ctx: Context) -> None:
             referenced = ctx.doc(flag)
             require(plan["evidence_refs"].get(key) == referenced["content_sha256"], "binding_mismatch", "evidence_ref")
     ctx.check("saved_plan_matches_signed_approval")
+    ctx.check("approval_bound_to_independent_inspection")
 
 
 # --------------------------------------------------------------------------- #
@@ -1260,6 +1737,7 @@ def verb_stage_start(ctx: Context) -> None:
     authorization = ctx.doc("--authorization")
     apply = ctx.doc("--apply-receipt")
     image = ctx.doc("--image")
+    require_prerequisites(ctx, authorization["saved_plan_sha256"])
     require(authorization["scope"] == "activation-only", "plan_mismatch", "scope")
     bind_approval_apply(authorization, apply)
     require(apply["stage"] == "shadow" and apply["display_enabled"] is False, "threshold_not_met", "shadow_no_display")
@@ -1449,14 +1927,17 @@ def verb_promotion_gate(ctx: Context) -> None:
     cost = ctx.doc("--cost")
     require(cost["shadow_final_content_sha256"] == shadow["content_sha256"], "binding_mismatch", "cost_shadow")
     plan = ctx.doc("--plan-json")
+    require_prerequisites(ctx, plan["saved_plan_sha256"])
     require(plan["scope"] == "canary" and plan["stage"] == stage, "plan_mismatch", "scope_stage")
     check_plan_internal(plan, ctx.registry)
     require(all(value <= max_rate for value in plan["rates"].values()), "threshold_not_met", "plan_rate")
     require(ctx.raw_digest("--saved-plan") == plan["saved_plan_sha256"], "digest_mismatch", "saved_plan_file")
+    inspected_digest = bind_inspection(ctx, plan, ctx.doc("--inspection"), None)
     digests = {
         "shadow": shadow["content_sha256"],
         "cost": cost["content_sha256"],
         "plan": plan["content_sha256"],
+        "inspection": ctx.artifacts["--inspection"]["content_sha256"],
     }
     body: dict[str, Any] = {
         "status": "APPROVED",
@@ -1466,6 +1947,7 @@ def verb_promotion_gate(ctx: Context) -> None:
         "saved_plan_sha256": plan["saved_plan_sha256"],
         "shadow_final_content_sha256": shadow["content_sha256"],
         "cost_content_sha256": cost["content_sha256"],
+        "inspected_digest": inspected_digest,
     }
     if stage == "canary2":
         exit_review = ctx.doc("--exit")
@@ -1494,6 +1976,7 @@ def verb_kill_switch_drill(ctx: Context) -> None:
     rehearsal = ctx.doc("--off-state-rehearsal")
     apply = ctx.doc("--apply-receipt")
     approval = ctx.doc("--approval")
+    require_prerequisites(ctx, approval["saved_plan_sha256"])
     require(approval["scope"] == "rollback", "plan_mismatch", "scope")
     bind_approval_apply(approval, apply)
     require(apply["stage"] == "off" and rates_zero(apply["rates"]) and apply["kill_switch_armed"] is True, "threshold_not_met", "rollback_off")
@@ -1615,6 +2098,7 @@ VERBS: dict[str, Callable[[Context], None]] = {
     "readiness-gate": verb_readiness_gate,
     "native-connection-readiness": verb_native_connection_readiness,
     "image-gate": verb_image_gate,
+    "cloud-change-inspect": verb_cloud_change_inspect,
     "cloud-change-gate": verb_cloud_change_gate,
     "obo-probe": verb_obo_probe,
     "native-shape-probe": verb_native_shape_probe,
