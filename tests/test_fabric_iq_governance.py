@@ -255,8 +255,8 @@ def test_unavailable_data_agent_falls_back_to_the_named_projection(
     metadata = result.data["metadata"]
     assert metadata["source"] == "onelake-ontology-projection"
     assert metadata["provenance"] == "onelake-ontology-projection"
-    assert [(c["provenance"], c["outcome"]) for c in metrics.calls] == [
-        ("fabric-data-agent", "fallback")
+    assert [(c["provenance"], c["outcome"], c["reason"]) for c in metrics.calls] == [
+        ("fabric-data-agent", "fallback", "timed out")
     ]
 
 
@@ -319,3 +319,54 @@ def test_sync_bridge_works_inside_a_running_event_loop() -> None:
 
     assert asyncio.run(caller()) == 7
     assert api_runtime._run_coroutine_sync(value) == 7
+
+
+def test_generation_comes_from_the_published_ontology_version_when_the_tool_has_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service = SimpleNamespace(semantic_version=lambda: "semantic-c2d218cecf98853d")
+    _enable_data_agent(monkeypatch, service)
+    questions: list[str] = []
+    finding = {
+        "finding_id": "f-1",
+        "resource_ids": ["/subscriptions/sub-a/resourceGroups/rg/providers/p/t/n"],
+        "citations": [
+            {
+                "gold_table": "ontology_entities",
+                "row_key": "k",
+                "as_of": "2026-12-22T07:46:22Z",
+                "confidence": 1,
+            }
+        ],
+        "scope_ok": True,
+        "summary": "ok",
+    }
+
+    async def answer(**kwargs):
+        questions.append(str(kwargs["question"]))
+        return {"content": [{"type": "text", "text": json.dumps(finding)}]}
+
+    monkeypatch.setattr(api_runtime, "query_data_agent_as_workload", answer)
+
+    result = api_runtime._load_fabric_iq_adapter().run(
+        "topology", {"subject": "vm-a"}, Scope.from_mapping({"subscription": ["sub-a"]})
+    )
+
+    assert result.status == STATUS_OK
+    assert result.data["enrichment"]["generation_id"] == "semantic-c2d218cecf98853d"
+    assert "Immutable generation: semantic-c2d218cecf98853d" in questions[0]
+
+
+@pytest.mark.parametrize("version", ["", "semantic-unversioned"])
+def test_unversioned_ontology_never_supplies_a_generation(version: str) -> None:
+    runtime = SimpleNamespace(service=SimpleNamespace(semantic_version=lambda: version))
+    assert api_runtime._published_ontology_generation(runtime) == ""
+
+
+def test_unreadable_semantic_service_yields_no_generation() -> None:
+    def broken() -> str:
+        raise RuntimeError("unavailable")
+
+    runtime = SimpleNamespace(service=SimpleNamespace(semantic_version=broken))
+    assert api_runtime._published_ontology_generation(runtime) == ""
+    assert api_runtime._published_ontology_generation(SimpleNamespace()) == ""

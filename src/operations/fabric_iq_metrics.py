@@ -34,10 +34,13 @@ class FabricIqMetrics:
         outcome: str,
         duration_ms: float,
         citations: int = 0,
+        reason: str = "",
     ) -> None:
         if outcome not in OUTCOMES:
             outcome = "unavailable"
         attributes = {"kind": kind, "provenance": provenance, "outcome": outcome}
+        if reason:
+            attributes["reason"] = reason[:120]
         self.calls.add(1, attributes)
         self.latency.record(duration_ms, attributes)
         if citations:

@@ -46,6 +46,14 @@ from fabric.data_agent_mcp_client import (
     query_data_agent_as_workload,
 )
 from fabric.dataset_mapper import ExposureOntologyMapper
+from fabric.graph_query_client import (
+    DEFAULT_GRAPH_TIMEOUT_SECONDS,
+    GRAPH_TOKEN_SCOPE,
+    GraphQueryUnavailable,
+    execute_gql,
+    neighbourhood_queries,
+    parse_neighbourhood,
+)
 from fabric.runtime import FabricRuntime, build_runtime
 from fabric.sql_endpoint import require_exposure_ready
 from fabric_pipelines.gold_grounding_contract import parse_gold_grounded_findings
@@ -3090,6 +3098,8 @@ def _fabric_runtime_from_environment() -> FabricRuntime | None:
 #: gets its own provenance value rather than reusing this one.
 _ONTOLOGY_PROJECTION_PROVENANCE = "onelake-ontology-projection"
 _FABRIC_DATA_AGENT_PROVENANCE = "fabric-data-agent"
+_FABRIC_IQ_GRAPH_PROVENANCE = "fabric-iq-graph"
+_GRAPH_KINDS = frozenset({"topology", "relationships"})
 
 
 def _data_agent_findings(result: Mapping[str, Any]) -> list[dict[str, Any]]:
@@ -3154,6 +3164,26 @@ def _run_coroutine_sync(factory: Callable[[], Awaitable[Any]]) -> Any:
 _DEFAULT_DATA_AGENT_TIMEOUT_SECONDS = 90.0
 
 
+def _published_ontology_generation(runtime: Any) -> str:
+    """Identify the published ontology generation the Data Agent evidence binds to.
+
+    The API's tool context carries no generation selection in the Fabric-backed
+    runtime, so the immutable identity comes from the semantic service: a
+    content-derived version of the latest completed ontology publication. An
+    unversioned or unreadable service yields no generation and the caller
+    fails closed.
+    """
+    service = getattr(runtime, "service", None)
+    reader = getattr(service, "semantic_version", None)
+    if not callable(reader):
+        return ""
+    try:
+        version = str(reader() or "").strip()
+    except (LookupError, OSError, RuntimeError, TypeError, ValueError):
+        return ""
+    return "" if version in {"", "semantic-unversioned"} else version
+
+
 def _fabric_data_agent_timeout_seconds() -> float:
     raw = os.environ.get("FABRIC_DATA_AGENT_TIMEOUT_SECONDS", "").strip()
     if not raw:
@@ -3204,7 +3234,11 @@ def _load_fabric_iq_adapter() -> FabricIQToolAdapter | None:
     use_data_agent = _truthy("AIOPS_ENABLE_FABRIC_DATA_AGENT_GROUNDING")
     if use_data_agent and not data_agent_id:
         return None
-    credential = build_credential(runtime.config.auth) if use_data_agent else None
+    graph_model_id = os.environ.get("FABRIC_IQ_GRAPH_MODEL_ID", "").strip()
+    use_graph = _truthy("AIOPS_ENABLE_FABRIC_IQ_GRAPH") and bool(graph_model_id)
+    credential = (
+        build_credential(runtime.config.auth) if (use_data_agent or use_graph) else None
+    )
     token_provider = WorkloadFabricToken(credential) if use_data_agent else None
     timeout_seconds = _fabric_data_agent_timeout_seconds()
     metrics = _fabric_iq_metrics()
@@ -3223,10 +3257,91 @@ def _load_fabric_iq_adapter() -> FabricIQToolAdapter | None:
             "source": _ONTOLOGY_PROJECTION_PROVENANCE,
         }
 
+    def fall_back(
+        kind: str, subject: str, provenance: str, reason: str, started: float
+    ) -> dict[str, Any]:
+        # Native evidence is enrichment only: fall back to the separately
+        # named OneLake projection instead of failing the investigation. The
+        # reasons come from a fixed set of sanitized messages, so they are
+        # safe to log and to emit.
+        _LOGGER.warning(
+            "fabric_iq_native_unavailable_fallback kind=%s provenance=%s reason=%s",
+            kind,
+            provenance,
+            reason,
+        )
+        fallback = projection(kind, subject)
+        fallback["fallback_from"] = provenance
+        metrics.record_call(
+            kind=kind,
+            provenance=provenance,
+            outcome="fallback",
+            duration_ms=(time.monotonic() - started) * 1000,
+            reason=reason,
+        )
+        return fallback
+
+    def graph_query(kind: str, subject: str, scope: Any) -> dict[str, Any]:
+        started = time.monotonic()
+        provenance = _FABRIC_IQ_GRAPH_PROVENANCE
+        if set(scope.dimensions) - {"subscription"}:
+            return fall_back(
+                kind, subject, provenance, "scope axes are not enforceable natively", started
+            )
+        try:
+            token = credential.get_token(GRAPH_TOKEN_SCOPE).token
+            results = {
+                direction: execute_gql(
+                    workspace_id=runtime.config.workspace_id,
+                    graph_model_id=graph_model_id,
+                    query=query_text,
+                    token=token,
+                    timeout_seconds=DEFAULT_GRAPH_TIMEOUT_SECONDS,
+                )
+                for direction, query_text in neighbourhood_queries(subject).items()
+            }
+            parsed = parse_neighbourhood(results)
+        except GraphQueryUnavailable as exc:
+            return fall_back(kind, subject, provenance, str(exc), started)
+        except ValueError:
+            return fall_back(kind, subject, provenance, "subject is not supported", started)
+        except Exception as exc:  # noqa: BLE001 - credential errors vary by provider
+            return fall_back(
+                kind, subject, provenance, f"token unavailable ({type(exc).__name__})", started
+            )
+        allowed = scope.values("subscription")
+        anchor_subscription = parsed["anchor"].get("subscription_id", "")
+        if parsed["anchor"] and allowed and anchor_subscription not in allowed:
+            metrics.record_call(
+                kind=kind,
+                provenance=provenance,
+                outcome="denied",
+                duration_ms=(time.monotonic() - started) * 1000,
+            )
+            raise PermissionError("Fabric IQ graph subject is outside the authorized scope")
+        metrics.record_call(
+            kind=kind,
+            provenance=provenance,
+            outcome="ok" if parsed["relationships"] else "empty",
+            duration_ms=(time.monotonic() - started) * 1000,
+        )
+        if not parsed["relationships"]:
+            return {"data": {}, "provenance": provenance, "source": "fabric-iq"}
+        versions = ",".join(parsed["ontology_versions"])
+        return {
+            "data": {"subject": subject, **parsed},
+            "freshness": f"ontology:{versions}" if versions else "unknown",
+            "authorization": "application-scope-checked",
+            "provenance": provenance,
+            "source": "fabric-iq",
+        }
+
     def query(kind: str, args: dict[str, Any], scope: Any) -> dict[str, Any]:
         subject = str(args.get("subject") or "").strip()
         if not subject:
             raise ValueError("Ontology enrichment subject is required")
+        if use_graph and kind in _GRAPH_KINDS:
+            return graph_query(kind, subject, scope)
         if not use_data_agent:
             started = time.monotonic()
             result = projection(kind, subject)
@@ -3238,6 +3353,8 @@ def _load_fabric_iq_adapter() -> FabricIQToolAdapter | None:
             )
             return result
         generation_id = str(args.get("generation_id") or "").strip()
+        if not generation_id:
+            generation_id = _published_ontology_generation(runtime)
         if not generation_id:
             raise ValueError(
                 "Fabric Data Agent grounding requires an immutable generation"
@@ -3278,22 +3395,12 @@ def _load_fabric_iq_adapter() -> FabricIQToolAdapter | None:
             )
             raise
         except (DataAgentMcpUnavailable, ValueError, TypeError, RuntimeError) as exc:
-            # Native evidence is enrichment only: fall back to the separately
-            # named OneLake projection instead of failing the investigation.
-            _LOGGER.warning(
-                "fabric_iq_native_unavailable_fallback kind=%s reason=%s",
-                kind,
-                type(exc).__name__,
+            reason = (
+                str(exc)
+                if isinstance(exc, DataAgentMcpUnavailable)
+                else type(exc).__name__
             )
-            fallback = projection(kind, subject)
-            fallback["fallback_from"] = _FABRIC_DATA_AGENT_PROVENANCE
-            metrics.record_call(
-                kind=kind,
-                provenance=_FABRIC_DATA_AGENT_PROVENANCE,
-                outcome="fallback",
-                duration_ms=elapsed_ms(),
-            )
-            return fallback
+            return fall_back(kind, subject, _FABRIC_DATA_AGENT_PROVENANCE, reason, started)
         metrics.record_call(
             kind=kind,
             provenance=_FABRIC_DATA_AGENT_PROVENANCE,
