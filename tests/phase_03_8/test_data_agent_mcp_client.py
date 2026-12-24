@@ -5,27 +5,35 @@ shares this file's basename.  ``tests/phase_03_8/__init__.py`` makes this direct
 a package (modules import as ``phase_03_8.test_*``), which keeps the two modules
 distinct under pytest's default import mode.  Do not remove that ``__init__.py``.
 
-Reporting: RED contracts here are *expected failures* (``pytest.xfail`` from the
-shared ``require_interface`` helper), so the repository-wide CI run stays green
-while the contract is red.  They execute for real once Plan 07 delivers the
-interface.
+Reporting: RED contracts here are *expected failures* (strict ``xfail`` marks that
+name the missing behaviour), so the repository-wide CI run stays green while the
+contract is red; under ``PHASE_03_8_EXIT=1`` the marks are stripped and they fail
+hard (see ``conftest.py``).
 
-What is GREEN today
-    A lifecycle *conformance* subset against the existing request-scoped
-    ``query_data_agent`` (initialize -> initialized notification -> tools/list ->
-    server/discover -> tools/call -> tasks/get -> tasks/cancel on deadline ->
-    session DELETE -> header disposal), proving the pre-03.8 transport already
-    honours the contract Plan 07 must keep.  The exhaustive protocol tests stay in
-    the pre-existing file; they are not duplicated here.
+Interface under test (plan 15 review correction)
+    Everything is exercised through the EXISTING public entry point
+    ``fabric.data_agent_mcp_client.query_data_agent`` with ``httpx.MockTransport``
+    fakes.  No proposed class name (``DataAgentMcpClient``, ``DataAgentOutcome``,
+    ``DataAgentSessionBinding``, ``DataAgentTaskBinding``) is pinned any more: the
+    existing function already implements initialize, initialized notification,
+    tools/list, server/discover, tools/call, tasks/get, tasks/cancel, a deadline
+    that covers cleanup, session DELETE and header disposal, and never retries.
 
-What is RED by design (Plan 07 owns it)
-    ``DataAgentMcpClient``, ``DataAgentSessionBinding``, ``DataAgentTaskBinding``
-    and ``DataAgentOutcome`` do not exist in ``fabric.data_agent_mcp_client``.
-    Those tests fail with "Phase 03.8 production interface missing".  Constructor
-    and method names below are the proposal in 03.8-PATTERNS "New Source Symbol
-    Registry" and may be refined by Plan 07; the *behaviours* are the contract:
-    session/task binding, retry allowlist (transient only), circuit-open zero
-    calls, closed outcomes, cancellation and disposal.
+GREEN today (real tests against the existing code)
+    The full lifecycle order, task polling under one session, deadline -> cancel ->
+    DELETE, no retry on 401/403 and on every other HTTP failure, caller cancellation,
+    concurrent-user header isolation, an already-expired deadline or a closed network
+    guard making zero token/network calls, a task id from another task being
+    rejected, no token state surviving the call, and the async/no-token public
+    surface.  The exhaustive protocol tests stay in the pre-existing file.
+
+RED today (genuinely missing behaviour; Plan 07 owns it)
+    A bounded retry of transient failures, a circuit that opens after repeated
+    failures (zero calls afterwards), and failures carrying a closed outcome
+    (``exc.outcome`` in the shared vocabulary).  The empty/stale/conflicting result
+    classification is asserted in ``test_fallback_matrix.py`` (call_tool rows), where
+    the classification is consumed; here those results are only required to pass
+    through once, unretried.
 
 Anti-analog: ``fabric.gold_grounding_client`` (one-shot synchronous, static tool
 name, ``token`` argument, ``time.sleep``) must not be the model for any of it.
@@ -313,188 +321,226 @@ def test_public_surface_has_no_token_parameter_and_is_async() -> None:
 
 
 # --------------------------------------------------------------------------- #
-# RED (Plan 07): the bound session/task client and closed outcomes
+# GREEN: more behaviour of the EXISTING interface (formerly pinned to proposed names)
 # --------------------------------------------------------------------------- #
 
 
-@pytest.fixture
-def plan07(fakes: Any) -> Any:
-    return fakes.require_interface(
-        "fabric.data_agent_mcp_client",
-        "DataAgentMcpClient",
-        "DataAgentSessionBinding",
-        "DataAgentTaskBinding",
-        "DataAgentOutcome",
-    )
-
-
-def _binding(plan07: Any, **overrides: Any) -> Any:
-    values: dict[str, Any] = {
-        "provider": "fabric-data-agent-gold",
-        "principal_hash": "p" * 64,
-        "scope_fingerprint": "scope-fp-0123456789abcdef",
-        "request_id": "request-0001",
-        "expires_in_seconds": 30,
-    }
-    values.update(overrides)
-    return plan07.DataAgentSessionBinding(**values)
-
-
-def _client(plan07: Any, **overrides: Any) -> Any:
-    values: dict[str, Any] = {"workspace_id": WORKSPACE, "data_agent_id": AGENT, "tool_name": TOOL}
-    values.update(overrides)
-    return plan07.DataAgentMcpClient(**values)
-
-
-async def _run(plan07: Any, client: Any, delegation: Delegation, **overrides: Any) -> Any:
-    arguments: dict[str, Any] = {
-        "question": "What changed?",
-        "delegation": delegation,
-        "effective_scope": Scope.unrestricted(),
-        "binding": _binding(plan07),
-        "timeout_seconds": 5.0,
-    }
-    arguments.update(overrides)
-    return await client.query(**arguments)
-
-
-def test_session_binding_is_immutable_pseudonymous_and_credential_free(plan07: Any) -> None:
-    binding = _binding(plan07)
-
-    with pytest.raises((AttributeError, TypeError, ValueError)):
-        binding.scope_fingerprint = "other"
-    rendered = repr(binding).casefold()
-    for forbidden in ("token", "bearer", "authorization", SESSION):
-        assert forbidden.casefold() not in rendered
-    assert binding.provider == "fabric-data-agent-gold"
-
-
-def test_task_binding_is_pinned_to_its_session_and_expiry(plan07: Any) -> None:
-    session = _binding(plan07)
-    task = plan07.DataAgentTaskBinding(task_id="task-1", session=session)
-
-    assert task.session == session
-    with pytest.raises((ValueError, TypeError)):
-        plan07.DataAgentTaskBinding(task_id="", session=session)
-    other = _binding(plan07, request_id="request-0002")
-    assert not task.matches(other), "a task id must never be honoured under another request's session"
-
-
-def test_expired_binding_makes_zero_token_and_zero_network_calls(
-    plan07: Any, monkeypatch: pytest.MonkeyPatch
+def test_an_already_expired_deadline_makes_zero_token_and_zero_network_calls(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Replaces the expired-binding contract: expiry is the request deadline."""
+
     server = FakeServer()
     _install(monkeypatch, server)
     delegation = Delegation()
 
-    outcome = asyncio.run(_run(plan07, _client(plan07), delegation, binding=_binding(plan07, expires_in_seconds=0)))
+    with pytest.raises(DataAgentMcpUnavailable, match="timed out"):
+        asyncio.run(_query(delegation, timeout_seconds=1e-9))
 
-    assert outcome.outcome == "timeout"
     assert delegation.calls == 0 and server.calls == []
 
 
+def test_a_closed_network_guard_makes_zero_network_calls(monkeypatch: pytest.MonkeyPatch) -> None:
+    server = FakeServer()
+    _install(monkeypatch, server)
+
+    with pytest.raises(DataAgentMcpUnavailable):
+        asyncio.run(_query(before_network=lambda: False))
+
+    assert server.calls == []
+
+
+@pytest.mark.parametrize("status", [404, 500, 503])
+def test_other_http_failures_are_not_retried_and_do_not_leak_the_body(
+    monkeypatch: pytest.MonkeyPatch, status: int
+) -> None:
+    server = FakeServer()
+    clients = _install(monkeypatch, server)
+    server.overrides["tools/call"] = lambda _r, _p: httpx.Response(status, text="private detail")
+
+    with pytest.raises(DataAgentMcpUnavailable) as caught:
+        asyncio.run(_query())
+
+    assert server.methods.count("tools/call") == 1
+    assert "private detail" not in str(caught.value)
+    assert server.methods[-1] == "DELETE" and clients[0].is_closed
+
+
+@pytest.mark.parametrize("terminal", ["empty", "stale", "conflicting"])
+def test_empty_stale_and_conflicting_results_pass_through_once_and_are_never_retried(
+    monkeypatch: pytest.MonkeyPatch, terminal: str
+) -> None:
+    """The closed-outcome classification of these is asserted in test_fallback_matrix.py."""
+
+    server = FakeServer()
+    _install(monkeypatch, server)
+    server.call_result = {"content": [], "isError": False, "structuredContent": {"status": terminal}}
+
+    assert asyncio.run(_query()) == server.call_result
+    assert server.methods.count("tools/call") == 1
+
+
+def test_a_task_id_that_is_not_the_one_started_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A task id is only honoured for the task of this request's own session."""
+
+    server = FakeServer(tasks=True)
+    clients = _install(monkeypatch, server)
+    server.call_result = _task("working", initial=True)
+    final = {"content": [{"type": "text", "text": "someone else's"}], "isError": False}
+    server.overrides["tasks/get"] = lambda _r, payload: _rpc(
+        payload["id"], _task("completed", taskId="task-of-another-request", result=final)
+    )
+
+    async def instant(_delay: float) -> None:
+        return None
+
+    monkeypatch.setattr(mcp.asyncio, "sleep", instant)
+
+    with pytest.raises(DataAgentMcpUnavailable):
+        asyncio.run(_query())
+
+    assert server.methods[-1] == "DELETE" and clients[0].is_closed
+
+
+def test_concurrent_task_polls_stay_inside_their_own_sessions(monkeypatch: pytest.MonkeyPatch) -> None:
+    server = FakeServer(tasks=True)
+    _install(monkeypatch, server)
+    server.call_result = _task("working", initial=True)
+    final = {"content": [{"type": "text", "text": "done"}], "isError": False}
+    server.overrides["tasks/get"] = lambda _r, payload: _rpc(payload["id"], _task("completed", result=final))
+    issued = iter(["session-A", "session-B"])
+
+    def initialize(_request: httpx.Request, payload: dict[str, Any]) -> httpx.Response:
+        result = {
+            "protocolVersion": "2025-06-18",
+            "capabilities": {"tools": {}, "tasks": {"requests": {"tools": {"call": {}}}}},
+            "serverInfo": {"name": "Fabric", "version": "1"},
+        }
+        return httpx.Response(
+            200,
+            headers={"Mcp-Session-Id": next(issued)},
+            json={"jsonrpc": "2.0", "id": payload["id"], "result": result},
+        )
+
+    server.overrides["initialize"] = initialize
+
+    class Named(Delegation):
+        def __init__(self, token: str) -> None:
+            super().__init__()
+            self.token = token
+
+        async def get_fabric_token(self) -> str:
+            return self.token
+
+    async def scenario() -> None:
+        await asyncio.gather(_query(Named("user-one-token")), _query(Named("user-two-token")))
+
+    asyncio.run(scenario())
+
+    sessions_by_user: dict[str, set[str]] = {}
+    for call in server.calls[1:]:
+        if call["method"] in {"tasks/get", "tools/call"}:
+            sessions_by_user.setdefault(call["headers"]["authorization"], set()).add(
+                call["headers"].get("mcp-session-id", "")
+            )
+    assert all(len(sessions) == 1 for sessions in sessions_by_user.values())
+    assert len(set().union(*sessions_by_user.values())) == 2
+
+
+def test_no_token_state_survives_the_call(monkeypatch: pytest.MonkeyPatch) -> None:
+    server = FakeServer()
+    clients = _install(monkeypatch, server)
+
+    asyncio.run(_query())
+
+    assert TOKEN.casefold() not in repr(vars(mcp)).casefold()
+    assert "authorization" not in clients[0].headers
+
+
+# --------------------------------------------------------------------------- #
+# RED (Plan 07): genuinely missing behaviour, asserted through query_data_agent
+# --------------------------------------------------------------------------- #
+
+AWAITING_PLAN_07 = pytest.mark.xfail(
+    strict=True,
+    reason=(
+        "Plan 07 has not yet added this behaviour to query_data_agent "
+        "(the existing client never retries, has no circuit and raises an unclassified error)"
+    ),
+)
+
+
+@AWAITING_PLAN_07
+def test_retry_allowlist_retries_only_transient_failures_within_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    server = FakeServer()
+    _install(monkeypatch, server)
+    outcomes = iter([httpx.Response(503), None])
+
+    def flaky(_request: httpx.Request, payload: dict[str, Any]) -> httpx.Response:
+        failure = next(outcomes)
+        return failure if failure is not None else _rpc(payload["id"], server.call_result)
+
+    server.overrides["tools/call"] = flaky
+
+    assert asyncio.run(_query()) == server.call_result
+    assert server.methods.count("tools/call") == 2  # exactly one bounded retry
+
+
+@AWAITING_PLAN_07
+def test_circuit_opens_after_repeated_failures_and_then_makes_zero_calls(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    server = FakeServer()
+    _install(monkeypatch, server)
+    server.overrides["tools/call"] = lambda _r, _p: httpx.Response(503)
+    delegation = Delegation()
+
+    async def scenario() -> None:
+        for _ in range(8):
+            with pytest.raises(DataAgentMcpUnavailable):
+                await _query(delegation)
+
+    asyncio.run(scenario())
+    token_calls, network_calls = delegation.calls, len(server.calls)
+
+    with pytest.raises(DataAgentMcpUnavailable):
+        asyncio.run(_query(delegation))
+
+    assert delegation.calls == token_calls, "open circuit must not request a delegated token"
+    assert len(server.calls) == network_calls, "open circuit must not reach the network"
+
+
+@AWAITING_PLAN_07
 @pytest.mark.parametrize(
     ("status", "expected"),
-    [(401, "denied"), (403, "denied"), (404, "unavailable")],
+    [(401, "denied"), (403, "denied"), (404, "unavailable"), (503, "unavailable")],
 )
-def test_client_maps_permanent_http_failures_to_closed_outcomes_without_retry(
-    plan07: Any, monkeypatch: pytest.MonkeyPatch, status: int, expected: str
+def test_failures_carry_a_closed_outcome_without_provider_detail(
+    monkeypatch: pytest.MonkeyPatch, status: int, expected: str
 ) -> None:
     server = FakeServer()
     _install(monkeypatch, server)
     server.overrides["tools/call"] = lambda _r, _p: httpx.Response(status, text="private detail")
 
-    outcome = asyncio.run(_run(plan07, _client(plan07), Delegation()))
+    with pytest.raises(DataAgentMcpUnavailable) as caught:
+        asyncio.run(_query())
 
-    assert outcome.outcome == expected and outcome.outcome in CLOSED_OUTCOMES
-    assert server.methods.count("tools/call") == 1
-    assert "private detail" not in repr(outcome)
-
-
-def test_retry_allowlist_retries_only_transient_failures_within_budget(
-    plan07: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    server = FakeServer()
-    _install(monkeypatch, server)
-    responses = iter([httpx.Response(503), httpx.Response(200, json={"jsonrpc": "2.0", "id": 5, "result": {}})])
-
-    def flaky(_request: httpx.Request, payload: dict[str, Any]) -> httpx.Response:
-        first = next(responses)
-        if first.status_code == 503:
-            return first
-        return _rpc(payload["id"], server.call_result)
-
-    server.overrides["tools/call"] = flaky
-
-    outcome = asyncio.run(_run(plan07, _client(plan07), Delegation()))
-
-    assert outcome.outcome == "ok"
-    assert server.methods.count("tools/call") == 2  # exactly one bounded retry
-
-
-@pytest.mark.parametrize("terminal", ["empty", "stale", "conflicting"])
-def test_empty_stale_and_conflicting_results_are_never_retried(
-    plan07: Any, monkeypatch: pytest.MonkeyPatch, terminal: str
-) -> None:
-    server = FakeServer()
-    _install(monkeypatch, server)
-    server.call_result = {"content": [], "isError": False, "structuredContent": {"status": terminal}}
-
-    outcome = asyncio.run(_run(plan07, _client(plan07), Delegation()))
-
-    assert outcome.outcome == terminal
+    outcome = getattr(caught.value, "outcome", None)
+    assert outcome == expected and outcome in CLOSED_OUTCOMES
+    assert "private detail" not in repr(caught.value)
     assert server.methods.count("tools/call") == 1
 
 
-def test_circuit_opens_after_repeated_failures_and_then_makes_zero_calls(
-    plan07: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    server = FakeServer()
-    _install(monkeypatch, server)
-    server.overrides["tools/call"] = lambda _r, _p: httpx.Response(503)
-    client = _client(plan07)
-    delegation = Delegation()
-
-    async def scenario() -> None:
-        for _ in range(8):
-            await _run(plan07, client, delegation)
-
-    asyncio.run(scenario())
-    token_calls, network_calls = delegation.calls, len(server.calls)
-
-    outcome = asyncio.run(_run(plan07, client, delegation))
-
-    assert outcome.outcome == "unavailable"
-    assert delegation.calls == token_calls, "open circuit must not request a delegated token"
-    assert len(server.calls) == network_calls, "open circuit must not reach the network"
-
-
-def test_caller_cancellation_yields_cancelled_outcome_after_task_cancel_and_cleanup(
-    plan07: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
+@AWAITING_PLAN_07
+def test_deadline_failure_carries_the_timeout_outcome(monkeypatch: pytest.MonkeyPatch) -> None:
     server = FakeServer(tasks=True)
-    clients = _install(monkeypatch, server)
+    _install(monkeypatch, server)
     server.call_result = _task("working", initial=True, pollIntervalMs=1000)
 
-    async def scenario() -> Any:
-        task = asyncio.create_task(_run(plan07, _client(plan07), Delegation(), timeout_seconds=0.15))
-        return await task
+    with pytest.raises(DataAgentMcpUnavailable) as caught:
+        asyncio.run(_query(timeout_seconds=0.15))
 
-    outcome = asyncio.run(scenario())
-
-    assert outcome.outcome in {"timeout", "cancelled"}
+    assert getattr(caught.value, "outcome", None) == "timeout"
     assert server.methods[-2:] == ["tasks/cancel", "DELETE"]
-    assert clients[0].is_closed and "authorization" not in clients[0].headers
-
-
-def test_client_instances_never_retain_a_token_between_requests(
-    plan07: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    server = FakeServer()
-    _install(monkeypatch, server)
-    client = _client(plan07)
-
-    asyncio.run(_run(plan07, client, Delegation()))
-
-    state = repr(vars(client)).casefold()
-    assert TOKEN.casefold() not in state and "bearer" not in state

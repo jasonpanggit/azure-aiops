@@ -236,7 +236,7 @@ def test_existing_evaluator_keeps_artifacts_honest_and_versioned(tmp_path: Path)
 
 
 @pytest.fixture
-def four_arm() -> Any:
+def four_arm(fakes: Any) -> Any:
     names = (
         "FOUR_ARMS",
         "load_four_arm_cases",
@@ -246,7 +246,7 @@ def four_arm() -> Any:
     )
     missing = [name for name in names if not hasattr(evaluator, name)]
     if missing:
-        pytest.xfail(f"Phase 03.8 production interface missing: scripts.evaluate_agents.{missing}")
+        fakes.expected_failure(f"Phase 03.8 production interface missing: scripts.evaluate_agents.{missing}")
     return evaluator
 
 

@@ -30,11 +30,13 @@ import json
 import logging
 import re
 from pathlib import Path
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, Self
 
 import httpx
 import pytest
 
+from api import fabric_iq_auth
 from api.delegated_identity import DelegatedFabricUserIdentity
 from api.rbac import Principal
 from api.scope import Scope
@@ -154,6 +156,121 @@ def test_terraform_defines_no_delegated_token_variable_or_secret() -> None:
         if pattern.search(path.read_text(encoding="utf-8")):
             offenders.append(path.name)
     assert offenders == []
+
+
+# --------------------------------------------------------------------------- #
+# GREEN: credential exclusion in the EXISTING dedicated-audience OBO exchange
+# (api.fabric_iq_auth), exercised with fake credentials -- no Entra call
+# --------------------------------------------------------------------------- #
+
+USER_ASSERTION = "synthetic-user-assertion-0123456789"
+CLIENT_ASSERTION = "synthetic-client-assertion-0123456789"
+_TENANT = "11111111-1111-4111-8111-111111111111"
+_CLIENT = "22222222-2222-4222-8222-222222222222"
+_IDENTITY = "33333333-3333-4333-8333-333333333333"
+
+
+class _FakeCredential:
+    """Async-context credential stand-in recording how it was used."""
+
+    instances: list[_FakeCredential] = []  # noqa: RUF012 (test double)
+
+    def __init__(self, *_args: Any, **kwargs: Any) -> None:
+        self.kwargs = kwargs
+        self.scopes: list[str] = []
+        _FakeCredential.instances.append(self)
+
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(self, *_exc: object) -> None:
+        return None
+
+
+def _delegation(**overrides: Any) -> Any:
+    values: dict[str, Any] = {
+        "tenant_id": _TENANT,
+        "client_id": _CLIENT,
+        "identity_client_id": _IDENTITY,
+        "user_assertion": USER_ASSERTION,
+        "audit_identity": DelegatedFabricUserIdentity(
+            principal_subject="user-1", tenant_id=_TENANT, object_id="44444444-4444-4444-8444-444444444444"
+        ),
+    }
+    values.update(overrides)
+    return fabric_iq_auth._FabricUserDelegation(**values)
+
+
+def _patch_credentials(monkeypatch: pytest.MonkeyPatch, *, obo_error: BaseException | None) -> None:
+    _FakeCredential.instances = []
+
+    class Identity(_FakeCredential):
+        async def get_token(self, scope: str) -> Any:
+            self.scopes.append(scope)
+            return SimpleNamespace(token=CLIENT_ASSERTION)
+
+    class Obo(_FakeCredential):
+        async def get_token(self, scope: str) -> Any:
+            self.scopes.append(scope)
+            if obo_error is not None:
+                raise obo_error
+            return SimpleNamespace(token="synthetic-fabric-token-0123456789")
+
+    monkeypatch.setattr(fabric_iq_auth, "ManagedIdentityCredential", Identity)
+    monkeypatch.setattr(fabric_iq_auth, "OnBehalfOfCredential", Obo)
+
+
+def test_existing_obo_exchange_is_single_use_and_requests_only_the_fabric_scope(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _patch_credentials(monkeypatch, obo_error=None)
+    delegation = _delegation()
+
+    token = asyncio.run(delegation.get_fabric_token())
+
+    assert token == "synthetic-fabric-token-0123456789"
+    scopes = [scope for credential in _FakeCredential.instances for scope in credential.scopes]
+    assert scopes == [fabric_iq_auth.FEDERATED_ASSERTION_SCOPE, fabric_iq_auth.FABRIC_TOKEN_SCOPE]
+    created = len(_FakeCredential.instances)
+    with pytest.raises(fabric_iq_auth.FabricDelegationUnavailable):
+        asyncio.run(delegation.get_fabric_token())
+    assert len(_FakeCredential.instances) == created, "a spent assertion must make zero further exchanges"
+
+
+def test_existing_obo_failure_never_echoes_the_user_or_client_assertion(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from azure.core.exceptions import ClientAuthenticationError
+
+    leaking = ClientAuthenticationError(message=f"AADSTS70000 assertion {USER_ASSERTION} {CLIENT_ASSERTION}")
+    _patch_credentials(monkeypatch, obo_error=leaking)
+
+    with caplog.at_level(logging.DEBUG), pytest.raises(fabric_iq_auth.FabricDelegationUnavailable) as caught:
+        asyncio.run(_delegation().get_fabric_token())
+
+    for secret in (USER_ASSERTION, CLIENT_ASSERTION):
+        assert secret not in str(caught.value) and secret not in repr(caught.value)
+        assert secret not in caplog.text
+    assert caught.value.__cause__ is None and caught.value.__context__ is None
+
+
+def test_existing_obo_delegation_retains_no_assertion_after_use_or_close() -> None:
+    delegation = _delegation()
+    delegation.close()
+
+    assert USER_ASSERTION not in repr(vars(delegation))
+    with pytest.raises(fabric_iq_auth.FabricDelegationUnavailable):
+        asyncio.run(delegation.get_fabric_token())
+
+
+def test_existing_obo_exchange_disables_http_retries_when_single_attempt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _patch_credentials(monkeypatch, obo_error=None)
+
+    asyncio.run(_delegation(single_attempt=True).get_fabric_token())
+
+    assert all(credential.kwargs.get("retry_total") == 0 for credential in _FakeCredential.instances)
 
 
 # --------------------------------------------------------------------------- #

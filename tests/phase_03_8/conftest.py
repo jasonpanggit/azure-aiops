@@ -16,18 +16,68 @@ the client under test.
 
 Test modules obtain these helpers through the ``fakes`` fixture; importing a
 ``conftest`` module by name is ambiguous with ``tests/conftest.py``.
+
+Explicit phase-exit check
+-------------------------
+Expected-failure reporting keeps ordinary CI green while contracts are red.  That
+is deliberate, but it means a green CI run says nothing about whether the phase
+is *done*.  Set ``PHASE_03_8_EXIT=1`` to turn every expected failure in this
+directory into a hard failure:
+
+* the imperative helper (:func:`expected_failure`, used by
+  :func:`require_interface` and the fixtures) calls ``pytest.fail`` instead of
+  ``pytest.xfail``;
+* ``pytest_collection_modifyitems`` strips every ``xfail`` mark (strict or not,
+  function-, class- or module-level) from tests under this directory, so the
+  test body runs and its real assertion failure is reported.
+
+Usage: ``PHASE_03_8_EXIT=1 pytest tests/phase_03_8`` must exit 0 before Phase
+03.8 may be declared complete.  ``test_phase_exit.py`` proves the switch works.
+Failures raised from a fixture are reported by pytest as errors, not failures;
+both are non-zero outcomes.
 """
 
 from __future__ import annotations
 
 import importlib
+import os
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from pathlib import Path
 from types import ModuleType, SimpleNamespace
-from typing import Any
+from typing import Any, NoReturn
 
 import pytest
+
+PHASE_EXIT_ENV = "PHASE_03_8_EXIT"
+_THIS_DIR = Path(__file__).resolve().parent
+
+
+def phase_exit_enabled() -> bool:
+    """True when the explicit phase-exit check is requested (``PHASE_03_8_EXIT=1``)."""
+
+    return os.environ.get(PHASE_EXIT_ENV, "").strip() == "1"
+
+
+def expected_failure(reason: str) -> NoReturn:
+    """Report a red contract: an expected failure normally, a hard failure on phase exit."""
+
+    if phase_exit_enabled():
+        pytest.fail(f"{PHASE_EXIT_ENV}=1: unmet Phase 03.8 contract: {reason}", pytrace=False)
+    pytest.xfail(reason)
+
+
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """Under ``PHASE_03_8_EXIT=1`` remove every xfail mark from this directory's tests."""
+
+    if not phase_exit_enabled():
+        return
+    for item in items:
+        if _THIS_DIR not in Path(str(item.path)).resolve().parents:
+            continue
+        for node in item.listchain():
+            node.own_markers[:] = [mark for mark in node.own_markers if mark.name != "xfail"]
 
 SEED_ID = (
     "/subscriptions/sub-a/resourceGroups/rg-a/providers/"
@@ -69,21 +119,26 @@ def require_interface(module_name: str, *names: str) -> ModuleType:
     """Import a production module and require that it exports ``names``.
 
     A missing module/symbol is the intended RED state: the test is reported as an
-    expected failure (``pytest.xfail``) whose reason names exactly what Phase 03.8
-    must still deliver.  Once the interface exists this helper returns the module
-    and the test body runs normally.  An unrelated ``ModuleNotFoundError`` (a typo
-    or a missing third-party dependency) is re-raised, never masked as xfail.
+    expected failure (:func:`expected_failure`) whose reason names exactly what
+    Phase 03.8 must still deliver, and as a hard failure under
+    ``PHASE_03_8_EXIT=1``.  Once the interface exists this helper returns the
+    module and the test body runs normally.  An unrelated ``ModuleNotFoundError``
+    (a typo or a missing third-party dependency) is re-raised, never masked.
+
+    Use this only for NEW native surfaces (native client/result, native rollout,
+    four-arm evaluation).  Behaviour that an EXISTING interface already implements
+    must be tested through that interface, not by pinning a proposed name.
     """
 
     try:
         module = importlib.import_module(module_name)
     except ModuleNotFoundError as exc:
         if exc.name is not None and module_name.startswith(exc.name):
-            pytest.xfail(f"Phase 03.8 production interface missing: module {module_name!r}")
+            expected_failure(f"Phase 03.8 production interface missing: module {module_name!r}")
         raise
     missing = [name for name in names if not hasattr(module, name)]
     if missing:
-        pytest.xfail(f"Phase 03.8 production interface missing: {module_name}.{missing}")
+        expected_failure(f"Phase 03.8 production interface missing: {module_name}.{missing}")
     return module
 
 
