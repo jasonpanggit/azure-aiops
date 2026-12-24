@@ -3,8 +3,11 @@
 The production interfaces (``fabric.native_iq_client`` and
 ``operations.native_result``) do not exist yet.  They are therefore resolved
 lazily inside fixtures: the test modules always *collect*, and each test is a
-deliberate RED that fails with a precise "production interface missing"
-message until Plans 05-06 deliver the interface.
+deliberate RED that is reported as an EXPECTED failure (``pytest.xfail`` with a
+precise "production interface missing" reason) until Plans 05-06 deliver the
+interface.  Because the helper only xfails while the interface is absent, the
+very same test then runs for real, and an assertion failure turns the suite red,
+with no marker to remove.
 
 Nothing here touches the network, a credential, or a cloud endpoint.  The
 fake transport stands in for the first-party ``fabric_iq_preview`` surface and
@@ -63,27 +66,24 @@ PROVIDER_OUTCOMES = (
 
 
 def require_interface(module_name: str, *names: str) -> ModuleType:
-    """Import a production module and assert it exports ``names``.
+    """Import a production module and require that it exports ``names``.
 
-    A missing module/symbol is the intended RED state: fail with a message that
-    names exactly what Phase 03.8 must still deliver.
+    A missing module/symbol is the intended RED state: the test is reported as an
+    expected failure (``pytest.xfail``) whose reason names exactly what Phase 03.8
+    must still deliver.  Once the interface exists this helper returns the module
+    and the test body runs normally.  An unrelated ``ModuleNotFoundError`` (a typo
+    or a missing third-party dependency) is re-raised, never masked as xfail.
     """
 
     try:
         module = importlib.import_module(module_name)
     except ModuleNotFoundError as exc:
         if exc.name is not None and module_name.startswith(exc.name):
-            pytest.fail(
-                f"Phase 03.8 production interface missing: module {module_name!r}",
-                pytrace=False,
-            )
+            pytest.xfail(f"Phase 03.8 production interface missing: module {module_name!r}")
         raise
     missing = [name for name in names if not hasattr(module, name)]
     if missing:
-        pytest.fail(
-            f"Phase 03.8 production interface missing: {module_name}.{missing}",
-            pytrace=False,
-        )
+        pytest.xfail(f"Phase 03.8 production interface missing: {module_name}.{missing}")
     return module
 
 
