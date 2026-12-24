@@ -63,6 +63,15 @@ SECRET_PATTERNS = (
 )
 
 
+AWAITING_PLAN_03 = pytest.mark.xfail(
+    strict=True,
+    reason=(
+        "Plan 03 has not yet implemented the gateway OBO branch (neither branch is implemented); "
+        "remove this marker when the gateway branch is selected and delivered"
+    ),
+)
+
+
 def _exists(rel: str) -> bool:
     return (ROOT / rel).exists()
 
@@ -177,12 +186,14 @@ def test_selected_files_would_be_validated_for_schema_and_content(tmp_path: Path
 # --------------------------------------------------------------------------- #
 
 
+@AWAITING_PLAN_03
 def test_selected_gateway_branch_has_the_exact_dedicated_files() -> None:
     _require_selected_gateway()
     assert all(_exists(rel) for rel in GATEWAY_PRODUCTION)
     assert not _exists(API_DELEGATION), "gateway selection forbids the API-branch file"
 
 
+@AWAITING_PLAN_03
 def test_selected_gateway_policy_is_wellformed_and_carries_no_credential() -> None:
     _require_selected_gateway()
     text = (ROOT / GATEWAY_XML).read_text(encoding="utf-8")
@@ -194,6 +205,7 @@ def test_selected_gateway_policy_is_wellformed_and_carries_no_credential() -> No
         assert not pattern.search(text)
 
 
+@AWAITING_PLAN_03
 def test_selected_gateway_policy_never_logs_or_traces_the_authorization_header() -> None:
     _require_selected_gateway()
     root = ElementTree.fromstring((ROOT / GATEWAY_XML).read_text(encoding="utf-8"))
@@ -208,6 +220,7 @@ def test_selected_gateway_policy_never_logs_or_traces_the_authorization_header()
             )
 
 
+@AWAITING_PLAN_03
 def test_selected_gateway_terraform_is_balanced_secret_free_and_additive_only() -> None:
     _require_selected_gateway()
     text = (ROOT / GATEWAY_TF).read_text(encoding="utf-8")
@@ -222,6 +235,7 @@ def test_selected_gateway_terraform_is_balanced_secret_free_and_additive_only() 
     assert not re.search(r'variable\s+"[^"]*(token|secret|password)[^"]*"', text, re.IGNORECASE)
 
 
+@AWAITING_PLAN_03
 def test_selected_gateway_branch_leaves_shared_files_to_plan_36() -> None:
     """Branch files must not duplicate shared wiring that Plan 36 owns."""
 

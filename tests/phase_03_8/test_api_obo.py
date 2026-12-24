@@ -52,6 +52,15 @@ CREDENTIAL_FRAGMENTS = ("token", "secret", "password", "credential", "authorizat
 SYNTHETIC_ASSERTION = "synthetic-user-assertion-0123456789"
 
 
+AWAITING_PLAN_03 = pytest.mark.xfail(
+    strict=True,
+    reason=(
+        "Plan 03 has not yet implemented the API OBO branch (neither branch is implemented); "
+        "remove this marker when the API branch is selected and delivered"
+    ),
+)
+
+
 def _exists(rel: str) -> bool:
     return (ROOT / rel).exists()
 
@@ -207,12 +216,14 @@ def test_existing_delegation_errors_form_a_closed_hierarchy() -> None:
 # --------------------------------------------------------------------------- #
 
 
+@AWAITING_PLAN_03
 def test_selected_api_branch_defines_branch_neutral_assertion_and_provider(fakes: Any) -> None:
     _require_selected_api()
     fakes.require_interface("api.fabric_iq_auth", "FabricIQRequestAssertion")
     fakes.require_interface("api.fabric_iq_delegation", "FabricIQDelegationProvider")
 
 
+@AWAITING_PLAN_03
 def test_selected_api_assertion_carries_no_credential_field(fakes: Any) -> None:
     _require_selected_api()
     module = fakes.require_interface("api.fabric_iq_auth", "FabricIQRequestAssertion")
@@ -227,6 +238,7 @@ def test_selected_api_assertion_carries_no_credential_field(fakes: Any) -> None:
     assert "authorization" not in names
 
 
+@AWAITING_PLAN_03
 def test_selected_api_provider_is_request_scoped_and_disposable(fakes: Any) -> None:
     _require_selected_api()
     module = fakes.require_interface("api.fabric_iq_delegation", "FabricIQDelegationProvider")
@@ -240,6 +252,7 @@ def test_selected_api_provider_is_request_scoped_and_disposable(fakes: Any) -> N
     assert any("assertion" in name for name in inspect.signature(provider.__init__).parameters)
 
 
+@AWAITING_PLAN_03
 def test_selected_api_branch_source_is_secret_free_and_cache_free(fakes: Any) -> None:
     _require_selected_api()
     fakes.require_interface("api.fabric_iq_delegation", "FabricIQDelegationProvider")
@@ -250,6 +263,7 @@ def test_selected_api_branch_source_is_secret_free_and_cache_free(fakes: Any) ->
         assert "lru_cache" not in source and "functools.cache" not in source
 
 
+@AWAITING_PLAN_03
 def test_selected_api_branch_does_not_duplicate_shared_wiring(fakes: Any) -> None:
     _require_selected_api()
     fakes.require_interface("api.fabric_iq_delegation", "FabricIQDelegationProvider")

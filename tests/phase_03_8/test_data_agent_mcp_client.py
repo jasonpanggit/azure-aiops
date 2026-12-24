@@ -1,11 +1,14 @@
 """Complete user-delegated Data Agent MCP lifecycle contract (FIQ-02/FIQ-03).
 
 NAME CLASH NOTE: ``tests/test_data_agent_mcp_client.py`` (pre-03.8, 139 tests)
-shares this file's basename.  The plan fixes this file name, so with pytest's
-default ``prepend`` import mode the two cannot be collected in one invocation
-unless ``tests/phase_03_8`` is a package or ``--import-mode=importlib`` is used.
-Run this file on its own (or with ``--import-mode=importlib``); see the 03.8-15
-SUMMARY for the recorded deviation.
+shares this file's basename.  ``tests/phase_03_8/__init__.py`` makes this directory
+a package (modules import as ``phase_03_8.test_*``), which keeps the two modules
+distinct under pytest's default import mode.  Do not remove that ``__init__.py``.
+
+Reporting: RED contracts here are *expected failures* (``pytest.xfail`` from the
+shared ``require_interface`` helper), so the repository-wide CI run stays green
+while the contract is red.  They execute for real once Plan 07 delivers the
+interface.
 
 What is GREEN today
     A lifecycle *conformance* subset against the existing request-scoped

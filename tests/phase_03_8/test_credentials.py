@@ -161,6 +161,16 @@ def test_terraform_defines_no_delegated_token_variable_or_secret() -> None:
 # --------------------------------------------------------------------------- #
 
 
+AWAITING_PLAN_07 = pytest.mark.xfail(
+    strict=True,
+    reason=(
+        "Plan 07 has not yet deleted the pre-03.8 delegated-token path "
+        "(query_gold_grounding token=, FABRIC_DELEGATED_TOKEN); remove this marker when it does"
+    ),
+)
+
+
+@AWAITING_PLAN_07
 def test_legacy_gold_grounding_client_has_no_token_parameter() -> None:
     """RED until Plan 07 retires the one-shot synchronous client's ``token`` argument."""
 
@@ -168,6 +178,7 @@ def test_legacy_gold_grounding_client_has_no_token_parameter() -> None:
     assert not [name for name in parameters if "token" in name.casefold()]
 
 
+@AWAITING_PLAN_07
 def test_legacy_delegated_token_name_is_deleted_not_renamed() -> None:
     """RED until Plan 07 removes ``FABRIC_DELEGATED_TOKEN`` / ``fabric_delegated_token``."""
 

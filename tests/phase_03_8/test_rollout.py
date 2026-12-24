@@ -137,6 +137,16 @@ def test_cloud_plan_stage_enum_is_the_closed_pre_enabled_vocabulary() -> None:
 # --------------------------------------------------------------------------- #
 
 
+AWAITING_PLAN_09 = pytest.mark.xfail(
+    strict=True,
+    reason=(
+        "Plan 09 has not yet added the Phase 03.8 rollout stage vocabulary / kill switch to "
+        "infra/terraform/variables.tf; remove this marker when it does"
+    ),
+)
+
+
+@AWAITING_PLAN_09
 def test_terraform_defines_the_closed_phase_038_stage_vocabulary() -> None:
     text = VARIABLES_TF.read_text(encoding="utf-8")
     assert re.search(
@@ -144,6 +154,7 @@ def test_terraform_defines_the_closed_phase_038_stage_vocabulary() -> None:
     ), "Plan 09 must add the closed off/shadow/canary1/canary2/enabled stage variable"
 
 
+@AWAITING_PLAN_09
 def test_terraform_defines_an_independent_kill_switch_variable() -> None:
     text = VARIABLES_TF.read_text(encoding="utf-8")
     assert re.search(r'variable\s+"fabric_iq_[a-z_]*kill[a-z_]*"', text), "Plan 09 must add the kill switch variable"
