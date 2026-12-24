@@ -110,7 +110,7 @@ def neighbourhood_queries(subject: str, *, limit: int = MAX_NEIGHBOURS) -> dict[
     where = _subject_filter(subject)
     columns = (
         "a.resource_id AS a_id, a.name AS a_name, labels(a) AS a_labels, "
-        "labels(e) AS relationship, b.resource_id AS b_id, b.name AS b_name, "
+        "labels(e) AS edge_type, b.resource_id AS b_id, b.name AS b_name, "
         "labels(b) AS b_labels, b.ontology_version AS ontology_version"
     )
     return {
@@ -160,7 +160,7 @@ def parse_neighbourhood(
             b_id = str(row.get("b_id") or "")
             entry: dict[str, Any] = {
                 "direction": direction,
-                "relationship": _first_label(row.get("relationship")),
+                "relationship": _first_label(row.get("edge_type")),
                 "neighbour": {
                     "resource_id": b_id,
                     "name": str(row.get("b_name") or ""),

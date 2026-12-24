@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from types import SimpleNamespace
 from typing import Any
 
@@ -31,7 +32,7 @@ def _row(b_id: str, b_name: str, b_label: str, relationship: str, a_id: str = _V
         "a_id": a_id,
         "a_name": "vm1",
         "a_labels": ["VirtualMachine"],
-        "relationship": [relationship],
+        "edge_type": [relationship],
         "b_id": b_id,
         "b_name": b_name,
         "b_labels": [b_label],
@@ -54,6 +55,21 @@ def test_queries_filter_by_resource_id_or_name_and_are_bounded() -> None:
     by_name = neighbourhood_queries("VM1", limit=500)
     assert "lower(a.name) = 'vm1'" in by_name["outgoing"]
     assert by_name["outgoing"].endswith("LIMIT 50")
+
+
+def test_query_aliases_avoid_gql_reserved_words() -> None:
+    # The live GQL service rejected an alias named `relationship` with a syntax
+    # error, so the projection aliases stay on a known-good set.
+    queries = neighbourhood_queries("vm1")
+    aliases = {
+        alias
+        for text in queries.values()
+        for alias in re.findall(r" AS (\w+)", text)
+    }
+    assert aliases == {
+        "a_id", "a_name", "a_labels", "edge_type", "b_id", "b_name", "b_labels",
+        "ontology_version",
+    }
 
 
 @pytest.mark.parametrize(
