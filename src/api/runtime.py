@@ -13,6 +13,8 @@ the first request.
 
 from __future__ import annotations
 
+import asyncio
+import concurrent.futures
 import hashlib
 import json
 import logging
@@ -21,7 +23,7 @@ import os
 import re
 import threading
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from functools import cache
@@ -38,8 +40,12 @@ from fabric.config import (
     FabricRuntimeConfig,
     OntologyRuntimeConfig,
 )
+from fabric.data_agent_mcp_client import (
+    DataAgentMcpUnavailable,
+    WorkloadFabricToken,
+    query_data_agent_as_workload,
+)
 from fabric.dataset_mapper import ExposureOntologyMapper
-from fabric.gold_grounding_client import query_gold_grounding
 from fabric.runtime import FabricRuntime, build_runtime
 from fabric.sql_endpoint import require_exposure_ready
 from fabric_pipelines.gold_grounding_contract import parse_gold_grounded_findings
@@ -71,6 +77,7 @@ from intelligence.vulnerability.service import (
 )
 from onboarding.config import ConnectorConfig
 from onboarding.query_contract import QuerySpec
+from operations.fabric_iq_metrics import FabricIqMetrics
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -3132,6 +3139,44 @@ def _data_agent_findings_in_scope(
     return True
 
 
+def _run_coroutine_sync(factory: Callable[[], Awaitable[Any]]) -> Any:
+    """Run an async call from synchronous tool code, even inside a running loop."""
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(factory())
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        return pool.submit(lambda: asyncio.run(factory())).result()
+
+
+#: Observed Data Agent latency for one grounded question is about 45 s, so the
+#: default leaves headroom; the legacy 20 s client timeout could never succeed.
+_DEFAULT_DATA_AGENT_TIMEOUT_SECONDS = 90.0
+
+
+def _fabric_data_agent_timeout_seconds() -> float:
+    raw = os.environ.get("FABRIC_DATA_AGENT_TIMEOUT_SECONDS", "").strip()
+    if not raw:
+        return _DEFAULT_DATA_AGENT_TIMEOUT_SECONDS
+    try:
+        value = float(raw)
+    except ValueError:
+        return _DEFAULT_DATA_AGENT_TIMEOUT_SECONDS
+    if not math.isfinite(value) or not 1.0 <= value <= 300.0:
+        return _DEFAULT_DATA_AGENT_TIMEOUT_SECONDS
+    return value
+
+
+_FABRIC_IQ_METRICS: FabricIqMetrics | None = None
+
+
+def _fabric_iq_metrics() -> FabricIqMetrics:
+    global _FABRIC_IQ_METRICS
+    if _FABRIC_IQ_METRICS is None:
+        _FABRIC_IQ_METRICS = FabricIqMetrics()
+    return _FABRIC_IQ_METRICS
+
+
 def _load_fabric_iq_adapter() -> FabricIQToolAdapter | None:
     """Resolve optional semantic enrichment through the managed Fabric runtime.
 
@@ -3160,47 +3205,11 @@ def _load_fabric_iq_adapter() -> FabricIQToolAdapter | None:
     if use_data_agent and not data_agent_id:
         return None
     credential = build_credential(runtime.config.auth) if use_data_agent else None
+    token_provider = WorkloadFabricToken(credential) if use_data_agent else None
+    timeout_seconds = _fabric_data_agent_timeout_seconds()
+    metrics = _fabric_iq_metrics()
 
-    def query(kind: str, args: dict[str, Any], scope: Any) -> dict[str, Any]:
-        subject = str(args.get("subject") or "").strip()
-        if not subject:
-            raise ValueError("Ontology enrichment subject is required")
-        if use_data_agent:
-            generation_id = str(args.get("generation_id") or "").strip()
-            if not generation_id:
-                raise ValueError(
-                    "Fabric Data Agent grounding requires an immutable generation"
-                )
-            scoped_question = (
-                "Return line-delimited structured findings only. "
-                f"Review {kind} context for {subject}. "
-                f"Immutable generation: {generation_id}. "
-                f"Authorized scope: {json.dumps(scope.to_dict(), sort_keys=True)}."
-            )
-            token = credential.get_token(
-                "https://api.fabric.microsoft.com/.default"
-            ).token
-            result = query_gold_grounding(
-                workspace_id=runtime.config.workspace_id,
-                data_agent_id=data_agent_id,
-                tool_name=data_agent_tool,
-                question=scoped_question,
-                token=token,
-            )
-            findings = _data_agent_findings(result)
-            if not _data_agent_findings_in_scope(findings, scope):
-                raise PermissionError(
-                    "Fabric Data Agent evidence is outside the authorized scope"
-                )
-            return {
-                "data": {
-                    "findings": findings,
-                    "generation_id": generation_id,
-                },
-                "freshness": "generation-bound",
-                "authorization": "application-scope-checked",
-                "provenance": _FABRIC_DATA_AGENT_PROVENANCE,
-            }
+    def projection(kind: str, subject: str) -> dict[str, Any]:
         result = runtime.service.ontology_query(
             f"{kind} context for {subject}", entity=kind
         )
@@ -3211,6 +3220,96 @@ def _load_fabric_iq_adapter() -> FabricIQToolAdapter | None:
             "freshness": str(result.get("freshness") or "runtime"),
             "authorization": "scope-checked",
             "provenance": _ONTOLOGY_PROJECTION_PROVENANCE,
+            "source": _ONTOLOGY_PROJECTION_PROVENANCE,
+        }
+
+    def query(kind: str, args: dict[str, Any], scope: Any) -> dict[str, Any]:
+        subject = str(args.get("subject") or "").strip()
+        if not subject:
+            raise ValueError("Ontology enrichment subject is required")
+        if not use_data_agent:
+            started = time.monotonic()
+            result = projection(kind, subject)
+            metrics.record_call(
+                kind=kind,
+                provenance=_ONTOLOGY_PROJECTION_PROVENANCE,
+                outcome="ok",
+                duration_ms=(time.monotonic() - started) * 1000,
+            )
+            return result
+        generation_id = str(args.get("generation_id") or "").strip()
+        if not generation_id:
+            raise ValueError(
+                "Fabric Data Agent grounding requires an immutable generation"
+            )
+        scoped_question = (
+            "Return line-delimited structured findings only. "
+            f"Review {kind} context for {subject}. "
+            f"Immutable generation: {generation_id}. "
+            f"Authorized scope: {json.dumps(scope.to_dict(), sort_keys=True)}."
+        )
+        started = time.monotonic()
+
+        def elapsed_ms() -> float:
+            return (time.monotonic() - started) * 1000
+
+        try:
+            result = _run_coroutine_sync(
+                lambda: query_data_agent_as_workload(
+                    workspace_id=runtime.config.workspace_id,
+                    data_agent_id=data_agent_id,
+                    tool_name=data_agent_tool,
+                    question=scoped_question,
+                    token_provider=token_provider,
+                    timeout_seconds=timeout_seconds,
+                )
+            )
+            findings = _data_agent_findings(result)
+            if not _data_agent_findings_in_scope(findings, scope):
+                raise PermissionError(
+                    "Fabric Data Agent evidence is outside the authorized scope"
+                )
+        except PermissionError:
+            metrics.record_call(
+                kind=kind,
+                provenance=_FABRIC_DATA_AGENT_PROVENANCE,
+                outcome="denied",
+                duration_ms=elapsed_ms(),
+            )
+            raise
+        except (DataAgentMcpUnavailable, ValueError, TypeError, RuntimeError) as exc:
+            # Native evidence is enrichment only: fall back to the separately
+            # named OneLake projection instead of failing the investigation.
+            _LOGGER.warning(
+                "fabric_iq_native_unavailable_fallback kind=%s reason=%s",
+                kind,
+                type(exc).__name__,
+            )
+            fallback = projection(kind, subject)
+            fallback["fallback_from"] = _FABRIC_DATA_AGENT_PROVENANCE
+            metrics.record_call(
+                kind=kind,
+                provenance=_FABRIC_DATA_AGENT_PROVENANCE,
+                outcome="fallback",
+                duration_ms=elapsed_ms(),
+            )
+            return fallback
+        metrics.record_call(
+            kind=kind,
+            provenance=_FABRIC_DATA_AGENT_PROVENANCE,
+            outcome="ok",
+            duration_ms=elapsed_ms(),
+            citations=sum(len(item.get("citations") or []) for item in findings),
+        )
+        return {
+            "data": {
+                "findings": findings,
+                "generation_id": generation_id,
+            },
+            "freshness": "generation-bound",
+            "authorization": "application-scope-checked",
+            "provenance": _FABRIC_DATA_AGENT_PROVENANCE,
+            "source": _FABRIC_DATA_AGENT_PROVENANCE,
         }
 
     source = (

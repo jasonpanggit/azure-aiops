@@ -1560,3 +1560,65 @@ def test_client_close_is_attempted_even_if_the_deadline_has_expired() -> None:
         assert client.is_closed
 
     asyncio.run(run())
+
+
+def _workload_arguments(provider: object | None = None, **overrides: object) -> dict[str, Any]:
+    return {
+        "workspace_id": _WORKSPACE,
+        "data_agent_id": _AGENT,
+        "tool_name": _TOOL,
+        "question": "What changed?",
+        "token_provider": provider if provider is not None else _Delegation(),
+        **overrides,
+    }
+
+
+def test_workload_query_runs_the_documented_handshake_without_a_user_scope(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    server = _Server()
+    _install_transport(monkeypatch, server)
+    provider = _Delegation()
+
+    result = asyncio.run(mcp.query_data_agent_as_workload(**_workload_arguments(provider)))
+
+    assert result == server.call_result
+    assert provider.calls == 1
+    assert _methods(server) == [
+        "initialize",
+        "notifications/initialized",
+        "tools/list",
+        "server/discover",
+        "tools/call",
+        "DELETE",
+    ]
+    assert server.calls[0]["headers"]["authorization"] == f"Bearer {_TOKEN}"
+
+
+def test_user_path_still_rejects_a_restricted_scope_after_the_workload_split(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    server = _Server()
+    _install_transport(monkeypatch, server)
+    with pytest.raises(DataAgentMcpUnavailable, match="unrestricted"):
+        asyncio.run(
+            query_data_agent(
+                **_arguments(effective_scope=Scope.from_mapping({"subscription": ["sub-a"]}))
+            )
+        )
+    assert server.calls == []
+
+
+def test_workload_token_requests_the_fabric_scope_and_does_not_keep_the_token() -> None:
+    requested: list[tuple[object, ...]] = []
+
+    class Credential:
+        def get_token(self, *scopes: object) -> Any:
+            requested.append(scopes)
+            return type("Token", (), {"token": _TOKEN})()
+
+    provider = mcp.WorkloadFabricToken(Credential())
+
+    assert asyncio.run(provider.get_fabric_token()) == _TOKEN
+    assert requested == [("https://api.fabric.microsoft.com/.default",)]
+    assert _TOKEN not in repr(vars(provider))

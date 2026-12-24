@@ -29,7 +29,9 @@ __all__ = [
     "DEFAULT_DATA_AGENT_TIMEOUT_SECONDS",
     "DataAgentMcpUnavailable",
     "UserDelegation",
+    "WorkloadFabricToken",
     "query_data_agent",
+    "query_data_agent_as_workload",
 ]
 
 DEFAULT_DATA_AGENT_TIMEOUT_SECONDS = 60.0
@@ -64,6 +66,24 @@ class UserDelegation(Protocol):
 
 class DataAgentMcpUnavailable(RuntimeError):
     """The Data Agent request was denied, invalid, or unavailable."""
+
+
+class WorkloadFabricToken:
+    """Fabric token for the API's workload identity (not a user delegation).
+
+    Wraps a synchronous Azure credential. The token is requested per query for
+    ``https://api.fabric.microsoft.com/.default`` and is never stored.
+    """
+
+    def __init__(self, credential: object) -> None:
+        self._credential = credential
+
+    async def get_fabric_token(self) -> str:
+        access = await asyncio.to_thread(
+            self._credential.get_token,  # type: ignore[attr-defined]
+            "https://api.fabric.microsoft.com/.default",
+        )
+        return str(access.token)
 
 
 class _NetworkDeadlineTransport(httpx.AsyncBaseTransport):
@@ -479,10 +499,13 @@ class _Session:
         url: str,
         scope: Scope,
         before_network: Callable[[], bool] | None = None,
+        *,
+        enforce_scope: bool = True,
     ) -> None:
         self.client = client
         self.url = url
         self.scope = scope
+        self.enforce_scope = enforce_scope
         self.before_network = before_network
         self.session_id: str | None = None
         self.protocol_version: str | None = None
@@ -524,7 +547,7 @@ class _Session:
     ) -> dict[str, object] | None:
         if self.before_network is not None and not self.before_network():
             raise _Failure(_Reason.TIMEOUT)
-        if check_scope:
+        if check_scope and self.enforce_scope:
             _require_unrestricted(self.scope)
         async with self.client.stream(
             "POST", self.url, headers=self._headers(), json=payload
@@ -730,7 +753,66 @@ async def query_data_agent(
     timeout_seconds: float = DEFAULT_DATA_AGENT_TIMEOUT_SECONDS,
     before_network: Callable[[], bool] | None = None,
 ) -> dict[str, object]:
-    """Query one approved tool using a request-bound user's delegated access.
+    """Query one approved tool using a request-bound user's delegated access."""
+    return await _query_data_agent(
+        workspace_id=workspace_id,
+        data_agent_id=data_agent_id,
+        tool_name=tool_name,
+        question=question,
+        delegation=delegation,
+        effective_scope=effective_scope,
+        enforce_unrestricted_scope=True,
+        timeout_seconds=timeout_seconds,
+        before_network=before_network,
+    )
+
+
+async def query_data_agent_as_workload(
+    *,
+    workspace_id: str,
+    data_agent_id: str,
+    tool_name: str,
+    question: str,
+    token_provider: UserDelegation,
+    timeout_seconds: float = DEFAULT_DATA_AGENT_TIMEOUT_SECONDS,
+    before_network: Callable[[], bool] | None = None,
+) -> dict[str, object]:
+    """Query one approved tool with the API workload identity.
+
+    Microsoft documents that the published Data Agent MCP endpoint accepts a
+    service-principal token for ``https://api.fabric.microsoft.com/.default``
+    and applies that identity's permissions. The result is therefore not
+    user-isolated: the caller must filter every returned resource against the
+    request's authorized scope before use, and must treat it as enrichment
+    evidence only. The same handshake, deadline, task, cancellation and
+    cleanup lifecycle as :func:`query_data_agent` applies.
+    """
+    return await _query_data_agent(
+        workspace_id=workspace_id,
+        data_agent_id=data_agent_id,
+        tool_name=tool_name,
+        question=question,
+        delegation=token_provider,
+        effective_scope=Scope.unrestricted(),
+        enforce_unrestricted_scope=False,
+        timeout_seconds=timeout_seconds,
+        before_network=before_network,
+    )
+
+
+async def _query_data_agent(
+    *,
+    workspace_id: str,
+    data_agent_id: str,
+    tool_name: str,
+    question: str,
+    delegation: UserDelegation,
+    effective_scope: Scope,
+    enforce_unrestricted_scope: bool,
+    timeout_seconds: float,
+    before_network: Callable[[], bool] | None,
+) -> dict[str, object]:
+    """Run the MCP lifecycle against one approved Data Agent tool.
 
     The effective scope must be explicitly unrestricted: the Data Agent does
     not receive a source-enforceable restricted scope. The deadline covers
@@ -744,6 +826,11 @@ async def query_data_agent(
     propagates as :class:`asyncio.CancelledError`.
     """
     loop = asyncio.get_running_loop()
+
+    def require_scope() -> None:
+        if enforce_unrestricted_scope:
+            _require_unrestricted(effective_scope)
+
     started = loop.time()
     client: httpx.AsyncClient | None = None
     session: _Session | None = None
@@ -753,7 +840,7 @@ async def query_data_agent(
     failure: _Reason | None = None
 
     try:
-        _require_unrestricted(effective_scope)
+        require_scope()
         seconds = _validate_timeout(timeout_seconds)
         workspace, agent = _validate_targets(workspace_id, data_agent_id, tool_name)
         if not isinstance(question, str) or not question.strip():
@@ -773,7 +860,7 @@ async def query_data_agent(
             try:
                 async with asyncio.timeout_at(work_deadline):
                     token = await _delegated_token(delegation)
-                    _require_unrestricted(effective_scope)
+                    require_scope()
                     headers = {
                         "Authorization": f"Bearer {token}",
                         "Accept": "application/json, text/event-stream",
@@ -797,9 +884,15 @@ async def query_data_agent(
                     )
                     headers.clear()
                     token = None
-                    session = _Session(client, url, effective_scope, before_network)
+                    session = _Session(
+                        client,
+                        url,
+                        effective_scope,
+                        before_network,
+                        enforce_scope=enforce_unrestricted_scope,
+                    )
                     result = await session.query(tool_name, question)
-                    _require_unrestricted(effective_scope)
+                    require_scope()
                     if loop.time() >= work_deadline or (
                         before_network is not None and not before_network()
                     ):
@@ -812,7 +905,7 @@ async def query_data_agent(
                     if client is not None:
                         client.headers.pop("Authorization", None)
                         await _close_client(client, deadline=deadline, budget=cleanup_budget)
-            _require_unrestricted(effective_scope)
+            require_scope()
     except _Failure as exc:
         failure = exc.reason
     except (TimeoutError, httpx.TimeoutException):
