@@ -3154,6 +3154,26 @@ def _run_coroutine_sync(factory: Callable[[], Awaitable[Any]]) -> Any:
 _DEFAULT_DATA_AGENT_TIMEOUT_SECONDS = 90.0
 
 
+def _published_ontology_generation(runtime: Any) -> str:
+    """Identify the published ontology generation the Data Agent evidence binds to.
+
+    The API's tool context carries no generation selection in the Fabric-backed
+    runtime, so the immutable identity comes from the semantic service: a
+    content-derived version of the latest completed ontology publication. An
+    unversioned or unreadable service yields no generation and the caller
+    fails closed.
+    """
+    service = getattr(runtime, "service", None)
+    reader = getattr(service, "semantic_version", None)
+    if not callable(reader):
+        return ""
+    try:
+        version = str(reader() or "").strip()
+    except (LookupError, OSError, RuntimeError, TypeError, ValueError):
+        return ""
+    return "" if version in {"", "semantic-unversioned"} else version
+
+
 def _fabric_data_agent_timeout_seconds() -> float:
     raw = os.environ.get("FABRIC_DATA_AGENT_TIMEOUT_SECONDS", "").strip()
     if not raw:
@@ -3238,6 +3258,8 @@ def _load_fabric_iq_adapter() -> FabricIQToolAdapter | None:
             )
             return result
         generation_id = str(args.get("generation_id") or "").strip()
+        if not generation_id:
+            generation_id = _published_ontology_generation(runtime)
         if not generation_id:
             raise ValueError(
                 "Fabric Data Agent grounding requires an immutable generation"
