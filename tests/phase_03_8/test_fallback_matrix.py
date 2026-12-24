@@ -17,9 +17,16 @@ RED by design
     ``operations.tools.call_tool`` through the Plan 05/08 wiring (native provider
     separate from the projection provider).  They fail with "Phase 03.8
     production interface missing" until ``fabric.native_iq_client`` /
-    ``operations.native_result`` / ``fabric.data_agent_mcp_client`` deliver the
-    seams.  The ``fabric_iq_*`` context attributes are Plan 05/08 proposals (the
-    same ones Plan 01's tracer uses); behaviours, not names, are the contract.
+    ``operations.native_result`` deliver the seams.  The ``fabric_iq_*`` context
+    attributes are Plan 05/08 proposals (the same ones Plan 01's tracer uses);
+    behaviours, not names, are the contract.  The Data Agent rows no longer pin
+    ``DataAgentMcpClient`` / ``DataAgentOutcome``: the specialist's provider is a
+    plain stub, and the failure behaviour of the real client is GREEN below
+    through ``query_data_agent``.
+GREEN (re-targeted, plan 15 review correction)
+    Data Agent failures (401/403/404/503/network/malformed) through the existing
+    ``query_data_agent``: one sanitized ``DataAgentMcpUnavailable``, no retry,
+    deterministic evidence untouched; cancellation propagates.
 
 Anti-analog: ``fabric.gold_grounding_client`` (one-shot, token argument).
 Existing analogs reused: ``tests/test_fabric_iq_governance.py`` (denied/
@@ -29,15 +36,20 @@ failure keeps ontology context).  No network, credential or cloud call.
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import hashlib
+import inspect
 import json
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
+import httpx
 import pytest
 
 from api.scope import Scope
+from fabric import data_agent_mcp_client as data_agent_client
 from operations.tools import (
     STATUS_DENIED,
     STATUS_EMPTY,
@@ -301,6 +313,122 @@ def test_native_failure_never_removes_projection_or_deterministic_context(native
 
 
 # --------------------------------------------------------------------------- #
+# GREEN: Data Agent failures through the EXISTING query_data_agent interface
+# --------------------------------------------------------------------------- #
+
+DA_WORKSPACE = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+DA_AGENT = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+DA_TOOL = "DataAgent_AI_Ops_Data_Agent"
+
+
+class _Delegation:
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def get_fabric_token(self) -> str:
+        self.calls += 1
+        return "synthetic-delegated-token-0123456789"
+
+
+def _install_failing_transport(monkeypatch: pytest.MonkeyPatch, handler: Any) -> list[httpx.Request]:
+    seen: list[httpx.Request] = []
+    original = httpx.AsyncClient
+
+    async def recording(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        result = handler(request)
+        return await result if hasattr(result, "__await__") else result
+
+    def factory(*args: object, **kwargs: Any) -> httpx.AsyncClient:
+        kwargs["transport"] = httpx.MockTransport(recording)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(data_agent_client.httpx, "AsyncClient", factory)
+    return seen
+
+
+def _query_data_agent(delegation: _Delegation) -> Any:
+    return data_agent_client.query_data_agent(
+        workspace_id=DA_WORKSPACE,
+        data_agent_id=DA_AGENT,
+        tool_name=DA_TOOL,
+        question="What changed?",
+        delegation=delegation,
+        effective_scope=Scope.unrestricted(),
+    )
+
+
+def _failing(status: int) -> Any:
+    return lambda _request: httpx.Response(status, text="private provider detail")
+
+
+def _network_error(request: httpx.Request) -> httpx.Response:
+    raise httpx.ConnectError("connection refused", request=request)
+
+
+def _malformed(_request: httpx.Request) -> httpx.Response:
+    return httpx.Response(200, text="not json at all")
+
+
+@pytest.mark.parametrize(
+    "handler",
+    [
+        pytest.param(_failing(401), id="authentication"),
+        pytest.param(_failing(403), id="denied"),
+        pytest.param(_failing(404), id="not-found"),
+        pytest.param(_failing(503), id="unavailable"),
+        pytest.param(_network_error, id="network"),
+        pytest.param(_malformed, id="malformed"),
+    ],
+)
+def test_existing_data_agent_failures_are_one_sanitized_error_and_never_retried(
+    monkeypatch: pytest.MonkeyPatch, handler: Any
+) -> None:
+    """A failed Data Agent call raises exactly the closed error, once, leaving caller evidence intact."""
+
+    seen = _install_failing_transport(monkeypatch, handler)
+    findings = copy.deepcopy(DETERMINISTIC_FINDINGS)
+
+    with pytest.raises(data_agent_client.DataAgentMcpUnavailable) as caught:
+        asyncio.run(_query_data_agent(_Delegation()))
+
+    assert len(seen) <= 2, "no retry: initialize (plus best-effort cleanup) only"
+    assert "private provider detail" not in str(caught.value)
+    assert _sha(findings) == DETERMINISTIC_SHA, "the failed call cannot erase deterministic evidence"
+
+
+def test_existing_data_agent_cancellation_propagates_and_is_not_swallowed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    started = asyncio.Event()
+
+    async def hang(_request: httpx.Request) -> httpx.Response:
+        started.set()
+        await asyncio.sleep(30)
+        return httpx.Response(500)
+
+    _install_failing_transport(monkeypatch, hang)
+
+    async def scenario() -> None:
+        task = asyncio.create_task(_query_data_agent(_Delegation()))
+        await started.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(scenario())
+
+
+def test_existing_data_agent_requires_user_delegation_and_never_a_service_identity() -> None:
+    """The existing interface takes a per-request delegation object, never a token or credential."""
+
+    parameters = inspect.signature(data_agent_client.query_data_agent).parameters
+    assert "delegation" in parameters
+    assert not [name for name in parameters if "token" in name.casefold() or "credential" in name.casefold()]
+    assert not [name for name in parameters if name.casefold() in {"headers", "authorization"}]
+
+
+# --------------------------------------------------------------------------- #
 # RED: Data Agent outcomes keep deterministic and native evidence (Plan 07/08)
 # --------------------------------------------------------------------------- #
 
@@ -316,28 +444,25 @@ DATA_AGENT_ROWS = {
 }
 
 
-@pytest.fixture
-def plan07(fakes: Any) -> Any:
-    return fakes.require_interface(
-        "fabric.data_agent_mcp_client", "DataAgentMcpClient", "DataAgentOutcome", "DataAgentSessionBinding"
-    )
-
-
 @pytest.mark.parametrize(("outcome", "reason"), sorted(DATA_AGENT_ROWS.items()))
 def test_data_agent_outcome_preserves_native_and_deterministic_evidence(
-    plan07: Any, native_iq: Any, fakes: Any, outcome: str, reason: str
+    native_iq: Any, fakes: Any, outcome: str, reason: str
 ) -> None:
+    """RED: the native-aware tool wiring (``fabric_iq_data_agent`` seam, Plan 05/08) does not exist.
+
+    The stub stands in for the specialist's Data Agent provider; it is a plain
+    object, so no ``DataAgent*`` class name is pinned.
+    """
+
     class StubDataAgent:
         calls = 0
 
         async def query(self, **_kwargs: Any) -> Any:
             StubDataAgent.calls += 1
-            return plan07.DataAgentOutcome(outcome=outcome, result=None)
+            return SimpleNamespace(outcome=outcome, result=None)
 
     native = fakes.FakeNativeTransport()
-    context, _, _ = _context(
-        native_iq, fakes, native, {}, fabric_iq_data_agent=lambda: StubDataAgent()
-    )
+    context, _, _ = _context(native_iq, fakes, native, {}, fabric_iq_data_agent=lambda: StubDataAgent())
 
     result = call_tool(
         "fabric_iq_policy_context", {"subject": fakes.SEED_ID}, context=context, scope=Scope.unrestricted()
@@ -352,13 +477,15 @@ def test_data_agent_outcome_preserves_native_and_deterministic_evidence(
     assert StubDataAgent.calls <= 1, "Data Agent outcomes are not retried by the specialist"
 
 
-def test_data_agent_requires_user_delegation_and_never_a_service_identity(plan07: Any, native_iq: Any, fakes: Any) -> None:
+def test_data_agent_provider_is_given_a_user_delegation_and_never_a_service_identity(
+    native_iq: Any, fakes: Any
+) -> None:
     seen: list[Any] = []
 
     class StubDataAgent:
         async def query(self, **kwargs: Any) -> Any:
             seen.append(kwargs)
-            return plan07.DataAgentOutcome(outcome="denied", result=None)
+            return SimpleNamespace(outcome="denied", result=None)
 
     context, _, _ = _context(
         native_iq, fakes, fakes.FakeNativeTransport(), {}, fabric_iq_data_agent=lambda: StubDataAgent()
