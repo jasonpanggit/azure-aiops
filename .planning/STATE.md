@@ -1,7 +1,7 @@
 ---
 gsd_state_version: "1.0"
 milestone: v1.0
-current_plan: Phase 4 milestone target; active work is Fabric publication and reader prerequisite repair
+current_plan: Phase 4 milestone target; Phase 03.7 dev work closed, release gates open
 status: in_progress
 stopped_at: Phase 4 context captured; offline implementation authorized after verified Git integration. Phase 3 remains human_needed for live UAT.
 last_updated: "2026-12-23T08:23:46.026Z"
@@ -23,9 +23,14 @@ current_phase_name: Domain Coverage and Operational Twin
 
 **Milestone position:** integrated domain coverage and operational-twin
 validation (Phase 4), followed by controlled pilot readiness (Phase 5).
-**Active engineering work:** the Fabric publication/read-path prerequisite
+**Engineering work at this checkpoint:** the Fabric publication/read-path prerequisite
 repair referred to as Phase 03.7 in the older working branch. These are not
 claims that Phase 4 or the pilot is complete.
+
+**Phase 03.7 disposition (2026-12-27):** Dev work closed at the operator's
+direction; formal release and production gates remain open. See the
+[closeout record](phases/03.7-fabric-publication-decoupling-and-query-scale/03.7-RECONCILIATION.md#dev-only-closeout-2026-12-27).
+This does not advance Phase 4 or satisfy its entry gates.
 
 | Work item | Confirmed state | Completion condition |
 |---|---|---|
