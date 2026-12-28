@@ -17,14 +17,22 @@ provider "azurerm" {
 
 variable "subscription_id" {
   type        = string
-  description = "Approved DEV subscription."
-  default     = "890c9bfc-d09c-4143-9ce5-465e75e3eecc"
+  description = "Approved DEV subscription. Required; supply through a tfvars file or TF_VAR_subscription_id."
+
+  validation {
+    condition     = can(regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$", var.subscription_id)) && var.subscription_id != "00000000-0000-0000-0000-000000000000"
+    error_message = "subscription_id must be a nonzero GUID."
+  }
 }
 
 variable "tenant_id" {
   type        = string
-  description = "Approved DEV tenant."
-  default     = "262a3a77-7d74-4684-8937-897d98d2a17a"
+  description = "Approved DEV tenant. Required; supply through a tfvars file or TF_VAR_tenant_id."
+
+  validation {
+    condition     = can(regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$", var.tenant_id)) && var.tenant_id != "00000000-0000-0000-0000-000000000000"
+    error_message = "tenant_id must be a nonzero GUID."
+  }
 }
 
 locals {

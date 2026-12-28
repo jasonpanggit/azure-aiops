@@ -43,7 +43,7 @@ fabric:
           cadence_minutes: 60
   auth:
     mode: service_principal
-    tenant_id: ffc83107-fcc0-4d2e-8798-d582da36505e
+    tenant_id: <TENANT_ID>
     client_id: 306c1437-0e7d-43bd-940b-79b878166331
     client_secret_env: AZURE_CLIENT_SECRET
     managed_identity_client_id: ''
@@ -81,7 +81,7 @@ fabric:
   relationship_suggestion_agent:
     item_id: 3b346ed2-1ed2-4f41-8e9c-bfa152855a8b
     display_name: relationship_suggestion_agent
-  source_data_root: /Users/jasonmba/workspace/azure-aiops/.aiops-local/connections/local-spn
+  source_data_root: <repo>/.aiops-local/connections/local-spn
   registration_attempts: 20
   patch_policies:
   - name: Production baseline

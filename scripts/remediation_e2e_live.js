@@ -6,11 +6,21 @@ const fs = require("node:fs");
   const webUrl = "https://aiops-dev-web.greenpond-732382e3.australiaeast.azurecontainerapps.io/remediation";
   const arcDemoTarget = process.env.TARGET_ARC === "1";
   const apiScope = "api://306c1437-0e7d-43bd-940b-79b878166331/.default";
-  const tenantId = "ffc83107-fcc0-4d2e-8798-d582da36505e";
+  const tenantId = process.env.AIOPS_DEPLOYMENT_TENANT_ID;
+  if (
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(tenantId || "") ||
+    /^0{8}-0{4}-0{4}-0{4}-0{12}$/.test(tenantId)
+  ) {
+    throw new Error("AIOPS_DEPLOYMENT_TENANT_ID must be set to the nonzero deployment tenant GUID");
+  }
   const clientId = "306c1437-0e7d-43bd-940b-79b878166331";
   const token = execFileSync("az", [
     "account", "get-access-token", "--scope", apiScope, "--query", "accessToken", "-o", "tsv",
   ], { encoding: "utf8" }).trim();
+  const tokenTenant = JSON.parse(Buffer.from(token.split(".")[1], "base64url").toString("utf8")).tid;
+  if (String(tokenTenant || "").toLowerCase() !== tenantId.toLowerCase()) {
+    throw new Error("Azure CLI token tenant does not match AIOPS_DEPLOYMENT_TENANT_ID");
+  }
   const homeAccountId = `authorized-operator.${tenantId}`;
   const environment = "login.microsoftonline.com";
   const accountKey = `msal.3|${homeAccountId}|${environment}|${tenantId}`.toLowerCase();

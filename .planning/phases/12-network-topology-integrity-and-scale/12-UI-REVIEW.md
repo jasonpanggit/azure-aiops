@@ -874,7 +874,7 @@ The full web run retains the existing non-failing Vite CJS notice. No source,
 test, TypeScript, ESLint, hygiene, or diff failure remains.
 
 All final verification commands ran in the user-supplied isolated worktree
-`/Users/jasonmba/workspace/copilot-worktrees/azure-aiops/jasonpanggit-potential-broccoli`
+`~/workspace/copilot-worktrees/azure-aiops/jasonpanggit-potential-broccoli`
 against source HEAD `207c7c78`.
 
 ### Exact final verification commands

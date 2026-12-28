@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import functools
 import hashlib
 import json
 import os
@@ -19,6 +20,7 @@ from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
+from uuid import UUID
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 for import_root in (REPO_ROOT, REPO_ROOT / "src"):
@@ -41,8 +43,33 @@ DEFAULT_WRITE_SKILL_ARTIFACT = (
     REPO_ROOT
     / "infra/sre-agent/skills/aiops-install-selected-patches-v1/SKILL.md"
 )
-SUBSCRIPTION_ID = "a87a8e64-a52a-4aa8-a760-5e8919d23cd1"
-TENANT_ID = "ffc83107-fcc0-4d2e-8798-d582da36505e"
+def _configured_uuid(name: str) -> str:
+    """Return the configured nonzero UUID, or "" when unset or invalid."""
+    try:
+        identifier = UUID(os.environ.get(name, "").strip())
+    except ValueError:
+        return ""
+    return str(identifier) if identifier.int else ""
+
+
+SUBSCRIPTION_ID = _configured_uuid("AIOPS_SRE_AGENT_SUBSCRIPTION_ID")
+TENANT_ID = _configured_uuid("AIOPS_SRE_AGENT_TENANT_ID")
+
+
+def _requires_target(function: Callable[..., Any]) -> Callable[..., Any]:
+    """Refuse to validate against an unconfigured tenant or subscription."""
+
+    @functools.wraps(function)
+    def guarded(*args: Any, **kwargs: Any) -> Any:
+        if not SUBSCRIPTION_ID or not TENANT_ID:
+            raise ReadinessError(
+                "AIOPS_SRE_AGENT_TENANT_ID and AIOPS_SRE_AGENT_SUBSCRIPTION_ID "
+                "must be configured as UUIDs"
+            )
+        return function(*args, **kwargs)
+
+    return guarded
+
 AGENT_RESOURCE_ID = (
     f"/subscriptions/{SUBSCRIPTION_ID}/resourceGroups/rg-sredemo-dev"
     "/providers/Microsoft.App/agents/sre-agent-sredemo"
@@ -603,6 +630,7 @@ def validate_rbac_evidence(
     return result
 
 
+@_requires_target
 def _validate_rbac_contract(
     payload: Mapping[str, Any],
     *,
@@ -969,6 +997,7 @@ def _next_commands(
     ]
 
 
+@_requires_target
 def build_rbac_evidence(
     *,
     visible_subscription_ids: Sequence[str],
@@ -1002,6 +1031,7 @@ def build_rbac_evidence(
     }
 
 
+@_requires_target
 def _collect_live_rbac_evidence(
     runner: CommandRunner,
     *,
@@ -1314,6 +1344,7 @@ def collect_live_predeploy(
     return report
 
 
+@_requires_target
 def collect_live_canary(
     *,
     runner: CommandRunner,
@@ -1393,6 +1424,7 @@ def collect_live_canary(
     return report
 
 
+@_requires_target
 def validate_container_app_state(
     payload: Mapping[str, Any],
     *,
@@ -1801,6 +1833,7 @@ def _assert_read_only_az_argv(argv: Sequence[str]) -> None:
         raise ReadinessError("live collector command contains a write-capable verb")
 
 
+@_requires_target
 def _role_definition_query_scope(role_definition_id: str) -> str:
     marker = "/providers/Microsoft.Authorization/roleDefinitions/"
     marker_index = role_definition_id.casefold().find(marker.casefold())
@@ -2012,6 +2045,7 @@ def _index_assignment_captures(
     return indexed, referenced_role_ids
 
 
+@_requires_target
 def _require_exact_role(
     definitions: Mapping[str, Mapping[str, Any]],
     name: str,
@@ -2064,6 +2098,7 @@ def _grants_any(grants: Sequence[str], required: frozenset[str]) -> bool:
     )
 
 
+@_requires_target
 def _target_scope(value: object) -> str:
     target = _arm_id(value, "target prefix")
     parts = target.strip("/").split("/")
@@ -2279,6 +2314,7 @@ def _offline_rbac_evidence(payload: Mapping[str, Any]) -> Mapping[str, Any]:
     return payload
 
 
+@_requires_target
 def _load_assignment_specs(
     values: Sequence[str],
     *,

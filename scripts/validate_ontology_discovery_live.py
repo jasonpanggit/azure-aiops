@@ -489,6 +489,7 @@ def resolve_deployment_targets(
         or environment.get("AIOPS_AZURE_SUBSCRIPTION_ID")
         or _terraform_value(outputs, "subscription_id")
         or str(capacity.get("subscription_id") or "")
+        or environment.get("AIOPS_DEPLOYMENT_SUBSCRIPTION_ID", "")
     )
     values = {
         "subscription_id": subscription_id,

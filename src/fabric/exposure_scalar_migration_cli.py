@@ -12,6 +12,7 @@ from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 import httpx
 from azure.core import MatchConditions
@@ -39,7 +40,6 @@ from storage.onelake_writer import OneLakeWriter
 WORKSPACE = "2c1fea36-104d-4c26-86db-12e09e432b41"
 LAKEHOUSE = "f995229d-970e-44ec-8af5-df9e25261d19"
 NATIVE_ITEM = "bb479201-8ab1-4fde-ab6c-9f9a16477115"
-TENANT = "262a3a77-7d74-4684-8937-897d98d2a17a"
 SOURCE_POINTER = "Files/aiops/current.json"
 CATALOG = "Files/ontology/metadata/catalog.json"
 _EVIDENCE_PREFIX = "Files/aiops/validation/native-scalar/"
@@ -204,6 +204,18 @@ def validate_request(request: Mapping[str, Any], env: Mapping[str, str]) -> None
         raise ValueError("Version-pinned maintenance products require a different publication plan")
 
 
+def _expected_tenant(environment: Mapping[str, str] | None = None) -> str:
+    """Return the configured deployment tenant; unset or invalid fails closed."""
+    values = os.environ if environment is None else environment
+    try:
+        tenant = UUID(str(values.get("AIOPS_DEPLOYMENT_TENANT_ID") or "").strip())
+    except ValueError as exc:
+        raise ValueError("Deployment tenant is not configured") from exc
+    if not tenant.int:
+        raise ValueError("Deployment tenant is not configured")
+    return str(tenant)
+
+
 def validate_identity_token(token: str, request: Mapping[str, Any]) -> None:
     """Check claims of the SDK-obtained MI token without persisting its secret."""
     # This is not JWT authentication: Azure Identity obtained the token from MI.
@@ -211,7 +223,7 @@ def validate_identity_token(token: str, request: Mapping[str, Any]) -> None:
     encoded = token.split(".")[1]
     claims = json.loads(base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4)))
     if (
-        claims.get("tid") != TENANT
+        str(claims.get("tid") or "").casefold() != _expected_tenant()
         or claims.get("oid") != request["publisher_object_id"]
         or (claims.get("appid") or claims.get("azp")) != request["publisher_client_id"]
         or claims.get("aud") not in (

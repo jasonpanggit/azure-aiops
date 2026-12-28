@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
+from uuid import UUID
 
 from pydantic import (
     BaseModel,
@@ -78,14 +79,12 @@ _EXPECTED_AGENTS = {
     "vulnerability": ("aiops-vulnerability-agent", "17"),
 }
 _EXPECTED_ENVIRONMENT = {
-    "AIOPS_DEPLOYMENT_TENANT_ID": "ffc83107-fcc0-4d2e-8798-d582da36505e",
-    "AIOPS_DEPLOYMENT_SUBSCRIPTION_ID": "a87a8e64-a52a-4aa8-a760-5e8919d23cd1",
     "AIOPS_DEPLOYMENT_RESOURCE_GROUP": "aiops-dev-rg",
     "AIOPS_DEPLOYMENT_APP": "aiops-dev-api",
     "AIOPS_DEPLOYMENT_ENVIRONMENT": "dev",
     "AIOPS_DEPLOYMENT_REGION": "australiaeast",
     "AIOPS_FOUNDRY_PROJECT_RESOURCE_ID": (
-        "/subscriptions/a87a8e64-a52a-4aa8-a760-5e8919d23cd1/"
+        "/subscriptions/<SUBSCRIPTION_ID>/"
         "resourceGroups/aiops-dev-rg/providers/Microsoft.CognitiveServices/"
         "accounts/aiops-dev-foundry/projects/aiops-dev-ops"
     ),
@@ -221,6 +220,79 @@ class DefaultAuthorizationScope(_StrictModel):
                 "default authorization scope differs from the reviewed boundary"
             )
         return self
+
+
+TENANT_PLACEHOLDER = "<TENANT_ID>"
+SUBSCRIPTION_PLACEHOLDER = "<SUBSCRIPTION_ID>"
+
+
+def _deployment_identity(
+    environment: Mapping[str, str] | None = None,
+) -> tuple[str, str]:
+    """Return the configured tenant and subscription; unset or invalid fails closed."""
+
+    values = os.environ if environment is None else environment
+    identifiers: list[str] = []
+    for name in ("AIOPS_DEPLOYMENT_TENANT_ID", "AIOPS_DEPLOYMENT_SUBSCRIPTION_ID"):
+        try:
+            identifier = UUID(str(values.get(name) or "").strip())
+        except ValueError:
+            raise ValueError(f"{name} must be configured as a UUID") from None
+        if not identifier.int:
+            raise ValueError(f"{name} must be configured as a nonzero UUID")
+        identifiers.append(str(identifier))
+    return identifiers[0], identifiers[1]
+
+
+def _resolve_identity(value: str, tenant: str, subscription: str) -> str:
+    return value.replace(TENANT_PLACEHOLDER, tenant).replace(
+        SUBSCRIPTION_PLACEHOLDER, subscription
+    )
+
+
+def _expected_target_and_project() -> tuple[DeploymentTarget, FoundryProject]:
+    tenant, subscription = _deployment_identity()
+    target = DeploymentTarget(
+        tenant_id=tenant,
+        subscription_id=subscription,
+        resource_group=_EXPECTED_ENVIRONMENT["AIOPS_DEPLOYMENT_RESOURCE_GROUP"],
+        app=_EXPECTED_ENVIRONMENT["AIOPS_DEPLOYMENT_APP"],
+        environment=_EXPECTED_ENVIRONMENT["AIOPS_DEPLOYMENT_ENVIRONMENT"],
+        region=_EXPECTED_ENVIRONMENT["AIOPS_DEPLOYMENT_REGION"],
+    )
+    project = FoundryProject(
+        resource_id=_resolve_identity(
+            _EXPECTED_ENVIRONMENT["AIOPS_FOUNDRY_PROJECT_RESOURCE_ID"],
+            tenant,
+            subscription,
+        ),
+        name=_EXPECTED_ENVIRONMENT["AIOPS_FOUNDRY_PROJECT_NAME"],
+        endpoint=_EXPECTED_ENVIRONMENT["AIOPS_FOUNDRY_ACCOUNT_ENDPOINT"],
+    )
+    return target, project
+
+
+def _resolved_manifest_values(
+    target: DeploymentTarget, project: FoundryProject
+) -> tuple[DeploymentTarget, FoundryProject]:
+    tenant, subscription = _deployment_identity()
+    return (
+        target.model_copy(
+            update={
+                "tenant_id": _resolve_identity(target.tenant_id, tenant, subscription),
+                "subscription_id": _resolve_identity(
+                    target.subscription_id, tenant, subscription
+                ),
+            }
+        ),
+        project.model_copy(
+            update={
+                "resource_id": _resolve_identity(
+                    project.resource_id, tenant, subscription
+                )
+            }
+        ),
+    )
 
 
 class DeploymentTarget(_StrictModel):
@@ -392,22 +464,13 @@ class CanaryAuthorizationManifest(_StrictModel):
                 raise ValueError(f"{name} must be UTC")
         if not self.issued_at <= self.not_before < self.expires_at:
             raise ValueError("authorization window is invalid")
-        expected_target = DeploymentTarget(
-            tenant_id=_EXPECTED_ENVIRONMENT["AIOPS_DEPLOYMENT_TENANT_ID"],
-            subscription_id=_EXPECTED_ENVIRONMENT["AIOPS_DEPLOYMENT_SUBSCRIPTION_ID"],
-            resource_group=_EXPECTED_ENVIRONMENT["AIOPS_DEPLOYMENT_RESOURCE_GROUP"],
-            app=_EXPECTED_ENVIRONMENT["AIOPS_DEPLOYMENT_APP"],
-            environment=_EXPECTED_ENVIRONMENT["AIOPS_DEPLOYMENT_ENVIRONMENT"],
-            region=_EXPECTED_ENVIRONMENT["AIOPS_DEPLOYMENT_REGION"],
+        expected_target, expected_project = _expected_target_and_project()
+        target, project = _resolved_manifest_values(
+            self.deployment_target, self.foundry_project
         )
-        expected_project = FoundryProject(
-            resource_id=_EXPECTED_ENVIRONMENT["AIOPS_FOUNDRY_PROJECT_RESOURCE_ID"],
-            name=_EXPECTED_ENVIRONMENT["AIOPS_FOUNDRY_PROJECT_NAME"],
-            endpoint=_EXPECTED_ENVIRONMENT["AIOPS_FOUNDRY_ACCOUNT_ENDPOINT"],
-        )
-        if self.deployment_target != expected_target:
+        if target != expected_target:
             raise ValueError("deployment target differs from reviewed target")
-        if self.foundry_project != expected_project:
+        if project != expected_project:
             raise ValueError("Foundry project differs from reviewed target")
         expected_binding = {
             "release": _EXPECTED_ENVIRONMENT["AIOPS_COPILOT_CANDIDATE_RELEASE"],
@@ -495,22 +558,13 @@ class DefaultAuthorizationManifest(_StrictModel):
                 raise ValueError(f"{name} must be UTC")
         if not self.issued_at <= self.not_before < self.expires_at:
             raise ValueError("authorization window is invalid")
-        expected_target = DeploymentTarget(
-            tenant_id=_EXPECTED_ENVIRONMENT["AIOPS_DEPLOYMENT_TENANT_ID"],
-            subscription_id=_EXPECTED_ENVIRONMENT["AIOPS_DEPLOYMENT_SUBSCRIPTION_ID"],
-            resource_group=_EXPECTED_ENVIRONMENT["AIOPS_DEPLOYMENT_RESOURCE_GROUP"],
-            app=_EXPECTED_ENVIRONMENT["AIOPS_DEPLOYMENT_APP"],
-            environment=_EXPECTED_ENVIRONMENT["AIOPS_DEPLOYMENT_ENVIRONMENT"],
-            region=_EXPECTED_ENVIRONMENT["AIOPS_DEPLOYMENT_REGION"],
+        expected_target, expected_project = _expected_target_and_project()
+        target, project = _resolved_manifest_values(
+            self.deployment_target, self.foundry_project
         )
-        expected_project = FoundryProject(
-            resource_id=_EXPECTED_ENVIRONMENT["AIOPS_FOUNDRY_PROJECT_RESOURCE_ID"],
-            name=_EXPECTED_ENVIRONMENT["AIOPS_FOUNDRY_PROJECT_NAME"],
-            endpoint=_EXPECTED_ENVIRONMENT["AIOPS_FOUNDRY_ACCOUNT_ENDPOINT"],
-        )
-        if self.deployment_target != expected_target:
+        if target != expected_target:
             raise ValueError("deployment target differs from reviewed target")
-        if self.foundry_project != expected_project:
+        if project != expected_project:
             raise ValueError("Foundry project differs from reviewed target")
         expected_binding = {
             "release": _EXPECTED_ENVIRONMENT["AIOPS_COPILOT_CANDIDATE_RELEASE"],

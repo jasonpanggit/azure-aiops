@@ -12,6 +12,7 @@ from ontology_discovery.publication_authority_cli import (
     main,
     run_validation,
 )
+from tests.synthetic_deployment_target import SUBSCRIPTION_ID, TENANT_ID
 
 
 def _config(tmp_path):
@@ -49,8 +50,8 @@ def _config(tmp_path):
             },
         },
         "expected_target": {
-            "tenant_id": "262a3a77-7d74-4684-8937-897d98d2a17a",
-            "subscription_id": "890c9bfc-d09c-4143-9ce5-465e75e3eecc",
+            "tenant_id": TENANT_ID,
+            "subscription_id": SUBSCRIPTION_ID,
             "connection_id": "demo",
             "workspace_id": "2c1fea36-104d-4c26-86db-12e09e432b41",
             "item_id": "191c9b47-2839-4983-97e8-2d8c6f1889eb",

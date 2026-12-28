@@ -67,7 +67,7 @@ reasoning_checkpoint:
 
 - timestamp: 2026-09-03T16:08:00+08:00
   checked: "Deployed API OpenAPI and Container Apps non-secret configuration"
-  found: "OpenAPI exposes PATCH /api/v1/governance/settings. The active API is revision 0000207, uses direct/gateway authentication mode with tenant ffc83107-fcc0-4d2e-8798-d582da36505e and audience api://306c1437-0e7d-43bd-940b-79b878166331; the current Azure CLI context is the target-tenant service principal."
+  found: "OpenAPI exposes PATCH /api/v1/governance/settings. The active API is revision 0000207, uses direct/gateway authentication mode with tenant <TENANT_ID> and audience api://306c1437-0e7d-43bd-940b-79b878166331; the current Azure CLI context is the target-tenant service principal."
   implication: "A bearer acquired from the current target-tenant CLI context can be used through the normal authenticated API path. The next request is a read-only effective-policy check followed by the narrowly authorized PATCH."
 
 - timestamp: 2026-09-03T16:10:00+08:00
@@ -202,7 +202,7 @@ reasoning_checkpoint:
 
 - timestamp: 2026-09-03T10:06:00+08:00
   checked: "deployed revision 0000202 unrestricted plan list and governed workflow, plus explicit-subscription workflow"
-  found: "Revision 0000202 returns HTTP 200 for unrestricted governed plans with one live plan and ineligibility_reason=not_approved. Its unrestricted workflow returns Select complete but Review blocked with preview_error=provider_unavailable. The same plan with subscription=a87a8e64-a52a-4aa8-a760-5e8919d23cd1 returns preview_error=target_not_found."
+  found: "Revision 0000202 returns HTTP 200 for unrestricted governed plans with one live plan and ineligibility_reason=not_approved. Its unrestricted workflow returns Select complete but Review blocked with preview_error=provider_unavailable. The same plan with subscription=<SUBSCRIPTION_ID> returns preview_error=target_not_found."
   implication: "The first 500 is fixed. Review exposes a second independent scope handoff: runtime _patching_for_scope has no unrestricted active-connection fallback, so it cannot resolve the target used by the live plan."
 
 - timestamp: 2026-09-03T10:12:00+08:00
@@ -232,7 +232,7 @@ reasoning_checkpoint:
 
 - timestamp: 2026-09-03T10:36:00+08:00
   checked: "Fresh authenticated deployed plan, workflow, business-decision, patch-target, subscription-connection, and health responses"
-  found: "Revision 0000204 remains healthy and returns one exact Arc target with four available patches and a successful preview. The plan and target expose empty subscription/business-service/application/environment/owner fields, while the active demo connection exposes subscription a87a8e64-a52a-4aa8-a760-5e8919d23cd1, business_service/application/environment demo, owner/support_team Jason, and a successful sync. The plan business decision remains disposition=schedule, business_impact.status=unknown, and unknowns=[Business ownership is unknown for this target]; workflow remains Select/Review/Approve complete, Run current, Verify pending."
+  found: "Revision 0000204 remains healthy and returns one exact Arc target with four available patches and a successful preview. The plan and target expose empty subscription/business-service/application/environment/owner fields, while the active demo connection exposes subscription <SUBSCRIPTION_ID>, business_service/application/environment demo, owner/support_team Jason, and a successful sync. The plan business decision remains disposition=schedule, business_impact.status=unknown, and unknowns=[Business ownership is unknown for this target]; workflow remains Select/Review/Approve complete, Run current, Verify pending."
   implication: "The safety gate is still correctly active, but the live data is not wholly devoid of ownership context: connection-level metadata exists and is not being carried onto the exact ARM target. The next investigation must determine whether that lineage is authoritative enough to project or whether ownership must remain a human/resource-level data correction."
 
 - timestamp: 2026-09-03T10:47:00+08:00
@@ -262,7 +262,7 @@ reasoning_checkpoint:
 
 - timestamp: 2026-09-03T11:24:00+08:00
   checked: "Active API revision 000207 with fresh authenticated plan, preview, approvals, business-decision, and workflow requests"
-  found: "Revision 000207 receives 100% traffic. The live plan now carries subscription a87a8e64-a52a-4aa8-a760-5e8919d23cd1, connection demo, business_service/application/environment demo, owner Jason, and criticality medium; business_impact.status=known and unknowns is empty. Preview returns operation install_patches with executable=true and the existing approved snapshot hash. The existing approval is current and its seven revalidation checks passed. Workflow reports select/review/approve complete, run current, verify pending, recommended_step=run, execution=null. No POST execute request was made."
+  found: "Revision 000207 receives 100% traffic. The live plan now carries subscription <SUBSCRIPTION_ID>, connection demo, business_service/application/environment demo, owner Jason, and criticality medium; business_impact.status=known and unknowns is empty. Preview returns operation install_patches with executable=true and the existing approved snapshot hash. The existing approval is current and its seven revalidation checks passed. Workflow reports select/review/approve complete, run current, verify pending, recommended_step=run, execution=null. No POST execute request was made."
   implication: "The original Run block was a workflow/data-lineage defect caused by dropped subscription context, now fixed. Run is legitimately the next operator action, but successful execution/verification cannot be claimed without deliberately mutating the real host, which is out of scope and prohibited by the checkpoint evidence."
 
 - timestamp: 2026-09-03T11:34:00+08:00
@@ -342,7 +342,7 @@ reasoning_checkpoint:
 
 - timestamp: 2026-09-03T15:08:00+08:00
   checked: "Locally available Azure CLI authentication accounts"
-  found: "The target deployment tenant is currently selected through service principal 306c1437-0e7d-43bd-940b-79b878166331. The cached user account pangj@microsoft.com belongs to other tenant subscriptions and is not a cached user identity for the deployed tenant. No second authorized target-tenant principal is available for a safe retry."
+  found: "The target deployment tenant is currently selected through service principal 306c1437-0e7d-43bd-940b-79b878166331. The cached user account <OPERATOR_EMAIL> belongs to other tenant subscriptions and is not a cached user identity for the deployed tenant. No second authorized target-tenant principal is available for a safe retry."
   implication: "The remaining blocker is an external identity prerequisite, not repository behavior. A second authorized operator must approve the existing plan, after which the requester can safely rerun/retry and verify; no actor spoofing, request-body override, or policy disablement is appropriate."
 
 - timestamp: 2026-09-03T15:20:00+08:00
@@ -371,7 +371,7 @@ reasoning_checkpoint:
   implication: "The changed target requirement is conclusively unmet in the deployed remediation dataset. The exact Select → Review → Approve → Run → Verify mutation sequence must not be attempted against the Arc row."
 
 - timestamp: 2026-09-03T15:42:00+08:00
-  checked: "Read-only Azure Advisor Security recommendations and Microsoft.Security pricing for subscription a87a8e64-a52a-4aa8-a760-5e8919d23cd1"
+  checked: "Read-only Azure Advisor Security recommendations and Microsoft.Security pricing for subscription <SUBSCRIPTION_ID>"
   found: "Advisor returned security recommendations including 'Microsoft Defender for APIs should be enabled' (High), but no VM-scoped Defender for Cloud/Endpoint/Servers action was exposed; it also returned VM security items such as backup/encryption/secure-protocol configuration. Microsoft.Security pricing already reports VirtualMachines Standard/P2 and StorageAccounts Standard/DefenderForStorageV2."
   implication: "The closest Defender-category recommendation is Defender for APIs at subscription scope, not a permitted Azure VM target. Existing VM Defender pricing is already enabled at P2, so inventing an enable-Servers fix would be false and unsafe."
 
@@ -414,7 +414,7 @@ reasoning_checkpoint:
 
 - timestamp: 2026-09-03T14:56:00+08:00
   checked: "Azure role assignment for the API managed identity (aiops-dev-apps-id, principalId 2c367602-bb4f-4868-8dbb-7f4ca117a719, clientId 4318b70e-9626-4866-abfd-b10dfc0a9d66) on Arc vm1"
-  found: "The user granted the built-in role 'Azure Connected Machine Resource Administrator' (which includes Microsoft.HybridCompute/machines/*, covering installPatches/action) scoped exactly to /subscriptions/a87a8e64-a52a-4aa8-a760-5e8919d23cd1/resourceGroups/aiops-demo-rg/providers/Microsoft.HybridCompute/machines/vm1, via az role assignment create (role assignment id 1a061ee9-f4f5-4e64-960e-63dd2c0e1d9e), then waited ~90s for RBAC propagation. AIOPS_SP_CLIENT_ID/AZURE_SP_CLIENT_SECRET/AZURE_TENANT_ID are not set on the aiops-dev-api deployment, so this run continues to exercise the managed-identity path (the src/api/runtime.py _azure_patch_credential() SPN-preference change is present but dormant for this run)."
+  found: "The user granted the built-in role 'Azure Connected Machine Resource Administrator' (which includes Microsoft.HybridCompute/machines/*, covering installPatches/action) scoped exactly to /subscriptions/<SUBSCRIPTION_ID>/resourceGroups/aiops-demo-rg/providers/Microsoft.HybridCompute/machines/vm1, via az role assignment create (role assignment id 1a061ee9-f4f5-4e64-960e-63dd2c0e1d9e), then waited ~90s for RBAC propagation. AIOPS_SP_CLIENT_ID/AZURE_SP_CLIENT_SECRET/AZURE_TENANT_ID are not set on the aiops-dev-api deployment, so this run continues to exercise the managed-identity path (the src/api/runtime.py _azure_patch_credential() SPN-preference change is present but dormant for this run)."
   implication: "The RBAC grant is scoped least-privilege to the exact target resource. This unblocks the previously-diagnosed 403 without any code change; the SPN credential preference remains available as defense-in-depth if a future deployment sets those env vars."
 
 - timestamp: 2026-09-03T14:58:00+08:00

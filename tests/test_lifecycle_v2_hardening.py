@@ -157,9 +157,9 @@ def test_lifecycle_runtime_configuration_fails_closed(tmp_path, lifecycle_config
 @pytest.mark.parametrize(
     "identifier",
     [
-        base64.b64encode(b"5ef7423a-80d9-4c44-ae0f-058600202e4a").decode(),
-        b"5ef7423a-80d9-4c44-ae0f-058600202e4a".hex(),
-        "%2Fsubscriptions%2F5ef7423a-80d9-4c44-ae0f-058600202e4a",
+        base64.b64encode(b"00000000-0000-0000-0000-0000000000c3").decode(),
+        b"00000000-0000-0000-0000-0000000000c3".hex(),
+        "%2Fsubscriptions%2F00000000-0000-0000-0000-0000000000c3",
     ],
 )
 def test_encoded_subscription_identifiers_are_aliased(identifier):

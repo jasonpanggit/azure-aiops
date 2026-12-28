@@ -8,10 +8,12 @@ import json
 import os
 import signal
 import sys
+from collections.abc import Mapping
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 from azure.core.exceptions import AzureError, HttpResponseError
 from azure.identity import ManagedIdentityCredential
@@ -24,8 +26,6 @@ from scripts.benchmark_exposure_read_model import (
     run_fabric_sql_benchmark,
 )
 
-TENANT = "262a3a77-7d74-4684-8937-897d98d2a17a"
-SUBSCRIPTION = "890c9bfc-d09c-4143-9ce5-465e75e3eecc"
 CLIENT = "5d4d603a-343c-4b92-b43a-cd1ebe771ab6"
 WORKSPACE = "2c1fea36-104d-4c26-86db-12e09e432b41"
 LAKEHOUSE = "f995229d-970e-44ec-8af5-df9e25261d19"
@@ -39,6 +39,20 @@ ENDPOINT = {
     "schema": "dbo",
 }
 MAX_DOCUMENT_BYTES = 4 * 1024 * 1024
+
+
+def deployment_target(environment: Mapping[str, str]) -> tuple[str, str]:
+    """Return the expected tenant and subscription from configuration, failing closed."""
+    values = []
+    for name in ("AIOPS_DEPLOYMENT_TENANT_ID", "AIOPS_DEPLOYMENT_SUBSCRIPTION_ID"):
+        try:
+            identifier = UUID(str(environment.get(name) or "").strip())
+        except ValueError as exc:
+            raise ValueError("deployment_target_unconfigured") from exc
+        if not identifier.int:
+            raise ValueError("deployment_target_unconfigured")
+        values.append(str(identifier))
+    return values[0], values[1]
 
 
 def digest(value: bytes) -> str:
@@ -57,6 +71,7 @@ def validate_runtime(environment: dict[str, str]) -> None:
         environment.get(key, "").strip() != value for key, value in expected.items()
     ):
         raise ValueError("runtime_root_or_identity_mismatch")
+    tenant, _ = deployment_target(environment)
     release = environment.get("AIOPS_SOURCE_REVISION", "")
     if len(release) != 40 or any(c not in "0123456789abcdef" for c in release):
         raise ValueError("immutable_source_revision_missing")
@@ -73,7 +88,7 @@ def validate_runtime(environment: dict[str, str]) -> None:
         fabric.get("workspace_id") != WORKSPACE
         or fabric.get("lakehouse_id") != LAKEHOUSE
         or fabric.get("sql_endpoint") != ENDPOINT
-        or auth.get("tenant_id") != TENANT
+        or str(auth.get("tenant_id") or "").casefold() != tenant
         or auth.get("mode") != "managed_identity"
         or auth.get("managed_identity_client_id") != CLIENT
     ):
@@ -150,16 +165,17 @@ def collect(credential: Any, *, benchmark: bool) -> dict[str, Any]:
         if connection is not None and connection.is_active:
             connections.append(connection)
     authorization = derive_benchmark_authorization(connections)
+    tenant, subscription = deployment_target(os.environ)
     if (
-        authorization.tenant_id != TENANT
-        or authorization.scope.get("subscription") != (SUBSCRIPTION,)
+        authorization.tenant_id != tenant
+        or authorization.scope.get("subscription") != (subscription,)
         or len(authorization.connection_ids) != 1
     ):
         raise ValueError("registered_scope_does_not_match_fixed_target")
     generation = str(pointer.get("readable_generation_id") or "").strip()
     if not generation:
         raise ValueError("readable_generation_missing")
-    scope = (TENANT, SUBSCRIPTION, authorization.connection_ids[0])
+    scope = (tenant, subscription, authorization.connection_ids[0])
     report: dict[str, Any] = {
         "captured_at": datetime.now(UTC).isoformat(),
         "identity_kind": "application_managed_identity",
@@ -241,7 +257,7 @@ def collect(credential: Any, *, benchmark: bool) -> dict[str, Any]:
                 "OR (subject_type = 'WorkloadDeployment' AND predicate = 'runsApplication' "
                 "AND object_type = 'Application')) GROUP BY predicate"
             ),
-            (TENANT, SUBSCRIPTION, generation),
+            (tenant, subscription, generation),
             2,
         ),
     }

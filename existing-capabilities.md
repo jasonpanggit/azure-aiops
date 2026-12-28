@@ -6,7 +6,7 @@ This inventory was produced from the live AIOps checkout and active profile befo
 
 | Item | Observed value |
 |---|---|
-| Source checkout | `/Users/jasonmba/.aiops/aiops-agent` |
+| Source checkout | `~/.aiops/aiops-agent` |
 | Commit | `894b29df167a9789b4809316b266c6aca400f366` (2026-08-17) |
 | AIOps version | `v0.20.2 (2026.8.16)` |
 | Upstream state | checkout is 25 commits behind `origin/main` |
@@ -386,7 +386,7 @@ These are edge integrations, not reasons to replace AIOps core systems.
 
 ## References
 
-- Source architecture: `/Users/jasonmba/.aiops/aiops-agent/AGENTS.md` and inspected modules named above.
+- Source architecture: `~/.aiops/aiops-agent/AGENTS.md` and inspected modules named above.
 - AIOps documentation: https://aiops-agent.nousresearch.com/docs/
 - Plugin guide: https://aiops-agent.nousresearch.com/docs/user-guide/features/plugins
 - Cron guide: https://aiops-agent.nousresearch.com/docs/user-guide/features/cron

@@ -189,7 +189,7 @@ def test_firewall_tool_can_select_only_inspection_bypass_findings() -> None:
 
 
 def test_unrestricted_network_tool_uses_active_onboarded_subscriptions() -> None:
-    subscription_id = "a87a8e64-a52a-4aa8-a760-5e8919d23cd1"
+    subscription_id = "00000000-0000-0000-0000-0000000000b2"
     vnet_id = (
         f"/subscriptions/{subscription_id}/resourcegroups/demo-rg/providers/"
         "microsoft.network/virtualnetworks/demo-vnet"
@@ -233,7 +233,7 @@ def test_unrestricted_network_tool_uses_active_onboarded_subscriptions() -> None
 
 
 def test_network_tool_explicit_subscription_scope_remains_exact() -> None:
-    requested_subscription = "a87a8e64-a52a-4aa8-a760-5e8919d23cd1"
+    requested_subscription = "00000000-0000-0000-0000-0000000000b2"
     vnet_id = (
         f"/subscriptions/{requested_subscription}/resourcegroups/demo-rg/providers/"
         "microsoft.network/virtualnetworks/demo-vnet"
@@ -258,7 +258,7 @@ def test_network_tool_explicit_subscription_scope_remains_exact() -> None:
 
 
 def test_network_tool_explicit_connection_scope_filters_exact_subscription() -> None:
-    selected_subscription = "a87a8e64-a52a-4aa8-a760-5e8919d23cd1"
+    selected_subscription = "00000000-0000-0000-0000-0000000000b2"
     other_subscription = "b1111111-1111-1111-1111-111111111111"
     vnet_id = (
         f"/subscriptions/{selected_subscription}/resourcegroups/demo-rg/providers/"
@@ -313,7 +313,7 @@ def test_network_tool_explicit_connection_scope_filters_exact_subscription() -> 
         (
             Scope.from_mapping(
                 {
-                    "subscription": ["a87a8e64-a52a-4aa8-a760-5e8919d23cd1"],
+                    "subscription": ["00000000-0000-0000-0000-0000000000b2"],
                     "subscription_connection": ["other"],
                 }
             ),

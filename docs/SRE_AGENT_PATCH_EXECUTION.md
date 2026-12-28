@@ -216,8 +216,9 @@ responses into the repository:
 ```sh
 umask 077
 READ_DIR="$(mktemp -d)"
-SUB='a87a8e64-a52a-4aa8-a760-5e8919d23cd1'
-TENANT='ffc83107-fcc0-4d2e-8798-d582da36505e'
+# The preflight scripts read the same two variables and refuse to run without them.
+SUB="${AIOPS_SRE_AGENT_SUBSCRIPTION_ID:?set the SRE Agent subscription ID}"
+TENANT="${AIOPS_SRE_AGENT_TENANT_ID:?set the SRE Agent tenant ID}"
 SRE_ID="/subscriptions/${SUB}/resourceGroups/rg-sredemo-dev/providers/Microsoft.App/agents/sre-agent-sredemo"
 API_UAI='2c367602-bb4f-4868-8dbb-7f4ca117a719'
 SRE_UAI='5b3b9ec4-16fb-4c0f-96fb-16887062f976'

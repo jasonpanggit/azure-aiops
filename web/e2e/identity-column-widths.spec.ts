@@ -18,7 +18,7 @@ for (const width of [375, 820, 821, 1912]) {
                 <td><a href="#principal" class="table-primary-link"><span class="table-wrap resource-id-cell">69472a39-717d-47d0-85f2-45a63aacdcdc</span></a><div class="table-secondary">5 assignments</div></td>
                 <td class="cell-nowrap">Service Principal</td>
                 <td><div class="table-wrap">Unresolved</div></td>
-                <td>Subscription<div class="table-secondary"><span class="resource-id-cell" title="/subscriptions/890c9bfc-d09c-4143-9ce5-465000000000">/subscriptions/890c9bfc-d09c-4143-9ce5-465000000000</span></div></td>
+                <td>Subscription<div class="table-secondary"><span class="resource-id-cell" title="/subscriptions/00000000-0000-0000-0000-000000000001">/subscriptions/00000000-0000-0000-0000-000000000001</span></div></td>
                 <td>2 subscription, 1 resource group, 2 resource</td>
                 <td><span>incomplete classification</span><div class="table-secondary">5 unresolved role/action records; 0 unknown change ages</div></td>
               </tr>

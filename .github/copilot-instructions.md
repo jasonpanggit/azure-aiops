@@ -128,6 +128,12 @@ Ontology and Foundry agents. Architectural principles are in `ARCHITECTURE.md`.
   `web/.env.local`). Request approval only for permissions they lack, and do not create principals or change grants
   without that approval.
 - Secrets: never hardcode, commit or print secrets; local SPN secrets are passed as `env://` references.
+- Tenant and subscription IDs: the repository is public, so no tenant or subscription ID literal, real or
+  placeholder-with-default, belongs in code, Terraform defaults, scripts, configs, docs or planning text. Read them from
+  configuration (`AIOPS_DEPLOYMENT_TENANT_ID`, `AIOPS_DEPLOYMENT_SUBSCRIPTION_ID`, or required parameters and Terraform
+  variables with no default) and fail closed when unset; docs use `<TENANT_ID>`/`<SUBSCRIPTION_ID>`; only tests may use
+  synthetic IDs (`tests/synthetic_deployment_target.py`). Also keep out user-name home paths (use `~` or `<repo>`) and
+  personal e-mail or account names. `tests/test_identifying_values_guard.py` enforces this.
 - Fabric capacity: resuming or pausing a Fabric capacity is a live mutation (it changes tenant state and cost) and needs
   explicit authorization that covers that action; a general instruction to validate, or to continue autonomously, is
   not enough. Tenant automation pauses the development capacity nightly. When a resume is authorized, resume it only to

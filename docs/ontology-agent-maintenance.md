@@ -368,8 +368,11 @@ operations remain only `admit` / `restore`; no schema write is added.
 
 For live purpose the shared verifier additionally enforces:
 
-* Tenant `262a3a77-7d74-4684-8937-897d98d2a17a` and subscription
-  `890c9bfc-d09c-4143-9ce5-465e75e3eecc`.
+* Tenant `<TENANT_ID>` and subscription
+  `<SUBSCRIPTION_ID>`, taken from `AIOPS_DEPLOYMENT_TENANT_ID` and
+  `AIOPS_DEPLOYMENT_SUBSCRIPTION_ID`. An unset or invalid value is denied as
+  `corrected_target_unconfigured`; a different value is a
+  `corrected_target_mismatch`.
 * Both prerequisite targets, never a caller-selected subset. Phase 03.7:
   03.1 summaries 19/20, 07 summaries 01–06, all eleven 09 summaries, and
   13 summaries 01–22. Phase 03.8: 03.7 summaries 01–12, 11 summaries

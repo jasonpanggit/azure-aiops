@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from scripts import exposure_mi_collector as collector
+from tests.synthetic_deployment_target import DEPLOYMENT_ENV, SUBSCRIPTION_ID, TENANT_ID
 
 
 def test_fixed_job_entrypoint_is_packaged_in_runtime_image():
@@ -22,6 +23,12 @@ def test_fixed_job_entrypoint_is_packaged_in_runtime_image():
 
 
 @pytest.fixture(autouse=True)
+def deployment_target(monkeypatch):
+    for key, value in DEPLOYMENT_ENV.items():
+        monkeypatch.setenv(key, value)
+
+
+@pytest.fixture(autouse=True)
 def offline_odbc(monkeypatch):
     """Keep fake-reader contracts independent of the optional native SQL driver."""
     monkeypatch.setitem(sys.modules, "pyodbc", SimpleNamespace(Error=RuntimeError))
@@ -29,6 +36,7 @@ def offline_odbc(monkeypatch):
 
 def environment():
     return {
+        **DEPLOYMENT_ENV,
         "AIOPS_HOME": collector.ROOT,
         "AIOPS_CONNECTION_HOME": collector.ROOT + "/connections",
         "AZURE_CLIENT_ID": collector.CLIENT,
@@ -40,7 +48,7 @@ def environment():
                     "lakehouse_id": collector.LAKEHOUSE,
                     "sql_endpoint": collector.ENDPOINT,
                     "auth": {
-                        "tenant_id": collector.TENANT,
+                        "tenant_id": TENANT_ID,
                         "mode": "managed_identity",
                         "managed_identity_client_id": collector.CLIENT,
                     },
@@ -52,6 +60,27 @@ def environment():
 
 def test_exact_corrected_binding():
     collector.validate_runtime(environment())
+
+
+@pytest.mark.parametrize("value", [None, "", "not-a-uuid", "00000000-0000-0000-0000-000000000000"])
+@pytest.mark.parametrize(
+    "key", ["AIOPS_DEPLOYMENT_TENANT_ID", "AIOPS_DEPLOYMENT_SUBSCRIPTION_ID"]
+)
+def test_deployment_target_unconfigured_fails_closed(key, value):
+    values = environment()
+    if value is None:
+        del values[key]
+    else:
+        values[key] = value
+    with pytest.raises(ValueError, match="deployment_target_unconfigured"):
+        collector.validate_runtime(values)
+
+
+def test_runtime_tenant_must_match_configured_tenant():
+    values = environment()
+    values["AIOPS_DEPLOYMENT_TENANT_ID"] = "00000000-0000-0000-0000-0000000000c3"
+    with pytest.raises(ValueError, match="runtime_fabric_binding_mismatch"):
+        collector.validate_runtime(values)
 
 
 @pytest.mark.parametrize(
@@ -114,9 +143,9 @@ def test_actual_benchmark_instrumentation_accepts_bounded_reader():
     )
     authorization = ExposureAuthorization(
         subject="collector-instrumentation-regression",
-        tenant_id=collector.TENANT,
+        tenant_id=TENANT_ID,
         connection_ids=("connection-live",),
-        scope={"subscription": (collector.SUBSCRIPTION,)},
+        scope={"subscription": (SUBSCRIPTION_ID,)},
     )
     result = collector.run_fabric_sql_benchmark(
         reader,
@@ -144,9 +173,9 @@ def test_actual_production_compiler_ctes_are_supported():
 
     authorization = ExposureAuthorization(
         subject="collector-regression",
-        tenant_id=collector.TENANT,
+        tenant_id=TENANT_ID,
         connection_ids=("connection-live",),
-        scope={"subscription": (collector.SUBSCRIPTION,)},
+        scope={"subscription": (SUBSCRIPTION_ID,)},
     )
     compiled = _compile_queries(
         authorization,
@@ -267,8 +296,8 @@ def test_delegated_credential_cannot_be_labelled_application_mi():
 def test_observations_never_invent_acceptance(monkeypatch, benchmark, changed):
     monkeypatch.setenv("AIOPS_SOURCE_REVISION", "a" * 40)
     connection = SimpleNamespace(
-        tenant_id=collector.TENANT,
-        subscription_id=collector.SUBSCRIPTION,
+        tenant_id=TENANT_ID,
+        subscription_id=SUBSCRIPTION_ID,
         connection_id="registered-connection",
         is_active=True,
     )

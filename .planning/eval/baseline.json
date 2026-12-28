@@ -159,8 +159,8 @@
       "latency_ms": 21046.1,
       "stop_reason": "reassessed",
       "timed_out": false,
-      "summary": "Short answer: I cannot tell \u2014 there is no CVE or vulnerability data in the network view. The network tools show hosts behind the hub (so targets to scan), but they do not report CVEs.\n\nEvidence:\n- network_topology shows a VM NIC named \"vm1903\" with private IP 10.0.0.4 attached to VM resource \"/subscriptions/a87a8e64-a52a-4aa8-a760-5e8919d23cd1/resourcegroups/aiops-demo-rg/providers/microsoft.compu",
-      "narration": "Short answer: I cannot tell \u2014 there is no CVE or vulnerability data in the network view. The network tools show hosts behind the hub (so targets to scan), but they do not report CVEs.\n\nEvidence:\n- network_topology shows a VM NIC named \"vm1903\" with private IP 10.0.0.4 attached to VM resource \"/subscriptions/a87a8e64-a52a-4aa8-a760-5e8919d23cd1/resourcegroups/aiops-demo-rg/providers/microsoft.compu",
+      "summary": "Short answer: I cannot tell \u2014 there is no CVE or vulnerability data in the network view. The network tools show hosts behind the hub (so targets to scan), but they do not report CVEs.\n\nEvidence:\n- network_topology shows a VM NIC named \"vm1903\" with private IP 10.0.0.4 attached to VM resource \"/subscriptions/<SUBSCRIPTION_ID>/resourcegroups/aiops-demo-rg/providers/microsoft.compu",
+      "narration": "Short answer: I cannot tell \u2014 there is no CVE or vulnerability data in the network view. The network tools show hosts behind the hub (so targets to scan), but they do not report CVEs.\n\nEvidence:\n- network_topology shows a VM NIC named \"vm1903\" with private IP 10.0.0.4 attached to VM resource \"/subscriptions/<SUBSCRIPTION_ID>/resourcegroups/aiops-demo-rg/providers/microsoft.compu",
       "error": ""
     },
     {

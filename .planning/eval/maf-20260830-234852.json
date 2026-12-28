@@ -203,8 +203,8 @@
       "latency_ms": 25962.8,
       "stop_reason": "reassessed",
       "timed_out": false,
-      "summary": "Direct answer: UNKNOWN \u2014 the current page context does not show any CVE or vulnerability findings for the hosts behind this hub.\n\nReasoning (grounded to the page context)\n- OBSERVED FACT: The topology includes a hub \"demo-vnet\" (/subscriptions/a87a8e64-a52a-4aa8-a760-5e8919d23cd1/resourcegroups/aiops-demo-rg/providers/microsoft.network/virtualnetworks/demo-vnet) and shared services (firewall, bast",
-      "narration": "Direct answer: UNKNOWN \u2014 the current page context does not show any CVE or vulnerability findings for the hosts behind this hub.\n\nReasoning (grounded to the page context)\n- OBSERVED FACT: The topology includes a hub \"demo-vnet\" (/subscriptions/a87a8e64-a52a-4aa8-a760-5e8919d23cd1/resourcegroups/aiops-demo-rg/providers/microsoft.network/virtualnetworks/demo-vnet) and shared services (firewall, bast",
+      "summary": "Direct answer: UNKNOWN \u2014 the current page context does not show any CVE or vulnerability findings for the hosts behind this hub.\n\nReasoning (grounded to the page context)\n- OBSERVED FACT: The topology includes a hub \"demo-vnet\" (/subscriptions/<SUBSCRIPTION_ID>/resourcegroups/aiops-demo-rg/providers/microsoft.network/virtualnetworks/demo-vnet) and shared services (firewall, bast",
+      "narration": "Direct answer: UNKNOWN \u2014 the current page context does not show any CVE or vulnerability findings for the hosts behind this hub.\n\nReasoning (grounded to the page context)\n- OBSERVED FACT: The topology includes a hub \"demo-vnet\" (/subscriptions/<SUBSCRIPTION_ID>/resourcegroups/aiops-demo-rg/providers/microsoft.network/virtualnetworks/demo-vnet) and shared services (firewall, bast",
       "error": ""
     },
     {

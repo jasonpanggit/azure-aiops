@@ -55,15 +55,15 @@
     "rollback_mode": "compatibility"
   },
   "deployment_target": {
-    "tenant_id": "ffc83107-fcc0-4d2e-8798-d582da36505e",
-    "subscription_id": "a87a8e64-a52a-4aa8-a760-5e8919d23cd1",
+    "tenant_id": "<TENANT_ID>",
+    "subscription_id": "<SUBSCRIPTION_ID>",
     "resource_group": "aiops-dev-rg",
     "app": "aiops-dev-api",
     "environment": "dev",
     "region": "australiaeast"
   },
   "foundry_project": {
-    "resource_id": "/subscriptions/a87a8e64-a52a-4aa8-a760-5e8919d23cd1/resourceGroups/aiops-dev-rg/providers/Microsoft.CognitiveServices/accounts/aiops-dev-foundry/projects/aiops-dev-ops",
+    "resource_id": "/subscriptions/<SUBSCRIPTION_ID>/resourceGroups/aiops-dev-rg/providers/Microsoft.CognitiveServices/accounts/aiops-dev-foundry/projects/aiops-dev-ops",
     "name": "aiops-dev-ops",
     "endpoint": "https://aiops-dev-ai-g6ludc.services.ai.azure.com"
   },

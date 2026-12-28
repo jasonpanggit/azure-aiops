@@ -14,6 +14,17 @@ variable "enable_sre_agent_management" {
   default     = false
 }
 
+variable "sre_agent_subscription_id" {
+  description = "Subscription that hosts the existing Azure SRE Agent. Defaults to subscription_id; set it to pin the reviewed SRE Agent subscription independently of the deployment subscription."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.sre_agent_subscription_id == null ? true : can(regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$", var.sre_agent_subscription_id))
+    error_message = "sre_agent_subscription_id must be a GUID when set."
+  }
+}
+
 variable "sre_agent_managed_resources" {
   description = "Exact currently observed knowledgeGraphConfiguration.managedResources list. Populate from sanitized read-only evidence before enabling SRE Agent management."
   type        = list(string)
@@ -25,21 +36,21 @@ variable "sre_agent_managed_resources" {
       resource_id == trimspace(resource_id) &&
       !endswith(resource_id, "/") &&
       can(regex(
-        "^/subscriptions/a87a8e64-a52a-4aa8-a760-5e8919d23cd1/resourcegroups/[a-z0-9._()-]+(?:/providers/[a-z0-9.-]+/[a-z0-9._()-]+/[^/?#]+(?:/[a-z0-9._()-]+/[^/?#]+)*)?$",
+        "^/subscriptions/${lower(coalesce(var.sre_agent_subscription_id, var.subscription_id))}/resourcegroups/[a-z0-9._()-]+(?:/providers/[a-z0-9.-]+/[a-z0-9._()-]+/[^/?#]+(?:/[a-z0-9._()-]+/[^/?#]+)*)?$",
         lower(resource_id),
       ))
     ])
-    error_message = "Every SRE Agent managed resource must be a canonical resource-group or resource ID inside subscription a87a8e64-a52a-4aa8-a760-5e8919d23cd1."
+    error_message = "Every SRE Agent managed resource must be a canonical resource-group or resource ID inside the configured subscription_id."
   }
 }
 
 locals {
-  sre_agent_subscription_id        = "a87a8e64-a52a-4aa8-a760-5e8919d23cd1"
+  sre_agent_subscription_id        = coalesce(var.sre_agent_subscription_id, var.subscription_id)
   sre_agent_resource_group         = "rg-sredemo-dev"
   sre_agent_name                   = "sre-agent-sredemo"
   sre_agent_parent_id              = "/subscriptions/${local.sre_agent_subscription_id}/resourceGroups/${local.sre_agent_resource_group}"
   sre_agent_resource_id            = "${local.sre_agent_parent_id}/providers/Microsoft.App/agents/${local.sre_agent_name}"
-  sre_agent_reviewed_resource_id   = "/subscriptions/a87a8e64-a52a-4aa8-a760-5e8919d23cd1/resourceGroups/rg-sredemo-dev/providers/Microsoft.App/agents/sre-agent-sredemo"
+  sre_agent_reviewed_resource_id   = "/subscriptions/${local.sre_agent_subscription_id}/resourceGroups/rg-sredemo-dev/providers/Microsoft.App/agents/sre-agent-sredemo"
   sre_agent_reviewed_endpoint      = "https://sre-agent-sredemo--8b71343d.ba56c019.australiaeast.azuresre.ai"
   sre_agent_reviewed_trigger_scope = "59f0a04a-b322-4310-adc9-39ac41e9631e/.default"
   sre_agent_reviewed_thread_scope  = "https://azuresre.dev/.default"

@@ -11,6 +11,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.synthetic_deployment_target import SUBSCRIPTION_ID, TENANT_ID
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFINITION = REPO_ROOT / "infra/sre-agent/patch-trigger.v1.json"
 TRIGGER_FIXTURE = REPO_ROOT / "tests/fixtures/sre_agent_patch_trigger.sanitized.json"
@@ -26,8 +28,14 @@ AGENT_ENDPOINT = (
     "https://sre-agent-sredemo--8b71343d.ba56c019.australiaeast.azuresre.ai"
 )
 TARGET_PREFIX = (
-    "/subscriptions/a87a8e64-a52a-4aa8-a760-5e8919d23cd1/resourceGroups/rg-sredemo-dev"
+    "/subscriptions/00000000-0000-0000-0000-0000000000b2/resourceGroups/rg-sredemo-dev"
 )
+
+
+@pytest.fixture(autouse=True)
+def sre_agent_target(monkeypatch):
+    monkeypatch.setenv("AIOPS_SRE_AGENT_TENANT_ID", TENANT_ID)
+    monkeypatch.setenv("AIOPS_SRE_AGENT_SUBSCRIPTION_ID", SUBSCRIPTION_ID)
 
 
 def _load_module():
@@ -1362,7 +1370,7 @@ def test_agent_endpoint_and_managed_resource_coverage_are_exact() -> None:
 
     agent["resource"]["properties"]["knowledgeGraphConfiguration"][
         "managedResources"
-    ] = [("/subscriptions/a87a8e64-a52a-4aa8-a760-5e8919d23cd1/resourceGroups/other")]
+    ] = [("/subscriptions/00000000-0000-0000-0000-0000000000b2/resourceGroups/other")]
     with pytest.raises(module.ReadinessError, match="do not cover"):
         module.validate_agent_resource(
             agent,
@@ -2074,17 +2082,17 @@ def test_preflight_origin_validation_matches_runtime(origin: str) -> None:
 @pytest.mark.parametrize(
     "managed_scope",
     [
-        ("/subscriptions/a87a8e64-a52a-4aa8-a760-5e8919d23cd1/resourceGroups"),
+        ("/subscriptions/00000000-0000-0000-0000-0000000000b2/resourceGroups"),
         (
-            "/subscriptions/a87a8e64-a52a-4aa8-a760-5e8919d23cd1/"
+            "/subscriptions/00000000-0000-0000-0000-0000000000b2/"
             "resourceGroups/rg-sredemo-dev/not-a-provider/not-a-resource"
         ),
         (
-            "/subscriptions/a87a8e64-a52a-4aa8-a760-5e8919d23cd1/"
+            "/subscriptions/00000000-0000-0000-0000-0000000000b2/"
             "resourceGroups/rg-sredemo-dev/"
         ),
         (
-            " /subscriptions/a87a8e64-a52a-4aa8-a760-5e8919d23cd1/"
+            " /subscriptions/00000000-0000-0000-0000-0000000000b2/"
             "resourceGroups/rg-sredemo-dev"
         ),
     ],
@@ -2197,3 +2205,18 @@ def test_readiness_report_accumulates_bound_trigger_and_secret_blockers() -> Non
     assert report["checks"]["trigger"]["status"] == "blocked"
     assert report["checks"]["secret"]["status"] == "blocked"
     assert report["checks"]["rbac"]["status"] == "offline-evidence-valid"
+
+
+@pytest.mark.parametrize(
+    "name", ["AIOPS_SRE_AGENT_TENANT_ID", "AIOPS_SRE_AGENT_SUBSCRIPTION_ID"]
+)
+@pytest.mark.parametrize("value", [None, "", "not-a-uuid"])
+def test_unconfigured_target_fails_closed(monkeypatch, name, value) -> None:
+    if value is None:
+        monkeypatch.delenv(name)
+    else:
+        monkeypatch.setenv(name, value)
+    module = _load_module()
+
+    with pytest.raises(module.ReadinessError, match="must be configured"):
+        module._target_scope("/subscriptions/x/resourceGroups/rg")

@@ -98,7 +98,7 @@ observations, and three `ReadControl` calls. It does not issue or revoke grants,
 acquire sessions, write data, bootstrap SQL, alter identities or permissions,
 configure signer trust, change retention, or activate publication.
 
-The proposed target is subscription `890c9bfc-d09c-4143-9ce5-465e75e3eecc`,
+The proposed target is subscription `<SUBSCRIPTION_ID>`,
 Australia East. The new job would be in `aiops-pub-dev-service-rg`; its existing
 managed environment `aiops-pub-dev-cae` is in the distinct
 `aiops-pub-dev-rg` resource group. The approved existing resource names resolve
@@ -109,7 +109,7 @@ application resources must remain unchanged.
 ### Inputs and planned resources
 
 - Sealed local build context:
-  `/Users/jasonmba/.copilot/session-state/d8b8e9bb-fc77-4f27-83dd-22f0a30b0761/files/publication-v4-transport`.
+  `~/.copilot/session-state/d8b8e9bb-fc77-4f27-83dd-22f0a30b0761/files/publication-v4-transport`.
   Its `manifest-v2.json` SHA-256 is
   `3406d2d21ed60aa1772cb03a6838874f0cf9d8b9f862f4092012de3a034ee1aa`.
 - Committed SQL module: commit `32aa903978008fa39b449776667f667a00a0a436`,
@@ -136,7 +136,7 @@ application resources must remain unchanged.
   usage response or specified in the reviewed official quota documentation;
   provisioning availability cannot be guaranteed from the checks below.
 - The scope-specific ARM template is
-  `/Users/jasonmba/.copilot/session-state/f13dff91-b486-4191-a5ce-95039edefbf5/files/publication-v4-proof-job-template.json`,
+  `~/.copilot/session-state/f13dff91-b486-4191-a5ce-95039edefbf5/files/publication-v4-proof-job-template.json`,
   SHA-256 `606362c1d7d040a62ceebcb1be11423e3c3c4e30990ecf840bdc83884a4b9b4a`.
   It defines exactly one manual job and no role assignments. Its image
   parameter must be the final proof image digest, not a mutable tag. The
@@ -172,9 +172,9 @@ application resources must remain unchanged.
   concurrently held simulated sessions; all fake sessions and credentials
   closed. No actual SQL connection or Azure credential was created. This is
   additional offline evidence, not live qualification. The offline receipt is
-  `/Users/jasonmba/.copilot/session-state/f13dff91-b486-4191-a5ce-95039edefbf5/files/publication-v4-offline-transport-preflight.json`.
+  `~/.copilot/session-state/f13dff91-b486-4191-a5ce-95039edefbf5/files/publication-v4-offline-transport-preflight.json`.
 - The managed environment is
-  `/subscriptions/890c9bfc-d09c-4143-9ce5-465e75e3eecc/resourceGroups/aiops-pub-dev-rg/providers/Microsoft.App/managedEnvironments/aiops-pub-dev-cae`.
+  `/subscriptions/<SUBSCRIPTION_ID>/resourceGroups/aiops-pub-dev-rg/providers/Microsoft.App/managedEnvironments/aiops-pub-dev-cae`.
   It reports `Succeeded`, internal networking, and a Consumption profile.
   The service group contains the existing worker and authority-check jobs; the
   proposed new job name is absent. A subscription-wide job read found those
@@ -345,7 +345,7 @@ destination or Log Analytics configuration. Consequently, no container stdout
 or application-level SQL result is available, and it is not established
 whether the proof process reached its first SQL call. The exact execution
 failure receipt is
-`/Users/jasonmba/.copilot/session-state/f13dff91-b486-4191-a5ce-95039edefbf5/files/publication-v4-live-execution-failure.json`.
+`~/.copilot/session-state/f13dff91-b486-4191-a5ce-95039edefbf5/files/publication-v4-live-execution-failure.json`.
 Receipt SHA-256:
 `c625217960f75f04ac508b9d8ca04f7d42da2d4b05381942a0df022bff2a3679`.
 At that point no recovery execution had been started. After the user asked to
@@ -467,7 +467,7 @@ deployment-specific checks are still required before validation can complete.
 - [x] Terraform is installed.
 - [x] Azure CLI is installed.
 - [x] Azure CLI authentication is valid and subscription
-      `890c9bfc-d09c-4143-9ce5-465e75e3eecc` is selected.
+      `<SUBSCRIPTION_ID>` is selected.
 - [x] `terraform init -input=false` completed for the application root.
 - [x] `terraform fmt -check -recursive` passed.
 - [x] `terraform validate` passed.
@@ -525,8 +525,8 @@ deployment-specific checks are still required before validation can complete.
   propagation gate is not applicable. No deployer-SPN gateway grant or new
   role assignment is included.
 - Azure pre-deploy context: current subscription
-  `ME-MngEnvMCAP448721-pangj-1`
-  (`890c9bfc-d09c-4143-9ce5-465e75e3eecc`) matches the validated Terraform
+  `<SUBSCRIPTION_NAME>`
+  (`<SUBSCRIPTION_ID>`) matches the validated Terraform
   inputs. All four existing apps report `Australia East`; no new region or
   resource is planned. `azure.yaml` is absent, so AZD environment/provisioning
   steps do not apply.
@@ -542,7 +542,7 @@ deployment-specific checks are still required before validation can complete.
 
 - Timestamp: `2026-10-30T05:08:30Z`.
 - Official recipe command:
-  `bash /Users/jasonmba/.agents/skills/azure-validate/references/recipes/terraform/scripts/validate-terraform.sh infra/terraform 890c9bfc-d09c-4143-9ce5-465e75e3eecc`.
+  `bash ~/.agents/skills/azure-validate/references/recipes/terraform/scripts/validate-terraform.sh infra/terraform <SUBSCRIPTION_ID>`.
   Process-local Terraform inputs were parsed from `web/.env.local` using the
   repository deployment script's supported mapping. The plan was restricted
   with `environments/dev.native-ontology.tfvars` and the four existing app
@@ -1047,7 +1047,7 @@ Target/AuthorityGrant/Attempt and current operator effective EXECUTE pass05:31Z.
 actual item and exact decoded definition fingerprint match05:32:01Z.
 `python -m py_compile` both helpers: pass. SQL hash/closed write allowlist and
 explicit rollback/commit assertion: pass. `az account show`: exact approved
-subscription890c9bfc/tenant262a3a77. No new SQL/ARM roles or provider grants.
+subscription<SUBSCRIPTION_ID>/tenant<TENANT_ID>. No new SQL/ARM roles or provider grants.
 No app/source/container/ARM change; rebuild/Bicep/what-if and ARM-policy checks
 not applicable to this closed data-plane procedure. Future retention/authority
 changes require their own prepared/validated stage, not this proof.
@@ -1402,7 +1402,7 @@ broker entrypoint. Registry upload and actual baked-image connectivity are now
 complete; runtime-MI/full broker qualification remains separate.
 
 Validation scope: isolated DEV foundation only in the new additive scratch
-`/Users/jasonmba/.copilot/session-state/f13dff91-b486-4191-a5ce-95039edefbf5/files/broker-dev-delivery-20261029/infra/publication-fabric-dev`.
+`~/.copilot/session-state/f13dff91-b486-4191-a5ce-95039edefbf5/files/broker-dev-delivery-20261029/infra/publication-fabric-dev`.
 Exact saved `foundation.tfplan` SHA256
 `a097e16b3e794a40e79c0fe37c50c003972fc61fbea93ab196e56f7ca96ade54`
 creates 16 new resources only in `aiops-pub-dev-rg`, Australia East:
@@ -1412,8 +1412,8 @@ OAuth-only Blob account/container and private endpoint/DNS. No SQL resource,
 SQL/item/app grants, role definitions/assignments, WORM policy/lock,
 API/Job changes or existing-resource updates. Terraform validate, mocked
 private-foundation test and independent strict saved-plan guard pass.
-Deployer readback: approved subscription890c9bfc-d09c-4143-9ce5-465e75e3eecc,
-tenant262a3a77-7d74-4684-8937-897d98d2a17a; inherited Owner observed.
+Deployer readback: approved subscription<SUBSCRIPTION_ID>,
+tenant<TENANT_ID>; inherited Owner observed.
 Environment quota1/50; Australia East registered; exact Blob name available.
 Existing shared environment is external/public and is not reused or modified.
 State remains isolated in session scratch, contains no passwords/keys:
@@ -1506,8 +1506,8 @@ broker service. This records the forwarded decision, not a broader permission
 or a validated deployment. No irreversible retention locking, authority grants,
 production cutover, existing API/Job changes or source commit/push is included.
 
-Target: subscription `890c9bfc-d09c-4143-9ce5-465e75e3eecc`, tenant prefix
-`262a3a77`, Australia East; exact tenant and context require live readback.
+Target: subscription `<SUBSCRIPTION_ID>`, tenant prefix
+`<TENANT_ID>`, Australia East; exact tenant and context require live readback.
 Use a separate Terraform root/state and isolated resource group, Entra-only
 SQL, no public SQL/Blob endpoints or key authentication. Do not repurpose the
 exit-78 scaffold as a service. Preserve all active workloads and daily cron.
@@ -1613,7 +1613,7 @@ No acquisition-completeness claim without actual cost-actuals evidence.
 
 The established autonomous release request governs integration; no new target
 or infrastructure is introduced. Existing dev subscription
-`890c9bfc-d09c-4143-9ce5-465e75e3eecc`, `aiops-dev-rg`, Australia East.
+`<SUBSCRIPTION_ID>`, `aiops-dev-rg`, Australia East.
 Source input3f1092bb is integrated as0f8d9499, PR428, exactly two paths.
 361coupled Python cases and1,993web cases pass; Ruff and lint-fix pass.
 The integration adds sanitized retry logs and finite numeric-header handling,
@@ -1719,8 +1719,8 @@ passed.
 `git ls-remote origin refs/heads/main` returned the exact merged source
 `a2262b1c78a85ce18f9f1fc9d449fb9f172234d0`. `az account show`,
 `az group show`, `az containerapp env show`, and `az acr show` confirmed the
-approved subscription `890c9bfc-d09c-4143-9ce5-465e75e3eecc`, tenant
-`262a3a77-7d74-4684-8937-897d98d2a17a`, `aiops-dev-rg` in `australiaeast`,
+approved subscription `<SUBSCRIPTION_ID>`, tenant
+`<TENANT_ID>`, `aiops-dev-rg` in `australiaeast`,
 and the existing Succeeded Container Apps environment and ACR.
 
 ACR QuickRun `cr3h` succeeded at `2026-11-01T16:49:07.955421Z` on
@@ -2144,7 +2144,7 @@ Summary identifies combined generation
 `DatasetStore.verify_combined_activation_generation` and
 `read_verified_generation` verified its exact pinned live bytes; source
 `demo/e89fe1a4-b60d-4396-a4e2-1efa05f26280`, scope subscription
-`890c9bfc-d09c-4143-9ce5-465e75e3eecc`, manifest integrity
+`<SUBSCRIPTION_ID>`, manifest integrity
 `e3c2875cc6ab1bd67e2f973b11d8f0ed8a78d5d1618d664c555d9b954ababa1c`.
 The pinned `entities/CostActual` dataset contains **690 integrity-verified
 normalized rows**. This confirms actual cost rows landed for the pinned source;
@@ -2190,7 +2190,7 @@ on current main, pass CI and merge, then adopt only the two-table freshness
 policy on established dev consumers. Existing F04 acceptance remains historical.
 
 Recipe: AZCLI existing-resource update in subscription
-`890c9bfc-d09c-4143-9ce5-465e75e3eecc`, Australia East, `aiops-dev-rg`.
+`<SUBSCRIPTION_ID>`, Australia East, `aiops-dev-rg`.
 No new resources, infrastructure apply, grants, schedule changes or manual runs.
 Only `bronze_resources` and `silver_vm_inventory` receive 93,600 seconds.
 All other product budgets remain 10,800 seconds.
@@ -2339,8 +2339,8 @@ generation verification uses an already-authorized scheduled run. Existing
 release evidence below remains historical and must not be overwritten.
 
 Recipe: AZCLI, existing resources only. Reuse user-confirmed established dev
-subscription `ME-MngEnvMCAP448721-pangj-1`
-(`890c9bfc-d09c-4143-9ce5-465e75e3eecc`), Australia East, `aiops-dev-rg`.
+subscription `<SUBSCRIPTION_NAME>`
+(`<SUBSCRIPTION_ID>`), Australia East, `aiops-dev-rg`.
 No new resources or quota changes. Build only `aiops-api` from an immutable
 archive of final merged main via native linux/amd64 ACR Tasks. Verify build
 metadata plus source bytes and run offline packaged provenance checks.
@@ -2507,8 +2507,8 @@ and API/UI positive-branch verification succeeds.
 
 Preflight command proof (2026-10-28):
 
-- `az account show`: subscription `890c9bfc-d09c-4143-9ce5-465e75e3eecc`,
-  tenant `262a3a77-7d74-4684-8937-897d98d2a17a`.
+- `az account show`: subscription `<SUBSCRIPTION_ID>`,
+  tenant `<TENANT_ID>`.
 - `az containerapp job show -g aiops-dev-rg -n
   aiops-dev-inventory-publication`: exact target exists, current image is
   `sha256:fbb773f7…`; schedule, command, user-assigned identity, config,
@@ -2568,7 +2568,7 @@ The authorized execution subsequently **Succeeded** at `2026-10-28T09:54:14Z`.
 Its final summary records source
 `activation-78c87e41-de42-4699-9c5e-5baa52ab0e02`, 198 published tables and graph
 refresh `Completed`. Registry revision 104 confirms the sole active connection
-`demo` and subscription `890c9bfc-d09c-4143-9ce5-465e75e3eecc`; its completed
+`demo` and subscription `<SUBSCRIPTION_ID>`; its completed
 result recomputes exact receipt key
 `fabric/product-publication/f0a71eaedc3ceb0b59f09e6dac4154f21c9fde059249fc703552fe850bb27d03.json`.
 Authenticated DFS GET and full receipt validation pass. Publication attempt
@@ -2721,8 +2721,8 @@ Evidence and rollback templates retained in session files/fabric-prerequisites-c
 - MODIFY existing corrected-target runtime with AZCLI; current source
   1aa32c4f0a2e4934fa6e2b025463bf4d38e47478. Historical packages are evidence
   only and must not be applied unchanged.
-- Existing target: tenant262a3a77-7d74-4684-8937-897d98d2a17a,
-  subscription890c9bfc-d09c-4143-9ce5-465e75e3eecc, aiops-dev-rg,
+- Existing target: tenant<TENANT_ID>,
+  subscription<SUBSCRIPTION_ID>, aiops-dev-rg,
   AustraliaEast, aiops-dev-cae and aiopsdevacr7h0ih3.
 - Effective collector MI read access now established with real tokens from
   existing azure-mcp--nmi390a: candidate API GET200; all five exact Lakehouse
@@ -2769,7 +2769,7 @@ Evidence and rollback templates retained in session files/fabric-prerequisites-c
 - MODIFY existing API configuration using AZCLI, no Terraform apply or build.
 - Direct user request: troubleshoot and fix, persist Terraform/setup changes;
   no publication/drills, production pins or traffic changes.
-- Subscription890c9bfc-d09c-4143-9ce5-465e75e3eecc, tenant262a3a77-7d74-4684-8937-897d98d2a17a,
+- Subscription<SUBSCRIPTION_ID>, tenant<TENANT_ID>,
   existing aiops-dev-rg and AustraliaEast environment.
 - Copy exact active API revision r420-99193f04 and its retained digest to a
   zero-traffic candidate. Add only collector object99771d97-d5d5-497f-8787-aca353201502
@@ -2815,7 +2815,7 @@ All following release sections are historical and do not widen this scope.
 
 - Standing user-directed centralized integration/release; MODIFY existing
   application images only, AZCLI recipe. No provisioning or Terraform apply.
-- Existing subscription890c9bfc-d09c-4143-9ce5-465e75e3eecc, AustraliaEast,
+- Existing subscription<SUBSCRIPTION_ID>, AustraliaEast,
   aiops-dev-rg / aiops-dev-cae / aiopsdevacr7h0ih3 retained.
 - Include reviewed UI banner two paths f244bf80 and backend diagnostics five
   paths724f5869. Preserve unknown workspace presence; no cross-sub discovery,
@@ -2893,7 +2893,7 @@ All following release sections are historical and do not widen this scope.
 ## Active response-accuracy follow-up after r418
 
 - Standing user-directed central integration and image-only rollout continues;
-  MODIFY/AZCLI existing subscription890c9bfc-d09c-4143-9ce5-465e75e3eecc,
+  MODIFY/AZCLI existing subscription<SUBSCRIPTION_ID>,
   Australia East, aiops-dev-rg and existing Container Apps/ACR only.
 - Confirmed Incident partial-status defect fixed in three bounded paths;
   central161coupled and300API tests (overlapping suites), Ruff/diff and
@@ -2961,7 +2961,7 @@ All following release sections are historical and do not widen this scope.
   not merging and deploying?" on 2026-10-27. Carry both reviewed candidates
   through exact-head CI merge then one coordinated API/web release.
 - MODIFY existing images only; recipe AZCLI. Existing confirmed target remains
-  subscription890c9bfc-d09c-4143-9ce5-465e75e3eecc, Australia East,
+  subscription<SUBSCRIPTION_ID>, Australia East,
   aiops-dev-rg / aiops-dev-cae / aiopsdevacr7h0ih3.
 - Include sealed F02 patch a1cce7c4 (14 paths), mobile navigation patch
   31102734 (2 paths), and Resource Health compatibility patch6ec0775c
@@ -3076,8 +3076,8 @@ All following release sections are historical and do not widen this scope.
   PR416, and PR417 passed all exact-head CI gates; PR417 additionally passed
   1,979 web tests, lint, TypeScript, build, and four Chromium viewport fixtures.
   Source checks do not constitute fresh deployment validation.
-- Proposed target: subscription 890c9bfc-d09c-4143-9ce5-465e75e3eecc,
-  ME-MngEnvMCAP448721-pangj-1, Australia East, aiops-dev-rg, aiops-dev-cae,
+- Proposed target: subscription <SUBSCRIPTION_ID>,
+  <SUBSCRIPTION_NAME>, Australia East, aiops-dev-rg, aiops-dev-cae,
   ACR aiopsdevacr7h0ih3.
 - Build one API and one web image. Qualify immutable images offline, stage
   API at zero traffic, verify revision health and existing baseline parity,
@@ -3224,8 +3224,8 @@ All following release sections are historical and do not widen this scope.
   `.azure` artifacts in this worktree remain uncommitted release-preparation
   evidence.
 - Azure CLI account: `az account show --query '{name:name,id:id}' -o json`
-  confirmed `ME-MngEnvMCAP448721-pangj-1`,
-  `890c9bfc-d09c-4143-9ce5-465e75e3eecc`.
+  confirmed `<SUBSCRIPTION_NAME>`,
+  `<SUBSCRIPTION_ID>`.
 - Read-only Container Apps checks: API r410 and web r412 are Succeeded and
   Running; API `/health`=200 and `/ready`=200; web `/api/config`=200.
 - Protected baseline: `release-current/protected-before.json`, SHA-256
@@ -3287,7 +3287,7 @@ All following release sections are historical and do not widen this scope.
 - Central lint, 1976 tests in 150 files, TypeScript and production build pass.
   All eight exact-head CI checks and guarded merge passed.
 - Proposed next coordinated web-only image release to existing subscription
-  890c9bfc-d09c-4143-9ce5-465e75e3eecc, Australia East, aiops-dev-rg,
+  <SUBSCRIPTION_ID>, Australia East, aiops-dev-rg,
   aiops-dev-cae and ACR aiopsdevacr7h0ih3.
 - Preserve web r411 digest
   sha256:08849b2b58e015384f5e4a01823ae9aeba1e24011334bc9a344a19a35e212fc9
@@ -3350,7 +3350,7 @@ All following release sections are historical and do not widen this scope.
 - Mode MODIFY, recipe AZCLI; source merge ae34a2974b8ef62f7a5a5769b667836188225562.
 - Source owner accepted exact head 3e0e416c; all eight CI gates passed before
   guarded merge. Central focused backend and complete frontend validation passed.
-- Existing subscription 890c9bfc-d09c-4143-9ce5-465e75e3eecc, Australia East,
+- Existing subscription <SUBSCRIPTION_ID>, Australia East,
   aiops-dev-rg, aiops-dev-cae, ACR aiopsdevacr7h0ih3.
 - Proposed image-only coordinated API/web update from one canonical main archive.
   Preserve current API/web r408 images as rollback and all settings, resources,
@@ -3373,7 +3373,7 @@ All following release sections are historical and do not widen this scope.
   UI bounded candidate uses shared40/44px token only for Changes filters,
   Compliance non-checkbox controls/domain, workspace identity/title,
   Remediation search and exposure source retry. No action/persistence changes.
-- Target remains subscription890c9bfc-d09c-4143-9ce5-465e75e3eecc,
+- Target remains subscription<SUBSCRIPTION_ID>,
   aiops-dev-rg/Australia East/aiops-dev-cae/aiopsdevacr7h0ih3.
 - Preserve API404/19ed8a98 and web406/876c9b67 as rollback; API4CPU16GiB/
   80Gi/min1max1, web0.5CPU1GiB/min1max3; identity/roles/jobs/profiles/settings.
@@ -3465,7 +3465,7 @@ All following release sections are historical and do not widen this scope.
 - Candidate ecc6f17ea12c8a381910e3b9a24a6387d119a0fc; base a42d964c.
   Five paths only; actual C02/C03/C04 fixes body portal, shared AI starter
   buttons and shared responsive form controls. Final merged source5c028620.
-- Existing target subscription890c9bfc-d09c-4143-9ce5-465e75e3eecc,
+- Existing target subscription<SUBSCRIPTION_ID>,
   aiops-dev-rg/Australia East/aiops-dev-cae/aiopsdevacr7h0ih3.
 - Preserve API404/19ed8a98, 4CPU16GiB/min1max1, traffic and replicas.
   Preserve web404/80dcce7a as rollback; web0.5CPU1GiB/min1max3.
@@ -3526,7 +3526,7 @@ All following release sections are historical and do not widen this scope.
 - Candidate724a7ee3fa84b57feb1aba7b91f776f9e8116ff5, basecc9c3af6;
   exactly14paths including bounded UTC-overflow correction. Canonical source
   owner review and exact-head CI/merge pending. Build only final merged archive.
-- Existing subscription890c9bfc-d09c-4143-9ce5-465e75e3eecc,
+- Existing subscription<SUBSCRIPTION_ID>,
   aiops-dev-rg/Australia East/aiops-dev-cae/aiopsdevacr7h0ih3.
 - Preserve API401/cdbcc80c at100% while staging; API4CPU16GiB/80Gi,
   min1max1, api-d4 cap unchanged. Three current active replicas fill3/3 slots:
@@ -3604,7 +3604,7 @@ All following release sections are historical and do not widen this scope.
 - Source e7854c8340c00888d1cd68b7884c4df77f2c652a, two paths only; final merge
   identity pending CI. Owner canonical bytes accepted. Central lint/1,955
   unit tests/build/types/16 isolated Edge fixture cases passed.
-- Target unchanged: subscription `890c9bfc-d09c-4143-9ce5-465e75e3eecc`,
+- Target unchanged: subscription `<SUBSCRIPTION_ID>`,
   `aiops-dev-rg`, Australia East, registry `aiopsdevacr7h0ih3`.
 - Preserve current web27/d9b9867d as rollback. API401/cdbcc80c, 4CPU16GiB,
   all settings/roles/identities/grants/pins/jobs/other apps remain unchanged.
@@ -3671,7 +3671,7 @@ All following release sections are historical and do not widen this scope.
 - Source owner Fabric; Unified owns central integration, PR, merge, build,
   deployment and final receipt. Scope is three advisory projector/test/doc
   files. No Fabric artifact deployment, provider/native actions, grants or pins.
-- Target: existing subscription `890c9bfc-d09c-4143-9ce5-465e75e3eecc`,
+- Target: existing subscription `<SUBSCRIPTION_ID>`,
   `aiops-dev-rg`, Australia East, `aiops-dev-api`, registry
   `aiopsdevacr7h0ih3.azurecr.io`. Confirm current live state before mutation.
 - Protect baseline API r399 image/settings/4 CPU/16 GiB, web27 digest
@@ -3749,8 +3749,8 @@ All following release sections are historical and do not widen this scope.
   Scope is the selected-tab visibility repair and four mobile card-header
   flex-basis rules. No API, Terraform, dependency, identity, provider, or
   policy changes.
-- Target candidate: subscription `ME-MngEnvMCAP448721-pangj-1`
-  (`890c9bfc-d09c-4143-9ce5-465e75e3eecc`), resource group `aiops-dev-rg`,
+- Target candidate: subscription `<SUBSCRIPTION_NAME>`
+  (`<SUBSCRIPTION_ID>`), resource group `aiops-dev-rg`,
   Australia East, Container App `aiops-dev-web`, registry
   `aiopsdevacr7h0ih3.azurecr.io`.
 - Live baseline read-only verified: single-revision mode, ready/latest revision
@@ -3820,7 +3820,7 @@ All following release sections are historical and do not widen this scope.
   --project=chromium` passed 19/19. The seven integrated candidate files were
   byte-identical to the fixture source.
 - Read-only preflight receipt at
-  `/Users/jasonmba/.copilot/session-state/f13dff91-b486-4191-a5ce-95039edefbf5/files/pr400/azure-preflight.txt`, captured
+  `~/.copilot/session-state/f13dff91-b486-4191-a5ce-95039edefbf5/files/pr400/azure-preflight.txt`, captured
   `2026-10-26T06:31:50Z`, SHA-256
   `9938190a7eb2eb9bbc77efb4f3fa14d672a54562407b352f84ee21000509b35d`:
   confirmed selected subscription/tenant, registry, web26 baseline, and API
@@ -3841,7 +3841,7 @@ All following release sections are historical and do not widen this scope.
 ### Deployment verification - PR400 web-only (2026-10-26)
 
 - Structured receipt:
-  `/Users/jasonmba/.copilot/session-state/f13dff91-b486-4191-a5ce-95039edefbf5/files/pr400/deployment-receipt.json`,
+  `~/.copilot/session-state/f13dff91-b486-4191-a5ce-95039edefbf5/files/pr400/deployment-receipt.json`,
   SHA-256 `e4573d25ea3d1358cf402575655618cacb9119ba01214cdf6e5c6199df04ccee`.
 - Source provenance: `origin/main` was `b39cb1a2f0e007ce41883295c9ef4d7d2b212d51`
   at build time. ACR run `cr2c` failed before image publication because the
@@ -3900,7 +3900,7 @@ All following release sections are historical and do not widen this scope.
   decisions. Existing explicit user-directed bounded Network merge/deploy
   authority retained; no scope expansion or newly authorized cloud grants.
 - MODIFY existing API+web images only, aiops-dev-rg/AustraliaEast/subscription
-  890c9bfc-d09c-4143-9ce5-465e75e3eecc/tenant262a3a77. Preserve4CPU16GiB
+  <SUBSCRIPTION_ID>/tenant<TENANT_ID>. Preserve4CPU16GiB
   API,0.5CPU1GiB web/config/roles/profiles/all unrelatedapps/sixjobs.
 - Exact-head CI and independent Network owner source review before guarded
   merge; immutable merged archive/API+web builds once each. Actual API hash/
@@ -3918,7 +3918,7 @@ All following release sections are historical and do not widen this scope.
 
 2026-10-26: actual azure-prepare then stepwise azure-validate LoadPlan,
 AddValidationSteps/RunValidation/BuildVerification/StaticRoleVerification completed.
-az account/group verifies subscription890c9bfc/tenant262a3a77/AustraliaEast;
+az account/group verifies subscription<SUBSCRIPTION_ID>/tenant<TENANT_ID>/AustraliaEast;
 az2.90.0/docker29.9.2. All8 exact-head CI40270120020 PASS; guarded PR399
 merged d09215f20866bf0e4905f708586c473faa82b38a, archived immutable source.
 git diff8f5fdf05..d09215f2 confirms zero infra/RBAC/Dockerfile/lock/workflow
@@ -3965,7 +3965,7 @@ No central browser/server remains. Existing provider/Foundry/UI limitations held
 ## Historical preparation: PR398 duplicate inventory declaration consistency
 
 - MODIFY existing AZCLI API only, aiops-dev-rg/AustraliaEast/subscription
-  890c9bfc-d09c-4143-9ce5-465e75e3eecc/tenant262a3a77. No new resources.
+  <SUBSCRIPTION_ID>/tenant<TENANT_ID>. No new resources.
 - Exact three backend/test/doc paths at 528a4567b8402d4a2864fbcd733db3686986499f.
   Independent owner GitHub hash review PASS against receipt3a47a1a9.
   Duplicate payload/effective-generation/effective-UTCtime conflict abstains;
@@ -4058,7 +4058,7 @@ broader engineering loop remains open.
 ## Historical preparation: PR397 Exposure route reveal and timestamp v2
 
 - MODIFY existing AZCLI API/web in aiops-dev-rg/AustraliaEast/subscription
-  890c9bfc-d09c-4143-9ce5-465e75e3eecc, tenant262a3a77. Image-only bounded release.
+  <SUBSCRIPTION_ID>, tenant<TENANT_ID>. Image-only bounded release.
 - Exact6paths/two commits headd7982d4d, both owners independently GitHubhashreviewPASS.
   Exposure horizontal nav reveal without focus/document scroll/CSS changes;
   invalid/naive/non-time inventory timestamps abstain, independent Monitor retained.
@@ -4105,7 +4105,7 @@ broader engineering loop remains open.
 
 2026-10-26: gh pr checks397 all8CI40263028128PASS atd7982d4d; GitHubownerreviews
 all6sourcehashes exact. Mergedf9ec8607archive solebuildsource. az account/group
-expected890c9bfc/tenant262a3a77/AustraliaEast; az policy assignment list captured.
+expected<SUBSCRIPTION_ID>/tenant<TENANT_ID>/AustraliaEast; az policy assignment list captured.
 az acr build successfulAPIcr28af86e08d/webcr271f6e1f2d onceeach.
 python3 release397/qualify-image.py verifies470packagedsourcehashes/provenance and
 44timestamp+4Iterablelinkedbatch+2retainedaliascontrolsPASS, networknone/read-only/
@@ -4144,7 +4144,7 @@ deliveryrecoveryverifiedend-to-end. BroaderexistingengineeringloopOPEN.
 ## Historical preparation: PR396 finite application-entity iterable parity
 
 - MODIFY existing AZCLI API only in aiops-dev-rg/AustraliaEast, subscription
-  890c9bfc-d09c-4143-9ce5-465e75e3eecc. Existing tenant/registry/auth retained.
+  <SUBSCRIPTION_ID>. Existing tenant/registry/auth retained.
 - Three backend/test/doc paths, exact head61d26cae; all exact-head CI passed
   run40255903614 and independent owner GitHub source hashes match sealed handoff.
 - Snapshot finite application_entities once; preserve list/tuple/iterator/generator
@@ -4190,7 +4190,7 @@ deliveryrecoveryverifiedend-to-end. BroaderexistingengineeringloopOPEN.
 2026-10-26: `gh pr checks396` all8PASS exacthead61d26cae, CI40255903614;
 merged9d385ae0857db6acd2f28f850e7ca6183a82ea9c. `git diff848884e4 origin/main`
 exact3backend/test/doc paths, noinfra/auth/RBAC/new data operation.
-`az account show` expected890c9bfc/tenant262a3a77; `az group show` AustraliaEast.
+`az account show` expected<SUBSCRIPTION_ID>/tenant<TENANT_ID>; `az group show` AustraliaEast.
 `az policy assignment list` captured. `release396-snapshot.py before` captures
 fresh configuration/roles/profiles/resources/all apps/sixjobs; serving health200.
 `az acr build` APIcr26 success4m23s from immutable merged archive/rootDockerfile
@@ -4225,7 +4225,7 @@ UIcall_XmvIZ8rWNknf2iY3oePBsAAW. FinitePR396complete; broaderloopOPEN.
 ## Historical preparation: PR395 decoder sanitation, binding ambiguity and filters
 
 - MODIFY existing AZCLI API/web apps in aiops-dev-rg/AustraliaEast, subscription
-  890c9bfc-d09c-4143-9ce5-465e75e3eecc; tenant262a3a77. Image-only release.
+  <SUBSCRIPTION_ID>; tenant<TENANT_ID>. Image-only release.
 - Exact head ae2e62bf498b8a5bc9da10f6da07f41f923a7f62, eight paths in three
   distinct owner commits. Require exact-head CI and merge, archive merged main,
   build API/web once; do not rebuild PR394 or use dirty checkout as build context.
@@ -4279,7 +4279,7 @@ UIcall_XmvIZ8rWNknf2iY3oePBsAAW. FinitePR396complete; broaderloopOPEN.
 ### Section 7: Validation Proof - PR395
 
 2026-10-26: exactheadae2e62bf CI40252661624 all8SUCCESS; merged848884e4.
-`az account show` subscription890c9bfc/tenant262a3a77; `az group show` AustraliaEast.
+`az account show` subscription<SUBSCRIPTION_ID>/tenant<TENANT_ID>; `az group show` AustraliaEast.
 `git diff --name-only 56d433c7 origin/main` exactly8paths/noinfra/auth/RBAC delta.
 `az policy assignment list` and fresh before-state/health/roles/profile captured.
 `az acr build` successful APIcr24(4m18s)/webcr25(3m53s), immutable merged contexts.
@@ -4317,7 +4317,7 @@ or universal visual acceptance inferred from transition-frame screenshots.
 ## Active preparation: PR394 Catalog clocks and full-width narrative sections
 
 - MODIFY existing AZCLI API/web apps in aiops-dev-rg/AustraliaEast, subscription
-  890c9bfc-d09c-4143-9ce5-465e75e3eecc. No IaC/provision/RBAC/config changes.
+  <SUBSCRIPTION_ID>. No IaC/provision/RBAC/config changes.
 - Eight source paths: Catalog source/test/runbook; globals.css and four browser
   helpers/specs. Distinct source commits eabcbbf8/e534dc8b/ce6cb036.
 - Final head ce6cb03679e81f5f97883da3e4a4baa7dba602d5 must pass all exact CI.
@@ -4364,7 +4364,7 @@ or universal visual acceptance inferred from transition-frame screenshots.
 2026-10-26: exactheadce6cb036 all8CI40248679917SUCCESS, merged56d433c7.
 Independent158Catalog/Ruff,1943frontend/lint/build/types/56finalbrowserpass.
 All31extensionartifacthashes verified; final3GitHubhashes independentlyUIverified.
-Account890c9bfc/tenant262a3a77 existingAustraliaEasttarget confirmed.
+Account<SUBSCRIPTION_ID>/tenant<TENANT_ID> existingAustraliaEasttarget confirmed.
 APIcr22 digest61c248733b8689df3336449fe1664ccbdb6898580c1ba9e24d2887cd584213b3;
 webcr21 digestc4c7ab9d0289936f6e7d5e78896cc53ecfbf9d2dc697816828b2dfe0d02ecb0d.
 ExactAPI470sourcehashes/provenance matcharchive. Two backward clock cases reject
@@ -4398,7 +4398,7 @@ coordination complete. Broader existing engineering loop remains open.
 ## Active preparation: PR393 coordinated Catalog preflight/search control
 
 - MODIFY existing AZCLI API/web apps in aiops-dev-rg/AustraliaEast, subscription
-  890c9bfc-d09c-4143-9ce5-465e75e3eecc. No provisioning/IaC/role/config change.
+  <SUBSCRIPTION_ID>. No provisioning/IaC/role/config change.
 - Five paths in distinct owner commits: Catalog baseline max-items preflight;
   UI existing shared search-control class/test. Exacthead6473a0f0 all8CIpassed.
 - Archive final merged source, build API/web once each; do not use dirty plan
@@ -4508,7 +4508,7 @@ Finite PR393 release accepted/closed; broader implementation loops remain open.
 ## Active preparation: PR392 mobile caption web-only release
 
 - MODIFY existing AZCLI target aiops-dev-web, aiops-dev-rg/AustraliaEast,
-  subscription 890c9bfc-d09c-4143-9ce5-465e75e3eecc. No infrastructure generation.
+  subscription <SUBSCRIPTION_ID>. No infrastructure generation.
 - Exact owner CSS plus browser regression only. Exact-head CI before merge;
   archive merged main and build web once. API r390 and all other apps/six jobs
   are protected runtime, including image, revision, traffic and resources.
@@ -4572,8 +4572,8 @@ closure.json; no universal UI/provider claim or patch execution.
 
 - Existing user-directed bounded merge/deploy/review authority; MODIFY azcli
   aiops-dev-api in aiops-dev-rg/AustraliaEast, subscription
-  890c9bfc-d09c-4143-9ce5-465e75e3eecc, tenant
-  262a3a77-7d74-4684-8937-897d98d2a17a unchanged.
+  <SUBSCRIPTION_ID>, tenant
+  <TENANT_ID> unchanged.
 - Five-path sealed source1ad83889 atbasebc3e7dc9. Optional read-only local full
   baseline, deterministic advisory directmetadata delta, no retirement/schema/
   publisher/scheduler authority. No-baseline report unchanged.
@@ -4633,8 +4633,8 @@ closure.json; no universal UI/provider claim or patch execution.
 ## Active preparation: Investigate full-width actions web-only #387
 
 - Approved existing autonomous merge/deploy/review direction; MODIFY existing
-  aiops-dev-web using azcli, same subscription890c9bfc-d09c-4143-9ce5-465e75e3eecc,
-  tenant262a3a77-7d74-4684-8937-897d98d2a17a, aiops-dev-rg/Australia East.
+  aiops-dev-web using azcli, same subscription<SUBSCRIPTION_ID>,
+  tenant<TENANT_ID>, aiops-dev-rg/Australia East.
 - Two sealed paths only: reuse existing wide grid utility and add seven-width
   geometry/order regression. Head64be82b6992e1edd7dd78bbc34a22978079175af.
   No architecture/identity/auth/provider/runtime configuration change.
@@ -4694,8 +4694,8 @@ closure.json; no universal UI/provider claim or patch execution.
 - User directed troubleshooting and repair within the existing finite
   merge/deploy/review authority. Recipe: azcli, MODIFY existing aiops-dev-api
   in aiops-dev-rg, Australia East; subscription
-  890c9bfc-d09c-4143-9ce5-465e75e3eecc and tenant
-  262a3a77-7d74-4684-8937-897d98d2a17a unchanged.
+  <SUBSCRIPTION_ID> and tenant
+  <TENANT_ID> unchanged.
 - Confirmed live validation cause with existing r381 identity: WorkspaceId-only
   Catalog search includes a valid Workspace entry without item hierarchy.
   Item-only adapter correctly rejects it. Explicit Type ne 'Workspace' filter
@@ -4771,8 +4771,8 @@ closure.json; no universal UI/provider claim or patch execution.
 ## Active preparation: Catalog qualification API-only #384 - 2026-10-24
 
 - Existing user-directed finite merge/deploy/review authority; MODIFY azcli
-  aiops-dev-api only, same subscription890c9bfc-d09c-4143-9ce5-465e75e3eecc,
-  tenant262a3a77-7d74-4684-8937-897d98d2a17a, aiops-dev-rg, Australia East.
+  aiops-dev-api only, same subscription<SUBSCRIPTION_ID>,
+  tenant<TENANT_ID>, aiops-dev-rg, Australia East.
 - Candidate53360436872deda2699cba6c7dafbb3a5fe2a357, five handoff paths only.
   Bounded advisory direct metadata verification and read-only CLI, no wiring.
 - Require all four exact-head CI successes before merge; build API once from
@@ -4877,8 +4877,8 @@ closure.json; no universal UI/provider claim or patch execution.
 
 - Approved scope: existing user-directed merge/deploy/review loop, web only.
   Recipe: azcli, MODIFY existing aiops-dev-web in aiops-dev-rg, Australia East.
-  Subscription 890c9bfc-d09c-4143-9ce5-465e75e3eecc; tenant
-  262a3a77-7d74-4684-8937-897d98d2a17a. No provisioning.
+  Subscription <SUBSCRIPTION_ID>; tenant
+  <TENANT_ID>. No provisioning.
 - Candidate 9e3c4200665b6844243a852ddcbe13c5c43853b8, PR383. Health
   auto-fit and final Twin card full-span with actual-route regressions.
 - Require all four exact-head checks completed successfully before merge.
@@ -4962,8 +4962,8 @@ closure.json; no universal UI/provider claim or patch execution.
 - Retain API r375 and prior prefetch immutable image for rollback. Verify API
   health/ready/traffic and ordinary next scheduled prefetch execution, never
   force a run or expand provider permissions. Capture protected-field equality.
-- recipe.type: azcli. Existing subscription 890c9bfc-d09c-4143-9ce5-465e75e3eecc,
-  tenant 262a3a77-7d74-4684-8937-897d98d2a17a, Australia East, aiops-dev-rg.
+- recipe.type: azcli. Existing subscription <SUBSCRIPTION_ID>,
+  tenant <TENANT_ID>, Australia East, aiops-dev-rg.
 - No new resources, RBAC changes, deletions, secret/config changes or capacity
   changes. Prior release records below remain historical, not current approval.
 
@@ -5025,7 +5025,7 @@ closure.json; no universal UI/provider claim or patch execution.
 ## Active preparation: Health case normalization and attribution - 2026-10-24
 
 - User-directed autonomous Health fix/release; same confirmed subscription
-  890c9bfc-d09c-4143-9ce5-465e75e3eecc, tenant262a3a77, Australia East,
+  <SUBSCRIPTION_ID>, tenant<TENANT_ID>, Australia East,
   aiops-dev-rg/lemonsmoke. Existing Container App MODIFY via narrow azcli.
 - Seven reviewed paths only, candidate356f2515 onb11c93e3. Internal fixed
   not-found reason/correlation diagnostics and casefolded subscription prefilter.
@@ -5132,7 +5132,7 @@ closure.json; no universal UI/provider claim or patch execution.
 ## Active preparation: cited evidence/source coverage - 2026-10-23
 
 - User-directed autonomous release continuation; MODIFY existing web Container
-  App using azcli, same subscription890c9bfc/tenant262a3a77, Australia East,
+  App using azcli, same subscription<SUBSCRIPTION_ID>/tenant<TENANT_ID>, Australia East,
   aiops-dev-rg/lemonsmoke. No new resources, credentials, roles or service edges.
 - Four-path sealed UI candidate on4d861006; confidence gets its own tone,
   separate explicit source coverage, ready does not imply complete, domain
@@ -5250,7 +5250,7 @@ closure.json; no universal UI/provider claim or patch execution.
 ## Active release: Inventory evidence hardening API/web - 2026-10-23
 
 - Continuing user-directed autonomous integration/release; MODIFY,azcli;
-  same existing aiops-dev-rg/lemonsmoke/Australia East/subscription890c9bfc.
+  same existing aiops-dev-rg/lemonsmoke/Australia East/subscription<SUBSCRIPTION_ID>.
 - PR372 sourceca874b79 against3358c5f9: ten sealed owner files reviewed and
   byte-matched. Unknown source counts, independent OS/software readiness,
   pre-truncation totals, unavailable chart suppression, existing control styles.
@@ -5358,7 +5358,7 @@ closure.json; no universal UI/provider claim or patch execution.
 
 - Continuing the user's autonomous release direction; sole cloud operator.
   MODIFY, recipe.type azcli, fixed aiops-dev-rg/Australia East/subscription
-  890c9bfc-d09c-4143-9ce5-465e75e3eecc. No new resources or provisioning.
+  <SUBSCRIPTION_ID>. No new resources or provisioning.
 - Reuse immutable release369 API image digest
   fbb773f73cfe115c2720b9c49a3353fe95b0a7ac24cbaa4621d04aa58d8762f9,
   correctly attributed to source66e066c0. All backend source unchanged at3358c5f9.
@@ -5427,7 +5427,7 @@ closure.json; no universal UI/provider claim or patch execution.
 
 - Mode MODIFY; recipe.type azcli; existing web Container App image only.
 - Continuing user's explicit autonomous release direction and latest "continue".
-  Same fixed subscription 890c9bfc-d09c-4143-9ce5-465e75e3eecc,
+  Same fixed subscription <SUBSCRIPTION_ID>,
   Australia East, aiops-dev-rg, lemonsmoke. No new target or provisioning.
 - PR370 head55d6ddcb merged as3358c5f9389a349b3706b608b9f602c710c6db22.
   Qualified head and final main trees match exactly. Scope: shared CSS,
@@ -5518,7 +5518,7 @@ closure.json; no universal UI/provider claim or patch execution.
 - User directed autonomous completion after reviewing merged/not-deployed status.
 - Source: main 66e066c020b72eeda09f2258c516f3a5a1d1ae36, identical to
   independently qualified PR369 head 4274a4b4.
-- Target: subscription 890c9bfc-d09c-4143-9ce5-465e75e3eecc,
+- Target: subscription <SUBSCRIPTION_ID>,
   resource group aiops-dev-rg, Australia East, lemonsmoke environment.
 - Build API and web linux/amd64 images once from exact merged source; pin image
   digests and source revision. Explicit corrected Entra web build arguments.
@@ -5554,7 +5554,7 @@ Historical plans below are not validation of this release.
 
 ### Section 7: Validation Proof - current release 2026-10-23 08:14-08:22Z
 
-- `az account show`: expected subscription and tenant 262a3a77; RG confirmed
+- `az account show`: expected subscription and tenant <TENANT_ID>; RG confirmed
   Australia East. Current resource-group effective policy assignment list empty.
 - `git archive 66e066c0`: clean exact merged source, qualified tree equality.
 - `docker buildx build --platform linux/amd64 --push`: both builds succeeded.
@@ -5563,7 +5563,7 @@ Historical plans below are not validation of this release.
 - `docker run --rm` API metadata/import check: exact source revision and Health
   insight constant verified. Image architecture amd64; OCI source labels exact.
 - `docker run --rm` web bundle check: corrected tenant/client found; old
-  ffc83107 / 306c1437 identifiers absent.
+  <TENANT_ID_2> / 306c1437 identifiers absent.
 - `release369-snapshot.py`: 4 apps and 6 jobs baseline captured; API current
   sizing is 4 CPU / 16 GiB and must remain exact (not historical 8 GiB).
   Exclude only target image/revision suffix from target preservation hashes.
@@ -5699,7 +5699,7 @@ python3 scripts/preflight_sre_agent_patch_execution.py verify \
   --expected-agent-endpoint \
     'https://sre-agent-sredemo--8b71343d.ba56c019.australiaeast.azuresre.ai' \
   --target-prefix \
-    '/subscriptions/a87a8e64-a52a-4aa8-a760-5e8919d23cd1/resourceGroups/rg-sredemo-dev'
+    '/subscriptions/<SUBSCRIPTION_ID_2>/resourceGroups/rg-sredemo-dev'
 ```
 
 Offline `build-rbac`/`verify` output is always classified
@@ -5712,7 +5712,7 @@ The mandatory pre-trigger RBAC completeness gate is:
 ```sh
 python3 scripts/preflight_sre_agent_patch_execution.py collect-live-rbac \
   --target-prefix \
-    '/subscriptions/a87a8e64-a52a-4aa8-a760-5e8919d23cd1/resourceGroups/rg-sredemo-dev'
+    '/subscriptions/<SUBSCRIPTION_ID_2>/resourceGroups/rg-sredemo-dev'
 ```
 
 The mandatory post-trigger/pre-plan gate is `live-predeploy`; it same-process
@@ -5783,7 +5783,7 @@ The full acceptance-evidence checklist is in
 
 This draft covers only the existing
 `Microsoft.App/agents@2026-01-01` resource at
-`/subscriptions/a87a8e64-a52a-4aa8-a760-5e8919d23cd1/resourceGroups/rg-sredemo-dev/providers/Microsoft.App/agents/sre-agent-sredemo`.
+`/subscriptions/<SUBSCRIPTION_ID_2>/resourceGroups/rg-sredemo-dev/providers/Microsoft.App/agents/sre-agent-sredemo`.
 It does not authorize an import, plan, refresh, apply, deployment, role change,
 or any Azure write. Phase 4's digest-to-workload traversal, qualified 100k
 benchmark, and canary/rollback evidence gates remain unchanged.
@@ -5823,7 +5823,7 @@ Azure CLI or Terraform and never reads or mutates Terraform state.
    properties, and every secret-bearing key before the JSON reaches disk:
 
    ```sh
-   SRE_ID='/subscriptions/a87a8e64-a52a-4aa8-a760-5e8919d23cd1/resourceGroups/rg-sredemo-dev/providers/Microsoft.App/agents/sre-agent-sredemo'
+   SRE_ID='/subscriptions/<SUBSCRIPTION_ID_2>/resourceGroups/rg-sredemo-dev/providers/Microsoft.App/agents/sre-agent-sredemo'
    az rest --method get \
      --url "https://management.azure.com${SRE_ID}?api-version=2026-01-01" \
      --only-show-errors -o json |
@@ -5857,10 +5857,10 @@ Azure CLI or Terraform and never reads or mutates Terraform state.
    {
      "enable_sre_agent_management": true,
      "sre_agent_managed_resources": [
-       "/subscriptions/a87a8e64-a52a-4aa8-a760-5e8919d23cd1/resourceGroups/rg-sredemo-dev",
-       "/subscriptions/a87a8e64-a52a-4aa8-a760-5e8919d23cd1/resourceGroups/rg-sredemo-dev/providers/Microsoft.App/containerapps/ca-api-sredemo-dev",
-       "/subscriptions/a87a8e64-a52a-4aa8-a760-5e8919d23cd1/resourceGroups/rg-sredemo-dev/providers/Microsoft.App/containerapps/ca-web-sredemo-dev",
-       "/subscriptions/a87a8e64-a52a-4aa8-a760-5e8919d23cd1/resourceGroups/rg-sredemo-dev/providers/microsoft.insights/components/appi-sredemo-dev"
+       "/subscriptions/<SUBSCRIPTION_ID_2>/resourceGroups/rg-sredemo-dev",
+       "/subscriptions/<SUBSCRIPTION_ID_2>/resourceGroups/rg-sredemo-dev/providers/Microsoft.App/containerapps/ca-api-sredemo-dev",
+       "/subscriptions/<SUBSCRIPTION_ID_2>/resourceGroups/rg-sredemo-dev/providers/Microsoft.App/containerapps/ca-web-sredemo-dev",
+       "/subscriptions/<SUBSCRIPTION_ID_2>/resourceGroups/rg-sredemo-dev/providers/microsoft.insights/components/appi-sredemo-dev"
      ]
    }
    ```
@@ -5868,8 +5868,8 @@ Azure CLI or Terraform and never reads or mutates Terraform state.
 3. Build the current selected-tenant RBAC wrapper with read-only list commands:
 
    ```sh
-   SUB='a87a8e64-a52a-4aa8-a760-5e8919d23cd1'
-   TENANT='ffc83107-fcc0-4d2e-8798-d582da36505e'
+   SUB='<SUBSCRIPTION_ID_2>'
+   TENANT='<TENANT_ID_2>'
    SMI='003cb2df-6d1f-4555-ba0b-60766e616f2d'
    UAI='5b3b9ec4-16fb-4c0f-96fb-16887062f976'
    az account list --all --query "[?tenantId=='${TENANT}'].id" -o json \
@@ -5942,7 +5942,7 @@ The exact future import command is:
 terraform -chdir=infra/terraform import -input=false \
   -var-file=sre-agent.import.tfvars.json \
   'azapi_resource.sre_agent[0]' \
-  '/subscriptions/a87a8e64-a52a-4aa8-a760-5e8919d23cd1/resourceGroups/rg-sredemo-dev/providers/Microsoft.App/agents/sre-agent-sredemo'
+  '/subscriptions/<SUBSCRIPTION_ID_2>/resourceGroups/rg-sredemo-dev/providers/Microsoft.App/agents/sre-agent-sredemo'
 ```
 
 The canonical gitignored `infra/terraform/terraform.tfvars` must already carry
@@ -5986,8 +5986,8 @@ acceptance gate and is not claimed here.
   backend, frontend, and security against exact SHA
   `8092ab0d25566c1b97cf560951a3e287419a6aa7`.
 - **Mode:** Modify existing development validation resources only.
-- **Subscription:** `ME-MngEnvMCAP686238-pangj-1`
-  (`a87a8e64-a52a-4aa8-a760-5e8919d23cd1`).
+- **Subscription:** `<SUBSCRIPTION_NAME>`
+  (`<SUBSCRIPTION_ID_2>`).
 - **Location:** `australiaeast`.
 - **Provisioning impact:** zero new resources, zero quota increase, zero RBAC
   changes, and no configured compute increase.
@@ -6188,9 +6188,9 @@ change is in scope.
 
 ## Azure Context
 
-- Subscription: `ME-MngEnvMCAP686238-pangj-1`
-  (`a87a8e64-a52a-4aa8-a760-5e8919d23cd1`)
-- Tenant: `ffc83107-fcc0-4d2e-8798-d582da36505e`
+- Subscription: `<SUBSCRIPTION_NAME>`
+  (`<SUBSCRIPTION_ID_2>`)
+- Tenant: `<TENANT_ID_2>`
 - Location: `australiaeast` (existing Terraform deployment default)
 - Environment: existing `aiops-dev` resources
 
@@ -6380,7 +6380,7 @@ change is in scope.
   and security scanning.
 - 2026-09-08 18:14 +08:00: Azure/Terraform preflight confirmed Terraform and
   Azure CLI availability, authenticated subscription
-  `a87a8e64-a52a-4aa8-a760-5e8919d23cd1`, `terraform init`,
+  `<SUBSCRIPTION_ID_2>`, `terraform init`,
   `terraform fmt -check`, `terraform validate`, state access, and template
   variable checks. The generic bare plan reported the repository's expected
   missing secret-backed variables; the canonical
@@ -6467,8 +6467,8 @@ change is in scope.
   **0 additions, 2 in-place image changes, and 0 destructions**. No Terraform or
   RBAC file changed. `python3 -m compileall -q src` and `cd web && npm run build`
   passed. Target subscription:
-  `ME-MngEnvMCAP686238-pangj-1`
-  (`a87a8e64-a52a-4aa8-a760-5e8919d23cd1`), location `australiaeast`.
+  `<SUBSCRIPTION_NAME>`
+  (`<SUBSCRIPTION_ID_2>`), location `australiaeast`.
 - 2026-09-08: Final Network remediation deployment completed. API revision
   `aiops-dev-api--0000258` serves
   `aiops-api:network-topology-final-20260908-0440`; web revision
@@ -6662,7 +6662,7 @@ change is in scope.
   `main-compliance-css-20260830-1548` (api+web), deployed via
   `deploy.sh apply -auto-approve`; both apps serving the new tag.
 - 2026-08-22: Azure CLI account context resolved to subscription
-  `a87a8e64-a52a-4aa8-a760-5e8919d23cd1`.
+  `<SUBSCRIPTION_ID_2>`.
 - 2026-08-22: Terraform state resolved registry
   `aiopsdevacrg6ludc.azurecr.io`.
 - 2026-08-27: `terraform fmt infra/terraform/terraform.tfvars` completed, correcting the
@@ -7155,8 +7155,8 @@ change is in scope.
 - Build four immutable `linux/amd64` images from the committed source archive:
   `aiops-api`, `aiops-web`, `mcp-server`, and `azure-mcp`.
 - Preserve the existing `aiops-dev` environment in subscription
-  `a87a8e64-a52a-4aa8-a760-5e8919d23cd1`, tenant
-  `ffc83107-fcc0-4d2e-8798-d582da36505e`, region `australiaeast`.
+  `<SUBSCRIPTION_ID_2>`, tenant
+  `<TENANT_ID_2>`, region `australiaeast`.
 - Use the canonical local Terraform state and its gitignored `terraform.tfvars`;
   do not synthesize, replace, or silently migrate state in another worktree.
 - Produce a saved, refreshed Terraform plan after the image build. Reject the
@@ -7198,8 +7198,8 @@ change is in scope.
 - 2026-09-08: `terraform -chdir=infra/terraform fmt -check -recursive` and
   `terraform -chdir=infra/terraform validate` passed.
 - Azure context was confirmed as subscription
-  `a87a8e64-a52a-4aa8-a760-5e8919d23cd1`, tenant
-  `ffc83107-fcc0-4d2e-8798-d582da36505e`, resource group `aiops-dev-rg`,
+  `<SUBSCRIPTION_ID_2>`, tenant
+  `<TENANT_ID_2>`, resource group `aiops-dev-rg`,
   Container Apps environment `aiops-dev-cae`, and region `australiaeast`.
 - The Terraform recipe preflight remains blocked at `plan` and `state list`
   because this isolated worktree does not contain the canonical local state,
@@ -8146,7 +8146,7 @@ Entra policy, authentication bypass, or infrastructure grants will be changed.
       - Applicable Azure policy assignments checked.
       - Existing managed-identity ACR pull roles verified without provisioning.
 
-Target: existing subscription `890c9bfc-d09c-4143-9ce5-465e75e3eecc`,
+Target: existing subscription `<SUBSCRIPTION_ID>`,
 resource group `aiops-dev-rg`, region `australiaeast`, app `aiops-dev-api`.
 Preserve existing API 4 CPU/16 GiB and all configuration, identities, roles,
 registries, web, supporting apps and six jobs. No Terraform apply, new resources,
@@ -8208,7 +8208,7 @@ operations, fresh Fabric Catalog reads or patch execution. User-directed
 engineering/release loop continues with exact-head CI and compatible API/web
 rollout; source admission alone is not deployed acceptance.
 
-Target: subscription `890c9bfc-d09c-4143-9ce5-465e75e3eecc`, resource group
+Target: subscription `<SUBSCRIPTION_ID>`, resource group
 `aiops-dev-rg`, Australia East. Preserve API 4 CPU/16 GiB, web 0.5 CPU/1 GiB,
 D4 maximum three nodes, all environment/configuration/roles and six jobs.
 Current rollback baselines: API r389-f7043f17 and web 0000019.
@@ -8296,7 +8296,7 @@ authority permissions without substituting a publisher, coordinator, or broker
 identity, generating signatures, or enabling publication.
 
 Verified target:
-- Subscription: `890c9bfc-d09c-4143-9ce5-465e75e3eecc`; Australia East.
+- Subscription: `<SUBSCRIPTION_ID>`; Australia East.
 - Identity resource group: `aiops-pub-dev-rg`.
 - Manual proof-job resource group: `aiops-pub-dev-service-rg`.
 - Fabric workspace: `4938f885-3e79-41b1-810a-80b55c01dbb7`.
@@ -8440,7 +8440,7 @@ retained, not represented as permission successes.
 Final probe SHA256:
 `a72f95ff8202e675be44da5e0d53d3b02fb6cb16ecdcd8e5c5b6518696645082`.
 Evidence root:
-`/Users/jasonmba/.copilot/session-state/f13dff91-b486-4191-a5ce-95039edefbf5/files/publication-authority-permissions/`.
+`~/.copilot/session-state/f13dff91-b486-4191-a5ce-95039edefbf5/files/publication-authority-permissions/`.
 The receipt verifier checks exact item/SQL grants, principal bindings,
 unchanged broker/verifier memberships, job source/image/resources, actual
 ODBC results, and before/after counts.
@@ -8505,8 +8505,8 @@ the checkpoint JSONL SHA-256 is
 
 Status: Deployed; configured-image adoption verified, scheduled execution pending.
 Recipe: AZCLI, existing DEV publisher Job image-only adoption. Existing user
-release authority selects subscription `890c9bfc-d09c-4143-9ce5-465e75e3eecc`,
-tenant `262a3a77-7d74-4684-8937-897d98d2a17a`, resource group
+release authority selects subscription `<SUBSCRIPTION_ID>`,
+tenant `<TENANT_ID>`, resource group
 `aiops-dev-rg`, region `australiaeast`, registry `aiopsdevacr7h0ih3` and
 Job `aiops-dev-inventory-publication`; no new resource or capacity is requested.
 

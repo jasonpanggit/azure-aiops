@@ -95,7 +95,7 @@ Verification ran against the final source in both locations:
   concurrency/revision backend run passed **2,736 tests, skipped 33**
   (**2,769 collected**); Ruff, Python parsing, and diff checks passed.
 - **Assigned Phase 12 checkout**
-  `/Users/jasonmba/workspace/copilot-worktrees/azure-aiops/jasonpanggit-potential-broccoli`:
+  `~/workspace/copilot-worktrees/azure-aiops/jasonpanggit-potential-broccoli`:
   the full web run passed **43 files / 347 tests**, with **15 pre-existing
   todo**, in 8.71s; TypeScript (`tsc --noEmit`) passed with zero diagnostics;
   Next.js ESLint passed with zero warnings or errors.
@@ -492,7 +492,7 @@ write_calls= []
 ### Verification
 
 Verification ran in the isolated review-fix worktree
-`/Users/jasonmba/workspace/azure-aiops/.github/worktrees/rf-12-78052-1788678016`
+`<repo>/.github/worktrees/rf-12-78052-1788678016`
 using the assigned Phase 12 checkout's Python environment:
 
 - Failing-first regression slice: **6 failed, 2 passed** before implementation,

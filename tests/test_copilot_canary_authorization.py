@@ -109,3 +109,36 @@ def test_retired_gate_still_rejects_malformed_rollout_metadata() -> None:
                 "AIOPS_SOURCE_REVISION": "main",
             }
         )
+
+
+@pytest.mark.parametrize("kind", ["canary", "default"])
+def test_retired_manifest_target_is_resolved_from_configuration(
+    monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    import json
+
+    from pydantic import ValidationError
+
+    from tests.synthetic_deployment_target import DEPLOYMENT_ENV
+
+    manifest = {
+        "canary": authorization.CanaryAuthorizationManifest,
+        "default": authorization.DefaultAuthorizationManifest,
+    }[kind]
+    payload = json.loads(
+        Path(authorization.__file__)
+        .with_name(f"copilot_{kind}_authorization.v1.json")
+        .read_text(encoding="utf-8")
+    )
+    monkeypatch.delenv("AIOPS_DEPLOYMENT_TENANT_ID", raising=False)
+    monkeypatch.delenv("AIOPS_DEPLOYMENT_SUBSCRIPTION_ID", raising=False)
+    with pytest.raises(ValidationError, match="must be configured"):
+        manifest.model_validate(payload)
+    for key, value in DEPLOYMENT_ENV.items():
+        monkeypatch.setenv(key, value)
+    manifest.model_validate(payload)
+    payload["deployment_target"]["subscription_id"] = (
+        "00000000-0000-0000-0000-0000000000c3"
+    )
+    with pytest.raises(ValidationError, match="deployment target differs"):
+        manifest.model_validate(payload)

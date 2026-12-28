@@ -20,6 +20,7 @@ from ontology_discovery.maintenance_release import (
     digest,
 )
 from scripts.validate_ontology_agent_maintenance import verify_saved_bundle
+from tests.synthetic_deployment_target import DEPLOYMENT_ENV, SUBSCRIPTION_ID, TENANT_ID
 from tests.test_ontology_maintenance_admission import (
     NOW,
     Authority,
@@ -27,6 +28,12 @@ from tests.test_ontology_maintenance_admission import (
     _pub,
     _sign,
 )
+
+
+@pytest.fixture(autouse=True)
+def deployment_target(monkeypatch):
+    for key, value in DEPLOYMENT_ENV.items():
+        monkeypatch.setenv(key, value)
 
 
 def test_saved_release_bundle_validates_without_network(tmp_path, monkeypatch):
@@ -165,8 +172,8 @@ def live_authority(tmp_path: Path) -> Authority:
     )
     payload = authority.payload()
     payload["purpose"] = PURPOSE_LIVE
-    payload["release"]["tenant_id"] = "262a3a77-7d74-4684-8937-897d98d2a17a"
-    payload["release"]["subscription_id"] = "890c9bfc-d09c-4143-9ce5-465e75e3eecc"
+    payload["release"]["tenant_id"] = TENANT_ID
+    payload["release"]["subscription_id"] = SUBSCRIPTION_ID
     plans = {
         str(p.relative_to(authority.root)): hashlib.sha256(p.read_bytes()).hexdigest()
         for p in authority.root.glob("phases/*/*-PLAN.md")
@@ -192,6 +199,27 @@ def test_live_corrected_target_is_pinned(tmp_path):
     payload["release"]["tenant_id"] = "old-tenant"
     authority.envelope = authority.sign(payload)
     assert authority.reader().check() == "corrected_target_mismatch:tenant_id"
+
+
+@pytest.mark.parametrize(
+    "name", ["AIOPS_DEPLOYMENT_TENANT_ID", "AIOPS_DEPLOYMENT_SUBSCRIPTION_ID"]
+)
+@pytest.mark.parametrize("value", [None, "", "not-a-uuid"])
+def test_live_target_unconfigured_fails_closed(tmp_path, monkeypatch, name, value):
+    authority = qualified_live_authority(tmp_path)
+    if value is None:
+        monkeypatch.delenv(name)
+    else:
+        monkeypatch.setenv(name, value)
+    assert authority.reader().check() == "corrected_target_unconfigured"
+
+
+def test_live_subscription_mismatch_is_denied(tmp_path):
+    authority = live_authority(tmp_path)
+    payload = copy.deepcopy(authority.envelope["payload"])
+    payload["release"]["subscription_id"] = "00000000-0000-0000-0000-0000000000d4"
+    authority.envelope = authority.sign(payload)
+    assert authority.reader().check() == "corrected_target_mismatch:subscription_id"
 
 
 def test_live_plan21_must_start_after_accepted_plan20(tmp_path):

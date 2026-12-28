@@ -242,6 +242,14 @@ resource "azurerm_container_app_job" "ontology_discovery" {
         name  = "AIOPS_CONFIG_PATH"
         value = "/app/config.yaml"
       }
+      env {
+        name  = "AIOPS_DEPLOYMENT_TENANT_ID"
+        value = var.tenant_id
+      }
+      env {
+        name  = "AIOPS_DEPLOYMENT_SUBSCRIPTION_ID"
+        value = var.subscription_id
+      }
 
       env {
         name  = "AIOPS_CONNECTOR_OUTPUT_DIR"

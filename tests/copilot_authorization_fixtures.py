@@ -18,6 +18,7 @@ from operations.specialist_manifest import (
     load_specialist_manifest,
     specialist_manifest_digest,
 )
+from tests.synthetic_deployment_target import DEPLOYMENT_ENV, SUBSCRIPTION_ID
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PACKAGED_MANIFEST = (
@@ -59,7 +60,7 @@ _PROMPT_DIGESTS = {
 }
 _CANDIDATE_RELEASE = "p11-noazmcp-20260920T093238Z-c562f00e33d7"
 _PROJECT_RESOURCE_ID = (
-    "/subscriptions/a87a8e64-a52a-4aa8-a760-5e8919d23cd1/"
+    "/subscriptions/00000000-0000-0000-0000-0000000000b2/"
     "resourceGroups/aiops-dev-rg/providers/Microsoft.CognitiveServices/"
     "accounts/aiops-dev-foundry/projects/aiops-dev-ops"
 )
@@ -273,13 +274,14 @@ def install_valid_canary_evidence(monkeypatch) -> None:
         "AIOPS_FOUNDRY_CANDIDATE_ARTIFACT_DIGEST": candidate_transport_sha256,
         "AIOPS_FOUNDRY_CANDIDATE_BINDING_DIGEST": str(binding["semantic_sha256"]),
         "AIOPS_CANARY_AUTHORIZATION_MANIFEST_SHA256": manifest_sha256,
-        "AIOPS_DEPLOYMENT_TENANT_ID": str(target["tenant_id"]),
-        "AIOPS_DEPLOYMENT_SUBSCRIPTION_ID": str(target["subscription_id"]),
+        **DEPLOYMENT_ENV,
         "AIOPS_DEPLOYMENT_RESOURCE_GROUP": str(target["resource_group"]),
         "AIOPS_DEPLOYMENT_APP": str(target["app"]),
         "AIOPS_DEPLOYMENT_ENVIRONMENT": str(target["environment"]),
         "AIOPS_DEPLOYMENT_REGION": str(target["region"]),
-        "AIOPS_FOUNDRY_PROJECT_RESOURCE_ID": str(project["resource_id"]),
+        "AIOPS_FOUNDRY_PROJECT_RESOURCE_ID": str(project["resource_id"]).replace(
+            "<SUBSCRIPTION_ID>", SUBSCRIPTION_ID
+        ),
         "AIOPS_FOUNDRY_PROJECT_NAME": str(project["name"]),
         "AIOPS_FOUNDRY_ACCOUNT_ENDPOINT": str(project["endpoint"]),
         "FOUNDRY_PROJECT_ENDPOINT": (
