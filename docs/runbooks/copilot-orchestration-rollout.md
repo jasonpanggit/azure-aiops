@@ -554,6 +554,40 @@ or both journal paths are lost, a fresh checkout cannot infer whether a
 candidate exists. Keep writers stopped and reconcile with the operator; do not
 bootstrap a replacement as idle.
 
+**Future live qualification checklist (not authorization):**
+
+1. Keep the HOLD until implementation and independent review cover real
+   AzureRM saved-plan/state semantics, recovery, and a fail-closed way to
+   prevent a candidate write outside the designated journal. Confirm the
+   API's exact subscription/resource ID and current serving revision; the last
+   observed `aiops-dev-rg/aiops-dev-api` is not current evidence.
+2. Obtain separate, target-scoped authorization for a read-only live
+   Terraform plan and Azure observations. Establish a designated host,
+   protected state and journal, and a confirmed single-writer window through
+   recovery. This window is not an Azure lock.
+3. Before any separately authorized build or candidate operation, bind the
+   reviewed source commit, build provenance, registry, immutable image digest,
+   candidate revision suffix and compatibility/0 configuration to the exact
+   target and serving pin. Review the saved plan's exact bytes and state
+   against that binding; do not infer this from a mock plan.
+4. Separately authorize the zero-traffic candidate apply only after the plan
+   and operator-window checks pass. Confirm the original revision still owns
+   100% ingress, candidate identity and health match the binding, and the
+   journal remains pending. A candidate may still be reachable directly.
+5. Before any write, have an independently reviewed recovery procedure and
+   separate authorization for restore or cleanup. Preserve the journal,
+   state and operation evidence, establish the operation's terminal status,
+   and positively verify routing; never infer recovery from an empty list or
+   silently clear an interrupted or uncertain operation.
+6. Separately authorize paid evaluation. Account for all billable attempts,
+   retries and late workers from a defensible cost source; unknown spend
+   remains HOLD. Live scope/denial checks, full-topology acceptance and
+   promotion require their own evidence and approvals.
+
+The local archive integration test uses a real Terraform `terraform_data`
+plan and journal, but doubles both the API-shaped plan JSON and apply. It
+proves neither an AzureRM binary-plan replay nor live routing or recovery.
+
 **Manual reconciliation (separate authorization required):**
 
 1. Keep the single-writer window in force through verified recovery. Stop

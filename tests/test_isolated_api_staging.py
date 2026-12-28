@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import fcntl
+import hashlib
 import io
 import json
 import os
@@ -93,6 +94,7 @@ def staged(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict:
     (tmp_path / "state.json").write_text(
         json.dumps(_state_with_suffix("serving")), encoding="utf-8"
     )
+    (tmp_path / "plan-bytes").write_bytes(b"saved-plan")
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir()
     executable = f"""#!{sys.executable} -I
@@ -106,7 +108,7 @@ with (root / "log").open("a") as out:
 if tool == "terraform":
     if args[0] == "plan":
         path = next(x[5:] for x in args if x.startswith("-out="))
-        Path(path).write_bytes(b"saved-plan")
+        Path(path).write_bytes((root / "plan-bytes").read_bytes())
     elif args[:2] == ["show", "-json"]:
         is_plan = Path(args[2]).name == "stage.tfplan"
         print((root / ("plan.json" if is_plan else "state.json")).read_text())
@@ -115,7 +117,7 @@ if tool == "terraform":
     elif args[0] == "apply":
         journal = json.loads((root / ".aiops-api-staging" / "journal.json").read_text())
         assert journal["pending"]["resource_id"] == {RESOURCE_ID!r}
-        if Path(args[-1]).read_bytes() != b"saved-plan":
+        if Path(args[-1]).read_bytes() != (root / "plan-bytes").read_bytes():
             sys.exit(9)
         (root / "applied").touch()
         if (root / "apply-fail").exists():
@@ -176,6 +178,67 @@ def test_staging_applies_only_the_inspected_saved_plan(staged: dict) -> None:
     assert state in plan and state in apply
     assert staged["journal"].read()["serving_revision"] == SERVING
     assert sum(call[0] == "az" for call in calls) == 6
+
+
+@pytest.mark.parametrize("mutate", [False, True])
+def test_staging_journals_real_local_plan_archive_without_azure(
+    staged: dict, tmp_path: Path, mutate: bool
+) -> None:
+    terraform = shutil.which("terraform")
+    if not terraform:
+        pytest.skip("Terraform is required for the local saved-plan archive test")
+    module = tmp_path / "local-only-module"
+    module.mkdir()
+    (module / "main.tf").write_text(
+        'resource "terraform_data" "offline" { input = "synthetic" }\n',
+        encoding="utf-8",
+    )
+    (module / "cli.tfrc").write_text(
+        'provider_installation { filesystem_mirror { path = "/nonexistent" } }\n',
+        encoding="utf-8",
+    )
+    archive = module / "offline.tfplan"
+    env = {
+        "HOME": str(module),
+        "TMPDIR": str(module),
+        "PATH": "/usr/bin:/bin",
+        "TF_CLI_CONFIG_FILE": str(module / "cli.tfrc"),
+        "TF_IN_AUTOMATION": "1",
+        "CHECKPOINT_DISABLE": "1",
+    }
+
+    def tf(*args: str) -> str:
+        process = subprocess.Popen(
+            [terraform, f"-chdir={module}", *args],
+            env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+        try:
+            stdout, stderr = process.communicate(timeout=60)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.communicate()
+            raise
+        assert process.returncode == 0, stderr
+        return stdout
+
+    tf("init", "-backend=false", "-get=false", "-input=false", "-no-color")
+    tf("plan", "-input=false", "-refresh=false", "-no-color", f"-out={archive}")
+    native_plan = json.loads(tf("show", "-json", str(archive)))
+    assert [row["address"] for row in native_plan["resource_changes"]] == ["terraform_data.offline"]
+    plan_bytes = archive.read_bytes()
+    assert plan_bytes.startswith(b"PK\x03\x04")
+    root = staged["root"]
+    (root / "plan-bytes").write_bytes(plan_bytes)
+    if mutate:
+        (root / "mutate-plan").touch()
+        with pytest.raises(staging.StageError, match="saved plan changed"):
+            staging.stage(str(staged["window"]), [])
+        assert staged["journal"].read() is None
+        assert not (root / "applied").exists()
+    else:
+        staging.stage(str(staged["window"]), [])
+        assert staged["journal"].read()["saved_plan_sha256"] == hashlib.sha256(plan_bytes).hexdigest()
+        assert (root / "applied").exists()
 
 
 @pytest.mark.parametrize("failure", ["changed-plan", "wrong-image", "pin-drift", "unsupported-option"])
