@@ -176,6 +176,28 @@ variable "api_traffic_revision" {
   }
 }
 
+variable "api_isolated_staging" {
+  description = "Select the isolated API staging configuration. The staging wrapper remains on HOLD."
+  type        = bool
+  default     = false
+  nullable    = false
+}
+
+variable "api_candidate_revision_suffix" {
+  description = "API template suffix for explicit isolated staging; empty for ordinary deployments."
+  type        = string
+  default     = ""
+  nullable    = false
+
+  validation {
+    condition = var.api_isolated_staging ? (
+      can(regex("^[a-z][a-z0-9-]{0,62}[a-z0-9]$", var.api_candidate_revision_suffix)) &&
+      !strcontains(var.api_candidate_revision_suffix, "--")
+    ) : var.api_candidate_revision_suffix == ""
+    error_message = "An API candidate suffix is permitted only in explicit isolated staging mode and must be a valid revision suffix."
+  }
+}
+
 variable "copilot_default_base_image_digest" {
   description = "Exact immutable canary-tested API image digest from which a default-promotion image was derived. Required only for default rollout."
   type        = string

@@ -27,6 +27,7 @@ from intelligence.inventory.query_adapter import (
 from onboarding.credentials import SecretNotFoundError, SecretStorageError
 from onboarding.service import OnboardingError
 from operations.copilot_canary_authorization import canary_authorization_health
+from operations.execution_evidence import EvidenceSink, ExecutionEvidenceMiddleware
 
 from .dependencies import ApiContext, OperatePrincipal
 from .errors import ApiError, ErrorCode, translate
@@ -331,13 +332,26 @@ def _start_verification_coordinator(app: FastAPI, context: ApiContext) -> None:
         thread.join(timeout=5)
 
 
-def create_app(context: ApiContext | None = None, **kwargs: Any) -> FastAPI:
+def create_app(
+    context: ApiContext | None = None,
+    *,
+    execution_evidence_sink: EvidenceSink | None = None,
+    **kwargs: Any,
+) -> FastAPI:
     """Build the API.
 
     When no context is supplied one is assembled from the environment (see
     :mod:`api.runtime`), so ``uvicorn --factory api.app:create_app`` serves a
     working API instead of failing on every request.
     """
+    if execution_evidence_sink is None:
+        diagnostics = os.environ.get("AIOPS_EXECUTION_DIAGNOSTICS", "")
+        if diagnostics == "console":
+            from operations.execution_diagnostics import console_sink
+
+            execution_evidence_sink = console_sink()
+        elif diagnostics:
+            raise ValueError("Invalid AIOPS_EXECUTION_DIAGNOSTICS setting")
     if context is None:
         from .runtime import build_context
 
@@ -487,6 +501,8 @@ def create_app(context: ApiContext | None = None, **kwargs: Any) -> FastAPI:
             )
 
     app.add_middleware(_ObserveMiddleware)
+    if execution_evidence_sink is not None:
+        app.add_middleware(ExecutionEvidenceMiddleware, sink=execution_evidence_sink)
 
     @app.exception_handler(ApiError)
     async def _api_error(request: Request, exc: ApiError) -> JSONResponse:

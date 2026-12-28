@@ -33,7 +33,8 @@ def _deploy_workspace(
     for directory in (scripts, terraform_dir / ".terraform", operations, fake_bin):
         directory.mkdir(parents=True, exist_ok=True)
 
-    shutil.copy2(REPO_ROOT / "infra" / "scripts" / "deploy.sh", scripts / "deploy.sh")
+    for name in ("deploy.sh", "staging_journal.py"):
+        shutil.copy2(REPO_ROOT / "infra" / "scripts" / name, scripts / name)
     for name in (
         "copilot_canary_authorization.v1.json",
         "copilot_default_authorization.v1.json",
@@ -83,9 +84,6 @@ def _deploy_workspace(
         shift || true
         case "${{command}}" in
           console)
-            if [[ "${{FAKE_CONSOLE_FAIL:-0}}" == "1" ]]; then
-              exit 1
-            fi
             read -r expression
             mode="${{FAKE_EFFECTIVE_MODE:-{mode}}}"
             case "${{TF_CLI_ARGS_console:-}}" in
@@ -107,7 +105,10 @@ def _deploy_workspace(
               previous="${{argument}}"
             done
             case "${{expression}}" in
-              var.copilot_rollout_mode) printf '"%s"\\n' "${{mode}}" ;;
+              var.copilot_rollout_mode)
+                [[ "${{FAKE_CONSOLE_FAIL:-0}}" != "1" ]] || exit 1
+                printf '"%s"\\n' "${{mode}}" ;;
+              var.api_candidate_revision_suffix*) printf '"unset"\\n' ;;
               var.api_image_digest) printf '"%s"\\n' "{API_DIGEST}" ;;
               *) exit 2 ;;
             esac

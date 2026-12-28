@@ -47,6 +47,9 @@ PLAN_VARIABLES = {
     ),
 }
 
+SYNTHETIC_SAVED_PLAN = b"PK\x03\x04reviewed plan fixture"
+CANDIDATE_SUFFIX_INPUT = "api_candidate_revision_suffix"
+
 FAKE_CLI = """#!/usr/bin/env python3
 import base64
 import hashlib
@@ -110,6 +113,33 @@ if tool == "terraform":
     elif args and args[0] == "console":
         expression = sys.stdin.readline().strip()
         answers = {"var.copilot_rollout_mode": "compatibility", "var.api_image_digest": ""}
+        if expression.startswith('var.api_candidate_revision_suffix =='):
+            if os.environ.get("TEST_SUFFIX_CONSOLE_FAIL"):
+                sys.exit(2)
+            name = "api_candidate_revision_suffix"
+            suffix = os.environ.get("TF_VAR_" + name, "")
+            isolated = os.environ.get("TF_VAR_api_isolated_staging", "false")
+            for path in [Path("terraform.tfvars.json"), *sorted(Path.cwd().glob("*.auto.tfvars.json"))]:
+                if path.exists():
+                    values = json.loads(path.read_text())
+                    suffix = values.get(name, suffix)
+                    isolated = values.get("api_isolated_staging", isolated)
+            options = iter(args[1:])
+            for option in options:
+                flag, separator, value = option.lstrip("-").partition("=")
+                if flag not in ("var", "var-file"):
+                    continue
+                if not separator:
+                    value = next(options)
+                if flag == "var-file":
+                    values = json.loads(Path(value).read_text())
+                    suffix = values.get(name, suffix)
+                    isolated = values.get("api_isolated_staging", isolated)
+                elif value.startswith(name + "="):
+                    suffix = value.split("=", 1)[1]
+                elif value.startswith("api_isolated_staging="):
+                    isolated = value.split("=", 1)[1]
+            answers[expression] = "unset" if suffix == "" and isolated in (False, "false") else "configured"
         if expression not in answers:
             sys.exit(2)
         print(json.dumps(answers[expression]))
@@ -184,6 +214,25 @@ if context is not None and os.environ.get("TEST_MUTATE_BUILD_CONTEXT") and "aiop
 """
 
 
+def _saved_plan(settings):
+    return {
+        "configuration": {"root_module": {
+            "variables": {"enable_fabric": {"default": True}},
+            "resources": [{
+                "address": "azurerm_container_app.api",
+                "expressions": {"template": [{}]},
+            }],
+        }},
+        "variables": {
+            "enable_fabric": {"value": True},
+            **{
+                variable: {"value": settings[setting]}
+                for variable, setting in PLAN_VARIABLES.items()
+            },
+        },
+    }
+
+
 @pytest.fixture
 def offline_scripts(tmp_path):
     root = tmp_path / "repo"
@@ -194,7 +243,7 @@ def offline_scripts(tmp_path):
     web.mkdir()
     for name in (
         "deploy.sh", "build-and-push.sh", "build_source_context.py",
-        "deployment_plan_guard.py",
+        "deployment_plan_guard.py", "staging_journal.py",
         "import_api_live_environment.py", "setup-platform.py",
     ):
         (scripts / name).write_text((ROOT / "infra/scripts" / name).read_text())
@@ -214,15 +263,7 @@ def offline_scripts(tmp_path):
     state = tmp_path / "state"
     state.mkdir()
     log = tmp_path / "commands.jsonl"
-    plan = {
-        "variables": {
-            "enable_fabric": {"value": True},
-            **{
-                variable: {"value": SETTINGS[setting]}
-                for variable, setting in PLAN_VARIABLES.items()
-            },
-        }
-    }
+    plan = _saved_plan(SETTINGS)
     environment = {
         **os.environ,
         "PATH": f"{tools}:{os.environ['PATH']}",
@@ -387,6 +428,8 @@ def test_setup_var_file_overrides_other_values_without_exposing_secrets(
         },
         "enable_fabric_data_agent_delegation_check": False,
         "enable_fabric_data_agent_obo_identity_attachment": False,
+        CANDIDATE_SUFFIX_INPUT: "",
+        "api_isolated_staging": False,
     }
     assert SETTINGS["AZURE_CLIENT_SECRET"] not in " ".join(event["args"])
     assert SETTINGS["AZURE_CLIENT_SECRET"] not in result.stdout + result.stderr
@@ -470,12 +513,120 @@ def test_optional_setup_values_override_ambient_and_other_var_flags(offline_scri
     assert not any(event["tool"] == "az" for event in events)
 
 
+@pytest.mark.parametrize(("command", "source"), [
+    ("apply", "-var="),
+    ("apply", "--var"),
+    ("plan", "environment"),
+    ("apply", "automatic-file"),
+    ("apply", "explicit-file"),
+    ("apply", "unknown"),
+])
+def test_ordinary_deployment_refuses_configured_or_unknown_candidate(offline_scripts, command, source):
+    run, _, path = offline_scripts
+    args = []
+    env = {}
+    value = "synthetic-candidate"
+    if source == "-var=":
+        args.append(f"-var={CANDIDATE_SUFFIX_INPUT}={value}")
+    elif source == "--var":
+        args.extend(("--var", f"{CANDIDATE_SUFFIX_INPUT}={value}"))
+    elif source == "environment":
+        env["TF_VAR_" + CANDIDATE_SUFFIX_INPUT] = value
+    elif source == "automatic-file":
+        automatic = path / "repo" / "infra" / "terraform" / "staging.auto.tfvars.json"
+        automatic.write_text(json.dumps({CANDIDATE_SUFFIX_INPUT: value}))
+    elif source == "explicit-file":
+        var_file = path / "options.tfvars.json"
+        var_file.write_text(json.dumps({CANDIDATE_SUFFIX_INPUT: value}))
+        args.extend(("--var-file", str(var_file)))
+    else:
+        env["TEST_SUFFIX_CONSOLE_FAIL"] = "1"
+
+    result, events = run("deploy.sh", command, *args, extra_env=env)
+
+    assert result.returncode != 0
+    assert "candidate suffix" in result.stderr
+    assert value not in result.stderr
+    assert [event["args"][0] for event in events] == ["console"]
+
+
+def test_effective_empty_candidate_is_bound_by_protected_setup(offline_scripts):
+    run, _, _ = offline_scripts
+    result, events = run(
+        "deploy.sh", "apply", f"--var={CANDIDATE_SUFFIX_INPUT}=",
+        extra_env={"TF_VAR_" + CANDIDATE_SUFFIX_INPUT: "overridden-candidate"},
+    )
+    assert result.returncode == 0, result.stderr
+    apply = next(event for event in events if event["args"][0] == "apply")
+    assert apply["args"][-1].startswith("-var-file=")
+    assert apply["setup_variables"][CANDIDATE_SUFFIX_INPUT] == ""
+    assert apply["setup_variables"]["api_isolated_staging"] is False
+    assert apply["setup_file_mode"] == 0o600
+
+
+@pytest.mark.parametrize("command", ["apply", "destroy", "import"])
+@pytest.mark.parametrize("source", ["cli", "environment", "auto-file", "explicit-file"])
+def test_ordinary_deployment_refuses_isolated_mode(offline_scripts, source, command):
+    run, _, path = offline_scripts
+    args = []
+    env = {}
+    if source == "cli":
+        args = ["--var=api_isolated_staging=true"]
+    elif source == "environment":
+        env["TF_VAR_api_isolated_staging"] = "true"
+    elif source == "auto-file":
+        var_file = path / "repo" / "infra" / "terraform" / "staging.auto.tfvars.json"
+        var_file.write_text(json.dumps({"api_isolated_staging": True}))
+    else:
+        var_file = path / "isolated.tfvars.json"
+        var_file.write_text(json.dumps({"api_isolated_staging": True}))
+        args = ["-var-file", str(var_file)]
+    if command == "import":
+        args += ["azurerm_container_app.api", "/subscriptions/synthetic"]
+    result, events = run("deploy.sh", command, *args, extra_env=env)
+    assert result.returncode != 0
+    assert "disabled isolated staging" in result.stderr
+    assert not any(event["args"][0] == command for event in events)
+
+
+@pytest.mark.parametrize("command", ["destroy", "import"])
+def test_ordinary_operations_remain_available_without_staging(offline_scripts, command):
+    run, _, _ = offline_scripts
+    args = ["azurerm_container_app.api", "/subscriptions/synthetic"] if command == "import" else []
+    result, events = run("deploy.sh", command, *args)
+    assert result.returncode == 0, result.stderr
+    assert any(event["args"][0] == command for event in events)
+
+
+@pytest.mark.parametrize("command", ["destroy", "import"])
+def test_ordinary_operations_refuse_candidate_suffix(offline_scripts, command):
+    run, _, _ = offline_scripts
+    args = ["-var=api_candidate_revision_suffix=candidate"]
+    if command == "import":
+        args += ["azurerm_container_app.api", "/subscriptions/synthetic"]
+    result, events = run("deploy.sh", command, *args)
+    assert result.returncode != 0
+    assert not any(event["args"][0] == command for event in events)
+
+
+@pytest.mark.parametrize("command", ["destroy", "import"])
+def test_ordinary_operations_refuse_inherited_command_args(offline_scripts, command):
+    run, _, _ = offline_scripts
+    args = ["azurerm_container_app.api", "/subscriptions/synthetic"] if command == "import" else []
+    result, events = run(
+        "deploy.sh", command, *args,
+        extra_env={f"TF_CLI_ARGS_{command}": "-var=api_isolated_staging=true"},
+    )
+    assert result.returncode != 0
+    assert not any(event["args"][0] == command for event in events)
+
+
 def test_saved_plan_checks_optional_setup_settings(offline_scripts):
     run, _, path = offline_scripts
     with (path / "setup.env").open("a") as env_file:
         env_file.write("\nAIOPS_APIM_NAME=setup-apim\n")
     plan_file = path / "saved.tfplan"
-    plan_file.touch()
+    plan_file.write_bytes(SYNTHETIC_SAVED_PLAN)
     result, events = run("deploy.sh", "apply", str(plan_file))
     assert result.returncode != 0
     assert "apim_name" in result.stderr
@@ -508,7 +659,7 @@ def test_missing_fabric_principal_cannot_inherit_ambient_or_saved_plan(offline_s
     assert plan_event["setup_variables"][variable] == ""
 
     plan_file = path / "saved.tfplan"
-    plan_file.touch()
+    plan_file.write_bytes(SYNTHETIC_SAVED_PLAN)
     result, events = run("deploy.sh", "apply", str(plan_file))
     assert result.returncode != 0
     assert setting in result.stderr
@@ -526,6 +677,8 @@ def test_real_terraform_reads_the_setup_file_after_other_var_flags(offline_scrip
         "\n".join(f'variable "{name}" {{ type = string }}' for name in PLAN_VARIABLES)
         + '\nvariable "enable_fabric_data_agent_delegation_check" { type = bool }\n'
         + 'variable "enable_fabric_data_agent_obo_identity_attachment" { type = bool }\n'
+        + f'variable "{CANDIDATE_SUFFIX_INPUT}" {{ type = string }}\n'
+        + 'variable "api_isolated_staging" { type = bool }\n'
     )
     result, events = run(
         "deploy.sh", "plan",
@@ -547,16 +700,8 @@ def test_real_terraform_reads_the_setup_file_after_other_var_flags(offline_scrip
 def test_saved_plan_is_checked_before_apply(offline_scripts, bad_variable):
     run, _, path = offline_scripts
     plan_file = path / "saved.tfplan"
-    plan_file.touch()
-    plan = {
-        "variables": {
-            "enable_fabric": {"value": True},
-            **{
-                variable: {"value": SETTINGS[setting]}
-                for variable, setting in PLAN_VARIABLES.items()
-            },
-        }
-    }
+    plan_file.write_bytes(SYNTHETIC_SAVED_PLAN)
+    plan = _saved_plan(SETTINGS)
     if bad_variable == "missing":
         del plan["variables"]["subscription_id"]
     elif bad_variable:
@@ -574,6 +719,100 @@ def test_saved_plan_is_checked_before_apply(offline_scripts, bad_variable):
     else:
         assert result.returncode == 0, result.stderr
         assert commands.index("show") < commands.index("apply")
+
+
+@pytest.mark.parametrize(("case", "allowed"), [
+    ("provider-computed", True),
+    ("known-empty", True),
+    ("candidate-input", False),
+    ("malformed-input", False),
+    ("nonempty-default", False),
+    ("literal-template-suffix", False),
+    ("missing-config", False),
+    ("isolated-mode", False),
+    ("invalid-isolated-mode", False),
+    ("numeric-isolated-mode", False),
+    ("missing-isolated-mode-value", False),
+    ("missing-isolated-mode-declaration", False),
+])
+def test_saved_plan_requires_unset_candidate_configuration(offline_scripts, case, allowed):
+    run, _, path = offline_scripts
+    plan_file = path / "-saved.tfplan"
+    plan_file.write_bytes(SYNTHETIC_SAVED_PLAN)
+    plan = _saved_plan(SETTINGS)
+    root = plan["configuration"]["root_module"]
+    template = root["resources"][0]["expressions"]["template"][0]
+    if case in ("known-empty", "candidate-input", "malformed-input", "nonempty-default"):
+        root["variables"][CANDIDATE_SUFFIX_INPUT] = {
+            "default": "unapproved" if case == "nonempty-default" else ""
+        }
+        template["revision_suffix"] = {"references": [f"var.{CANDIDATE_SUFFIX_INPUT}"] * 2}
+    if case in ("known-empty", "provider-computed"):
+        plan["resource_changes"] = [{
+            "address": "azurerm_container_app.api",
+            "change": {
+                "actions": ["update"],
+                "before": {"template": [{"revision_suffix": "provider-generated"}]},
+                "after": {"template": [{"revision_suffix": "provider-generated"}]},
+            },
+        }]
+    elif case == "candidate-input":
+        plan["variables"][CANDIDATE_SUFFIX_INPUT] = {"value": "unapproved"}
+    elif case == "malformed-input":
+        plan["variables"][CANDIDATE_SUFFIX_INPUT] = {}
+    elif case == "literal-template-suffix":
+        template["revision_suffix"] = {"constant_value": "unapproved"}
+    elif case == "missing-config":
+        del plan["configuration"]
+    elif case in ("isolated-mode", "invalid-isolated-mode", "numeric-isolated-mode"):
+        plan["variables"]["api_isolated_staging"] = {
+            "value": {"isolated-mode": True, "invalid-isolated-mode": "true",
+                      "numeric-isolated-mode": 0}[case]
+        }
+        plan["configuration"]["root_module"]["variables"]["api_isolated_staging"] = {"default": False}
+    elif case == "missing-isolated-mode-value":
+        plan["configuration"]["root_module"]["variables"]["api_isolated_staging"] = {"default": False}
+    elif case == "missing-isolated-mode-declaration":
+        plan["variables"]["api_isolated_staging"] = {"value": False}
+
+    result, events = run(
+        "deploy.sh", "apply", "--lock-timeout", "5s", "--", str(plan_file),
+        extra_env={"TEST_PLAN_JSON": json.dumps(plan)},
+    )
+
+    assert (result.returncode == 0) is allowed, result.stderr
+    assert any(event["args"][0] == "apply" for event in events) is allowed
+    assert any(event["args"][0] == "show" for event in events)
+    if not allowed:
+        assert "cannot prove an unset API candidate template suffix" in result.stderr
+        assert "unapproved" not in result.stderr
+
+
+@pytest.mark.parametrize("case", ["nonlocal", "ambiguous", "delimiter", "authorization-release"])
+def test_saved_plan_replay_refuses_unbound_paths(offline_scripts, case):
+    run, _, path = offline_scripts
+    plan_file = path / "saved.tfplan"
+    plan_file.write_bytes(SYNTHETIC_SAVED_PLAN)
+    args = [str(plan_file)]
+    env = {}
+    if case == "nonlocal":
+        plan_file.write_text('{"remote_plan_format":1}')
+        error = "must be a local Terraform plan archive"
+    elif case == "ambiguous":
+        args.append(str(path / "unresolved.tfplan"))
+        error = "expected at most one existing saved plan"
+    elif case == "delimiter":
+        args = ["--"]
+        error = "-- is only supported before a saved plan path"
+    else:
+        env["AIOPS_API_AUTHORIZATION_RELEASE"] = "1"
+        error = "cannot replay a saved plan"
+
+    result, events = run("deploy.sh", "apply", *args, extra_env=env)
+
+    assert result.returncode != 0
+    assert error in result.stderr
+    assert not any(event["args"][0] in ("show", "apply") for event in events)
 
 
 @pytest.mark.parametrize(
@@ -599,20 +838,8 @@ def test_saved_obo_plan_requires_a_valid_setup_scope(
         + "\n"
     )
     plan_file = path / "saved.tfplan"
-    plan_file.touch()
-    plan = {
-        "variables": {
-            "enable_fabric": {"value": True},
-            "enable_fabric_data_agent_obo_identity": {"value": True},
-            "enable_fabric_data_agent_obo_identity_attachment": {"value": False},
-            **{
-                variable: {
-                    "value": scope if variable == "entra_api_user_scope" else SETTINGS[setting]
-                }
-                for variable, setting in PLAN_VARIABLES.items()
-            },
-        }
-    }
+    plan_file.write_bytes(SYNTHETIC_SAVED_PLAN)
+    plan = _saved_obo_plan({**SETTINGS, "NEXT_PUBLIC_ENTRA_API_SCOPE": scope})
 
     result, events = run(
         "deploy.sh", "apply", str(plan_file),
@@ -647,18 +874,9 @@ def test_saved_obo_plan_rejects_the_deployment_application(
         "\n".join(f"{key}='{value}'" for key, value in settings.items()) + "\n"
     )
     plan_file = path / "saved.tfplan"
-    plan_file.touch()
-    plan = {
-        "variables": {
-            "enable_fabric": {"value": True},
-            "enable_fabric_data_agent_obo_identity": {"value": enabled},
-            "enable_fabric_data_agent_obo_identity_attachment": {"value": False},
-            **{
-                variable: {"value": settings[setting]}
-                for variable, setting in PLAN_VARIABLES.items()
-            },
-        }
-    }
+    plan_file.write_bytes(SYNTHETIC_SAVED_PLAN)
+    plan = _saved_obo_plan(settings)
+    plan["variables"]["enable_fabric_data_agent_obo_identity"]["value"] = enabled
 
     result, events = run(
         "deploy.sh", "apply", str(plan_file),
@@ -687,17 +905,12 @@ def _dedicated_obo_setup(**overrides):
 
 
 def _saved_obo_plan(settings):
-    return {
-        "variables": {
-            "enable_fabric": {"value": True},
-            "enable_fabric_data_agent_obo_identity": {"value": True},
-            "enable_fabric_data_agent_obo_identity_attachment": {"value": False},
-            **{
-                variable: {"value": settings[setting]}
-                for variable, setting in PLAN_VARIABLES.items()
-            },
-        }
-    }
+    plan = _saved_plan(settings)
+    plan["variables"].update(
+        enable_fabric_data_agent_obo_identity={"value": True},
+        enable_fabric_data_agent_obo_identity_attachment={"value": False},
+    )
+    return plan
 
 
 @pytest.mark.parametrize("saved", [False, True])
@@ -717,7 +930,7 @@ def test_attachment_does_not_require_image_or_promotion_preflight(
     ]
     if saved:
         plan_file = path / "saved.tfplan"
-        plan_file.write_text("reviewed plan")
+        plan_file.write_bytes(SYNTHETIC_SAVED_PLAN)
         args = (str(plan_file),)
     else:
         args = ("-auto-approve",)
@@ -734,16 +947,17 @@ def test_attachment_does_not_require_image_or_promotion_preflight(
     )
 
 
-def test_attachment_saved_plan_uses_the_inspected_private_copy(offline_scripts):
+@pytest.mark.parametrize("attachment", [False, True])
+def test_saved_plan_uses_the_inspected_private_copy(offline_scripts, attachment):
     run, _, path = offline_scripts
-    settings = _dedicated_obo_setup(AIOPS_ATTACH_DATA_AGENT_OBO_IDENTITY="true")
+    settings = _dedicated_obo_setup(AIOPS_ATTACH_DATA_AGENT_OBO_IDENTITY=str(attachment).lower())
     (path / "setup.env").write_text(
         "\n".join(f"{key}='{value}'" for key, value in settings.items()) + "\n"
     )
     plan = _saved_obo_plan(settings)
-    plan["variables"]["enable_fabric_data_agent_obo_identity_attachment"]["value"] = True
+    plan["variables"]["enable_fabric_data_agent_obo_identity_attachment"]["value"] = attachment
     plan_file = path / "saved.tfplan"
-    plan_file.write_text("reviewed plan")
+    plan_file.write_bytes(SYNTHETIC_SAVED_PLAN)
     result, events = run(
         "deploy.sh",
         "apply",
@@ -759,7 +973,7 @@ def test_attachment_saved_plan_uses_the_inspected_private_copy(offline_scripts):
     applied = next(e for e in events if e["tool"] == "terraform" and e["args"][0] == "apply")
     copied_plan = inspected["args"][-1]
     assert copied_plan == applied["args"][-1] != str(plan_file)
-    assert inspected["plan_sha256"] == applied["plan_sha256"] == hashlib.sha256(b"reviewed plan").hexdigest()
+    assert inspected["plan_sha256"] == applied["plan_sha256"] == hashlib.sha256(SYNTHETIC_SAVED_PLAN).hexdigest()
     assert inspected["plan_mode"] == applied["plan_mode"] == 0o600
     assert plan_file.read_text() == "changed after inspection"
     assert not Path(copied_plan).exists()
@@ -829,7 +1043,7 @@ def test_saved_plan_validates_actual_dedicated_obo_application(
         "\n".join(f"{key}='{value}'" for key, value in settings.items()) + "\n"
     )
     plan_file = path / "saved.tfplan"
-    plan_file.touch()
+    plan_file.write_bytes(SYNTHETIC_SAVED_PLAN)
     result, events = run(
         "deploy.sh", "apply", str(plan_file),
         extra_env={"TEST_PLAN_JSON": json.dumps(_saved_obo_plan(settings))},
@@ -858,7 +1072,7 @@ def test_saved_plan_rejects_dedicated_bindings_that_differ_from_setup(
     else:
         plan["variables"][variable]["value"] = "other"
     plan_file = path / "saved.tfplan"
-    plan_file.touch()
+    plan_file.write_bytes(SYNTHETIC_SAVED_PLAN)
     result, events = run(
         "deploy.sh", "apply", str(plan_file),
         extra_env={"TEST_PLAN_JSON": json.dumps(plan)},
@@ -894,7 +1108,7 @@ def test_legacy_saved_plan_can_omit_empty_dedicated_bindings(offline_scripts):
     del plan["variables"]["entra_data_agent_obo_audience"]
     del plan["variables"]["entra_data_agent_obo_user_scope"]
     plan_file = path / "saved.tfplan"
-    plan_file.touch()
+    plan_file.write_bytes(SYNTHETIC_SAVED_PLAN)
     result, events = run(
         "deploy.sh", "apply", str(plan_file),
         extra_env={"TEST_PLAN_JSON": json.dumps(plan)},
@@ -924,17 +1138,9 @@ def test_missing_optional_scope_does_not_inherit_ambient_or_break_legacy_plan(
     assert plan_event["setup_variables"]["entra_api_user_scope"] == ""
 
     plan_file = path / "legacy.tfplan"
-    plan_file.touch()
-    plan = {
-        "variables": {
-            "enable_fabric": {"value": True},
-            **{
-                variable: {"value": SETTINGS[setting]}
-                for variable, setting in PLAN_VARIABLES.items()
-                if variable != "entra_api_user_scope"
-            },
-        }
-    }
+    plan_file.write_bytes(SYNTHETIC_SAVED_PLAN)
+    plan = _saved_plan(SETTINGS)
+    del plan["variables"]["entra_api_user_scope"]
     result, events = run(
         "deploy.sh", "apply", str(plan_file),
         extra_env={"TEST_PLAN_JSON": json.dumps(plan)},

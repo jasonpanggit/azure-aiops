@@ -337,8 +337,9 @@ resource "azurerm_container_app" "api" {
   }
 
   template {
-    min_replicas = var.api_min_replicas
-    max_replicas = var.api_max_replicas
+    revision_suffix = var.api_candidate_revision_suffix == "" ? null : var.api_candidate_revision_suffix
+    min_replicas    = var.api_min_replicas
+    max_replicas    = var.api_max_replicas
 
     container {
       name   = "api"
@@ -1095,6 +1096,18 @@ resource "azurerm_container_app" "api" {
     precondition {
       condition     = var.api_revision_suffix == "" || var.api_traffic_revision == ""
       error_message = "Set either api_revision_suffix or api_traffic_revision, not both."
+    }
+
+    precondition {
+      condition = !var.api_isolated_staging || (
+        var.api_traffic_revision != "" &&
+        var.api_revision_suffix == "" &&
+        local.api_traffic_revision_suffix != var.api_candidate_revision_suffix &&
+        var.deploy_images &&
+        var.api_image_digest != "" &&
+        var.copilot_rollout_mode == "compatibility"
+      )
+      error_message = "Isolated staging requires a different fixed serving revision, an immutable API image, and compatibility mode."
     }
 
     precondition {

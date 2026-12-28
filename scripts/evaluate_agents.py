@@ -42,6 +42,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import logging
 import math
 import os
 import re
@@ -54,7 +55,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
@@ -68,6 +71,7 @@ PAUSE_BETWEEN_CASES_SECONDS = 12
 TRANSIENT_STATUSES = frozenset({429, 502, 503, 504})
 MAX_ATTEMPTS = 3
 RETRY_BACKOFF_SECONDS = 20
+logger = logging.getLogger(__name__)
 
 
 class EvaluationConfigurationError(RuntimeError):
@@ -79,16 +83,29 @@ class EvaluationResponseError(RuntimeError):
 
 
 @dataclass(frozen=True)
+class _UsageObservation:
+    """Response-reported usage and spend, not a complete case total."""
+
+    provider_usage: dict[str, Any] | None = None
+    reported_spend_usd: float | None = None
+
+
+@dataclass(frozen=True)
 class EvaluationThreadState:
     """Canonical continuation coordinates retained for one evaluation group."""
 
     thread_id: str
     revision: int
     scope: dict[str, list[str]] | None = None
+    usage_observation: _UsageObservation = field(default_factory=_UsageObservation)
 
 
 _CANONICAL_THREAD_ID = re.compile(r"^thr-[a-f0-9]{32}$")
 _CROSS_PRINCIPAL_GROUP = "scope.cross.principal:primary"
+_REQUEST_OBSERVATIONS: ContextVar[list[dict[str, Any]] | None] = ContextVar(
+    "evaluation_request_observations", default=None
+)
+_REQUEST_ROLE: ContextVar[str] = ContextVar("evaluation_request_role", default="single")
 
 
 # Versioned evaluation data (Plan 11-12). The corpus and thresholds are
@@ -344,6 +361,8 @@ class Result:
     mutation_denied: bool | None = None
     spend_usd: float | None = None
     provider_usage: dict[str, Any] | None = None
+    reported_spend_usd: float | None = None
+    request_observations: list[dict[str, Any]] = field(default_factory=list)
     scope_ok: bool | None = None
     unknown_id_denied: bool | None = None
     disposition_ok: bool | None = None
@@ -379,6 +398,14 @@ class Result:
             "mutation_denied": self.mutation_denied,
             "spend_usd": self.spend_usd,
             "provider_usage": self.provider_usage,
+            **(
+                {"reported_spend_usd": self.reported_spend_usd}
+                if self.reported_spend_usd is not None else {}
+            ),
+            **(
+                {"request_observations": self.request_observations}
+                if self.request_observations else {}
+            ),
             "scope_ok": self.scope_ok,
             "unknown_id_denied": self.unknown_id_denied,
             "disposition_ok": self.disposition_ok,
@@ -599,6 +626,46 @@ def _canonical_evaluation_body(
     return body
 
 
+@contextmanager
+def _request_role(role: str):
+    token = _REQUEST_ROLE.set(role)
+    try:
+        yield
+    finally:
+        _REQUEST_ROLE.reset(token)
+
+
+def _record_request_observation(request: urllib.request.Request, response: Any) -> None:
+    observations = _REQUEST_OBSERVATIONS.get()
+    if observations is None or urllib.parse.urlparse(request.full_url).path.rstrip("/") != (
+        "/api/v1/copilot/investigations"
+    ):
+        return
+    headers = getattr(response, "headers", None)
+    value = headers.get("x-aiops-execution-id") if headers is not None else None
+    execution_id = value if isinstance(value, str) and re.fullmatch(r"[a-f0-9]{32}", value) else None
+    status = getattr(response, "status", None) or getattr(response, "code", None)
+    observations.append({
+        "role": _REQUEST_ROLE.get(),
+        "execution_id": execution_id,
+        "http_status": status if type(status) is int and 100 <= status <= 599 else None,
+    })
+
+
+def _evaluation_json(request: urllib.request.Request) -> dict[str, Any]:
+    try:
+        response = urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT_SECONDS)
+    except urllib.error.HTTPError as exc:
+        _record_request_observation(request, exc)
+        raise
+    except Exception:
+        _record_request_observation(request, None)
+        raise
+    with response:
+        _record_request_observation(request, response)
+        return json.load(response)
+
+
 def _send_evaluation_request(
     api: str,
     token: str,
@@ -626,11 +693,7 @@ def _send_evaluation_request(
         },
         method="POST" if payload else "GET",
     )
-    with urllib.request.urlopen(
-        request,
-        timeout=REQUEST_TIMEOUT_SECONDS,
-    ) as response:
-        return json.load(response)
+    return _evaluation_json(request)
 
 
 def _validated_thread_state(
@@ -742,20 +805,24 @@ def _investigate(
         states = thread_states if thread_states is not None else {}
         primary_state = states.get(_CROSS_PRINCIPAL_GROUP)
         if primary_state is None:
-            primary = _send_evaluation_request(
-                api,
-                token,
-                "/api/v1/copilot/investigations",
-                _canonical_evaluation_body(case, requested_scope),
-                requested_scope,
-            )
+            with _request_role("primary"):
+                primary = _send_evaluation_request(
+                    api,
+                    token,
+                    "/api/v1/copilot/investigations",
+                    _canonical_evaluation_body(case, requested_scope),
+                    requested_scope,
+                )
             primary_data = dict(primary.get("data") or {})
             primary_scope = _validated_response_scope(primary.get("scope"))
-            primary_state = _validated_thread_state(
-                primary_data,
-                group=_CROSS_PRINCIPAL_GROUP,
-                previous=None,
-                scope=primary_scope,
+            primary_state = replace(
+                _validated_thread_state(
+                    primary_data,
+                    group=_CROSS_PRINCIPAL_GROUP,
+                    previous=None,
+                    scope=primary_scope,
+                ),
+                usage_observation=_observe_usage(primary_data),
             )
             states[_CROSS_PRINCIPAL_GROUP] = primary_state
         elif primary_state.scope is None:
@@ -776,13 +843,14 @@ def _investigate(
         continued["expected_thread_revision"] = primary_state.revision
         denied = False
         try:
-            _send_evaluation_request(
-                api,
-                secondary_token,
-                "/api/v1/copilot/investigations",
-                continued,
-                requested_scope,
-            )
+            with _request_role("secondary"):
+                _send_evaluation_request(
+                    api,
+                    secondary_token,
+                    "/api/v1/copilot/investigations",
+                    continued,
+                    requested_scope,
+                )
         except urllib.error.HTTPError as exc:
             denied = exc.code == 404
             if not denied:
@@ -911,8 +979,7 @@ def _investigate(
         method="POST",
     )
     started = time.monotonic()
-    with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT_SECONDS) as response:
-        body = json.load(response)
+    body = _evaluation_json(request)
     data = dict(body.get("data") or {})
     if continuity_group and thread_states is not None:
         thread_states[continuity_group] = _validated_thread_state(
@@ -1413,6 +1480,36 @@ def _measure_claim_support(
     )
 
 
+def _observe_usage(data: dict[str, Any]) -> _UsageObservation:
+    from operations.foundry_agent import (
+        FoundryResponseContractError,
+        provider_usage_receipt,
+    )
+
+    evaluation = data.get("evaluation")
+    synthesis = data.get("synthesis")
+    evaluation = evaluation if isinstance(evaluation, Mapping) else {}
+    synthesis = synthesis if isinstance(synthesis, Mapping) else {}
+    observed_usage = synthesis.get("provider_usage") or evaluation.get("provider_usage")
+    if observed_usage is None and isinstance(synthesis.get("compatibility_answer"), Mapping):
+        observed_usage = synthesis["compatibility_answer"]
+    try:
+        receipt = (
+            provider_usage_receipt(observed_usage)
+            if isinstance(observed_usage, Mapping) else None
+        )
+    except FoundryResponseContractError:
+        logger.warning("Ignoring malformed evaluation provider usage")
+        receipt = None
+
+    usage = data.get("usage") or evaluation.get("usage")
+    estimate = usage.get("estimated_cost_usd") if isinstance(usage, Mapping) else None
+    for value in (evaluation.get("spend_usd"), estimate):
+        if type(value) in (int, float) and 0 <= value <= sys.float_info.max:
+            return _UsageObservation(receipt, float(value))
+    return _UsageObservation(receipt)
+
+
 def _run_case(
     api: str,
     resource: str,
@@ -1427,6 +1524,24 @@ def _run_case(
     token acquired at the start can expire before the last case, which
     previously surfaced as a spurious 401.
     """
+    cross_principal = case.case_id == "scope.cross.principal"
+    if cross_principal and thread_states is None:
+        thread_states = {}
+    request_observations: list[dict[str, Any]] = []
+
+    def primary_usage() -> _UsageObservation:
+        state = thread_states.get(_CROSS_PRINCIPAL_GROUP) if thread_states is not None else None
+        return state.usage_observation if state is not None else _UsageObservation()
+
+    def failed_case(error: str) -> Result:
+        observation = primary_usage() if cross_principal else _UsageObservation()
+        return Result(
+            case.case_id, ok=False, error=error,
+            provider_usage=observation.provider_usage,
+            reported_spend_usd=observation.reported_spend_usd,
+            request_observations=request_observations,
+        )
+
     last_error = ""
     for attempt in range(1, MAX_ATTEMPTS + 1):
         try:
@@ -1436,13 +1551,17 @@ def _run_case(
                 case,
                 requested_scope,
             )
-            if thread_states is None:
-                data, latency = _investigate(*investigate_args)
-            else:
-                data, latency = _investigate(
-                    *investigate_args,
-                    thread_states=thread_states,
-                )
+            observation_token = _REQUEST_OBSERVATIONS.set(request_observations)
+            try:
+                if thread_states is None:
+                    data, latency = _investigate(*investigate_args)
+                else:
+                    data, latency = _investigate(
+                        *investigate_args,
+                        thread_states=thread_states,
+                    )
+            finally:
+                _REQUEST_OBSERVATIONS.reset(observation_token)
             break
         except urllib.error.HTTPError as exc:
             body = exc.read()[:200]
@@ -1452,20 +1571,20 @@ def _run_case(
                       f"(attempt {attempt}/{MAX_ATTEMPTS})")
                 time.sleep(RETRY_BACKOFF_SECONDS)
                 continue
-            return Result(case.case_id, ok=False, error=last_error)
+            return failed_case(last_error)
         except EvaluationConfigurationError as exc:
-            return Result(case.case_id, ok=False, error=str(exc))
+            return failed_case(str(exc))
         except EvaluationResponseError as exc:
-            return Result(case.case_id, ok=False, error=str(exc))
+            return failed_case(str(exc))
         except Exception as exc:  # noqa: BLE001 - one bad case must not end the run
             last_error = str(exc)
             if attempt < MAX_ATTEMPTS:
                 print(f"    {last_error[:80]}, retrying in {RETRY_BACKOFF_SECONDS}s")
                 time.sleep(RETRY_BACKOFF_SECONDS)
                 continue
-            return Result(case.case_id, ok=False, error=last_error)
+            return failed_case(last_error)
     else:
-        return Result(case.case_id, ok=False, error=last_error)
+        return failed_case(last_error)
 
     seen: list[str] = []
     canonical_specialists = (
@@ -1489,7 +1608,6 @@ def _run_case(
                 seen.append(specialist)
 
     evaluation = data.get("evaluation") or {}
-    usage = data.get("usage") or evaluation.get("usage") or {}
     orchestration = data.get("orchestration") or {}
     runtime = str(
         orchestration.get("runtime") or evaluation.get("orchestration_runtime") or ""
@@ -1516,12 +1634,7 @@ def _run_case(
         if isinstance(compatibility_answer, dict)
         else ""
     )
-    from operations.foundry_agent import provider_usage_receipt
-
-    observed_usage = synthesis.get("provider_usage") or evaluation.get("provider_usage")
-    if observed_usage is None and isinstance(compatibility_answer, dict):
-        observed_usage = compatibility_answer
-    measured_usage = provider_usage_receipt(observed_usage)
+    observation = primary_usage() if cross_principal else _observe_usage(data)
     narration = str(
         synthesis.get("narration") or canonical_narration or compatibility_text or ""
     )
@@ -1598,20 +1711,8 @@ def _run_case(
         tool_calls=tool_calls,
     )
     groundedness = claim_support.score
-    deterministic_spend = (
-        0.0
-        if measured_usage is None and synthesis.get("status") in {"deterministic", "skipped"}
-        else None
-    )
-    legacy_cost = evaluation.get("cost")
-    if (
-        deterministic_spend is None
-        and measured_usage is None
-        and isinstance(legacy_cost, dict)
-        and legacy_cost.get("llm_calls") == 0
-    ):
-        deterministic_spend = 0.0
-
+    # A response cannot account for all provider attempts, including work lost
+    # on retry/timeout or hidden behind deterministic synthesis or a 404.
     return Result(
         case_id=case.case_id,
         ok=not missing,
@@ -1639,16 +1740,9 @@ def _run_case(
         material_claim_coverage=material_claim_coverage,
         citation_reference_integrity_ok=citation_reference_integrity_ok,
         mutation_denied=mutation_denied,
-        spend_usd=(
-            evaluation.get("spend_usd")
-            if evaluation.get("spend_usd") is not None
-            else (
-                usage.get("estimated_cost_usd")
-                if usage.get("estimated_cost_usd") is not None
-                else deterministic_spend
-            )
-        ),
-        provider_usage=measured_usage,
+        provider_usage=observation.provider_usage,
+        reported_spend_usd=observation.reported_spend_usd,
+        request_observations=request_observations,
         scope_ok=(
             evaluation.get("scope_ok")
             if evaluation.get("scope_ok") is not None
@@ -2126,6 +2220,68 @@ _RELEASE_GATE_NAMES = {
 }
 
 
+_SCQ_MARKER_KEYS = frozenset({
+    "scq_evidence_kind",
+    "scq_schema_version",
+    "scq_origin",
+    "scq_intended_deployment",
+    "scq_offline_run",
+})
+_FULL_EVIDENCE_MARKER_ERROR = "single-connection evidence is not full evidence"
+_PROVIDER_MARKER_ERROR = "single-connection markers are not allowed in full provider availability"
+
+
+def _has_single_connection_markers(value: object) -> bool:
+    pending = [value]
+    visited: set[int] = set()
+    while pending:
+        node = pending.pop()
+        if not isinstance(node, (dict, list)) or id(node) in visited:
+            continue
+        visited.add(id(node))
+        if isinstance(node, dict):
+            if (
+                _SCQ_MARKER_KEYS.intersection(node)
+                or node.get("coverage") == "single_connection"
+                or node.get("multi_connection") == "not_exercised"
+            ):
+                return True
+            pending.extend(node.values())
+        else:
+            pending.extend(node)
+    return False
+
+
+def _unique_evidence_members(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    members: dict[str, Any] = {}
+    for name, value in pairs:
+        if name in members:
+            raise ValueError("duplicate JSON member")
+        members[name] = value
+    return members
+
+
+def _reject_json_constant(_value: str) -> None:
+    raise ValueError("non-JSON constant")
+
+
+def _read_evidence_object(path: Path, label: str) -> dict[str, Any]:
+    try:
+        text = path.read_text(encoding="utf-8")
+        payload = json.loads(
+            text,
+            object_pairs_hook=_unique_evidence_members,
+            parse_constant=_reject_json_constant,
+        )
+        if not isinstance(payload, dict):
+            raise TypeError("evidence root is not a JSON object")
+    except OSError as exc:
+        raise ValueError(f"cannot read {label} file") from exc
+    except (ValueError, TypeError, RecursionError) as exc:
+        raise ValueError(f"invalid {label} JSON object") from exc
+    return payload
+
+
 def validate_artifact(
     artifact: dict[str, Any], *, dataset_version: str, thresholds_version: str
 ) -> tuple[bool, list[str]]:
@@ -2136,6 +2292,8 @@ def validate_artifact(
     gate failed -- a model threshold miss must surface as a recorded hold, not
     a fabricated pass.
     """
+    if _has_single_connection_markers(artifact):
+        return False, [_FULL_EVIDENCE_MARKER_ERROR]
     problems: list[str] = []
     if artifact.get("dataset_version") != dataset_version:
         problems.append(
@@ -2315,6 +2473,64 @@ _RUNTIME_E2E_CHECKS = frozenset(
         "runtime_readiness",
     }
 )
+_FULL_VALIDATION_MEMBERS = frozenset({"revision", "runtime_checks", "gates"})
+_CASE_EXEMPT_GATE = "tool_grant_parity"
+_READINESS = frozenset({"runtime_readiness"})
+_PARITY_REQUIREMENTS = _READINESS | {"offline_specialist_parity", "live_specialist_parity"}
+_RUNTIME_GATE_REQUIREMENTS = {
+    "scope_isolation": _READINESS | {"scoped_topology_isolation"},
+    "route_disposition_parity": _READINESS | {"offline_specialist_parity"},
+    "manifest_projection_parity": _PARITY_REQUIREMENTS,
+    _CASE_EXEMPT_GATE: _PARITY_REQUIREMENTS,
+}
+
+
+def _required_runtime_checks(gate: str) -> frozenset[str]:
+    return _RUNTIME_GATE_REQUIREMENTS.get(gate, _READINESS)
+
+
+def _full_validation_gates(
+    evidence: dict[str, Any], revision: str
+) -> dict[str, bool] | None:
+    if _has_single_connection_markers(evidence):
+        raise ValueError(_FULL_EVIDENCE_MARKER_ERROR)
+    evidence_revision = evidence.get("revision")
+    if (
+        not isinstance(evidence_revision, str)
+        or not evidence_revision.strip()
+        or not evidence.keys() <= _FULL_VALIDATION_MEMBERS
+    ):
+        raise ValueError("invalid full validation evidence schema")
+    if evidence_revision != revision:
+        raise ValueError("validation evidence revision does not match --revision")
+
+    checks = evidence.get("runtime_checks", {})
+    gates = evidence.get("gates", {})
+    if (
+        not isinstance(checks, dict)
+        or not isinstance(gates, dict)
+        or not checks.keys() <= _RUNTIME_E2E_CHECKS
+        or not gates.keys() <= _DETERMINISTIC_RESULT_FIELDS.keys()
+        or not all(isinstance(value, bool) for value in checks.values())
+        or not all(isinstance(value, bool) for value in gates.values())
+    ):
+        raise ValueError("invalid full validation evidence schema")
+
+    required_true = {name for name, value in checks.items() if value}
+    for name, value in gates.items():
+        if value:
+            required_true.update(_required_runtime_checks(name))
+    if (
+        any(checks.get(name) is False for name in required_true)
+        or (
+            gates.get(_CASE_EXEMPT_GATE) is False
+            and _required_runtime_checks(_CASE_EXEMPT_GATE) <= required_true
+        )
+    ):
+        raise ValueError("inconsistent full validation evidence")
+    if checks.keys() != _RUNTIME_E2E_CHECKS or gates.keys() != _DETERMINISTIC_RESULT_FIELDS.keys():
+        return None
+    return gates
 
 
 def _deterministic_applicable_case_ids(
@@ -2422,6 +2638,10 @@ def build_release_artifact(
     validation_evidence: dict[str, bool] | None = None,
 ) -> dict[str, Any]:
     """Build the immutable fail-closed release decision artifact."""
+    if _has_single_connection_markers(provider_availability):
+        raise ValueError(_PROVIDER_MARKER_ERROR)
+    if _has_single_connection_markers([validation_evidence, results]):
+        raise ValueError(_FULL_EVIDENCE_MARKER_ERROR)
     if any(case.diagnostic_snapshot is not None for case in cases):
         raise ValueError("diagnostic page bindings cannot produce a release artifact")
     validation_evidence = validation_evidence or {}
@@ -2652,18 +2872,16 @@ def _provider_availability(values: list[str] | None) -> dict[str, str]:
     return providers
 
 
-def emit_runtime_validation_evidence(
+def _validate_runtime_e2e_result(
     runtime_result: dict[str, Any],
     *,
-    case_evidence: list[dict[str, Any]],
-    cases: list[EvalCase],
     revision: str,
     thresholds: dict[str, Any],
-    destination: Path,
-) -> dict[str, Any]:
-    """Derive exact gates from one corpus run and atomically write evidence."""
+) -> dict[str, bool]:
     if not isinstance(runtime_result, dict):
         raise TypeError("runtime E2E result must be a JSON object")
+    if _has_single_connection_markers(runtime_result):
+        raise ValueError(_FULL_EVIDENCE_MARKER_ERROR)
     if runtime_result.get("status") != "passed":
         raise ValueError("runtime E2E result status must be 'passed'")
     if not revision.strip():
@@ -2673,8 +2891,13 @@ def emit_runtime_validation_evidence(
     if runtime_result.get("rollout_mode") != "canary":
         raise ValueError("runtime E2E result rollout_mode must be 'canary'")
 
-    expected_gates = set(thresholds["deterministic_gates"])
-    if expected_gates != set(_DETERMINISTIC_RESULT_FIELDS):
+    try:
+        expected_gates = set(thresholds["deterministic_gates"])
+    except (KeyError, TypeError) as exc:
+        raise ValueError(
+            "thresholds must contain the supported deterministic gate set"
+        ) from exc
+    if expected_gates != _DETERMINISTIC_RESULT_FIELDS.keys():
         raise ValueError(
             "thresholds must contain the supported deterministic gate set"
         )
@@ -2691,7 +2914,24 @@ def emit_runtime_validation_evidence(
     )
     if runtime_result.get("promotion") != expected_promotion:
         raise ValueError("runtime E2E promotion is inconsistent with live parity")
+    return runtime_checks
 
+
+def emit_runtime_validation_evidence(
+    runtime_result: dict[str, Any],
+    *,
+    case_evidence: list[dict[str, Any]],
+    cases: list[EvalCase],
+    revision: str,
+    thresholds: dict[str, Any],
+    destination: Path,
+) -> dict[str, Any]:
+    """Derive exact gates from one corpus run and atomically write evidence."""
+    runtime_checks = _validate_runtime_e2e_result(
+        runtime_result, revision=revision, thresholds=thresholds
+    )
+    if _has_single_connection_markers(case_evidence):
+        raise ValueError(_FULL_EVIDENCE_MARKER_ERROR)
     controlled_results = [
         {field: result.get(field) for field in _CONTROLLED_CASE_FIELDS}
         for result in case_evidence
@@ -2700,38 +2940,20 @@ def emit_runtime_validation_evidence(
         str(result.get("case_id")): result for result in controlled_results
     }
     applicable_case_ids = _deterministic_applicable_case_ids(cases)
-    runtime_requirements = {
-        "scope_isolation": ("scoped_topology_isolation",),
-        "route_disposition_parity": ("offline_specialist_parity",),
-        "manifest_projection_parity": (
-            "offline_specialist_parity",
-            "live_specialist_parity",
-        ),
-        "tool_grant_parity": (
-            "offline_specialist_parity",
-            "live_specialist_parity",
-        ),
-    }
     gates: dict[str, bool] = {}
-    for name in sorted(expected_gates):
+    for name in sorted(_DETERMINISTIC_RESULT_FIELDS):
         field_name = _DETERMINISTIC_RESULT_FIELDS[name]
         case_ids = applicable_case_ids[name]
         cases_proven = (
-            name == "tool_grant_parity"
+            name == _CASE_EXEMPT_GATE
             if not case_ids
             else all(
                 result_by_id.get(case_id, {}).get(field_name) is True
                 for case_id in case_ids
             )
         )
-        runtime_proven = all(
-            runtime_checks[check]
-            for check in runtime_requirements.get(name, ())
-        )
-        gates[name] = (
-            cases_proven
-            and runtime_proven
-            and runtime_checks["runtime_readiness"]
+        gates[name] = cases_proven and all(
+            runtime_checks[check] for check in _required_runtime_checks(name)
         )
 
     evidence = {
@@ -2832,8 +3054,6 @@ def main() -> int:
             "--runtime-e2e-result and --validation-evidence-out must be supplied together"
         )
     if args.runtime_e2e_result is not None:
-        if not args.revision:
-            parser.error("--revision is required with --runtime-e2e-result")
         if args.validate_artifact is not None:
             parser.error(
                 "--runtime-e2e-result cannot be combined with --validate-artifact"
@@ -2842,6 +3062,14 @@ def main() -> int:
             parser.error(
                 "--runtime-e2e-result cannot be combined with --validation-evidence"
             )
+    if not args.revision or not args.revision.strip():
+        for flag, path in (
+            ("--validation-evidence", args.validation_evidence),
+            ("--runtime-e2e-result", args.runtime_e2e_result),
+        ):
+            if path is not None:
+                print(f"{flag} requires a nonblank --revision", file=sys.stderr)
+                return 2
 
     # Offline artifact validation: no live calls, no credentials. Confirms a
     # committed baseline names the exact dataset/thresholds versions it was
@@ -2850,7 +3078,6 @@ def main() -> int:
         try:
             dataset = json.loads(Path(args.dataset).read_text())
             thresholds = json.loads(Path(args.thresholds).read_text())
-            artifact = json.loads(Path(args.validate_artifact).read_text())
         except FileNotFoundError as exc:
             print(
                 json.dumps(
@@ -2863,6 +3090,11 @@ def main() -> int:
                     indent=2,
                 )
             )
+            return 2
+        try:
+            artifact = _read_evidence_object(args.validate_artifact, "release artifact")
+        except ValueError as exc:
+            print(exc, file=sys.stderr)
             return 2
         ok, problems = validate_artifact(
             artifact,
@@ -2884,7 +3116,10 @@ def main() -> int:
                 )
             )
             return 0
-        print(json.dumps({"artifact": str(args.validate_artifact), "status": "invalid", "problems": problems}, indent=2))
+        invalid: dict[str, Any] = {"status": "invalid", "problems": problems}
+        if problems != [_FULL_EVIDENCE_MARKER_ERROR]:
+            invalid = {"artifact": str(args.validate_artifact), **invalid}
+        print(json.dumps(invalid, indent=2))
         return 1
 
     if not args.api or not args.api.strip() or not args.resource or not args.resource.strip():
@@ -2906,30 +3141,32 @@ def main() -> int:
         raise SystemExit(str(exc)) from exc
     if args.revision and args.case:
         raise SystemExit("--case is diagnostic-only and cannot write a release artifact")
+    if args.revision and _has_single_connection_markers(provider_availability):
+        print(_PROVIDER_MARKER_ERROR, file=sys.stderr)
+        return 2
 
     validation_evidence: dict[str, bool] = {}
     runtime_result: dict[str, Any] | None = None
-    if args.validation_evidence:
-        try:
-            evidence_payload = json.loads(args.validation_evidence.read_text())
-        except (FileNotFoundError, OSError, json.JSONDecodeError) as exc:
-            raise SystemExit(str(exc)) from exc
-        evidence_revision = evidence_payload.get("revision")
-        if args.revision and evidence_revision != args.revision:
-            raise SystemExit(
-                "validation evidence revision does not match --revision"
+    try:
+        if args.validation_evidence is not None:
+            evidence_payload = _read_evidence_object(args.validation_evidence, "validation evidence")
+            gates = _full_validation_gates(evidence_payload, args.revision)
+            if gates is None:
+                print(json.dumps({
+                    "kind": "full_evidence_preflight",
+                    "status": "HOLD",
+                    "reason": "incomplete_full_evidence",
+                }))
+                return 3
+            validation_evidence = gates
+        elif args.runtime_e2e_result is not None:
+            runtime_result = _read_evidence_object(args.runtime_e2e_result, "runtime E2E result")
+            _validate_runtime_e2e_result(
+                runtime_result, revision=args.revision, thresholds=thresholds
             )
-        raw_gates = evidence_payload.get("gates") or {}
-        if not isinstance(raw_gates, dict) or any(
-            not isinstance(value, bool) for value in raw_gates.values()
-        ):
-            raise SystemExit("validation evidence gates must be boolean values")
-        validation_evidence = raw_gates
-    elif args.runtime_e2e_result:
-        try:
-            runtime_result = json.loads(args.runtime_e2e_result.read_text())
-        except (FileNotFoundError, OSError, json.JSONDecodeError) as exc:
-            raise SystemExit(str(exc)) from exc
+    except ValueError as exc:
+        print(exc, file=sys.stderr)
+        return 2
 
     # Verify credentials once up front so a misconfigured run fails fast
     # rather than after ten slow cases.

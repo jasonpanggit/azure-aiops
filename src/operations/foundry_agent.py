@@ -33,12 +33,14 @@ import urllib.request
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeoutError
+from contextvars import copy_context
 from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any
 
 from pydantic import ValidationError
 
+from operations.execution_evidence import current_evidence, provider_attempt, stage
 from operations.foundry_candidate_catalog import validated_candidate_catalog
 from operations.maf_orchestrator import reviewed_specialists_for_page
 from operations.mcp_server import tool_definitions
@@ -917,19 +919,21 @@ class FoundryPromptAgent:
         )
         while True:
             try:
-                if deadline is None:
-                    result = self._post_once(url, payload)
-                else:
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        raise _RetryableFoundryError(
-                            "Foundry agent request exceeded its time budget"
-                        )
-                    result = self._post_once(
-                        url,
-                        payload,
-                        timeout_seconds=remaining,
+                remaining = None if deadline is None else deadline - time.monotonic()
+                if remaining is not None and remaining <= 0:
+                    raise _RetryableFoundryError(
+                        "Foundry agent request exceeded its time budget"
                     )
+                with provider_attempt("rest") as evidence:
+                    if remaining is None:
+                        result = self._post_once(url, payload)
+                    else:
+                        result = self._post_once(
+                            url,
+                            payload,
+                            timeout_seconds=remaining,
+                        )
+                    evidence.observe(result)
             except _RetryableFoundryError as exc:
                 attempt += 1
                 if attempt > self.max_retries:
@@ -997,13 +1001,26 @@ class FoundryPromptAgent:
             response = self._post(path, payload, versioned=False)
         else:
             budget = max(0.001, timeout_seconds)
-            future = _FOUNDRY_CALL_EXECUTOR.submit(
-                self._post,
-                path,
-                payload,
-                versioned=False,
-                timeout_seconds=budget,
-            )
+            request_evidence = current_evidence()
+            if request_evidence is None:
+                future = _FOUNDRY_CALL_EXECUTOR.submit(
+                    self._post, path, payload, versioned=False, timeout_seconds=budget
+                )
+            else:
+                request_evidence.begin_worker()
+                try:
+                    future = _FOUNDRY_CALL_EXECUTOR.submit(
+                        copy_context().run,
+                        self._post,
+                        path,
+                        payload,
+                        versioned=False,
+                        timeout_seconds=budget,
+                    )
+                except BaseException:
+                    request_evidence.end_worker()
+                    raise
+                future.add_done_callback(lambda _: request_evidence.end_worker())
             try:
                 response = future.result(timeout=budget)
             except FutureTimeoutError as exc:
@@ -1189,13 +1206,18 @@ class MicrosoftAgentFrameworkFoundryAgent:
         if narration_only_required():
             raise FoundryAgentError("Mediated Azure retrieval requires the tool-free REST client")
         sdk_agent = self._build_sdk_agent()
+
+        async def run_agent(**kwargs: Any) -> Any:
+            with provider_attempt("sdk"):
+                return await sdk_agent.run(prompt, **kwargs)
+
         if max_output_tokens is None:
-            return await sdk_agent.run(prompt)
+            return await run_agent()
         try:
-            return await sdk_agent.run(prompt, max_output_tokens=max(1, int(max_output_tokens)))
+            return await run_agent(max_output_tokens=max(1, int(max_output_tokens)))
         except TypeError:
             # Older Agent Framework runtime without max_output_tokens support.
-            return await sdk_agent.run(prompt)
+            return await run_agent()
 
     def answer(
         self,
@@ -1682,11 +1704,12 @@ class FoundryCoordinatorPlanner:
             f"OPERATOR QUESTION:\n{request.question}"
         )
         def request_plan(question: str) -> CandidatePlan:
-            answer = self.agent.answer(
-                question=question,
-                context=context,
-                max_output_tokens=2_000,
-            )
+            with stage("planner"):
+                answer = self.agent.answer(
+                    question=question,
+                    context=context,
+                    max_output_tokens=2_000,
+                )
             try:
                 return CandidatePlan.model_validate(
                     _json_object_from_answer(getattr(answer, "text", ""))

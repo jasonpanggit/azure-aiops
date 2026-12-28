@@ -452,6 +452,177 @@ than redeploying it.
 
 ### Stage 3 — `canary`
 
+#### Isolated compatibility staging (not yet qualified for live use)
+
+The opt-in `deploy.sh isolated-api-staging` path is **disabled on HOLD** and
+cannot stage a revision. The intended path would stage a compatibility/0
+revision without intentionally changing the 100%-pinned serving revision.
+The entry point stops after protected setup and before Terraform, Azure, or
+journal access. There is no wrapper runtime override. The candidate suffix
+is wired to the API template, not ingress. HCL permits it only with explicit
+`api_isolated_staging`, a distinct fixed serving revision, immutable image
+and compatibility mode. Ordinary wrapper plans and fresh applies reject a
+nonempty or indeterminate effective suffix or enabled staging mode, then bind
+empty/false in the protected setup file. Saved-plan replay rejects staging
+mode. For saved plans made from the approved Terraform root,
+the wrapper accepts only local plan archives, inspects the private copy it
+will replay, and checks the configured suffix separately from provider-computed
+state. This check does not authenticate arbitrary plan sources.
+
+**Direct Terraform is not fenced by the HOLD or local journal.** A caller
+with Azure access can explicitly set the HCL staging input outside the
+wrapper. Do not do so: the selected single-writer model requires that all
+writes use the designated wrapper and protected state on the designated
+host. The HCL input is not proof of authorization or a platform lock.
+
+An offline `terraform test -json -verbose` probe with `mock_provider`
+and the locked AzureRM 5.2.0 schema rendered a serving state with a
+mock-computed template suffix, an in-place candidate template update
+with unchanged pinned ingress, and unknown nested fields on an empty-state
+create. The staging guard now requires the existing state and the plan's
+prior object to identify the same pinned serving revision, and checks the
+saved input against the planned candidate suffix. An empty, ambiguous, or
+drifted state or any unknown value on the API update stays on HOLD.
+The mock emits rendering events, not a replayable saved plan, and does not
+exercise AzureRM refresh or update against Azure. Before live enablement,
+verify real saved-plan and state representations and rehearse postconditions
+and recovery under separate authorization. The disabled
+entry point cannot create a marker or initiate a candidate write. Ordinary
+wrapper commands remain available on an
+uncommissioned host or with a valid idle journal; on a commissioned host
+they refuse while staging is pending, the local lock is held, or the journal
+is missing or unreadable.
+
+A future run needs separate authorization and an operator-confirmed,
+target-bound single-writer window covering planning, apply, verification and
+any intervention. `AIOPS_ISOLATED_STAGE_WINDOW` names an owner-only JSON file
+with exactly `action` (`isolated-api-staging`), `operator`,
+`authorization_reference`, `starts_at`, `ends_at`, `resource_id`,
+`serving_revision`, `candidate_image`, and `candidate_suffix`. Timestamps
+include a timezone; the window may be at most one hour. The operator must also
+confirm interactively. The window is an operational assertion, **not an
+Azure-enforced fence**: another writer violating it can race the provider's
+read/update and change or overwrite traffic, even after a successful check.
+
+The draft path would check for drift at checkpoints and apply the exact inspected saved
+plan with Terraform locking enabled. Checks do not prevent concurrent writers.
+It rechecks the serving pin and candidate after the
+apply. On failure it checks the pin where possible, reports any unverified
+state, and makes no automatic rollback write; an operator must investigate.
+An interrupted or timed-out apply may continue in Azure and may leave state or
+the lock incomplete. Do not retry or force-unlock until the operation and lock
+have been investigated. The timeout terminates the Terraform client, not
+necessarily the Azure operation. A failed candidate suffix may remain reserved and
+requires separately authorized investigation or cleanup.
+The single-writer window must remain in force through verified cleanup or
+restore; an expired window does not itself stop an Azure operation.
+There is no automated cleanup or promotion path; separately authorize and
+review recovery. An unpinned apply can route 100% to latest.
+An interrupted apply can create a candidate in Azure before its suffix is
+recorded in Terraform state; a state-only check cannot detect that
+case. Keep the window in force and hold all writes until an operator verifies
+and resolves the actual Azure and state conditions. A state-only check does not
+establish that an interrupted candidate is absent in Azure.
+Zero application-URL traffic does not prevent direct revision or label access.
+
+The [revision-list API](https://learn.microsoft.com/en-us/rest/api/resource-manager/containerapps/container-apps-revisions/list-revisions?view=rest-resource-manager-containerapps-2025-07-01)
+documents pagination, but the reviewed documentation does not establish a
+freshness bound or an atomic snapshot shared with the
+[app GET](https://learn.microsoft.com/en-us/rest/api/resource-manager/containerapps/container-apps/get?view=rest-resource-manager-containerapps-2025-07-01).
+Repeated matching responses cannot prove an interrupted candidate is absent.
+The [AzureRM 5.2.0 update path](https://github.com/hashicorp/terraform-provider-azurerm/blob/v5.2.0/internal/services/containerapps/container_app_resource.go)
+reads the app and then submits an update without an exposed conditional-write
+argument. Do not remove the HOLD without a separately reviewed, enforceable
+recovery and observation design; an operator window is not a platform fence.
+
+**Designated-host journal.** The path is scoped to one OS account on one
+designated deployment host. Discover it from the account database, not
+`HOME`, Terraform workspace, or command flags: `~/.aiops-api-staging.lock`
+(`0600`) and `~/.aiops-api-staging/` (`0700`), containing `journal.json`
+and the designated local `terraform.tfstate` (both `0600`). The draft
+persists the pending record atomically, requests file and directory sync, and
+reads it back before candidate apply. It binds the app, serving revision,
+candidate suffix/image, authorization, operator-window hash, pre-apply
+state hash, and exact saved-plan hash. It never clears the journal, even on a
+successful stage: the candidate remains held until separately authorized
+reconciliation. Host and storage crash durability have not been qualified.
+
+A journal outside the state file is deliberate: an alternate or restored
+state can hide a [`terraform_data` marker](https://developer.hashicorp.com/terraform/language/resources/terraform-data).
+The wrapper holds an advisory local lock for the whole command and checks the
+journal before Terraform processes any arguments, including alternate state
+paths and saved plans. This protects cooperating wrappers on the same host
+and account, not direct Terraform, Azure, other accounts, or restored
+older copies. Terraform's [local backend lock](https://developer.hashicorp.com/terraform/language/backend/local)
+covers only the selected state. The wrapper also holds `output` and `validate`
+while pending; use the read-only journal status during investigation. No
+production journal is commissioned by this change. Never commission, replace,
+or restore the journal or lock while any deployment process is active. If the host, state,
+or both journal paths are lost, a fresh checkout cannot infer whether a
+candidate exists. Keep writers stopped and reconcile with the operator; do not
+bootstrap a replacement as idle.
+
+**Future live qualification checklist (not authorization):**
+
+1. Keep the HOLD until implementation and independent review cover real
+   AzureRM saved-plan/state semantics, recovery, and a fail-closed way to
+   prevent a candidate write outside the designated journal. Confirm the
+   API's exact subscription/resource ID and current serving revision; the last
+   observed `aiops-dev-rg/aiops-dev-api` is not current evidence.
+2. Obtain separate, target-scoped authorization for a read-only live
+   Terraform plan and Azure observations. Establish a designated host,
+   protected state and journal, and a confirmed single-writer window through
+   recovery. This window is not an Azure lock.
+3. Before any separately authorized build or candidate operation, bind the
+   reviewed source commit, build provenance, registry, immutable image digest,
+   candidate revision suffix and compatibility/0 configuration to the exact
+   target and serving pin. Review the saved plan's exact bytes and state
+   against that binding; do not infer this from a mock plan.
+4. Separately authorize the zero-traffic candidate apply only after the plan
+   and operator-window checks pass. Confirm the original revision still owns
+   100% ingress, candidate identity and health match the binding, and the
+   journal remains pending. A candidate may still be reachable directly.
+5. Before any write, have an independently reviewed recovery procedure and
+   separate authorization for restore or cleanup. Preserve the journal,
+   state and operation evidence, establish the operation's terminal status,
+   and positively verify routing; never infer recovery from an empty list or
+   silently clear an interrupted or uncertain operation.
+6. Separately authorize paid evaluation. Account for all billable attempts,
+   retries and late workers from a defensible cost source; unknown spend
+   remains HOLD. Live scope/denial checks, full-topology acceptance and
+   promotion require their own evidence and approvals.
+
+The local archive integration test uses a real Terraform `terraform_data`
+plan and journal, but doubles both the API-shaped plan JSON and apply. It
+proves neither an AzureRM binary-plan replay nor live routing or recovery.
+
+**Manual reconciliation (separate authorization required):**
+
+1. Keep the single-writer window in force through verified recovery. Stop
+   additional writers and preserve the journal, local state and backups,
+   operation receipts, and Terraform lock information. Read the pending
+   record with `python3 -I infra/scripts/staging_journal.py status`; lock
+   contention means wait for the holder or investigate it, not bypass it.
+2. Obtain terminal evidence for the exact interrupted write using the original
+   [ARM operation URL](https://learn.microsoft.com/en-us/azure/azure-resource-manager/management/async-operations)
+   or other independently attributable terminal evidence. Terraform's
+   wrapper does not persist the URL if the client is interrupted. Without
+   such evidence, record the operation as **unverified** and keep it pending.
+   Timeout, a stopped client, app provisioning status alone, or empty or
+   matching revision lists do not establish that the write finished.
+3. Under the separate recovery approval, reconcile the actual target, then
+   verify the exact healthy serving revision still receives fixed 100%
+   ingress and that the journal-bound candidate, identified by app, suffix,
+   and immutable image, is in the approved recovered state with zero traffic
+   and no label route. Inspect all revision pages and Terraform state; an
+   absence inferred from listing alone is not positive recovery evidence.
+   Unknown or mismatched observations keep the hold in place.
+4. Record the terminal and post-recovery evidence for independent review.
+   This draft has no clear, repair, or bypass command and does not authorize
+   a manual file edit. A separately approved reset procedure must archive
+   the receipt and verified evidence, and reset the journal under the
+   same host lock before ordinary wrapper commands resume.
+
 - **Deploy:** record the requested `copilot_rollout_mode=canary` and
   `copilot_canary_percentage` (1–10) in the normal Terraform inputs, then run
   `AIOPS_API_AUTHORIZATION_RELEASE=1 ./infra/scripts/deploy.sh apply
@@ -562,10 +733,34 @@ than redeploying it.
   produces no replacement evidence file. `validate-runtime-e2e.sh` also rejects
   shared ingress: `API_URL` must be the revision-specific FQDN returned for
   `CANDIDATE_REVISION`, so traffic cannot be served by the prior active revision.
+  Case spend is unmeasured until every billable attempt is accounted for. A
+  deterministic or skipped answer, a reported zero-call count, or the expected
+  secondary 404 in the cross-principal case does not prove zero spend. Diagnostic
+  output retains available `provider_usage` and `reported_spend_usd` from the
+  response (the primary response for the cross-principal case); neither is a
+  complete case total. This runner cannot establish complete spend yet, so its
+  live runs cannot return `PROMOTE`. Missing spend blocks the
+  measurement-completeness gate.
+  An explicitly configured internal execution-evidence sink can observe
+  server-generated request IDs, canonical-service entry, planner decisions and
+  Foundry attempt lifecycles without thread-denial details. It is not configured
+  by default. Evaluator diagnostics retain response IDs and HTTP statuses for
+  canonical requests, including both principals and retries; these IDs require
+  independent correlation with protected sink records and are not proof alone.
+  The operator must supply a protected, non-blocking sink; this contract is not
+  enforced by the application. A missing terminal event means observations are
+  incomplete; even a terminal event explicitly reports incomplete coverage and
+  HOLD. SDK events represent visible invocations, not confirmed provider calls.
+  The sink is not a release receipt: sink loss, SDK-hidden retries,
+  unfinished or opaque tool work, pricing and independent retention remain
+  unverified. Its observations always retain `HOLD` for spend.
   Exit `0` is `PROMOTE`; exit `3` is `HOLD` or
   `HOLD_OR_DISABLE_MODE`. Copy the temporary artifact into
   `.planning/eval/copilot-orchestration-baseline.json` only after the deployed
-  revision and artifact have both been reviewed.
+  revision and artifact have both been reviewed. When execution observations
+  are enabled, the evaluator output contains request IDs and HTTP statuses;
+  treat it as protected correlation evidence and do not copy it into version
+  control.
 - **Rollback:** `terraform apply -var 'copilot_rollout_mode=shadow'` (or
   `compatibility`) — the prior revision and threads are untouched.
 

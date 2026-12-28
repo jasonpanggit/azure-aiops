@@ -31,9 +31,11 @@ from operations.cve_response import (
     canonical_cve_id,
     deterministic_cve_narrative,
 )
+from operations.execution_evidence import record_branch, record_decision, stage
 from operations.foundry_agent import (
     FoundryAgentError,
     FoundryCircuitOpenError,
+    FoundryCoordinatorPlanner,
     FoundryResponseContractError,
     executive_synthesis_input,
     is_highest_risk_compliance_question,
@@ -1569,6 +1571,7 @@ class OrchestrationService:
             selection_snapshot=selection_snapshot,
             canonical_selection_snapshot=canonical_selection_snapshot,
         )
+        record_branch("canonical_service_entered")
         if execution_control is not None:
             execution_control.checkpoint("canonical_planning")
         if self.telemetry is None:
@@ -3164,7 +3167,8 @@ class OrchestrationService:
             }
             if narration_remaining_seconds is not None:
                 answer_kwargs["timeout_seconds"] = narration_remaining_seconds
-            answer = self.executive_agent.answer(**answer_kwargs)
+            with stage("narrator"):
+                answer = self.executive_agent.answer(**answer_kwargs)
             measured_usage = provider_usage_receipt(answer)
             claims = validate_executive_synthesis(
                 getattr(answer, "text", ""),
@@ -5156,21 +5160,26 @@ class OrchestrationService:
                 "planner_parse_error",
             )
         try:
-            return (
-                self.policy.validate(
-                    request=request,
-                    candidate=candidate,
-                    effective_scope=effective_scope,
-                ),
-                "accepted",
-                "",
+            validated = self.policy.validate(
+                request=request,
+                candidate=candidate,
+                effective_scope=effective_scope,
             )
+            record_decision(
+                "foundry" if isinstance(self.planner, FoundryCoordinatorPlanner) else "other",
+                "accepted",
+            )
+            return validated, "accepted", ""
         except PolicyViolation as exc:
             if any(
                 call.tool == "incidents"
                 and set(call.arguments) & {"scenario", "resource_id", "since", "until"}
                 for step in candidate.steps for call in step.tool_calls
             ):
+                record_decision(
+                    "foundry" if isinstance(self.planner, FoundryCoordinatorPlanner) else "other",
+                    "fallback",
+                )
                 return None, "fallback", f"candidate_rejected:{exc.code}"
             return self._validated_fallback(
                 request,
@@ -5184,6 +5193,10 @@ class OrchestrationService:
         effective_scope: Scope,
         reason: str,
     ) -> tuple[CandidatePlan | None, str, str]:
+        record_decision(
+            "foundry" if isinstance(self.planner, FoundryCoordinatorPlanner) else "other",
+            "fallback",
+        )
         fallback = (
             self.fallback_planner(request)
             if self.fallback_planner is not None

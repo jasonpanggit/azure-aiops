@@ -5,6 +5,7 @@ import json
 import pytest
 from test_deployment_scripts import (
     SETTINGS,
+    SYNTHETIC_SAVED_PLAN,
     _dedicated_obo_setup,
     _saved_obo_plan,
     offline_scripts,  # noqa: F401
@@ -186,7 +187,7 @@ def test_saved_plan_cannot_attach_identity_without_setup_approval(request):
     plan = _saved_obo_plan(settings)
     plan["variables"]["enable_fabric_data_agent_obo_identity_attachment"] = {"value": True}
     plan_file = path / "saved.tfplan"
-    plan_file.touch()
+    plan_file.write_bytes(SYNTHETIC_SAVED_PLAN)
     result, events = run(
         "deploy.sh",
         "apply",
@@ -217,7 +218,7 @@ def test_saved_plan_attachment_uses_the_selected_setup(request, diagnostic_enabl
         "value": diagnostic_enabled
     }
     plan_file = path / "saved.tfplan"
-    plan_file.touch()
+    plan_file.write_bytes(SYNTHETIC_SAVED_PLAN)
     result, events = run(
         "deploy.sh",
         "apply",
@@ -240,7 +241,7 @@ def test_deploy_rejects_an_old_saved_plan_that_could_attach_identity(request):
     plan = _saved_obo_plan(settings)
     del plan["variables"]["enable_fabric_data_agent_obo_identity_attachment"]
     plan_file = path / "saved.tfplan"
-    plan_file.touch()
+    plan_file.write_bytes(SYNTHETIC_SAVED_PLAN)
     result, events = run(
         "deploy.sh",
         "apply",
@@ -307,7 +308,7 @@ def test_saved_plan_cannot_enable_a_check_absent_from_setup(request):
     plan = _saved_obo_plan(settings)
     plan["variables"]["enable_fabric_data_agent_delegation_check"] = {"value": True}
     plan_file = path / "saved.tfplan"
-    plan_file.touch()
+    plan_file.write_bytes(SYNTHETIC_SAVED_PLAN)
     result, events = run(
         "deploy.sh",
         "apply",
