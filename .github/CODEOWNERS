@@ -1,0 +1,9 @@
+# Trust anchors for the Phase 03.8 live-validator gates. Signatures are verified against
+# the approver registry, so the registry and the signed exceptions/approvals are the
+# trust anchors: a change to them, or to the validator, needs the owner. This takes
+# effect only when branch protection or a ruleset requires code-owner review on main.
+/.planning/eval/fabric-iq/approvers.v1.json  @jasonpanggit
+/.planning/eval/fabric-iq/exceptions/        @jasonpanggit
+/.planning/eval/fabric-iq/approvals/         @jasonpanggit
+/scripts/validate_native_fabric_live.py      @jasonpanggit
+/evals/phase_03_8/live-validator-schemas.v1.json @jasonpanggit
