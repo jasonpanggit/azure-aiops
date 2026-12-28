@@ -151,6 +151,11 @@ def validate_staging_plan(
     _require(isinstance(variables, dict))
     candidate_input = variables.get("api_candidate_revision_suffix")
     _require(isinstance(candidate_input, dict) and candidate_input.get("value") == revision_suffix)
+    isolated_input = variables.get("api_isolated_staging")
+    _require(
+        isinstance(isolated_input, dict)
+        and (isolated_input.get("value") is True or isolated_input.get("value") == "true")
+    )
     outputs = plan.get("output_changes", {})
     _require(isinstance(outputs, dict))
     for change in outputs.values():

@@ -233,20 +233,24 @@ print(value)
 PY
 }
 
-effective_copilot_configuration() {
+effective_candidate_configuration() {
   local candidate_status
   if ! candidate_status="$(
     terraform_console_string \
-      'var.api_candidate_revision_suffix == "" ? "unset" : "configured"' \
+      'var.api_candidate_revision_suffix == "" && !var.api_isolated_staging ? "unset" : "configured"' \
       ${TERRAFORM_VARIABLE_ARGS[@]+"${TERRAFORM_VARIABLE_ARGS[@]}"}
   )"; then
     echo "deploy: Terraform could not prove the effective API candidate suffix." >&2
     return 1
   fi
   if [[ "${candidate_status}" != "unset" ]]; then
-    echo "deploy: ordinary plan/apply requires an empty API candidate suffix; isolated staging is on HOLD." >&2
+    echo "deploy: ordinary operations require an empty API candidate suffix and disabled isolated staging." >&2
     return 1
   fi
+}
+
+effective_copilot_configuration() {
+  effective_candidate_configuration
   if ! requested_rollout_mode="$(
     terraform_console_string \
       "var.copilot_rollout_mode" \
@@ -274,17 +278,18 @@ effective_copilot_configuration() {
 
 reject_terraform_cli_args() {
   local name
+  local names=(
+    TF_CLI_ARGS TF_CLI_ARGS_init TF_CLI_ARGS_console
+  )
 
-  for name in \
-    TF_CLI_ARGS \
-    TF_CLI_ARGS_init \
-    TF_CLI_ARGS_plan \
-    TF_CLI_ARGS_apply \
-    TF_CLI_ARGS_console \
-    TF_CLI_ARGS_show \
-    TF_CLI_ARGS_output; do
+  case "${command}" in
+    destroy) names+=(TF_CLI_ARGS_destroy) ;;
+    import) names+=(TF_CLI_ARGS_import) ;;
+    *) names+=(TF_CLI_ARGS_plan TF_CLI_ARGS_apply TF_CLI_ARGS_show TF_CLI_ARGS_output) ;;
+  esac
+  for name in "${names[@]}"; do
     if [[ -n "${!name:-}" ]]; then
-      echo "deploy: ${name} is not supported for plan/apply; pass arguments explicitly." >&2
+      echo "deploy: ${name} is not supported for this operation; pass arguments explicitly." >&2
       return 1
     fi
   done
@@ -304,6 +309,25 @@ if [[ "${command}" == "plan" || "${command}" == "apply" ]]; then
     api_authorization_release=1
   fi
 fi
+
+collect_variable_args() {
+  TERRAFORM_VARIABLE_ARGS=()
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      -var|--var|-var-file|--var-file)
+        if [[ $# -lt 2 ]]; then
+          echo "deploy: $1 requires a value." >&2
+          return 1
+        fi
+        TERRAFORM_VARIABLE_ARGS+=("$1" "$2")
+        shift 2 ;;
+      -var=*|--var=*|-var-file=*|--var-file=*)
+        TERRAFORM_VARIABLE_ARGS+=("$1")
+        shift ;;
+      *) shift ;;
+    esac
+  done
+}
 
 validate_api_authorization_target() {
   local args=("$@")
@@ -453,6 +477,7 @@ values["enable_fabric_data_agent_delegation_check"] = (
     os.environ["TF_VAR_enable_fabric_data_agent_delegation_check"] == "true"
 )
 values["api_candidate_revision_suffix"] = ""
+values["api_isolated_staging"] = False
 values.update({name: os.environ["TF_VAR_" + name] for name in optional
                if "TF_VAR_" + name in os.environ})
 json.dump(values, sys.stdout)
@@ -833,6 +858,10 @@ else:
       --config "${fabric_config}"
 }
 
+if [[ "${command}" == "destroy" || "${command}" == "import" ]]; then
+  reject_terraform_cli_args
+fi
+
 if [[ ! -d .terraform ]]; then
   terraform init -input=false
 fi
@@ -902,6 +931,8 @@ with open(sys.argv[1], "rb") as plan:
     fi
     ;;
   destroy)
+    collect_variable_args "$@"
+    effective_candidate_configuration
     terraform destroy -input=false "$@" \
       "-var-file=${setup_vars_file}"
     ;;
@@ -924,7 +955,9 @@ with open(sys.argv[1], "rb") as plan:
         *) break ;;
       esac
     done
-    terraform import -input=false "${import_options[@]}" \
+    collect_variable_args ${import_options[@]+"${import_options[@]}"}
+    effective_candidate_configuration
+    terraform import -input=false ${import_options[@]+"${import_options[@]}"} \
       "-var-file=${setup_vars_file}" "$@"
     ;;
   output)

@@ -118,9 +118,12 @@ if tool == "terraform":
                 sys.exit(2)
             name = "api_candidate_revision_suffix"
             suffix = os.environ.get("TF_VAR_" + name, "")
+            isolated = os.environ.get("TF_VAR_api_isolated_staging", "false")
             for path in [Path("terraform.tfvars.json"), *sorted(Path.cwd().glob("*.auto.tfvars.json"))]:
                 if path.exists():
-                    suffix = json.loads(path.read_text()).get(name, suffix)
+                    values = json.loads(path.read_text())
+                    suffix = values.get(name, suffix)
+                    isolated = values.get("api_isolated_staging", isolated)
             options = iter(args[1:])
             for option in options:
                 flag, separator, value = option.lstrip("-").partition("=")
@@ -129,10 +132,14 @@ if tool == "terraform":
                 if not separator:
                     value = next(options)
                 if flag == "var-file":
-                    suffix = json.loads(Path(value).read_text()).get(name, suffix)
+                    values = json.loads(Path(value).read_text())
+                    suffix = values.get(name, suffix)
+                    isolated = values.get("api_isolated_staging", isolated)
                 elif value.startswith(name + "="):
                     suffix = value.split("=", 1)[1]
-            answers[expression] = "unset" if suffix == "" else "configured"
+                elif value.startswith("api_isolated_staging="):
+                    isolated = value.split("=", 1)[1]
+            answers[expression] = "unset" if suffix == "" and isolated in (False, "false") else "configured"
         if expression not in answers:
             sys.exit(2)
         print(json.dumps(answers[expression]))
@@ -422,6 +429,7 @@ def test_setup_var_file_overrides_other_values_without_exposing_secrets(
         "enable_fabric_data_agent_delegation_check": False,
         "enable_fabric_data_agent_obo_identity_attachment": False,
         CANDIDATE_SUFFIX_INPUT: "",
+        "api_isolated_staging": False,
     }
     assert SETTINGS["AZURE_CLIENT_SECRET"] not in " ".join(event["args"])
     assert SETTINGS["AZURE_CLIENT_SECRET"] not in result.stdout + result.stderr
@@ -552,7 +560,65 @@ def test_effective_empty_candidate_is_bound_by_protected_setup(offline_scripts):
     apply = next(event for event in events if event["args"][0] == "apply")
     assert apply["args"][-1].startswith("-var-file=")
     assert apply["setup_variables"][CANDIDATE_SUFFIX_INPUT] == ""
+    assert apply["setup_variables"]["api_isolated_staging"] is False
     assert apply["setup_file_mode"] == 0o600
+
+
+@pytest.mark.parametrize("command", ["apply", "destroy", "import"])
+@pytest.mark.parametrize("source", ["cli", "environment", "auto-file", "explicit-file"])
+def test_ordinary_deployment_refuses_isolated_mode(offline_scripts, source, command):
+    run, _, path = offline_scripts
+    args = []
+    env = {}
+    if source == "cli":
+        args = ["--var=api_isolated_staging=true"]
+    elif source == "environment":
+        env["TF_VAR_api_isolated_staging"] = "true"
+    elif source == "auto-file":
+        var_file = path / "repo" / "infra" / "terraform" / "staging.auto.tfvars.json"
+        var_file.write_text(json.dumps({"api_isolated_staging": True}))
+    else:
+        var_file = path / "isolated.tfvars.json"
+        var_file.write_text(json.dumps({"api_isolated_staging": True}))
+        args = ["-var-file", str(var_file)]
+    if command == "import":
+        args += ["azurerm_container_app.api", "/subscriptions/synthetic"]
+    result, events = run("deploy.sh", command, *args, extra_env=env)
+    assert result.returncode != 0
+    assert "disabled isolated staging" in result.stderr
+    assert not any(event["args"][0] == command for event in events)
+
+
+@pytest.mark.parametrize("command", ["destroy", "import"])
+def test_ordinary_operations_remain_available_without_staging(offline_scripts, command):
+    run, _, _ = offline_scripts
+    args = ["azurerm_container_app.api", "/subscriptions/synthetic"] if command == "import" else []
+    result, events = run("deploy.sh", command, *args)
+    assert result.returncode == 0, result.stderr
+    assert any(event["args"][0] == command for event in events)
+
+
+@pytest.mark.parametrize("command", ["destroy", "import"])
+def test_ordinary_operations_refuse_candidate_suffix(offline_scripts, command):
+    run, _, _ = offline_scripts
+    args = ["-var=api_candidate_revision_suffix=candidate"]
+    if command == "import":
+        args += ["azurerm_container_app.api", "/subscriptions/synthetic"]
+    result, events = run("deploy.sh", command, *args)
+    assert result.returncode != 0
+    assert not any(event["args"][0] == command for event in events)
+
+
+@pytest.mark.parametrize("command", ["destroy", "import"])
+def test_ordinary_operations_refuse_inherited_command_args(offline_scripts, command):
+    run, _, _ = offline_scripts
+    args = ["azurerm_container_app.api", "/subscriptions/synthetic"] if command == "import" else []
+    result, events = run(
+        "deploy.sh", command, *args,
+        extra_env={f"TF_CLI_ARGS_{command}": "-var=api_isolated_staging=true"},
+    )
+    assert result.returncode != 0
+    assert not any(event["args"][0] == command for event in events)
 
 
 def test_saved_plan_checks_optional_setup_settings(offline_scripts):
@@ -612,6 +678,7 @@ def test_real_terraform_reads_the_setup_file_after_other_var_flags(offline_scrip
         + '\nvariable "enable_fabric_data_agent_delegation_check" { type = bool }\n'
         + 'variable "enable_fabric_data_agent_obo_identity_attachment" { type = bool }\n'
         + f'variable "{CANDIDATE_SUFFIX_INPUT}" {{ type = string }}\n'
+        + 'variable "api_isolated_staging" { type = bool }\n'
     )
     result, events = run(
         "deploy.sh", "plan",
@@ -662,6 +729,11 @@ def test_saved_plan_is_checked_before_apply(offline_scripts, bad_variable):
     ("nonempty-default", False),
     ("literal-template-suffix", False),
     ("missing-config", False),
+    ("isolated-mode", False),
+    ("invalid-isolated-mode", False),
+    ("numeric-isolated-mode", False),
+    ("missing-isolated-mode-value", False),
+    ("missing-isolated-mode-declaration", False),
 ])
 def test_saved_plan_requires_unset_candidate_configuration(offline_scripts, case, allowed):
     run, _, path = offline_scripts
@@ -692,6 +764,16 @@ def test_saved_plan_requires_unset_candidate_configuration(offline_scripts, case
         template["revision_suffix"] = {"constant_value": "unapproved"}
     elif case == "missing-config":
         del plan["configuration"]
+    elif case in ("isolated-mode", "invalid-isolated-mode", "numeric-isolated-mode"):
+        plan["variables"]["api_isolated_staging"] = {
+            "value": {"isolated-mode": True, "invalid-isolated-mode": "true",
+                      "numeric-isolated-mode": 0}[case]
+        }
+        plan["configuration"]["root_module"]["variables"]["api_isolated_staging"] = {"default": False}
+    elif case == "missing-isolated-mode-value":
+        plan["configuration"]["root_module"]["variables"]["api_isolated_staging"] = {"default": False}
+    elif case == "missing-isolated-mode-declaration":
+        plan["variables"]["api_isolated_staging"] = {"value": False}
 
     result, events = run(
         "deploy.sh", "apply", "--lock-timeout", "5s", "--", str(plan_file),

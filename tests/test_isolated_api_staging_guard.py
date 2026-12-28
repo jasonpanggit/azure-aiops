@@ -53,7 +53,10 @@ def _plan() -> dict:
         "applyable": True,
         "complete": True,
         "errored": False,
-        "variables": {"api_candidate_revision_suffix": {"value": SUFFIX}},
+        "variables": {
+            "api_candidate_revision_suffix": {"value": SUFFIX},
+            "api_isolated_staging": {"value": True},
+        },
         "resource_changes": [{
             "address": "azurerm_container_app.api",
             "mode": "managed",
@@ -185,7 +188,8 @@ def test_safe_plan_requires_only_the_expected_template_change() -> None:
      "template", "secret-ref", "unknown", "drift",
      "extra-resource", "duplicate", "moved", "imported", "replace", "missing-target",
      "wrong-suffix", "output-change", "malformed-outputs", "plan-input", "wrong-provider",
-     "wrong-prior-suffix", "wrong-prior-id", "nested-unknown", "malformed-unknown", "malformed-drift"],
+     "wrong-prior-suffix", "wrong-prior-id", "nested-unknown", "malformed-unknown", "malformed-drift",
+     "missing-isolated-mode", "disabled-isolated-mode", "numeric-isolated-mode"],
 )
 def test_plan_rejects_unapproved_or_ambiguous_changes(change: str) -> None:
     plan = _plan()
@@ -217,6 +221,12 @@ def test_plan_rejects_unapproved_or_ambiguous_changes(change: str) -> None:
         row["change"]["after_unknown"] = None
     elif change == "plan-input":
         plan["variables"]["api_candidate_revision_suffix"]["value"] = "other"
+    elif change == "missing-isolated-mode":
+        del plan["variables"]["api_isolated_staging"]
+    elif change == "disabled-isolated-mode":
+        plan["variables"]["api_isolated_staging"]["value"] = False
+    elif change == "numeric-isolated-mode":
+        plan["variables"]["api_isolated_staging"]["value"] = 1
     elif change == "wrong-provider":
         row["provider_name"] = "other"
     elif change == "wrong-prior-suffix":

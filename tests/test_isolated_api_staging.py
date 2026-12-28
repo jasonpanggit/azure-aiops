@@ -174,6 +174,8 @@ def test_staging_applies_only_the_inspected_saved_plan(staged: dict) -> None:
     apply = next(call for call in calls if call[:2] == ["terraform", "apply"])
     assert next(item[5:] for item in plan if item.startswith("-out=")) == show[-1] == apply[-1]
     assert "-lock=true" in plan and "-lock=true" in apply
+    assert "-var=api_isolated_staging=true" in plan
+    assert plan.index("-var=api_isolated_staging=true") > plan.index("-var-file=example.tfvars")
     state = f"-state={staged['journal'].state}"
     assert state in plan and state in apply
     assert staged["journal"].read()["serving_revision"] == SERVING
@@ -610,7 +612,11 @@ os.execv(sys.executable, [sys.executable, "-I", *args])
 
     if status in ("uncommissioned", "idle"):
         assert result.returncode == 0, result.stderr
-        expected = ["console", "console", "console", command] if command in ("plan", "apply") else [command]
+        expected = (
+            ["console", "console", "console", command]
+            if command in ("plan", "apply")
+            else ["console", command]
+        )
         assert log.read_text().splitlines() == expected
     else:
         assert result.returncode == 1, result.stderr

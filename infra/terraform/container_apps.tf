@@ -1099,6 +1099,18 @@ resource "azurerm_container_app" "api" {
     }
 
     precondition {
+      condition = !var.api_isolated_staging || (
+        var.api_traffic_revision != "" &&
+        var.api_revision_suffix == "" &&
+        local.api_traffic_revision_suffix != var.api_candidate_revision_suffix &&
+        var.deploy_images &&
+        var.api_image_digest != "" &&
+        var.copilot_rollout_mode == "compatibility"
+      )
+      error_message = "Isolated staging requires a different fixed serving revision, an immutable API image, and compatibility mode."
+    }
+
+    precondition {
       condition     = !var.enable_sre_agent_patch_execution || local.sre_agent_patch_execution_config_valid
       error_message = "API SRE Agent execution requires bootstrapped RBAC and the complete canonical trigger, secret, endpoint, and managed target configuration."
     }

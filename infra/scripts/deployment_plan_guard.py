@@ -17,17 +17,31 @@ class PlanBindingError(ValueError):
 
 def _validate_candidate_suffix(plan: dict, variables: dict) -> None:
     name = "api_candidate_revision_suffix"
+    mode_name = "api_isolated_staging"
     error = "Terraform saved plan cannot prove an unset API candidate template suffix"
     if name in variables and (
         not isinstance(variables[name], dict) or variables[name].get("value") != ""
     ):
         raise PlanBindingError(error)
+    if mode_name in variables:
+        mode = variables[mode_name]
+        if not isinstance(mode, dict) or not (
+            mode.get("value") is False or mode.get("value") == "false"
+        ):
+            raise PlanBindingError(error)
 
     configuration = plan.get("configuration")
     root = configuration.get("root_module") if isinstance(configuration, dict) else None
     declared = root.get("variables") if isinstance(root, dict) else None
     resources = root.get("resources") if isinstance(root, dict) else None
     if not isinstance(declared, dict) or not isinstance(resources, list):
+        raise PlanBindingError(error)
+    if (mode_name in declared) != (mode_name in variables):
+        raise PlanBindingError(error)
+    if mode_name in declared and (
+        not isinstance(declared[mode_name], dict)
+        or declared[mode_name].get("default") is not False
+    ):
         raise PlanBindingError(error)
     api = [
         resource for resource in resources

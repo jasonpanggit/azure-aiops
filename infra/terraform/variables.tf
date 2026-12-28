@@ -176,15 +176,25 @@ variable "api_traffic_revision" {
   }
 }
 
+variable "api_isolated_staging" {
+  description = "Select the isolated API staging configuration. The staging wrapper remains on HOLD."
+  type        = bool
+  default     = false
+  nullable    = false
+}
+
 variable "api_candidate_revision_suffix" {
-  description = "Reserved API template suffix for isolated staging. Must remain empty while staging is on HOLD."
+  description = "API template suffix for explicit isolated staging; empty for ordinary deployments."
   type        = string
   default     = ""
   nullable    = false
 
   validation {
-    condition     = var.api_candidate_revision_suffix == ""
-    error_message = "api_candidate_revision_suffix must be empty: isolated API staging is on HOLD."
+    condition = var.api_isolated_staging ? (
+      can(regex("^[a-z][a-z0-9-]{0,62}[a-z0-9]$", var.api_candidate_revision_suffix)) &&
+      !strcontains(var.api_candidate_revision_suffix, "--")
+    ) : var.api_candidate_revision_suffix == ""
+    error_message = "An API candidate suffix is permitted only in explicit isolated staging mode and must be a valid revision suffix."
   }
 }
 

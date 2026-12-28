@@ -458,14 +458,22 @@ The opt-in `deploy.sh isolated-api-staging` path is **disabled on HOLD** and
 cannot stage a revision. The intended path would stage a compatibility/0
 revision without intentionally changing the 100%-pinned serving revision.
 The entry point stops after protected setup and before Terraform, Azure, or
-journal access. There is no runtime override. The reserved candidate suffix
-is wired to the API template, not ingress. Terraform rejects nonempty values
-while staging is on HOLD. Ordinary wrapper plans and fresh applies reject a
-nonempty or indeterminate effective suffix, then bind an empty value in the
-protected setup file. For saved plans made from the approved Terraform root,
+journal access. There is no wrapper runtime override. The candidate suffix
+is wired to the API template, not ingress. HCL permits it only with explicit
+`api_isolated_staging`, a distinct fixed serving revision, immutable image
+and compatibility mode. Ordinary wrapper plans and fresh applies reject a
+nonempty or indeterminate effective suffix or enabled staging mode, then bind
+empty/false in the protected setup file. Saved-plan replay rejects staging
+mode. For saved plans made from the approved Terraform root,
 the wrapper accepts only local plan archives, inspects the private copy it
 will replay, and checks the configured suffix separately from provider-computed
 state. This check does not authenticate arbitrary plan sources.
+
+**Direct Terraform is not fenced by the HOLD or local journal.** A caller
+with Azure access can explicitly set the HCL staging input outside the
+wrapper. Do not do so: the selected single-writer model requires that all
+writes use the designated wrapper and protected state on the designated
+host. The HCL input is not proof of authorization or a platform lock.
 
 An offline `terraform test -json -verbose` probe with `mock_provider`
 and the locked AzureRM 5.2.0 schema rendered a serving state with a

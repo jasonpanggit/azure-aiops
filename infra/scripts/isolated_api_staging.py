@@ -284,6 +284,7 @@ def _stage(journal: Journal, window_path: str, variable_args: list[str]) -> None
         _run([
             "terraform", "plan", "-input=false", "-lock=true", "-target=azurerm_container_app.api",
             f"-state={journal.state}", f"-out={plan_path}", *variable_args,
+            "-var=api_isolated_staging=true",
             f"-var=api_candidate_revision_suffix={window['candidate_suffix']}",
             "-var=copilot_rollout_mode=compatibility",
         ], timeout=900)
