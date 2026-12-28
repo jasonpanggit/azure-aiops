@@ -10,6 +10,7 @@ from infra.scripts.isolated_api_staging_guard import (
     StagingGuardError,
     validate_platform_observation,
     validate_staging_plan,
+    validate_unstaged_state,
 )
 
 RESOURCE_ID = "/subscriptions/example/resourceGroups/example/providers/Microsoft.App/containerApps/example-api"
@@ -74,6 +75,40 @@ def _check_plan(plan: dict) -> None:
     )
 
 
+def _state_with_suffix(suffix) -> dict:
+    return {
+        "format_version": "1.0",
+        "values": {"root_module": {"resources": [{
+            "address": "azurerm_container_app.api",
+            "mode": "managed",
+            "type": "azurerm_container_app",
+            "values": {"template": [{"revision_suffix": suffix}]},
+        }]}},
+    }
+
+
+@pytest.mark.parametrize("suffix", [None, ""])
+def test_unstaged_state_allows_no_candidate_suffix(suffix) -> None:
+    validate_unstaged_state(_state_with_suffix(suffix))
+
+
+def test_unstaged_state_allows_empty_terraform_state() -> None:
+    validate_unstaged_state({"format_version": "1.0"})
+
+
+@pytest.mark.parametrize("state", [
+    _state_with_suffix(SUFFIX),
+    {"format_version": "1.0", "values": {"root_module": {"resources": [
+        {"address": "azurerm_container_app.api", "mode": "managed",
+         "type": "azurerm_container_app", "values": {"template": [{}]}},
+    ]}}},
+    {"format_version": "1.0", "values": None},
+])
+def test_unstaged_state_refuses_staged_or_incomplete_state(state: dict) -> None:
+    with pytest.raises(StagingGuardError):
+        validate_unstaged_state(state)
+
+
 def _observations() -> tuple[dict, list[dict]]:
     app = {
         "id": RESOURCE_ID,
@@ -124,7 +159,7 @@ def test_safe_plan_requires_only_the_expected_template_change() -> None:
     ["traffic", "wrong-pin", "identity", "wrong-image", "wrong-mode", "other-env",
      "template", "secret-ref", "unknown", "drift",
      "extra-resource", "duplicate", "moved", "imported", "replace", "missing-target",
-     "wrong-suffix"],
+     "wrong-suffix", "output-change", "malformed-outputs"],
 )
 def test_plan_rejects_unapproved_or_ambiguous_changes(change: str) -> None:
     plan = _plan()
@@ -166,6 +201,10 @@ def test_plan_rejects_unapproved_or_ambiguous_changes(change: str) -> None:
         row["change"]["actions"] = ["delete", "create"]
     elif change == "missing-target":
         plan["resource_changes"] = []
+    elif change == "output-change":
+        plan["output_changes"] = {"unapproved": {"actions": ["update"]}}
+    elif change == "malformed-outputs":
+        plan["output_changes"] = []
     else:
         after["template"][0]["revision_suffix"] = "unexpected"
     with pytest.raises(StagingGuardError):

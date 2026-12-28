@@ -15,9 +15,26 @@ set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 tf_dir="${repo_root}/infra/terraform"
 env_file="${AIOPS_ENV_FILE:-${repo_root}/web/.env.local}"
+command="${1:-plan}"
+shift || true
 
 # Homebrew and Docker Desktop are not always on a non-login shell's PATH.
 export PATH="${PATH}:/opt/homebrew/bin:/usr/local/bin"
+
+case "${command}" in
+  isolated-api-staging)
+    echo "deploy: isolated-api-staging is on HOLD; provider and live recovery verification are outstanding." >&2
+    exit 1
+    ;;
+  plan|apply|destroy|import|init|validate|fmt|output)
+    journal_helper="${repo_root}/infra/scripts/staging_journal.py"
+    journal_lock="$(python3 -I "${journal_helper}" locate)"
+    if [[ -n "${journal_lock}" ]]; then
+      exec 9<"${journal_lock}"
+      python3 -I "${journal_helper}" require-idle
+    fi
+    ;;
+esac
 
 if [[ ! -f "${env_file}" ]]; then
   echo "deploy: ${env_file} not found. Set AIOPS_ENV_FILE to override." >&2
@@ -149,8 +166,6 @@ if [[ -n "${NVD_API_KEY}" ]]; then
   export TF_VAR_nvd_api_key="${NVD_API_KEY}"
 fi
 
-command="${1:-plan}"
-shift || true
 api_authorization_release="${AIOPS_API_AUTHORIZATION_RELEASE:-0}"
 
 terraform_variable_args() {

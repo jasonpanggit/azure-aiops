@@ -194,7 +194,7 @@ def offline_scripts(tmp_path):
     web.mkdir()
     for name in (
         "deploy.sh", "build-and-push.sh", "build_source_context.py",
-        "deployment_plan_guard.py",
+        "deployment_plan_guard.py", "staging_journal.py",
         "import_api_live_environment.py", "setup-platform.py",
     ):
         (scripts / name).write_text((ROOT / "infra/scripts" / name).read_text())

@@ -463,6 +463,7 @@ def test_deploy_without_fabric_does_not_require_fabric_config(tmp_path):
     script = tmp_path / "infra/scripts/deploy.sh"
     script.parent.mkdir(parents=True)
     script.write_text((ROOT / "infra/scripts/deploy.sh").read_text())
+    (script.parent / "staging_journal.py").write_text((ROOT / "infra/scripts/staging_journal.py").read_text())
     terraform = tmp_path / "infra/terraform"
     (terraform / ".terraform").mkdir(parents=True)
     env_file = tmp_path / "spn.env"

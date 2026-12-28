@@ -34,6 +34,7 @@ infra/*
 infra/scripts/*
 !infra/scripts/build-and-push.sh
 !infra/scripts/deploy.sh
+!infra/scripts/staging_journal.py
 infra/terraform/*
 !infra/terraform/container_apps.tf
 !infra/terraform/outputs.tf

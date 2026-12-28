@@ -452,6 +452,120 @@ than redeploying it.
 
 ### Stage 3 — `canary`
 
+#### Isolated compatibility staging (not yet qualified for live use)
+
+The opt-in `deploy.sh isolated-api-staging` path is **disabled on HOLD** and
+cannot stage a revision. The intended path would stage a compatibility/0
+revision without intentionally changing the 100%-pinned serving revision.
+Its provider-specific behavior and live postconditions have not been verified.
+There is no runtime override for this hold, and the active Terraform
+configuration has no candidate-template suffix input. Any future enablement
+must prove ordinary applies cannot select a candidate outside the journal.
+Existing authorization manifests do not cover this changed source tree.
+Retain their admission checks; include the journal helper in the reviewed
+tree when preparing new authorization evidence.
+The disabled staging entry point cannot create a marker or initiate a
+candidate write. Ordinary wrapper commands run as before on an
+uncommissioned host or with a valid idle journal; on a commissioned host
+they refuse while staging is pending, the local lock is held, or the journal
+is missing or unreadable.
+
+A future run needs separate authorization and an operator-confirmed,
+target-bound single-writer window covering planning, apply, verification and
+any intervention. `AIOPS_ISOLATED_STAGE_WINDOW` names an owner-only JSON file
+with exactly `action` (`isolated-api-staging`), `operator`,
+`authorization_reference`, `starts_at`, `ends_at`, `resource_id`,
+`serving_revision`, `candidate_image`, and `candidate_suffix`. Timestamps
+include a timezone; the window may be at most one hour. The operator must also
+confirm interactively. The window is an operational assertion, **not an
+Azure-enforced fence**: another writer violating it can race the provider's
+read/update and change or overwrite traffic, even after a successful check.
+
+The draft path would check for drift at checkpoints and apply the exact inspected saved
+plan with Terraform locking enabled. Checks do not prevent concurrent writers.
+It rechecks the serving pin and candidate after the
+apply. On failure it checks the pin where possible, reports any unverified
+state, and makes no automatic rollback write; an operator must investigate.
+An interrupted or timed-out apply may continue in Azure and may leave state or
+the lock incomplete. Do not retry or force-unlock until the operation and lock
+have been investigated. The timeout terminates the Terraform client, not
+necessarily the Azure operation. A failed candidate suffix may remain reserved and
+requires separately authorized investigation or cleanup.
+The single-writer window must remain in force through verified cleanup or
+restore; an expired window does not itself stop an Azure operation.
+There is no automated cleanup or promotion path; separately authorize and
+review recovery. An unpinned apply can route 100% to latest.
+An interrupted apply can create a candidate in Azure before its suffix is
+recorded in Terraform state; a state-only check cannot detect that
+case. Keep the window in force and hold all writes until an operator verifies
+and resolves the actual Azure and state conditions. A state-only check does not
+establish that an interrupted candidate is absent in Azure.
+Zero application-URL traffic does not prevent direct revision or label access.
+
+The [revision-list API](https://learn.microsoft.com/en-us/rest/api/resource-manager/containerapps/container-apps-revisions/list-revisions?view=rest-resource-manager-containerapps-2025-07-01)
+documents pagination, but the reviewed documentation does not establish a
+freshness bound or an atomic snapshot shared with the
+[app GET](https://learn.microsoft.com/en-us/rest/api/resource-manager/containerapps/container-apps/get?view=rest-resource-manager-containerapps-2025-07-01).
+Repeated matching responses cannot prove an interrupted candidate is absent.
+The [AzureRM 5.2.0 update path](https://github.com/hashicorp/terraform-provider-azurerm/blob/v5.2.0/internal/services/containerapps/container_app_resource.go)
+reads the app and then submits an update without an exposed conditional-write
+argument. Do not remove the HOLD without a separately reviewed, enforceable
+recovery and observation design; an operator window is not a platform fence.
+
+**Designated-host journal.** The path is scoped to one OS account on one
+designated deployment host. Discover it from the account database, not
+`HOME`, Terraform workspace, or command flags: `~/.aiops-api-staging.lock`
+(`0600`) and `~/.aiops-api-staging/` (`0700`), containing `journal.json`
+and the designated local `terraform.tfstate` (both `0600`). The draft
+persists the pending record atomically, requests file and directory sync, and
+reads it back before candidate apply. It binds the app, serving revision,
+candidate suffix/image, authorization, operator-window hash, pre-apply
+state hash, and exact saved-plan hash. It never clears the journal, even on a
+successful stage: the candidate remains held until separately authorized
+reconciliation. Host and storage crash durability have not been qualified.
+
+A journal outside the state file is deliberate: an alternate or restored
+state can hide a [`terraform_data` marker](https://developer.hashicorp.com/terraform/language/resources/terraform-data).
+The wrapper holds an advisory local lock for the whole command and checks the
+journal before Terraform processes any arguments, including alternate state
+paths and saved plans. This protects cooperating wrappers on the same host
+and account, not direct Terraform, Azure, other accounts, or restored
+older copies. Terraform's [local backend lock](https://developer.hashicorp.com/terraform/language/backend/local)
+covers only the selected state. The wrapper also holds `output` and `validate`
+while pending; use the read-only journal status during investigation. No
+production journal is commissioned by this change. Never commission, replace,
+or restore the journal or lock while any deployment process is active. If the host, state,
+or both journal paths are lost, a fresh checkout cannot infer whether a
+candidate exists. Keep writers stopped and reconcile with the operator; do not
+bootstrap a replacement as idle.
+
+**Manual reconciliation (separate authorization required):**
+
+1. Keep the single-writer window in force through verified recovery. Stop
+   additional writers and preserve the journal, local state and backups,
+   operation receipts, and Terraform lock information. Read the pending
+   record with `python3 -I infra/scripts/staging_journal.py status`; lock
+   contention means wait for the holder or investigate it, not bypass it.
+2. Obtain terminal evidence for the exact interrupted write using the original
+   [ARM operation URL](https://learn.microsoft.com/en-us/azure/azure-resource-manager/management/async-operations)
+   or other independently attributable terminal evidence. Terraform's
+   wrapper does not persist the URL if the client is interrupted. Without
+   such evidence, record the operation as **unverified** and keep it pending.
+   Timeout, a stopped client, app provisioning status alone, or empty or
+   matching revision lists do not establish that the write finished.
+3. Under the separate recovery approval, reconcile the actual target, then
+   verify the exact healthy serving revision still receives fixed 100%
+   ingress and that the journal-bound candidate, identified by app, suffix,
+   and immutable image, is in the approved recovered state with zero traffic
+   and no label route. Inspect all revision pages and Terraform state; an
+   absence inferred from listing alone is not positive recovery evidence.
+   Unknown or mismatched observations keep the hold in place.
+4. Record the terminal and post-recovery evidence for independent review.
+   This draft has no clear, repair, or bypass command and does not authorize
+   a manual file edit. A separately approved reset procedure must archive
+   the receipt and verified evidence, and reset the journal under the
+   same host lock before ordinary wrapper commands resume.
+
 - **Deploy:** record the requested `copilot_rollout_mode=canary` and
   `copilot_canary_percentage` (1–10) in the normal Terraform inputs, then run
   `AIOPS_API_AUTHORIZATION_RELEASE=1 ./infra/scripts/deploy.sh apply

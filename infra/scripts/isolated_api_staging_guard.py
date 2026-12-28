@@ -51,7 +51,8 @@ def _inputs(
     _require(
         isinstance(resource_id, str)
         and re.fullmatch(
-            r"/subscriptions/[^/]+/resourceGroups/[^/]+/providers/Microsoft\.App/containerApps/[^/]+",
+            r"/subscriptions/[a-z0-9-]+/resourceGroups/[a-z0-9._()-]+/"
+            r"providers/Microsoft\.App/containerApps/[a-z0-9][a-z0-9-]*",
             resource_id,
             re.IGNORECASE,
         )
@@ -67,6 +68,36 @@ def _inputs(
     return resource_id.rsplit("/", 1)[1] + "--" + revision_suffix
 
 
+def validate_unstaged_state(state: dict[str, Any]) -> None:
+    """Refuse a new stage when Terraform already records a template suffix."""
+    _require(
+        isinstance(state, dict)
+        and isinstance(state.get("format_version"), str)
+        and re.fullmatch(r"1\.\d+", state["format_version"]) is not None
+    )
+    if set(state) == {"format_version"}:
+        return
+    _require(isinstance(state.get("values"), dict))
+    root = state["values"].get("root_module", {})
+    _require(isinstance(root, dict))
+    resources = root.get("resources", [])
+    _require(isinstance(resources, list) and all(isinstance(item, dict) for item in resources))
+    matches = [item for item in resources if item.get("address") == "azurerm_container_app.api"]
+    _require(len(matches) <= 1)
+    if not matches:
+        return
+    resource = matches[0]
+    _require(
+        resource.get("mode") == "managed"
+        and resource.get("type") == "azurerm_container_app"
+        and isinstance(resource.get("values"), dict)
+    )
+    template = _one(resource["values"].get("template"))
+    _require("revision_suffix" in template)
+    suffix = template["revision_suffix"]
+    _require(suffix is None or suffix == "")
+
+
 def validate_staging_plan(
     plan: dict[str, Any],
     *,
@@ -80,8 +111,8 @@ def validate_staging_plan(
     """Validate a narrowly scoped saved-plan JSON representation.
 
     Only the image, revision suffix and rollout environment fields may differ
-    in the target resource. Output changes and plan provenance are not checked.
-    Suffix uniqueness, saved-plan byte binding and routing need separate checks.
+    in the target resource. Plan provenance and the relationship between the
+    Terraform plan and ARM template need separate verification.
     """
     candidate_revision = _inputs(resource_id, image, revision_suffix, mode, percentage)
     prefix = resource_id.rsplit("/", 1)[1] + "--"
@@ -102,6 +133,10 @@ def validate_staging_plan(
         and not plan.get("deferred_changes")
         and not plan.get("action_invocations")
     )
+    outputs = plan.get("output_changes", {})
+    _require(isinstance(outputs, dict))
+    for change in outputs.values():
+        _require(isinstance(change, dict) and change.get("actions") == ["no-op"])
     rows = plan.get("resource_changes")
     _require(isinstance(rows, list))
     target: dict[str, Any] | None = None

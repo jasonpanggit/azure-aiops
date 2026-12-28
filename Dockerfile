@@ -69,7 +69,7 @@ LABEL source_cache_bust="${SOURCE_CACHE_BUST}"
 
 COPY --from=builder --chown=10001:10001 /app/.venv /app/.venv
 COPY .dockerignore pyproject.toml uv.lock Dockerfile Dockerfile.default-promotion /app/
-COPY infra/scripts/build-and-push.sh infra/scripts/deploy.sh /app/infra/scripts/
+COPY infra/scripts/build-and-push.sh infra/scripts/deploy.sh infra/scripts/staging_journal.py /app/infra/scripts/
 COPY infra/terraform/container_apps.tf infra/terraform/outputs.tf infra/terraform/variables.tf /app/infra/terraform/
 COPY src/ /app/src/
 COPY skills/ /app/skills/

@@ -33,7 +33,8 @@ def _deploy_workspace(
     for directory in (scripts, terraform_dir / ".terraform", operations, fake_bin):
         directory.mkdir(parents=True, exist_ok=True)
 
-    shutil.copy2(REPO_ROOT / "infra" / "scripts" / "deploy.sh", scripts / "deploy.sh")
+    for name in ("deploy.sh", "staging_journal.py"):
+        shutil.copy2(REPO_ROOT / "infra" / "scripts" / name, scripts / name)
     for name in (
         "copilot_canary_authorization.v1.json",
         "copilot_default_authorization.v1.json",
