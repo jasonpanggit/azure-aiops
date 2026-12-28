@@ -466,6 +466,7 @@ def test_deploy_without_fabric_does_not_require_fabric_config(tmp_path):
     (script.parent / "staging_journal.py").write_text((ROOT / "infra/scripts/staging_journal.py").read_text())
     terraform = tmp_path / "infra/terraform"
     (terraform / ".terraform").mkdir(parents=True)
+    (terraform / ".terraform" / "terraform.tfstate").write_text("{}")
     env_file = tmp_path / "spn.env"
     env_file.write_text(
         "\n".join(f"{key}='{value}'" for key, value in ENVIRONMENT.items())
@@ -475,6 +476,7 @@ def test_deploy_without_fabric_does_not_require_fabric_config(tmp_path):
     fake_tf = tools / "terraform"
     fake_tf.write_text(
         "#!/bin/sh\n"
+        'if [ "$1" = state ]; then echo azurerm_resource_group.example; exit 0; fi\n'
         # Terraform always exposes the Fabric outputs; they are null when disabled.
         'if [ "$1" = output ]; then printf \'{"fabric_workspace_id":{"value":null},'
         '"fabric_lakehouse_id":{"value":null}}\'; fi\n'
