@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextvars
 import logging
+import queue
 import threading
 import uuid
 from collections.abc import Callable, Iterator, Mapping
@@ -16,10 +17,110 @@ _CURRENT: contextvars.ContextVar[RequestEvidence | None] = contextvars.ContextVa
 )
 _STAGE: contextvars.ContextVar[str] = contextvars.ContextVar("execution_stage", default="other")
 EvidenceSink = Callable[[Mapping[str, Any]], None]
+_MAX_EVENTS_PER_REQUEST = 512
+
+
+def _valid_fields(kind: str, fields: dict[str, Any]) -> bool:
+    if kind in {"request_started", "request_finished", "worker_started", "worker_finished"}:
+        return not fields
+    if kind == "branch":
+        return fields == {"branch": "canonical_service_entered"}
+    if kind == "planner_decision":
+        return (
+            set(fields) == {"source", "decision"}
+            and fields["source"] in ("foundry", "other")
+            and fields["decision"] in ("accepted", "fallback")
+        )
+    if kind == "observations_finished":
+        return (
+            set(fields) == {"canonical_entered", "coverage_complete", "spend_status", "decision"}
+            and type(fields["canonical_entered"]) is bool
+            and fields["coverage_complete"] is False
+            and fields["spend_status"] == "unknown"
+            and fields["decision"] == "HOLD"
+        )
+    if kind in {"attempt_started", "attempt_finished"}:
+        expected = {"attempt_id", "transport", "stage"}
+        if kind == "attempt_finished":
+            expected |= {"outcome", "usage", "spend_status"}
+        if set(fields) != expected:
+            return False
+        attempt_id = fields["attempt_id"]
+        if (
+            type(attempt_id) is not str
+            or len(attempt_id) != 32
+            or any(c not in "0123456789abcdef" for c in attempt_id)
+            or fields["transport"] not in ("rest", "sdk")
+            or fields["stage"] not in ("planner", "narrator", "other")
+        ):
+            return False
+        if kind == "attempt_finished":
+            usage = fields["usage"]
+            return (
+                fields["outcome"] in ("returned", "failed_or_cancelled")
+                and fields["spend_status"] == "unknown"
+                and type(usage) is dict
+                and set(usage) <= {"input_tokens", "output_tokens", "total_tokens"}
+                and all(type(value) is int and 0 <= value <= 1_000_000_000 for value in usage.values())
+            )
+        return True
+    return False
+
+
+class _EvidenceDispatcher:
+    """Isolate optional callbacks behind one bounded process-wide queue.
+
+    A blocked sink stalls this dispatcher, so sinks must still be non-blocking.
+    Later queue loss suppresses the affected request's terminal observation.
+    """
+
+    def __init__(self, capacity: int = 1024) -> None:
+        self._queue: queue.Queue[tuple[RequestEvidence, dict[str, Any]]] = queue.Queue(capacity)
+        self._start_lock = threading.Lock()
+        self._started = False
+
+    def submit(self, evidence: RequestEvidence, event: dict[str, Any]) -> bool:
+        with self._start_lock:
+            if not self._started:
+                try:
+                    threading.Thread(target=self._run, daemon=True, name="execution-evidence").start()
+                except Exception:  # noqa: BLE001 - optional dispatcher startup must fail closed
+                    return False
+                self._started = True
+        try:
+            self._queue.put_nowait((evidence, event))
+        except queue.Full:
+            return False
+        return True
+
+    def _run(self) -> None:
+        while True:
+            evidence, event = self._queue.get()
+            try:
+                with evidence._lock:
+                    failed = evidence._failed
+                if not failed:
+                    try:
+                        evidence._sink(event)
+                    except BaseException:  # noqa: BLE001 - optional callbacks cannot stop dispatch
+                        evidence._fail()
+                        try:
+                            _LOGGER.warning("Execution evidence sink failed; observations are incomplete")
+                        except BaseException:  # noqa: BLE001, S112 - logging is also optional
+                            continue
+            finally:
+                self._queue.task_done()
+
+
+_DISPATCHER = _EvidenceDispatcher()
 
 
 class RequestEvidence:
-    """Emit ordered observations to a non-blocking, protected internal sink."""
+    """Emit bounded observations asynchronously to a protected internal sink.
+
+    A missing terminal observation means incomplete evidence. Late events are
+    discarded; even a delivered terminal is always HOLD, not completeness proof.
+    """
 
     def __init__(self, sink: EvidenceSink) -> None:
         self.request_id = uuid.uuid4().hex
@@ -37,6 +138,19 @@ class RequestEvidence:
         with self._lock:
             if self._failed:
                 return
+            try:
+                valid = _valid_fields(kind, fields)
+            except Exception:  # noqa: BLE001 - invalid observations must not affect the request
+                valid = False
+            if not valid:
+                self._failed = True
+                return
+            if self._closed and kind != "observations_finished":
+                self._failed = True
+                return
+            if self._sequence >= _MAX_EVENTS_PER_REQUEST:
+                self._failed = True
+                return
             self._sequence += 1
             event = {
                 "schema_version": 1,
@@ -46,28 +160,49 @@ class RequestEvidence:
                 **fields,
             }
             try:
-                self._sink(event)
-            except Exception:  # noqa: BLE001 - optional evidence must not alter the request
+                submitted = _DISPATCHER.submit(self, event)
+            except Exception:  # noqa: BLE001 - optional dispatch must not affect the request
+                submitted = False
+            if not submitted:
                 self._failed = True
-                _LOGGER.warning("Execution evidence sink failed; observations are incomplete")
+
+    def _fail(self) -> None:
+        with self._lock:
+            self._failed = True
+
+    @property
+    def failed(self) -> bool:
+        """Report callback or event loss to an in-process observer."""
+        with self._lock:
+            return self._failed
 
     def branch(self, branch: str) -> None:
         if branch != "canonical_service_entered":
-            raise ValueError("invalid observed branch")
+            self._fail()
+            return
         with self._lock:
             self._canonical_entered = True
             self._emit("branch", branch=branch)
 
     def decision(self, source: str, decision: str) -> None:
+        if source not in ("foundry", "other") or decision not in ("accepted", "fallback"):
+            self._fail()
+            return
         self._emit("planner_decision", source=source, decision=decision)
 
     def begin_worker(self) -> None:
         with self._lock:
+            if self._closed or self._workers >= _MAX_EVENTS_PER_REQUEST:
+                self._failed = True
+                return
             self._workers += 1
             self._emit("worker_started")
 
     def end_worker(self) -> None:
         with self._lock:
+            if not self._workers:
+                self._failed = True
+                return
             self._workers -= 1
             self._emit("worker_finished")
             self._close_if_finished()
@@ -109,9 +244,12 @@ def current_evidence() -> RequestEvidence | None:
 
 @contextmanager
 def stage(name: str) -> Iterator[None]:
-    if name not in {"planner", "narrator"}:
-        raise ValueError("invalid execution evidence stage")
-    if current_evidence() is None:
+    evidence = current_evidence()
+    if evidence is None:
+        yield
+        return
+    if name not in ("planner", "narrator"):
+        evidence._fail()
         yield
         return
     token = _STAGE.set(name)
@@ -140,7 +278,9 @@ class Attempt:
         self._transport = transport
         self._stage = _STAGE.get()
         self._usage: dict[str, int] = {}
-        if evidence is not None:
+        if evidence is not None and transport not in ("rest", "sdk"):
+            evidence._fail()
+        elif evidence is not None:
             evidence._emit(
                 "attempt_started", attempt_id=self._id, transport=transport, stage=self._stage
             )
@@ -148,13 +288,16 @@ class Attempt:
     def observe(self, response: Any) -> None:
         if self._evidence is None or self._transport != "rest" or not isinstance(response, Mapping):
             return
-        usage = response.get("usage")
-        if not isinstance(usage, Mapping):
-            return
-        for key in ("input_tokens", "output_tokens", "total_tokens"):
-            value = usage.get(key)
-            if type(value) is int and 0 <= value <= 1_000_000_000:
-                self._usage[key] = value
+        try:
+            usage = response.get("usage")
+            if not isinstance(usage, Mapping):
+                return
+            for key in ("input_tokens", "output_tokens", "total_tokens"):
+                value = usage.get(key)
+                if type(value) is int and 0 <= value <= 1_000_000_000:
+                    self._usage[key] = value
+        except Exception:  # noqa: BLE001 - optional observations must not affect the response
+            self._evidence._fail()
 
     def finish(self, outcome: str) -> None:
         if self._evidence is not None:

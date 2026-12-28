@@ -774,6 +774,20 @@ def test_scq_cross_principal_spend(scq_case_evaluator, monkeypatch, scenario):
         }
 
 
+def _scq_event_collector():
+    import threading
+
+    events = []
+    finished = threading.Event()
+
+    def collect(event):
+        events.append(event)
+        if event["kind"] == "observations_finished":
+            finished.set()
+
+    return events, collect, finished
+
+
 @pytest.mark.parametrize("evaluator", [True], indirect=True, ids=["offline-dispatch"])
 def test_scq_execution_evaluator_single(scq_case_evaluator, monkeypatch):
     import asyncio
@@ -786,7 +800,7 @@ def test_scq_execution_evaluator_single(scq_case_evaluator, monkeypatch):
     case = next(case for case in module.load_cases(module.DEFAULT_DATASET)
                 if case.case_id == "route.network.depends")
     case = replace(case, case_id="fixture.single")
-    events = []
+    events, collect, finished = _scq_event_collector()
     messages = []
     monkeypatch.setattr(service.maf_orchestrator, "authorize_canonical_execution", lambda **_: None)
 
@@ -820,7 +834,7 @@ def test_scq_execution_evaluator_single(scq_case_evaluator, monkeypatch):
             "https://example.invalid/api/v1/copilot/investigations?subscription=fixture"
         )
         scope = {"type": "http", "method": "POST", "path": "/api/v1/copilot/investigations"}
-        asyncio.run(ee.ExecutionEvidenceMiddleware(app, sink=events.append)(scope, None, send))
+        asyncio.run(ee.ExecutionEvidenceMiddleware(app, sink=collect)(scope, None, send))
         response = io.BytesIO(messages[1]["body"])
         response.status = messages[0]["status"]
         response.headers = {
@@ -832,6 +846,7 @@ def test_scq_execution_evaluator_single(scq_case_evaluator, monkeypatch):
     result = module._run_case(
         "https://example.invalid", "fixture", case, {"subscription": ["fixture"]},
     )
+    assert finished.wait(5)
     execution_id = events[0]["request_id"]
     assert result.request_observations == [{
         "role": "single", "execution_id": execution_id, "http_status": 200,
@@ -857,7 +872,7 @@ def test_scq_execution_attempts_and_branch(scq_guarded_imports, monkeypatch):
         SnapshotCoverage,
     )
 
-    events = []
+    events, collect, finished = _scq_event_collector()
     responses = []
     agent = foundry.FoundryPromptAgent(
         project_endpoint="https://example.invalid", agent_name="fixture",
@@ -922,7 +937,8 @@ def test_scq_execution_attempts_and_branch(scq_guarded_imports, monkeypatch):
         "type": "http", "method": "POST", "path": "/api/v1/copilot/investigations",
         "headers": [(b"x-correlation-id", b"client-chosen-id")],
     }
-    asyncio.run(ee.ExecutionEvidenceMiddleware(app, sink=events.append)(scope, None, send))
+    asyncio.run(ee.ExecutionEvidenceMiddleware(app, sink=collect)(scope, None, send))
+    assert finished.wait(5)
     request_id = dict(responses[0]["headers"])[b"x-aiops-execution-id"].decode()
     assert len(request_id) == 32 and request_id != "client-chosen-id"
     assert {event["request_id"] for event in events} == {request_id}
@@ -976,9 +992,10 @@ def test_scq_execution_planner_fallback(scq_guarded_imports):
         planner=foundry.FoundryCoordinatorPlanner(FailedAgent()),
         fallback_planner=lambda _: candidate, policy=Policy(), thread_store=object(),
     )
-    events = []
-    with ee.request_evidence(events.append):
+    events, collect, finished = _scq_event_collector()
+    with ee.request_evidence(collect):
         result, decision, reason = orchestrator._resolve_candidate(request, None)
+    assert finished.wait(5)
     assert result == candidate and decision == "fallback" and reason == "planner_unavailable"
     assert [(event["source"], event["decision"]) for event in events
             if event["kind"] == "planner_decision"] == [("foundry", "fallback")]
@@ -995,6 +1012,7 @@ def test_scq_execution_late_worker(scq_guarded_imports, monkeypatch):
     started = threading.Event()
     release = threading.Event()
     finished = threading.Event()
+    request_done = threading.Event()
     agent = foundry.FoundryPromptAgent(
         project_endpoint="https://example.invalid", agent_name="fixture",
         token_provider=object(), max_retries=0,
@@ -1007,6 +1025,8 @@ def test_scq_execution_late_worker(scq_guarded_imports, monkeypatch):
 
     def collect(event):
         events.append(event)
+        if event["kind"] == "request_finished":
+            request_done.set()
         if event["kind"] == "observations_finished":
             finished.set()
 
@@ -1016,6 +1036,7 @@ def test_scq_execution_late_worker(scq_guarded_imports, monkeypatch):
             with ee.stage("narrator"), pytest.raises(foundry.FoundryAgentError, match="time budget"):
                 agent.answer(question="fixture", context={}, timeout_seconds=0.1)
             assert started.is_set()
+        assert request_done.wait(5)
         assert events[-1]["kind"] == "request_finished"
         assert not finished.is_set()
     finally:
@@ -1046,9 +1067,10 @@ def test_scq_execution_sdk_retry_unknown(scq_guarded_imports, monkeypatch):
     agent.specialist_id = "network"
     monkeypatch.setattr(agent, "_build_sdk_agent", lambda: SDK())
     monkeypatch.setattr(foundry, "narration_only_required", lambda: False)
-    events = []
-    with ee.request_evidence(events.append), ee.stage("planner"):
+    events, collect, finished = _scq_event_collector()
+    with ee.request_evidence(collect), ee.stage("planner"):
         asyncio.run(agent._run_agent("fixture", max_output_tokens=10))
+    assert finished.wait(5)
     assert calls == [{"max_output_tokens": 10}, {}]
     finishes = [event for event in events if event["kind"] == "attempt_finished"]
     assert len(finishes) == 2
@@ -1061,16 +1083,22 @@ def test_scq_execution_sdk_retry_unknown(scq_guarded_imports, monkeypatch):
 @pytest.mark.parametrize("sink_fails", [False, True])
 def test_scq_execution_uniform_404(scq_guarded_imports, sink_fails):
     import asyncio
+    import threading
 
     from operations import execution_evidence as ee
 
     outcomes = []
     events = []
+    sink_called = threading.Event()
+    finished = threading.Event()
 
     def sink(event):
+        sink_called.set()
         if sink_fails:
             raise RuntimeError("private sink error")
         events.append(event)
+        if event["kind"] == "observations_finished":
+            finished.set()
 
     async def app(scope, receive, send):
         await send({"type": "http.response.start", "status": 404, "headers": []})
@@ -1084,13 +1112,244 @@ def test_scq_execution_uniform_404(scq_guarded_imports, sink_fails):
     assert outcomes[0]["status"] == 404 and outcomes[1]["body"] == b'{"error":"not found"}'
     assert len(dict(outcomes[0]["headers"])[b"x-aiops-execution-id"]) == 32
     if sink_fails:
+        assert sink_called.wait(5)
         assert events == []
     else:
+        assert finished.wait(5)
         assert [event["kind"] for event in events] == [
             "request_started", "request_finished", "observations_finished",
         ]
         assert events[-1]["decision"] == "HOLD"
         assert "404" not in json.dumps(events) and "not found" not in json.dumps(events)
+
+
+def test_scq_execution_slow_sink_does_not_block_request(scq_guarded_imports, monkeypatch):
+    import asyncio
+    import threading
+
+    from operations import execution_evidence as ee
+
+    dispatcher = ee._EvidenceDispatcher(capacity=8)
+    monkeypatch.setattr(ee, "_DISPATCHER", dispatcher)
+    started = threading.Event()
+    release = threading.Event()
+    request_finished = threading.Event()
+    responses = []
+
+    def sink(event):
+        started.set()
+        assert release.wait(5)
+
+    async def app(scope, receive, send):
+        assert started.wait(5)
+        await send({"type": "http.response.start", "status": 404, "headers": []})
+        await send({"type": "http.response.body", "body": b"not found"})
+
+    async def send(message):
+        responses.append(message)
+
+    def request():
+        scope = {"type": "http", "method": "POST", "path": "/api/v1/copilot/investigations"}
+        asyncio.run(ee.ExecutionEvidenceMiddleware(app, sink=sink)(scope, None, send))
+        request_finished.set()
+
+    worker = threading.Thread(target=request)
+    try:
+        worker.start()
+        assert request_finished.wait(2)
+        assert responses[0]["status"] == 404 and responses[1]["body"] == b"not found"
+    finally:
+        release.set()
+        worker.join(timeout=5)
+    assert not worker.is_alive()
+    dispatcher._queue.join()
+
+
+def test_scq_execution_queue_overflow_suppresses_terminal(scq_guarded_imports, monkeypatch):
+    import threading
+
+    from operations import execution_evidence as ee
+
+    dispatcher = ee._EvidenceDispatcher(capacity=1)
+    monkeypatch.setattr(ee, "_DISPATCHER", dispatcher)
+    started = threading.Event()
+    release = threading.Event()
+    events = []
+
+    def sink(event):
+        events.append(event)
+        started.set()
+        assert release.wait(5)
+
+    try:
+        with ee.request_evidence(sink) as evidence:
+            assert started.wait(5)
+            evidence.branch("canonical_service_entered")
+            evidence.decision("foundry", "accepted")
+            assert evidence._failed
+    finally:
+        release.set()
+    dispatcher._queue.join()
+    assert [event["kind"] for event in events] == ["request_started"]
+
+
+def test_scq_execution_sink_failure_suppresses_queued_terminal(scq_guarded_imports, monkeypatch):
+    import threading
+
+    from operations import execution_evidence as ee
+
+    dispatcher = ee._EvidenceDispatcher(capacity=8)
+    monkeypatch.setattr(ee, "_DISPATCHER", dispatcher)
+    started = threading.Event()
+    release = threading.Event()
+    calls = []
+
+    def sink(event):
+        calls.append(event["kind"])
+        started.set()
+        assert release.wait(5)
+        raise SystemExit("private callback failure")
+
+    def fail_log(*args, **kwargs):
+        raise SystemExit("private logging failure")
+
+    monkeypatch.setattr(ee._LOGGER, "warning", fail_log)
+    try:
+        with ee.request_evidence(sink) as evidence:
+            assert started.wait(5)
+    finally:
+        release.set()
+    dispatcher._queue.join()
+    assert evidence._failed and calls == ["request_started"]
+    events, collect, finished = _scq_event_collector()
+    with ee.request_evidence(collect):
+        pass
+    assert finished.wait(5) and events[-1]["decision"] == "HOLD"
+
+
+def test_scq_execution_terminal_overflow_is_incomplete(scq_guarded_imports, monkeypatch):
+    import threading
+
+    from operations import execution_evidence as ee
+
+    dispatcher = ee._EvidenceDispatcher(capacity=1)
+    monkeypatch.setattr(ee, "_DISPATCHER", dispatcher)
+    started = threading.Event()
+    release = threading.Event()
+    events = []
+
+    def sink(event):
+        events.append(event)
+        started.set()
+        assert release.wait(5)
+
+    try:
+        with ee.request_evidence(sink) as evidence:
+            assert started.wait(5)
+        assert evidence.failed
+    finally:
+        release.set()
+    dispatcher._queue.join()
+    assert [event["kind"] for event in events] == ["request_started"]
+
+
+def test_scq_execution_event_limit_suppresses_terminal(scq_guarded_imports, monkeypatch):
+    from operations import execution_evidence as ee
+
+    monkeypatch.setattr(ee, "_MAX_EVENTS_PER_REQUEST", 2)
+    events = []
+    with ee.request_evidence(events.append) as evidence:
+        evidence.branch("canonical_service_entered")
+        evidence.decision("foundry", "accepted")
+        assert evidence._failed
+    ee._DISPATCHER._queue.join()
+    assert all(event["kind"] != "observations_finished" for event in events)
+
+
+def test_scq_execution_dispatcher_start_failure(scq_guarded_imports, monkeypatch):
+    import threading
+
+    from operations import execution_evidence as ee
+
+    dispatcher = ee._EvidenceDispatcher()
+    monkeypatch.setattr(ee, "_DISPATCHER", dispatcher)
+
+    def fail_start(_):
+        raise RuntimeError("private startup failure")
+
+    monkeypatch.setattr(threading.Thread, "start", fail_start)
+    with ee.request_evidence(lambda _: None) as evidence:
+        assert evidence.failed
+
+
+def test_scq_execution_usage_rejects_booleans(scq_guarded_imports):
+    from operations import execution_evidence as ee
+
+    events, collect, finished = _scq_event_collector()
+    with ee.request_evidence(collect), ee.provider_attempt("rest") as attempt:
+        attempt.observe({"usage": {"input_tokens": True, "output_tokens": 2, "extra": 7}})
+    assert finished.wait(5)
+    finish = next(event for event in events if event["kind"] == "attempt_finished")
+    assert finish["usage"] == {"output_tokens": 2} and finish["spend_status"] == "unknown"
+
+
+@pytest.mark.parametrize("invalid", [
+    "source", "decision", "transport", "stage", "extra-field", "extra-usage", "usage-reader",
+])
+def test_scq_execution_invalid_observations_fail_closed(scq_guarded_imports, invalid):
+    from operations import execution_evidence as ee
+
+    events = []
+
+    class BrokenUsage(dict):
+        def get(self, key, default=None):
+            raise RuntimeError("private usage error")
+
+    with ee.request_evidence(events.append) as evidence:
+        if invalid == "source":
+            evidence.decision("private source", "accepted")
+        elif invalid == "decision":
+            evidence.decision("foundry", "private decision")
+        elif invalid == "transport":
+            with ee.provider_attempt("private transport"):
+                pass
+        elif invalid == "stage":
+            with ee.stage("private stage"):
+                pass
+        elif invalid == "extra-field":
+            evidence._emit("request_finished", private="do not publish")
+        elif invalid == "extra-usage":
+            evidence._emit(
+                "attempt_finished", attempt_id="a" * 32, transport="rest", stage="other",
+                outcome="returned", usage={"private": 1}, spend_status="unknown",
+            )
+        else:
+            with ee.provider_attempt("rest") as attempt:
+                attempt.observe(BrokenUsage())
+        assert evidence._failed
+    ee._DISPATCHER._queue.join()
+    assert all(event["kind"] != "observations_finished" for event in events)
+    assert "private" not in json.dumps(events)
+
+
+def test_scq_execution_late_event_after_terminal_is_not_emitted(scq_guarded_imports):
+    from operations import execution_evidence as ee
+
+    events, collect, finished = _scq_event_collector()
+    evidence = ee.RequestEvidence(collect)
+    evidence.begin_worker()
+    evidence.finish_request()
+    assert not finished.is_set()
+    evidence.end_worker()
+    assert finished.wait(5)
+    evidence.branch("canonical_service_entered")
+    ee._DISPATCHER._queue.join()
+    assert evidence._failed
+    assert [event["kind"] for event in events] == [
+        "request_started", "worker_started", "request_finished", "worker_finished",
+        "observations_finished",
+    ]
+    assert events[-1]["coverage_complete"] is False and events[-1]["decision"] == "HOLD"
 
 
 def test_scq_execution_real_fastapi_route(scq_guarded_imports, evaluator, monkeypatch, tmp_path):
@@ -1148,8 +1407,8 @@ def test_scq_execution_real_fastapi_route(scq_guarded_imports, evaluator, monkey
         foundry_agent_provider=lambda: planner,
         executive_summary_agent_provider=lambda: narrator,
     )
-    events = []
-    app = create_app(context, execution_evidence_sink=events.append)
+    events, collect, finished = _scq_event_collector()
+    app = create_app(context, execution_evidence_sink=collect)
     body = {
         "contract_version": "1", "question": "Summarize this page.",
         "requested_scope": {"subscription": ["fixture"]},
@@ -1165,6 +1424,7 @@ def test_scq_execution_real_fastapi_route(scq_guarded_imports, evaluator, monkey
         headers={"Authorization": "Bearer fixture-token-example"}, json=body,
     )
     assert response.status_code == 200, response.text
+    assert finished.wait(5)
     execution_id = response.headers["x-aiops-execution-id"]
     assert {event["request_id"] for event in events} == {execution_id}
     assert any(event.get("branch") == "canonical_service_entered" for event in events)
