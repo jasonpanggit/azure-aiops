@@ -562,6 +562,14 @@ than redeploying it.
   produces no replacement evidence file. `validate-runtime-e2e.sh` also rejects
   shared ingress: `API_URL` must be the revision-specific FQDN returned for
   `CANDIDATE_REVISION`, so traffic cannot be served by the prior active revision.
+  Case spend is unmeasured until every billable attempt is accounted for. A
+  deterministic or skipped answer, a reported zero-call count, or the expected
+  secondary 404 in the cross-principal case does not prove zero spend. Diagnostic
+  output retains available `provider_usage` and `reported_spend_usd` from the
+  response (the primary response for the cross-principal case); neither is a
+  complete case total. This runner cannot establish complete spend yet, so its
+  live runs cannot return `PROMOTE`. Missing spend blocks the
+  measurement-completeness gate.
   Exit `0` is `PROMOTE`; exit `3` is `HOLD` or
   `HOLD_OR_DISABLE_MODE`. Copy the temporary artifact into
   `.planning/eval/copilot-orchestration-baseline.json` only after the deployed

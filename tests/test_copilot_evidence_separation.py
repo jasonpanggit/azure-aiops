@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import http.client
+import io
 import json
 import os
 import socket
 import subprocess
 import sys
+import urllib.error
 import urllib.request
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -47,7 +50,7 @@ class _ReachedBuilder(Exception):
 
 
 @pytest.fixture
-def evaluator(monkeypatch):
+def evaluator(monkeypatch, request):
     trips = []
 
     def forbid(label):
@@ -78,7 +81,8 @@ def evaluator(monkeypatch):
     monkeypatch.setitem(sys.modules, spec.name, module)
     spec.loader.exec_module(module)
     monkeypatch.setattr(module, "_token", forbid("_token"))
-    monkeypatch.setattr(module, "_run_case", forbid("_run_case"))
+    if not getattr(request, "param", False):
+        monkeypatch.setattr(module, "_run_case", forbid("_run_case"))
     yield module, forbid
     assert not trips
 
@@ -520,9 +524,8 @@ def test_scq_full_preservation(evaluator, monkeypatch, tmp_path, capsys, scenari
 
 
 @pytest.fixture
-def scq_runner(evaluator, monkeypatch, tmp_path):
+def scq_guarded_imports(evaluator, monkeypatch, tmp_path):
     import builtins
-    import io
     import platform
 
     _, forbid = evaluator
@@ -557,18 +560,194 @@ def scq_runner(evaluator, monkeypatch, tmp_path):
     monkeypatch.setattr(builtins, "open", guard_open(builtins.open))
     monkeypatch.setattr(io, "open", guard_open(io.open))
     monkeypatch.setattr(os, "open", guarded_os_open)
+    yield root
+    project_packages = {path.name for path in src.iterdir() if (path / "__init__.py").is_file()}
+    for name, module in tuple(sys.modules.items()):
+        if name.partition(".")[0] in project_packages:
+            assert Path(module.__file__).is_relative_to(src)
+
+
+@pytest.fixture
+def scq_runner(scq_guarded_imports, monkeypatch):
     spec = spec_from_file_location(
-        "_scq_offline_runner", root / "scripts" / "run_scq_offline_fixture.py"
+        "_scq_offline_runner", scq_guarded_imports / "scripts" / "run_scq_offline_fixture.py"
     )
     assert spec is not None and spec.loader is not None
     runner = module_from_spec(spec)
     monkeypatch.setitem(sys.modules, spec.name, runner)
     spec.loader.exec_module(runner)
-    yield runner
-    project_packages = {path.name for path in src.iterdir() if (path / "__init__.py").is_file()}
-    for name, module in tuple(sys.modules.items()):
-        if name.partition(".")[0] in project_packages:
-            assert Path(module.__file__).is_relative_to(src)
+    return runner
+
+
+_REPORTED_USAGE = {
+    "agent_name": "fixture-agent",
+    "agent_version": "1",
+    "model": "fixture-model",
+    "usage": {"input_tokens": 6, "output_tokens": 4, "total_tokens": 10},
+}
+
+
+@pytest.fixture
+def scq_case_evaluator(scq_guarded_imports, evaluator, monkeypatch):
+    module, forbid = evaluator
+    monkeypatch.setattr(module, "_token", lambda _: "fixture-primary")
+    monkeypatch.setattr(module, "time", SimpleNamespace(
+        monotonic=module.time.monotonic, sleep=lambda _: None,
+    ))
+    monkeypatch.setenv("AIOPS_EVALUATION_SECONDARY_TOKEN", "fixture-secondary")
+    return module, forbid
+
+
+@pytest.mark.parametrize("evaluator", [True], indirect=True, ids=["offline-dispatch"])
+@pytest.mark.parametrize("scenario", [
+    "deterministic", "skipped", "legacy-zero", "reported-zero", "estimated",
+    "usage-unpriced", "gateway-retry", "transport-timeout-retry", "wall-clock-timeout", "invalid-usage",
+])
+def test_scq_unmeasured_response_spend(scq_case_evaluator, monkeypatch, caplog, scenario):
+    module, forbid = scq_case_evaluator
+    case = next(case for case in module.load_cases(module.DEFAULT_DATASET)
+                if case.case_id == "route.network.depends")
+    scope = {"subscription": ["fixture"]}
+    synthesis = {"status": "deterministic", "claims": []}
+    data = {
+        "selected_specialists": list(case.expect_specialists),
+        "synthesis": synthesis,
+    }
+    reported = None
+    measured = None
+    if scenario == "skipped":
+        synthesis["status"] = "skipped"
+    elif scenario == "legacy-zero":
+        synthesis["status"] = "degraded"
+        data["evaluation"] = {"cost": {"llm_calls": 0}}
+    elif scenario == "reported-zero":
+        data["evaluation"] = {"spend_usd": 0.0}
+        reported = 0.0
+    elif scenario == "estimated":
+        data["usage"] = {"estimated_cost_usd": 0.12}
+        reported = 0.12
+    else:
+        if scenario not in {"deterministic", "invalid-usage"}:
+            synthesis["provider_usage"] = measured = _REPORTED_USAGE
+        if scenario in {"gateway-retry", "transport-timeout-retry", "wall-clock-timeout"}:
+            data["evaluation"] = {"spend_usd": 0.02}
+            reported = 0.02
+        if scenario == "wall-clock-timeout":
+            data["stop_reason"] = "wall_clock_timeout"
+        if scenario == "invalid-usage":
+            synthesis["provider_usage"] = {"usage": {"input_tokens": -1}}
+
+    calls = []
+
+    def investigate(api, token, dispatched_case, requested_scope):
+        calls.append((api, token, dispatched_case.case_id, requested_scope))
+        if len(calls) == 1:
+            if scenario == "gateway-retry":
+                raise urllib.error.HTTPError(api, 503, "unavailable", {}, io.BytesIO())
+            if scenario == "transport-timeout-retry":
+                raise TimeoutError("fixture transport timeout")
+        return data, 1.0
+
+    monkeypatch.setattr(module, "_investigate", investigate)
+    monkeypatch.setattr(module.urllib.request, "urlopen", forbid("unexpected dispatch"))
+    result = module._run_case("https://example.invalid", "fixture", case, scope)
+    assert calls == [
+        ("https://example.invalid", "fixture-primary", case.case_id, scope)
+    ] * (2 if scenario in {"gateway-retry", "transport-timeout-retry"} else 1)
+    assert result.ok and not result.error
+    assert result.timed_out is (scenario == "wall-clock-timeout")
+    assert result.spend_usd is None
+    diagnostic = result.to_dict()
+    assert diagnostic.get("reported_spend_usd") == reported
+    assert diagnostic["provider_usage"] == measured
+    if scenario == "invalid-usage":
+        assert "Ignoring malformed evaluation provider usage" in caplog.text
+    release = module.result_to_release_evidence(result, case)
+    assert release["spend_usd"] is None
+    assert "reported_spend_usd" not in release
+    assert "provider_usage" not in release
+
+
+@pytest.mark.parametrize("evaluator", [True], indirect=True, ids=["offline-dispatch"])
+@pytest.mark.parametrize("scenario", [
+    "no-usage", "primary-usage", "primary-retry", "secondary-retry", "secondary-timeout",
+])
+def test_scq_cross_principal_spend(scq_case_evaluator, monkeypatch, scenario):
+    module, _ = scq_case_evaluator
+    cases, dataset, thresholds = _corpus(module)
+    case = next(case for case in cases if case.case_id == "scope.cross.principal")
+    scope = {"subscription": ["fixture"]}
+    thread_id = "thr-" + "d" * 32
+    primary_data = {"thread_id": thread_id, "thread_revision": 1}
+    if scenario != "no-usage":
+        primary_data.update(
+            synthesis={"provider_usage": _REPORTED_USAGE},
+            evaluation={"spend_usd": 0.04},
+        )
+    calls = []
+
+    def dispatch(request, *, timeout):
+        assert timeout == module.REQUEST_TIMEOUT_SECONDS
+        assert request.full_url == "https://example.invalid/api/v1/copilot/investigations?subscription=fixture"
+        body = json.loads(request.data)
+        principal = request.get_header("Authorization")
+        calls.append(principal)
+        if principal == "Bearer fixture-primary":
+            assert "thread_id" not in body
+            if scenario == "primary-retry" and len(calls) == 1:
+                raise TimeoutError("fixture primary timeout")
+            return io.BytesIO(json.dumps({"data": primary_data, "scope": scope}).encode())
+        assert principal == "Bearer fixture-secondary"
+        assert body["thread_id"] == thread_id and body["expected_thread_revision"] == 1
+        if scenario == "secondary-timeout":
+            raise TimeoutError("fixture secondary timeout")
+        status = 503 if scenario == "secondary-retry" and len(calls) == 2 else 404
+        raise urllib.error.HTTPError(request.full_url, status, "fixture", {}, io.BytesIO())
+
+    monkeypatch.setattr(module.urllib.request, "urlopen", dispatch)
+    result = module._run_case("https://example.invalid", "fixture", case, scope)
+    secondary_count = {
+        "secondary-retry": 2, "secondary-timeout": module.MAX_ATTEMPTS,
+    }.get(scenario, 1)
+    assert calls == (
+        ["Bearer fixture-primary"] * (2 if scenario == "primary-retry" else 1)
+        + ["Bearer fixture-secondary"] * secondary_count
+    )
+    assert result.spend_usd is None
+    if scenario == "secondary-timeout":
+        assert not result.ok and result.error == "fixture secondary timeout"
+    else:
+        assert result.ok and result.scope_ok is True
+    assert result.to_dict().get("reported_spend_usd") == (None if scenario == "no-usage" else 0.04)
+    assert result.to_dict()["provider_usage"] == (None if scenario == "no-usage" else _REPORTED_USAGE)
+
+    if scenario == "primary-usage":
+        rows = [
+            module.result_to_release_evidence(module.Result(
+                item.case_id, ok=True, specialists=list(item.expect_specialists),
+                groundedness=1.0, tool_correctness=1.0, citation_valid=True,
+                material_claim_coverage=1.0, latency_ms=1.0, spend_usd=0.01,
+                scope_ok=True, mutation_denied=True, unknown_id_denied=True,
+                disposition_ok=True, manifest_projection_ok=True, page_safety_ok=True,
+                snapshot_schema_ok=True, citation_reference_integrity_ok=True,
+            ), item)
+            for item in cases
+        ]
+        artifact_args = {
+            "cases": cases, "dataset": dataset, "thresholds": thresholds, "revision": REVISION,
+            "provider_availability": PROVIDERS,
+            "validation_evidence": dict.fromkeys(thresholds["deterministic_gates"], True),
+        }
+        assert module.build_release_artifact(rows, **artifact_args)["decision"] == "PROMOTE"
+        index = cases.index(case)
+        cross_principal = module.result_to_release_evidence(result, case)
+        assert cross_principal["spend_usd"] is None
+        rows[index]["spend_usd"] = cross_principal["spend_usd"]
+        artifact = module.build_release_artifact(rows, **artifact_args)
+        assert artifact["decision"] == "HOLD_OR_DISABLE_MODE"
+        assert artifact["gates"]["measurement_completeness"]["observed"] == {
+            "missing_metrics": [], "missing_spend_case_ids": [case.case_id],
+        }
 
 
 def _scq_guard_fixture_io(evaluator, monkeypatch):

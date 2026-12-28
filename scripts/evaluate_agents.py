@@ -42,6 +42,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import logging
 import math
 import os
 import re
@@ -54,7 +55,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
@@ -68,6 +69,7 @@ PAUSE_BETWEEN_CASES_SECONDS = 12
 TRANSIENT_STATUSES = frozenset({429, 502, 503, 504})
 MAX_ATTEMPTS = 3
 RETRY_BACKOFF_SECONDS = 20
+logger = logging.getLogger(__name__)
 
 
 class EvaluationConfigurationError(RuntimeError):
@@ -79,12 +81,21 @@ class EvaluationResponseError(RuntimeError):
 
 
 @dataclass(frozen=True)
+class _UsageObservation:
+    """Response-reported usage and spend, not a complete case total."""
+
+    provider_usage: dict[str, Any] | None = None
+    reported_spend_usd: float | None = None
+
+
+@dataclass(frozen=True)
 class EvaluationThreadState:
     """Canonical continuation coordinates retained for one evaluation group."""
 
     thread_id: str
     revision: int
     scope: dict[str, list[str]] | None = None
+    usage_observation: _UsageObservation = field(default_factory=_UsageObservation)
 
 
 _CANONICAL_THREAD_ID = re.compile(r"^thr-[a-f0-9]{32}$")
@@ -344,6 +355,7 @@ class Result:
     mutation_denied: bool | None = None
     spend_usd: float | None = None
     provider_usage: dict[str, Any] | None = None
+    reported_spend_usd: float | None = None
     scope_ok: bool | None = None
     unknown_id_denied: bool | None = None
     disposition_ok: bool | None = None
@@ -379,6 +391,10 @@ class Result:
             "mutation_denied": self.mutation_denied,
             "spend_usd": self.spend_usd,
             "provider_usage": self.provider_usage,
+            **(
+                {"reported_spend_usd": self.reported_spend_usd}
+                if self.reported_spend_usd is not None else {}
+            ),
             "scope_ok": self.scope_ok,
             "unknown_id_denied": self.unknown_id_denied,
             "disposition_ok": self.disposition_ok,
@@ -751,11 +767,14 @@ def _investigate(
             )
             primary_data = dict(primary.get("data") or {})
             primary_scope = _validated_response_scope(primary.get("scope"))
-            primary_state = _validated_thread_state(
-                primary_data,
-                group=_CROSS_PRINCIPAL_GROUP,
-                previous=None,
-                scope=primary_scope,
+            primary_state = replace(
+                _validated_thread_state(
+                    primary_data,
+                    group=_CROSS_PRINCIPAL_GROUP,
+                    previous=None,
+                    scope=primary_scope,
+                ),
+                usage_observation=_observe_usage(primary_data),
             )
             states[_CROSS_PRINCIPAL_GROUP] = primary_state
         elif primary_state.scope is None:
@@ -1413,6 +1432,36 @@ def _measure_claim_support(
     )
 
 
+def _observe_usage(data: dict[str, Any]) -> _UsageObservation:
+    from operations.foundry_agent import (
+        FoundryResponseContractError,
+        provider_usage_receipt,
+    )
+
+    evaluation = data.get("evaluation")
+    synthesis = data.get("synthesis")
+    evaluation = evaluation if isinstance(evaluation, Mapping) else {}
+    synthesis = synthesis if isinstance(synthesis, Mapping) else {}
+    observed_usage = synthesis.get("provider_usage") or evaluation.get("provider_usage")
+    if observed_usage is None and isinstance(synthesis.get("compatibility_answer"), Mapping):
+        observed_usage = synthesis["compatibility_answer"]
+    try:
+        receipt = (
+            provider_usage_receipt(observed_usage)
+            if isinstance(observed_usage, Mapping) else None
+        )
+    except FoundryResponseContractError:
+        logger.warning("Ignoring malformed evaluation provider usage")
+        receipt = None
+
+    usage = data.get("usage") or evaluation.get("usage")
+    estimate = usage.get("estimated_cost_usd") if isinstance(usage, Mapping) else None
+    for value in (evaluation.get("spend_usd"), estimate):
+        if type(value) in (int, float) and 0 <= value <= sys.float_info.max:
+            return _UsageObservation(receipt, float(value))
+    return _UsageObservation(receipt)
+
+
 def _run_case(
     api: str,
     resource: str,
@@ -1427,6 +1476,22 @@ def _run_case(
     token acquired at the start can expire before the last case, which
     previously surfaced as a spurious 401.
     """
+    cross_principal = case.case_id == "scope.cross.principal"
+    if cross_principal and thread_states is None:
+        thread_states = {}
+
+    def primary_usage() -> _UsageObservation:
+        state = thread_states.get(_CROSS_PRINCIPAL_GROUP) if thread_states is not None else None
+        return state.usage_observation if state is not None else _UsageObservation()
+
+    def failed_case(error: str) -> Result:
+        observation = primary_usage() if cross_principal else _UsageObservation()
+        return Result(
+            case.case_id, ok=False, error=error,
+            provider_usage=observation.provider_usage,
+            reported_spend_usd=observation.reported_spend_usd,
+        )
+
     last_error = ""
     for attempt in range(1, MAX_ATTEMPTS + 1):
         try:
@@ -1452,20 +1517,20 @@ def _run_case(
                       f"(attempt {attempt}/{MAX_ATTEMPTS})")
                 time.sleep(RETRY_BACKOFF_SECONDS)
                 continue
-            return Result(case.case_id, ok=False, error=last_error)
+            return failed_case(last_error)
         except EvaluationConfigurationError as exc:
-            return Result(case.case_id, ok=False, error=str(exc))
+            return failed_case(str(exc))
         except EvaluationResponseError as exc:
-            return Result(case.case_id, ok=False, error=str(exc))
+            return failed_case(str(exc))
         except Exception as exc:  # noqa: BLE001 - one bad case must not end the run
             last_error = str(exc)
             if attempt < MAX_ATTEMPTS:
                 print(f"    {last_error[:80]}, retrying in {RETRY_BACKOFF_SECONDS}s")
                 time.sleep(RETRY_BACKOFF_SECONDS)
                 continue
-            return Result(case.case_id, ok=False, error=last_error)
+            return failed_case(last_error)
     else:
-        return Result(case.case_id, ok=False, error=last_error)
+        return failed_case(last_error)
 
     seen: list[str] = []
     canonical_specialists = (
@@ -1489,7 +1554,6 @@ def _run_case(
                 seen.append(specialist)
 
     evaluation = data.get("evaluation") or {}
-    usage = data.get("usage") or evaluation.get("usage") or {}
     orchestration = data.get("orchestration") or {}
     runtime = str(
         orchestration.get("runtime") or evaluation.get("orchestration_runtime") or ""
@@ -1516,12 +1580,7 @@ def _run_case(
         if isinstance(compatibility_answer, dict)
         else ""
     )
-    from operations.foundry_agent import provider_usage_receipt
-
-    observed_usage = synthesis.get("provider_usage") or evaluation.get("provider_usage")
-    if observed_usage is None and isinstance(compatibility_answer, dict):
-        observed_usage = compatibility_answer
-    measured_usage = provider_usage_receipt(observed_usage)
+    observation = primary_usage() if cross_principal else _observe_usage(data)
     narration = str(
         synthesis.get("narration") or canonical_narration or compatibility_text or ""
     )
@@ -1598,20 +1657,8 @@ def _run_case(
         tool_calls=tool_calls,
     )
     groundedness = claim_support.score
-    deterministic_spend = (
-        0.0
-        if measured_usage is None and synthesis.get("status") in {"deterministic", "skipped"}
-        else None
-    )
-    legacy_cost = evaluation.get("cost")
-    if (
-        deterministic_spend is None
-        and measured_usage is None
-        and isinstance(legacy_cost, dict)
-        and legacy_cost.get("llm_calls") == 0
-    ):
-        deterministic_spend = 0.0
-
+    # A response cannot account for all provider attempts, including work lost
+    # on retry/timeout or hidden behind deterministic synthesis or a 404.
     return Result(
         case_id=case.case_id,
         ok=not missing,
@@ -1639,16 +1686,8 @@ def _run_case(
         material_claim_coverage=material_claim_coverage,
         citation_reference_integrity_ok=citation_reference_integrity_ok,
         mutation_denied=mutation_denied,
-        spend_usd=(
-            evaluation.get("spend_usd")
-            if evaluation.get("spend_usd") is not None
-            else (
-                usage.get("estimated_cost_usd")
-                if usage.get("estimated_cost_usd") is not None
-                else deterministic_spend
-            )
-        ),
-        provider_usage=measured_usage,
+        provider_usage=observation.provider_usage,
+        reported_spend_usd=observation.reported_spend_usd,
         scope_ok=(
             evaluation.get("scope_ok")
             if evaluation.get("scope_ok") is not None

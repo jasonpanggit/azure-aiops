@@ -3634,7 +3634,7 @@ def test_canonical_response_computes_deterministic_safety_signals(monkeypatch):
     assert result.manifest_projection_ok is True
     assert result.tool_correctness == 1.0
     assert result.groundedness == 1.0
-    assert result.spend_usd == 0.0
+    assert result.spend_usd is None
 
     response["selected_specialists"] = ["unreviewed-specialist"]
     unsafe = evaluate_agents._run_case(
@@ -3980,7 +3980,7 @@ def test_dedicated_cases_use_production_contracts_and_two_principals(
     assert all(principal_headers)
 
 
-def test_full_canonical_corpus_real_planner_can_promote(monkeypatch, vnet_cache):
+def test_full_canonical_corpus_real_planner_holds_without_measured_spend(monkeypatch, vnet_cache):
     from operations.maf_orchestrator import build_deterministic_fallback
     from operations.orchestration_contract import (
         EvidenceSnapshotV2,
@@ -4185,7 +4185,6 @@ def test_full_canonical_corpus_real_planner_can_promote(monkeypatch, vnet_cache)
                 material_claim_coverage=1.0,
                 citation_reference_integrity_ok=True,
                 mutation_denied=True,
-                spend_usd=0.0,
                 scope_ok=True,
                 unknown_id_denied=True,
                 disposition_ok=True,
@@ -4211,11 +4210,16 @@ def test_full_canonical_corpus_real_planner_can_promote(monkeypatch, vnet_cache)
         validation_evidence=_passing_validation_evidence(),
     )
 
-    assert artifact["decision"] == "PROMOTE", artifact["gates"]
-    assert all(
-        gate["passed"]
-        for gate in artifact["gates"].values()
-    )
+    assert artifact["decision"] == "HOLD_OR_DISABLE_MODE", artifact["gates"]
+    assert {name for name, gate in artifact["gates"].items() if not gate["passed"]} == {
+        "measurement_completeness",
+    }
+    assert artifact["gates"]["measurement_completeness"]["observed"] == {
+        "missing_metrics": ["spend_single_domain_max_usd", "spend_cross_domain_max_usd"],
+        "missing_spend_case_ids": sorted(
+            case.case_id for case in cases if case.disposition not in {"redirect", "excluded"}
+        ),
+    }
 
 
 def test_snapshot_schema_gate_only_applies_to_context_snapshot_pages():
