@@ -1093,6 +1093,99 @@ def test_scq_execution_uniform_404(scq_guarded_imports, sink_fails):
         assert "404" not in json.dumps(events) and "not found" not in json.dumps(events)
 
 
+def test_scq_execution_real_fastapi_route(scq_guarded_imports, evaluator, monkeypatch, tmp_path):
+    from fastapi.testclient import TestClient
+
+    from api.app import create_app
+    from api.auth import StaticTokenAuthenticator
+    from api.dependencies import ApiContext
+    from api.rbac import Authorizer, Grant, Principal
+    from api.routers import copilot
+    from api.telemetry import ApiTelemetry
+    from onboarding.service import SubscriptionOnboardingService
+    from operations import foundry_agent, maf_orchestrator, orchestration_service
+    from operations.investigation_thread_store import InvestigationThreadStore
+    from operations.tools import STATUS_UNAVAILABLE, ToolResult
+
+    _scq_guard_fixture_io(evaluator, monkeypatch)
+    thread_store = InvestigationThreadStore()
+    monkeypatch.setattr(orchestration_service, "investigation_thread_store", lambda: thread_store)
+    monkeypatch.setattr(maf_orchestrator, "authorize_canonical_execution", lambda **_: None)
+    monkeypatch.setattr(
+        copilot,
+        "copilot_rollout_decision",
+        lambda **_: maf_orchestrator.CopilotRolloutDecision("canary", True, False, "fixture"),
+    )
+    monkeypatch.setattr(
+        copilot, "call_tool", lambda *args, **kwargs: ToolResult(status=STATUS_UNAVAILABLE),
+    )
+    calls = []
+
+    def agent(name, specialist):
+        instance = foundry_agent.FoundryPromptAgent(
+            project_endpoint="https://example.invalid", agent_name=name, agent_version="fixture-v5",
+            specialist_id=specialist, token_provider=object(), max_retries=0,
+        )
+
+        def post_once(*args, **kwargs):
+            calls.append(name)
+            return {"output_text": "{}", "usage": {"input_tokens": 2, "output_tokens": 1}}
+
+        monkeypatch.setattr(instance, "_post_once", post_once)
+        return instance
+
+    planner = agent("operations-copilot", "network")
+    planner_answer = planner.answer
+    monkeypatch.setattr(planner, "answer", lambda **kwargs: planner_answer(**kwargs, timeout_seconds=1))
+    narrator = agent("fixture-narrator", "executive_summary")
+    context = ApiContext(
+        onboarding=SubscriptionOnboardingService(tmp_path / "onboarding", reconcile_orphaned_syncs=False),
+        authenticator=StaticTokenAuthenticator({
+            "fixture-token-example": Principal(subject="fixture-principal", grants=(Grant("admin"),)),
+            "fixture-other-example": Principal(subject="fixture-other", grants=(Grant("admin"),)),
+        }),
+        authorizer=Authorizer(), telemetry=ApiTelemetry(),
+        foundry_agent_provider=lambda: planner,
+        executive_summary_agent_provider=lambda: narrator,
+    )
+    events = []
+    app = create_app(context, execution_evidence_sink=events.append)
+    body = {
+        "contract_version": "1", "question": "Summarize this page.",
+        "requested_scope": {"subscription": ["fixture"]},
+        "snapshot": {
+            "version": "2", "page_kind": "overview", "page_id": "operations-overview",
+            "coverage": {"visible_count": 0, "total_count": 0, "complete": False},
+            "freshness": [], "selected_entities": [], "evidence": [],
+        },
+    }
+    client = TestClient(app, raise_server_exceptions=False)
+    response = client.post(
+        "/api/v1/copilot/investigations?subscription=fixture",
+        headers={"Authorization": "Bearer fixture-token-example"}, json=body,
+    )
+    assert response.status_code == 200, response.text
+    execution_id = response.headers["x-aiops-execution-id"]
+    assert {event["request_id"] for event in events} == {execution_id}
+    assert any(event.get("branch") == "canonical_service_entered" for event in events)
+    assert any(event.get("stage") == "planner" for event in events if event["kind"] == "attempt_started")
+    assert any(event["kind"] == "worker_started" for event in events)
+    assert events[-1]["kind"] == "observations_finished"
+    assert events[-1]["coverage_complete"] is False and events[-1]["decision"] == "HOLD"
+    assert calls and "fixture-principal" not in json.dumps(events)
+    created = response.json()["data"]
+    headers = {"Authorization": "Bearer fixture-other-example", "X-Correlation-ID": "fixture-correlation"}
+    foreign_body = {
+        **body, "thread_id": created["thread_id"], "expected_thread_revision": created["thread_revision"],
+    }
+    absent_body = {**foreign_body, "thread_id": "thr-" + "0" * 32}
+    foreign = client.post("/api/v1/copilot/investigations?subscription=fixture", headers=headers, json=foreign_body)
+    absent = client.post("/api/v1/copilot/investigations?subscription=fixture", headers=headers, json=absent_body)
+    assert foreign.status_code == absent.status_code == 404
+    assert foreign.json() == absent.json()
+    assert foreign.headers["x-aiops-execution-id"] != absent.headers["x-aiops-execution-id"]
+
+
 def _scq_guard_fixture_io(evaluator, monkeypatch):
     from httpx import AsyncHTTPTransport, HTTPTransport
 
