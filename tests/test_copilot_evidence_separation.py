@@ -1,0 +1,967 @@
+"""Exercise the full evaluator boundaries without credentials or live calls."""
+
+from __future__ import annotations
+
+import http.client
+import json
+import os
+import socket
+import subprocess
+import sys
+import urllib.request
+from importlib.util import module_from_spec, spec_from_file_location
+from pathlib import Path
+
+import pytest
+
+REVISION = "offline-example-revision"
+SCRATCH_CONTENT = b"existing destination\n"
+CLI = ("--api", "https://example.invalid", "--resource", "fixture", "--subscription", "fixture")
+PROVIDERS = dict.fromkeys(("foundry", "operations_mcp", "azure_mcp"), "available")
+CHECKS = dict.fromkeys(
+    ("runtime_readiness", "scoped_topology_isolation", "offline_specialist_parity", "live_specialist_parity"),
+    True,
+)
+RESERVED_MARKERS = (
+    ("scq_evidence_kind", "offline_fixture_receipt"),
+    ("scq_schema_version", 1),
+    ("scq_origin", "isolated_local_fixture"),
+    ("scq_intended_deployment", {}),
+    ("scq_offline_run", {}),
+    ("coverage", "single_connection"),
+    ("multi_connection", "not_exercised"),
+)
+HOLD = {"kind": "full_evidence_preflight", "status": "HOLD", "reason": "incomplete_full_evidence"}
+FULL_MARKED = "single-connection evidence is not full evidence"
+PROVIDER_MARKED = "single-connection markers are not allowed in full provider availability"
+SCHEMA = "invalid full validation evidence schema"
+CONTRADICTION = "inconsistent full validation evidence"
+
+
+class _ReachedToken(Exception):
+    pass
+
+
+class _ReachedBuilder(Exception):
+    pass
+
+
+@pytest.fixture
+def evaluator(monkeypatch):
+    trips = []
+
+    def forbid(label):
+        def trip(*args, **kwargs):
+            trips.append(label)
+            raise AssertionError(f"unexpected call: {label}")
+
+        return trip
+
+    for owner, names in (
+        (subprocess, ("Popen",)),
+        (os, ("system", "posix_spawn", "posix_spawnp")),
+        (socket, ("create_connection", "getaddrinfo", "gethostbyname", "gethostbyname_ex",
+                  "gethostbyaddr", "getnameinfo")),
+        (socket.socket, ("connect", "connect_ex", "bind", "listen", "sendto", "sendmsg")),
+        (http.client.HTTPConnection, ("request",)),
+        (urllib.request, ("urlopen",)),
+    ):
+        for name in names:
+            if hasattr(owner, name):
+                monkeypatch.setattr(owner, name, forbid(name))
+
+    spec = spec_from_file_location(
+        "_scq_evaluate_agents", Path(__file__).resolve().parents[1] / "scripts" / "evaluate_agents.py"
+    )
+    assert spec is not None and spec.loader is not None
+    module = module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, module)
+    spec.loader.exec_module(module)
+    monkeypatch.setattr(module, "_token", forbid("_token"))
+    monkeypatch.setattr(module, "_run_case", forbid("_run_case"))
+    yield module, forbid
+    assert not trips
+
+
+def _main(module, patch, *args):
+    patch.setattr(sys, "argv", ["evaluate_agents.py", *map(str, args)])
+    return module.main()
+
+
+def _write(path, payload):
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    return path
+
+
+def _runtime(**updates):
+    return {
+        "revision": REVISION,
+        "status": "passed",
+        "rollout_mode": "canary",
+        "promotion": "promote",
+        "checks": CHECKS.copy(),
+        **updates,
+    }
+
+
+def _corpus(module):
+    return (
+        module.load_cases(module.DEFAULT_DATASET),
+        json.loads(module.DEFAULT_DATASET.read_text()),
+        module.load_thresholds(module.DEFAULT_THRESHOLDS),
+    )
+
+
+def _static_case(module, patch):
+    def select(cases, case_ids):
+        assert case_ids is None
+        return [next(case for case in cases if case.disposition in {"redirect", "excluded"})]
+
+    patch.setattr(module, "select_cases", select)
+
+
+def _token_reached(resource):
+    assert resource == "fixture"
+    raise _ReachedToken
+
+
+def _cli_provider_args(providers):
+    return [arg for name, value in providers.items() for arg in ("--provider", f"{name}={value}")]
+
+
+def _narrow():
+    return {
+        **dict(RESERVED_MARKERS),
+        "scq_intended_deployment": {
+            "target": "offline-example",
+            "revision": REVISION,
+            "source_commit": "a" * 40,
+            "image_digest": "sha256:" + "b" * 64,
+            "verification": "unverified_intended_deployment",
+        },
+        "scq_offline_run": {
+            "started_at": "2026-01-01T00:00:00Z",
+            "finished_at": "2026-01-01T00:00:01Z",
+            "tested_source": None,
+            "observations": None,
+            "status": "HOLD",
+            "reason": "source_unverified",
+        },
+    }
+
+
+@pytest.mark.parametrize(("mode", "body", "expected"), [
+    *[
+        ("revision", (flag, value), f"{flag} requires a nonblank --revision")
+        for flag in ("--validation-evidence", "--runtime-e2e-result", "--unused-artifact-evidence")
+        for value in (None, "", " \t")
+    ],
+    ("full", {}, SCHEMA),
+    ("full", {"revision": None}, SCHEMA),
+    ("full", {"revision": 7}, SCHEMA),
+    ("full", {"revision": " \t"}, SCHEMA),
+    ("full", {"revision": REVISION.upper()}, "validation evidence revision does not match --revision"),
+    ("full", {"revision": REVISION + " "}, "validation evidence revision does not match --revision"),
+    ("full", {"revision": REVISION, "unreviewed-key": "do-not-echo"}, SCHEMA),
+    ("full", {"revision": REVISION, "gates": {"unknown": True}}, SCHEMA),
+    ("full", {"revision": REVISION, "runtime_checks": {"unknown": True}}, SCHEMA),
+    ("full", {"revision": REVISION, "gates": {"scope_isolation": 1}}, SCHEMA),
+    ("full", {"revision": REVISION, "runtime_checks": {"runtime_readiness": "true"}}, SCHEMA),
+    *[
+        ("full", {"revision": REVISION, name: value}, SCHEMA)
+        for name in ("runtime_checks", "gates")
+        for value in (None, False, 0, "", [])
+    ],
+    ("full", {"revision": REVISION}, HOLD),
+    ("full", {"revision": REVISION, "runtime_checks": {}, "gates": {}}, HOLD),
+    ("full", {"revision": REVISION, "gates": {"scope_isolation": False}}, HOLD),
+    ("full", {"revision": REVISION, "runtime_checks": {"runtime_readiness": True}}, HOLD),
+    ("partial", (None, {"manifest_projection_parity": True, "tool_grant_parity": False}), CONTRADICTION),
+    ("partial", ({"live_specialist_parity": True},
+                 {"route_disposition_parity": True, "tool_grant_parity": False}), CONTRADICTION),
+    ("partial", ({"scoped_topology_isolation": False}, {"scope_isolation": True}), CONTRADICTION),
+    ("partial", (None, {"route_disposition_parity": True, "tool_grant_parity": False}), HOLD),
+    ("partial", (None, {"manifest_projection_parity": True}), HOLD),
+    ("partial", ({"runtime_readiness": False}, {"mutation_denied": True}), CONTRADICTION),
+    ("partial", ({"offline_specialist_parity": False}, {"route_disposition_parity": True}), CONTRADICTION),
+    ("partial", ({"live_specialist_parity": False}, {"manifest_projection_parity": True}), CONTRADICTION),
+    ("partial", ({"live_specialist_parity": False}, {"tool_grant_parity": True}), CONTRADICTION),
+    *[
+        ("raw", value, "invalid validation evidence JSON object")
+        for value in (
+            b"\xff", b"{", b"null", b"[]", b'{"x":[{"key":1,"key":2}]}',
+            rb'{"revision": "first", "\u0072evision": "second"}',
+            b'{"x":NaN}', b'{"x":Infinity}', b'{"x":-Infinity}',
+            b'{"x":' + b"9" * 5000 + b"}",
+            b"[" * 2000 + b"]" * 2000,
+        )
+    ],
+    ("missing", None, "cannot read validation evidence file"),
+    ("runtime", {"revision": None}, "runtime E2E result revision does not match --revision"),
+    ("runtime", {"revision": "  "}, "runtime E2E result revision does not match --revision"),
+    ("runtime", {"revision": REVISION.upper()}, "runtime E2E result revision does not match --revision"),
+    ("runtime", {"status": "failed"}, "runtime E2E result status must be 'passed'"),
+    ("runtime", {"rollout_mode": "default"}, "runtime E2E result rollout_mode must be 'canary'"),
+    ("runtime", {"checks": None}, "runtime E2E result must contain the exact runtime check set"),
+    ("runtime", {"checks": {}}, "runtime E2E result must contain the exact runtime check set"),
+    ("runtime", {"checks": {**CHECKS, "unknown": True}}, "runtime E2E result must contain the exact runtime check set"),
+    ("runtime", {"checks": {**CHECKS, "runtime_readiness": 1}}, "runtime E2E checks must contain boolean values"),
+    ("runtime", {"promotion": "hold"}, "runtime E2E promotion is inconsistent with live parity"),
+    ("runtime-missing", "revision", "runtime E2E result revision does not match --revision"),
+    ("runtime-missing", "checks", "runtime E2E result must contain the exact runtime check set"),
+    ("runtime-thresholds", {}, "thresholds must contain the supported deterministic gate set"),
+    ("runtime-pass", {}, None),
+    ("runtime-pass", {"checks": {**CHECKS, "live_specialist_parity": False}, "promotion": "hold"}, None),
+    ("provider", ("scq_evidence_kind", "offline_fixture_receipt", None), PROVIDER_MARKED),
+    ("provider", ("coverage", "single_connection", None), PROVIDER_MARKED),
+    ("provider", ("multi_connection", "not_exercised", None), PROVIDER_MARKED),
+    ("provider", ("coverage", "single_connection", "--validation-evidence"), PROVIDER_MARKED),
+    ("provider", ("multi_connection", "not_exercised", "--runtime-e2e-result"), PROVIDER_MARKED),
+    ("provider-control", {**PROVIDERS, "optional": "degraded"}, None),
+    ("diagnostic", None, None),
+    ("diagnostic", "", None),
+], ids=lambda value: value if isinstance(value, str) and value.isidentifier() else None)
+def test_scq_full_cli(evaluator, monkeypatch, tmp_path, capsys, mode, body, expected):
+    module, forbid = evaluator
+    source = tmp_path / "private-input.json"
+    out = tmp_path / "private-output.json"
+    emitted = tmp_path / "private-emitted.json"
+    emitted.write_bytes(SCRATCH_CONTENT)
+    release = ["--revision", REVISION]
+    args = [*CLI, *release, "--out", out]
+    monkeypatch.setattr(module, "build_release_artifact", forbid("builder"))
+
+    def block_reads(*paths):
+        read = Path.read_text
+        trip = forbid("early read")
+
+        def guarded(path, *a, **kw):
+            if path in paths:
+                trip()
+            return read(path, *a, **kw)
+
+        monkeypatch.setattr(Path, "read_text", guarded)
+
+    if mode == "revision":
+        flag, value = body
+        block_reads(source, module.DEFAULT_DATASET, module.DEFAULT_THRESHOLDS)
+        args = [*CLI, "--out", out]
+        if flag == "--unused-artifact-evidence":
+            flag = "--validation-evidence"
+            expected = "--validation-evidence requires a nonblank --revision"
+            args += ["--validate-artifact", source]
+        args += [flag, source]
+        if flag == "--runtime-e2e-result":
+            args += ["--validation-evidence-out", emitted]
+        if value is not None:
+            args += ["--revision", value]
+    elif mode.startswith("runtime"):
+        payload = _runtime(**body) if isinstance(body, dict) else _runtime()
+        if mode == "runtime-missing":
+            del payload[body]
+        if mode == "runtime-thresholds":
+            thresholds = module.load_thresholds(module.DEFAULT_THRESHOLDS)
+            thresholds["deterministic_gates"].pop("tool_grant_parity")
+            args += ["--thresholds", _write(tmp_path / "thresholds.json", thresholds)]
+        args += ["--runtime-e2e-result", _write(source, payload), "--validation-evidence-out", emitted]
+    elif mode == "provider":
+        name, value, evidence_flag = body
+        args += _cli_provider_args({name: value})
+        if evidence_flag:
+            block_reads(source)
+            args += [evidence_flag, source]
+            if evidence_flag == "--runtime-e2e-result":
+                args += ["--validation-evidence-out", emitted]
+    elif mode in {"provider-control", "diagnostic"}:
+        _static_case(module, monkeypatch)
+        monkeypatch.setattr(module, "_token", lambda resource: "fixture")
+        if mode == "diagnostic":
+            args = [*CLI, "--out", out, *_cli_provider_args({
+                name: str(value) for name, value in RESERVED_MARKERS
+            })]
+            if body is not None:
+                args += ["--revision", body]
+            assert _main(module, monkeypatch, *args) == 0
+            captured = capsys.readouterr()
+            assert "Evaluating 1 cases" in captured.out and not captured.err
+            assert set(json.loads(out.read_text())) == {"at", "api", "summary", "results"}
+            return
+
+        def builder(*a, provider_availability, **kw):
+            assert provider_availability == body
+            raise _ReachedBuilder
+
+        monkeypatch.setattr(module, "build_release_artifact", builder)
+        with pytest.raises(_ReachedBuilder):
+            _main(module, monkeypatch, *args, *_cli_provider_args(body))
+        assert not out.exists()
+        return
+    else:
+        if mode == "partial":
+            checks, gates = body
+            body = {"revision": REVISION, "gates": gates}
+            if checks is not None:
+                body["runtime_checks"] = checks
+        if mode == "raw":
+            source.write_bytes(body)
+        elif mode != "missing":
+            _write(source, body)
+        args += ["--validation-evidence", source]
+
+    if mode == "runtime-pass":
+        monkeypatch.setattr(module, "_token", _token_reached)
+        with pytest.raises(_ReachedToken):
+            _main(module, monkeypatch, *args)
+        assert capsys.readouterr() == ("", "")
+        assert not out.exists() and emitted.read_bytes() == SCRATCH_CONTENT
+        return
+
+    for preexisting in (False, True):
+        if preexisting:
+            out.write_bytes(SCRATCH_CONTENT)
+        code = _main(module, monkeypatch, *args)
+        captured = capsys.readouterr()
+        if expected == HOLD:
+            assert code == 3 and captured.err == ""
+            assert len(captured.out.splitlines()) == 1 and json.loads(captured.out) == HOLD
+        else:
+            assert code == 2 and captured == ("", f"{expected}\n")
+        if preexisting:
+            assert out.read_bytes() == SCRATCH_CONTENT
+        else:
+            assert not out.exists()
+        assert emitted.read_bytes() == SCRATCH_CONTENT
+
+
+@pytest.mark.parametrize("marker", [None, *RESERVED_MARKERS], ids=[
+    "standalone", *(name for name, _ in RESERVED_MARKERS),
+])
+def test_scq_full_consumers(evaluator, monkeypatch, tmp_path, capsys, marker):
+    module, forbid = evaluator
+    cases, dataset, thresholds = _corpus(module)
+    row = {"case_id": cases[0].case_id, "completed": False}
+    results = [{"case_id": case.case_id, "completed": False} for case in cases]
+    emit = tmp_path / "emitted.json"
+    writer_args = {"cases": cases, "revision": REVISION, "thresholds": thresholds, "destination": emit}
+    released = {
+        "cases": cases, "dataset": dataset, "thresholds": thresholds, "revision": REVISION,
+        "provider_availability": PROVIDERS,
+    }
+    full = module.emit_runtime_validation_evidence(_runtime(), case_evidence=[row], **writer_args)
+    artifact = module.build_release_artifact(results, **released, validation_evidence=full["gates"])
+    assert artifact["decision"] == "HOLD"
+    versions = {
+        "dataset_version": dataset["dataset_version"],
+        "thresholds_version": thresholds["thresholds_version"],
+    }
+    assert module.validate_artifact(artifact, **versions) == (True, [])
+    source = tmp_path / "private-evidence.json"
+    dest = tmp_path / "private-destination.json"
+    dest.write_bytes(SCRATCH_CONTENT)
+    original = emit.read_bytes()
+    release = (*CLI, "--revision", REVISION, "--out", dest)
+    def mixed(base):
+        if marker is None:
+            return _narrow()
+        name, value = marker
+        if name in {"scq_evidence_kind", "coverage", "multi_connection"}:
+            return {**base, name: value}
+        return {**base, "unmarked-extension": [{"nested": {name: value}}]}
+
+    assert _main(module, monkeypatch, *release, "--validation-evidence", _write(source, mixed(full))) == 2
+    assert capsys.readouterr() == ("", f"{FULL_MARKED}\n")
+    assert _main(module, monkeypatch, *release, "--runtime-e2e-result", _write(source, mixed(_runtime())),
+                 "--validation-evidence-out", emit) == 2
+    assert capsys.readouterr() == ("", f"{FULL_MARKED}\n")
+    with pytest.raises(ValueError, match=f"^{FULL_MARKED}$"):
+        module.emit_runtime_validation_evidence(mixed(_runtime()), case_evidence=[row], **writer_args)
+    with pytest.raises(ValueError, match=f"^{FULL_MARKED}$"):
+        module.emit_runtime_validation_evidence(_runtime(), case_evidence=[mixed(row)], **writer_args)
+    assert emit.read_bytes() == original
+
+    with monkeypatch.context() as patch:
+        patch.setattr(module, "aggregate_release_metrics", forbid("aggregation"))
+        with pytest.raises(ValueError, match=f"^{FULL_MARKED}$"):
+            module.build_release_artifact(results, **released, validation_evidence=mixed(full["gates"]))
+        with pytest.raises(ValueError, match=f"^{FULL_MARKED}$"):
+            module.build_release_artifact([mixed(row)], **released, validation_evidence=full["gates"])
+        if marker is not None:
+            name, value = marker
+            with pytest.raises(ValueError, match=f"^{PROVIDER_MARKED}$"):
+                module.build_release_artifact(
+                    results, **{**released, "provider_availability": {**PROVIDERS, name: str(value)}},
+                    validation_evidence=full["gates"],
+                )
+        assert module.validate_artifact(mixed(artifact), **versions) == (False, [FULL_MARKED])
+        assert _main(module, patch, "--validate-artifact", _write(source, mixed(artifact))) == 1
+        captured = capsys.readouterr()
+        assert json.loads(captured.out) == {"status": "invalid", "problems": [FULL_MARKED]}
+        assert captured.err == ""
+    assert dest.read_bytes() == SCRATCH_CONTENT
+
+    if marker is None:
+        source.write_text('{"x":{"coverage":"single_connection","coverage":"multi_connection"}}',
+                          encoding="utf-8")
+        for args, label in (
+            ((*release, "--runtime-e2e-result", source, "--validation-evidence-out", emit), "runtime E2E result"),
+            (("--validate-artifact", source), "release artifact"),
+        ):
+            assert _main(module, monkeypatch, *args) == 2
+            assert capsys.readouterr() == ("", f"invalid {label} JSON object\n")
+        assert emit.read_bytes() == original and dest.read_bytes() == SCRATCH_CONTENT
+        cycle = []
+        cycle.append(cycle)
+        assert module.emit_runtime_validation_evidence(
+            _runtime(), case_evidence=[{**row, "unmarked-extension": cycle}], **writer_args
+        ) == full
+        cycle.append({"coverage": "single_connection"})
+        with pytest.raises(ValueError, match=f"^{FULL_MARKED}$"):
+            module.emit_runtime_validation_evidence(
+                _runtime(), case_evidence=[{**row, "unmarked-extension": cycle}], **writer_args
+            )
+    else:
+        extra = {"coverage": "multi_connection", "multi_connection": "exercised", "note": "scq_evidence_kind"}
+        assert module.emit_runtime_validation_evidence(
+            _runtime(providers=extra), case_evidence=[{**row, "unmarked-extension": [extra]}], **writer_args
+        ) == full
+        expanded = module.build_release_artifact(
+            results, **{**released, "provider_availability": {**PROVIDERS, **extra}},
+            validation_evidence=full["gates"],
+        )
+        assert expanded["gates"]["provider_availability"]["passed"] == artifact["gates"]["provider_availability"]["passed"]
+        assert expanded["provider_availability"] == {**PROVIDERS, **extra}
+
+    artifact["unmarked-extension"] = [{"coverage": "multi_connection", "note": "scq_evidence_kind"}]
+    assert _main(module, monkeypatch, "--revision", REVISION, "--validation-evidence",
+                 tmp_path / "not-read.json", "--validate-artifact", _write(source, artifact)) == 0
+    captured = capsys.readouterr()
+    assert json.loads(captured.out)["status"] == "valid" and captured.err == ""
+
+
+@pytest.mark.parametrize(("scenario", "false_check", "false_gates"), [
+    ("positive", None, ()),
+    ("case-false", None, ("route_disposition_parity",)),
+    ("readiness-false", "runtime_readiness", (
+        "scope_isolation", "mutation_denied", "unknown_specialist_or_tool_denied",
+        "route_disposition_parity", "manifest_projection_parity", "page_safe_specialist_routing",
+        "tool_grant_parity", "snapshot_schema", "citation_reference_integrity",
+    )),
+    ("topology-false", "scoped_topology_isolation", ("scope_isolation",)),
+    ("offline-parity-false", "offline_specialist_parity", (
+        "route_disposition_parity", "manifest_projection_parity", "tool_grant_parity",
+    )),
+    ("live-parity-false", "live_specialist_parity", ("manifest_projection_parity", "tool_grant_parity")),
+    ("same-run", None, ()),
+    ("missing-scope", None, ()),
+], ids=lambda value: value if isinstance(value, str) and "-" in value else None)
+def test_scq_full_preservation(evaluator, monkeypatch, tmp_path, capsys, scenario, false_check, false_gates):
+    module, forbid = evaluator
+    cases, dataset, thresholds = _corpus(module)
+    out = tmp_path / "out.json"
+    emitted = tmp_path / "emitted.json"
+    checks = CHECKS.copy()
+    if false_check is not None:
+        checks[false_check] = False
+    runtime = _runtime(checks=checks, promotion="promote" if checks["live_specialist_parity"] else "hold")
+    fields = dict.fromkeys(module._DETERMINISTIC_RESULT_FIELDS.values(), True)
+    rows = [{"case_id": case.case_id, **fields} for case in cases]
+    if scenario == "case-false":
+        rows[0]["disposition_ok"] = False
+    full = module.emit_runtime_validation_evidence(
+        runtime, case_evidence=rows, cases=cases, revision=REVISION, thresholds=thresholds,
+        destination=emitted,
+    )
+    assert full["runtime_checks"] == checks
+    if scenario == "missing-scope":
+        artifact = module.build_release_artifact(
+            [row for row in rows if row["case_id"] != "scope.cross.principal"], cases=cases,
+            dataset=dataset, thresholds=thresholds, revision=REVISION, provider_availability=PROVIDERS,
+            validation_evidence={"scope_isolation": True},
+        )
+        scope = artifact["gates"]["scope_isolation"]
+        assert artifact["decision"] == "HOLD" and scope["passed"] is False
+        assert scope["observed"]["missing_case_ids"] == ["scope.cross.principal"]
+        return
+    if scenario == "same-run":
+        emitted.unlink()
+        expected = None
+        args = ["--runtime-e2e-result", _write(tmp_path / "runtime.json", runtime),
+                "--validation-evidence-out", emitted]
+    else:
+        expected = {name: name not in false_gates for name in thresholds["deterministic_gates"]}
+        assert full["gates"] == expected
+        args = ["--validation-evidence", emitted]
+        monkeypatch.setattr(module, "_token", _token_reached)
+        monkeypatch.setattr(module, "build_release_artifact", forbid("early builder"))
+        with pytest.raises(_ReachedToken):
+            _main(module, monkeypatch, *CLI, "--revision", REVISION, "--out", out, *args)
+        assert capsys.readouterr() == ("", "")
+
+    _static_case(module, monkeypatch)
+    monkeypatch.setattr(module, "_token", lambda resource: "fixture")
+
+    def builder(rows, *, cases, validation_evidence, **kw):
+        assert len(rows) == len(cases) == 1 and rows[0]["disposition_ok"] is True
+        if expected is None:
+            original = json.loads(emitted.read_text())
+            assert original["revision"] == REVISION and original["runtime_checks"] == CHECKS
+            assert validation_evidence == original["gates"]
+            assert validation_evidence["route_disposition_parity"] is True
+            assert validation_evidence["scope_isolation"] is False
+        else:
+            assert validation_evidence == expected
+        raise _ReachedBuilder
+
+    monkeypatch.setattr(module, "build_release_artifact", builder)
+    with pytest.raises(_ReachedBuilder):
+        _main(module, monkeypatch, *CLI, "--revision", REVISION, "--out", out, *args)
+    captured = capsys.readouterr()
+    assert not out.exists() and "release decision:" not in captured.out and captured.err == ""
+
+
+@pytest.fixture
+def scq_runner(evaluator, monkeypatch, tmp_path):
+    import builtins
+    import io
+    import platform
+
+    _, forbid = evaluator
+    root = Path(__file__).resolve().parents[1]
+    src = root / "src"
+    # A brewed editable install can append another checkout's src directory.
+    monkeypatch.setattr(sys, "path", [entry for entry in sys.path if Path(entry).name != "src" or Path(entry) == src])
+    # Azure Identity's user agent and urllib3's IPv6 probe are irrelevant to ASGI dispatch.
+    monkeypatch.setattr(platform, "platform", lambda: "offline-fixture")
+    monkeypatch.setattr(socket, "has_ipv6", False)
+    denied_write = forbid("write outside fixture scratch")
+
+    def checked_path(file):
+        if not isinstance(file, int) and not Path(os.fsdecode(file)).resolve().is_relative_to(tmp_path):
+            denied_write()
+
+    def guard_open(opener):
+        def guarded(file, mode="r", *args, **kwargs):
+            if set(mode) & set("wax+"):
+                checked_path(file)
+            return opener(file, mode, *args, **kwargs)
+
+        return guarded
+
+    os_open = os.open
+
+    def guarded_os_open(file, flags, *args, **kwargs):
+        if flags & (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND):
+            checked_path(file)
+        return os_open(file, flags, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", guard_open(builtins.open))
+    monkeypatch.setattr(io, "open", guard_open(io.open))
+    monkeypatch.setattr(os, "open", guarded_os_open)
+    spec = spec_from_file_location(
+        "_scq_offline_runner", root / "scripts" / "run_scq_offline_fixture.py"
+    )
+    assert spec is not None and spec.loader is not None
+    runner = module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, runner)
+    spec.loader.exec_module(runner)
+    yield runner
+    project_packages = {path.name for path in src.iterdir() if (path / "__init__.py").is_file()}
+    for name, module in tuple(sys.modules.items()):
+        if name.partition(".")[0] in project_packages:
+            assert Path(module.__file__).is_relative_to(src)
+
+
+def _scq_guard_fixture_io(evaluator, monkeypatch):
+    from httpx import AsyncHTTPTransport, HTTPTransport
+
+    from onboarding.credentials import CredentialResolver
+
+    _, forbid = evaluator
+    monkeypatch.setattr(HTTPTransport, "handle_request", forbid("HTTP transport"))
+    monkeypatch.setattr(AsyncHTTPTransport, "handle_async_request", forbid("async HTTP transport"))
+    monkeypatch.setattr(CredentialResolver, "resolve_secret", forbid("credential resolution"))
+
+
+def _scq_nomination(**updates):
+    return {
+        "target": "offline-example/Canary",
+        "revision": REVISION,
+        "source_commit": "a" * 40,
+        "image_digest": "sha256:" + "b" * 64,
+        **updates,
+    }
+
+
+def _scq_local_run(runner, patch, tmp_path, *, changing=False):
+    from contextlib import nullcontext
+
+    nomination = _scq_nomination()
+    source = runner.SourceSnapshot(tmp_path, nomination["source_commit"], "c" * 40, frozenset())
+
+    class SourceReader:
+        def __init__(self):
+            self.calls = 0
+
+        def inspect(self, commit):
+            assert commit == nomination["source_commit"]
+            self.calls += 1
+            if self.calls > 1 and changing:
+                return runner.SourceSnapshot(tmp_path, commit, "d" * 40, frozenset())
+            return source
+
+    reader = SourceReader()
+    patch.setattr(runner, "_candidate_environment", lambda: (reader, tmp_path))
+    patch.setattr(runner, "_verified_imports", lambda witness: nullcontext(lambda: None))
+    return _write(tmp_path / "nomination.json", nomination), reader
+
+
+@pytest.mark.parametrize("fault", [
+    "none", "inventory-empty", "inventory-wrong-id", "inventory-unavailable", "inventory-no-scope",
+    "inventory-no-metadata", "inventory-unsupported", "topology-empty", "topology-no-connection",
+    "topology-wrong-connection", "topology-wrong-id", "topology-no-scope", "topology-no-metadata",
+    "denial-404", "denial-503", "denial-empty-200", "denial-provider", "denial-reader",
+    "denial-disclosure", "interrupted", "source-changed",
+])
+def test_scq_fixture_routes(scq_runner, evaluator, monkeypatch, tmp_path, capsys, fault):
+    from httpx import Response
+
+    runner = scq_runner
+    _scq_guard_fixture_io(evaluator, monkeypatch)
+    path, reader = _scq_local_run(runner, monkeypatch, tmp_path, changing=fault == "source-changed")
+    create = runner._fixture
+    baseline = {}
+
+    def fixture(scratch):
+        instance = create(scratch)
+        get = instance.client.get
+
+        def dispatch(url, **kwargs):
+            params = kwargs["params"]
+            route = (
+                "topology" if url.endswith("/topology") else
+                "denial" if params["subscription"] == runner.SUB_B else "inventory"
+            )
+            if fault == "interrupted" and route == "inventory":
+                raise KeyboardInterrupt
+            response = get(url, **kwargs)
+            baseline[route] = (response.status_code, instance.counts.provider, instance.counts.reader)
+            if fault == "denial-provider" and route == "denial":
+                instance.client.app.state.context.inventory_read_port()
+            if fault == "denial-reader" and route == "denial":
+                from api.scope import Scope
+
+                instance.port.list_resources(Scope.from_mapping({"subscription": [runner.SUB_A]}))
+            if not fault.startswith(f"{route}-"):
+                return response
+            alteration = fault.removeprefix(f"{route}-")
+            body = response.json()
+            if alteration in {"404", "503", "unavailable", "empty-200"}:
+                status = {"404": 404, "503": 503, "unavailable": 503, "empty-200": 200}[alteration]
+                return Response(status, json={} if status == 200 else body)
+            if alteration == "no-scope":
+                del body["scope"]
+            elif alteration == "no-metadata":
+                body["evidence"][0].pop("timestamp")
+            elif alteration == "unsupported":
+                body["data"]["scope_qualification"]["status"] = "unsupported"
+            elif alteration == "disclosure":
+                body["error"]["details"]["protected_resource"] = "fixture-private"
+            elif route in {"inventory", "topology"}:
+                rows = (body["data"]["resources"] if route == "inventory"
+                        else body["data"]["topology"]["resources"])
+                if alteration == "empty":
+                    rows.clear()
+                elif alteration == "no-connection":
+                    rows[0].pop("connection_id")
+                elif alteration == "wrong-connection":
+                    rows[0]["connection_id"] = "foreign-connection"
+                elif alteration == "wrong-id":
+                    rows[0]["id" if route == "topology" else "resource_id"] = "foreign-id"
+            return Response(response.status_code, headers=response.headers, json=body)
+
+        monkeypatch.setattr(instance.client, "get", dispatch)
+        return instance
+
+    monkeypatch.setattr(runner, "_fixture", fixture)
+    exit_code = runner.main(["--candidate", str(path)])
+    captured = capsys.readouterr()
+    assert captured.err == "" and len(captured.out.splitlines()) == 1
+    receipt = json.loads(captured.out)
+    assert receipt["scq_intended_deployment"] == {
+        **_scq_nomination(), "verification": "unverified_intended_deployment",
+    }
+    run = receipt["scq_offline_run"]
+    if fault != "none":
+        reason = {"interrupted": "fixture_interrupted", "source-changed": "source_changed"}.get(
+            fault, fault.split("-", 1)[0] + "_incomplete"
+        )
+        assert exit_code == 3
+        assert (run["status"], run["reason"], run["tested_source"], run["observations"]) == (
+            "HOLD", reason, None, None,
+        )
+        assert "fixture-private" not in captured.out
+        return
+    assert exit_code == 0 and run["status"] == "offline_complete" and run["reason"] is None
+    assert reader.calls == 2 and baseline == {
+        "inventory": (200, 1, 1), "topology": (200, 1, 1), "denial": (403, 1, 1),
+    }
+    positive = run["observations"]
+    assert positive["inventory_positive"] == {
+        "http_status": 200, "scope": {"subscription": ["11111111-1111-4111-8111-111111111111"]},
+        "resource_ids": [runner.INVENTORY_ID], "source_engine": "intelligence.inventory.InventoryService",
+        "source_table": "inventory/resource_observations", "source_observed_at": runner.OBSERVED_AT,
+        "declared_fixture_connection": "example-connection-a",
+    }
+    assert positive["topology_positive"] == {
+        "http_status": 200, "scope": {"subscription": ["11111111-1111-4111-8111-111111111111"],
+                                       "subscription_connection": ["example-connection-a"]},
+        "resource_ids": [runner.TOPOLOGY_ID], "source_engine": "network.NetworkIntelligenceService",
+        "source_table": "ontology_entities", "source_observed_at": runner.OBSERVED_AT,
+        "observed_fixture_connection": "example-connection-a",
+    }
+    assert positive["inventory_denial"] == {
+        "http_status": 403, "error_code": "forbidden", "provider_calls": 0,
+        "reader_calls": 0, "no_disclosure": True,
+    }
+    assert run["tested_source"] == {
+        "commit": "a" * 40, "tree": "c" * 40, "clean_before": True, "clean_after": True,
+    }
+    assert runner.receipt_status(receipt) == "offline_complete"
+
+
+@pytest.mark.parametrize("fault", [
+    "none", "sha256", "commit", "lookup", "dirty", "ignored", "assume", "skip", "diff-bytes",
+    "mode", "link", "parent-link", "missing", "non-regular", "unreadable", "truncated",
+    "incomplete", "unsafe", "gitlink", "config-filter", "config-include", "alternate",
+    "promisor", "linked", "writable",
+])
+def test_scq_fixture_source(scq_runner, evaluator, monkeypatch, tmp_path, capsys, fault):
+    from hashlib import sha1, sha256
+
+    runner = scq_runner
+    _, forbid = evaluator
+    root = tmp_path / "clone"
+    gitdir = root / ".git"
+    gitdir.mkdir(parents=True)
+    runner_path = root / "scripts" / "run_scq_offline_fixture.py"
+    runner_path.parent.mkdir()
+    runner_path.write_bytes(b"test runner\n")
+    source_path = root / "src" / "api" / "app.py"
+    source_path.parent.mkdir(parents=True)
+    source_path.write_bytes(b"fixture\n")
+    paths = (runner_path, source_path)
+    format_name = "sha256" if fault == "sha256" else "sha1"
+    digest = sha256 if format_name == "sha256" else sha1
+    commit, tree = "a" * (64 if format_name == "sha256" else 40), "c" * (64 if format_name == "sha256" else 40)
+    hashes = {path.relative_to(root).as_posix().encode(): digest(
+        b"blob " + str(path.stat().st_size).encode() + b"\0" + path.read_bytes()
+    ).hexdigest().encode() for path in paths}
+    if fault == "diff-bytes":
+        source_path.write_bytes(b"changed\n")
+    elif fault == "mode":
+        source_path.chmod(0o755)
+    elif fault in {"link", "parent-link", "missing", "non-regular"}:
+        source_path.unlink()
+        if fault == "link":
+            source_path.symlink_to(runner_path)
+        if fault == "parent-link":
+            source_path.parent.rmdir()
+            source_path.parent.symlink_to(runner_path.parent, target_is_directory=True)
+        if fault == "non-regular":
+            source_path.mkdir()
+    elif fault == "unreadable":
+        original = Path.open
+
+        def denied(path, *a, **kw):
+            if path == source_path:
+                raise PermissionError
+            return original(path, *a, **kw)
+
+        monkeypatch.setattr(Path, "open", denied)
+    if fault in {"alternate", "promisor"}:
+        hidden = gitdir / ("objects/info/alternates" if fault == "alternate" else "objects/pack/p.promisor")
+        hidden.parent.mkdir(parents=True)
+        hidden.touch()
+    if fault == "linked":
+        gitdir.rmdir()
+        gitdir.write_text("gitdir: nowhere\n")
+    (tmp_path / "home").mkdir(mode=0o700)
+    source = runner.GitSource(root, Path("/approved/bin/git"), tmp_path / "home")
+    entries = b"".join(b"100644 blob " + oid + b"\t" + path + b"\0" for path, oid in hashes.items())
+    if fault == "truncated":
+        entries = entries[:-1]
+    if fault == "incomplete":
+        entries = entries.partition(b"\0")[0] + b"\0"
+    if fault == "unsafe":
+        entries += b"100644 blob " + next(iter(hashes.values())) + b"\t../outside\0"
+    if fault == "gitlink":
+        entries = entries.replace(b"100644 blob ", b"160000 commit ", 1)
+    calls = []
+
+    def git(argv, *, env, cwd, stdin, stdout, stderr, check, timeout):
+        assert argv[:9] == ["/approved/bin/git", "-C", str(root), "-c", "core.fsmonitor=false",
+                           "-c", "core.untrackedCache=false", "-c", "core.hooksPath=/dev/null"]
+        assert stdin == subprocess.DEVNULL and stdout == stderr == subprocess.PIPE
+        assert check and cwd == root and timeout > 0
+        assert env == {
+            "HOME": str(tmp_path / "home"), "LC_ALL": "C", "GIT_CONFIG_GLOBAL": "/dev/null",
+            "GIT_CONFIG_NOSYSTEM": "1", "GIT_NO_REPLACE_OBJECTS": "1", "GIT_OPTIONAL_LOCKS": "0",
+            "GIT_TERMINAL_PROMPT": "0", "GIT_ATTR_NOSYSTEM": "1",
+        }
+        args = tuple(argv[9:])
+        calls.append(args)
+        if args[0] == "config":
+            assert args == ("config", "--local", "--no-includes", "--null", "--list")
+            content = {
+                "config-filter": b"filter.external.clean\nbad\0",
+                "config-include": b"include.path\noutside\0",
+            }.get(fault, b"core.bare\nfalse\0remote.origin.url\nhttps://example.invalid/source\0")
+        elif args == ("rev-parse", "--show-toplevel"):
+            content = os.fsencode(root) + b"\n"
+        elif args == ("rev-parse", "--show-object-format"):
+            content = format_name.encode() + b"\n"
+        elif args == ("rev-parse", "--verify", "HEAD^{commit}"):
+            visible = commit if env.get("GIT_NO_REPLACE_OBJECTS") == "1" and fault != "commit" else "f" * len(commit)
+            content = visible.encode() + b"\n"
+        elif args == ("rev-parse", "--verify", f"{commit}^{{tree}}"):
+            if fault == "lookup":
+                raise subprocess.CalledProcessError(1, argv)
+            content = tree.encode() + b"\n"
+        elif args == ("ls-tree", "-r", "-z", "--full-tree", tree):
+            content = entries
+        elif args == ("ls-files", "-v", "-z"):
+            tag = {"assume": b"h ", "skip": b"S "}.get(fault, b"H ")
+            content = b"".join(tag + path + b"\0" for path in hashes)
+        elif args == ("status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored=matching",
+                      "--ignore-submodules=none"):
+            content = {"dirty": b"?? untracked\0", "ignored": b"!! ignored\0"}.get(fault, b"")
+        else:
+            pytest.fail(f"unexpected Git command: {args}")
+        return subprocess.CompletedProcess(argv, 0, stdout=content, stderr=b"")
+
+    monkeypatch.setattr(runner, "_run_git", git)
+    monkeypatch.setattr(runner, "_read_only", lambda path: fault != "writable")
+    monkeypatch.setenv("GIT_ALTERNATE_OBJECT_DIRECTORIES", "/do-not-inherit")
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    if fault in {"none", "sha256"}:
+        assert source.inspect(commit) == runner.SourceSnapshot(
+            root, commit, tree, frozenset(path.decode() for path in hashes)
+        )
+        assert ("rev-parse", "--verify", f"{commit}^{{tree}}") in calls
+        return
+
+    monkeypatch.setattr(runner, "_candidate_environment", lambda: (source, tmp_path))
+    monkeypatch.setattr(runner, "_verified_imports", forbid("unexpected app import"))
+    monkeypatch.setattr(runner, "_fixture", forbid("unexpected fixture start"))
+    path = _write(tmp_path / "nomination.json", _scq_nomination(source_commit=commit))
+    assert runner.main(["--candidate", str(path)]) == 3
+    captured = capsys.readouterr()
+    assert not captured.err
+    run = json.loads(captured.out)["scq_offline_run"]
+    assert run["reason"] == "source_unverified" and run["tested_source"] is None
+    assert run["observations"] is None
+
+
+@pytest.mark.parametrize("scenario", [
+    "options", "zero-source", "zero-image", "bad-target", "blank-revision", "bad-hash",
+    "extra-input", "duplicate", "bad-encoding", "non-json", "non-object",
+    "complete", "hold", "mixed", "full", "extra-scope", "duplicate-row", "bool-schema",
+    "bool-status", "source-mismatch", "unexpected-hold", "missing-observation", "extra-provider",
+    "reversed-time", "unsafe-timestamp", "untested-source", "denial-nonzero", "cross-type",
+])
+def test_scq_receipt_validation(scq_runner, evaluator, monkeypatch, tmp_path, capsys, scenario):
+    from copy import deepcopy
+
+    runner = scq_runner
+    module, forbid = evaluator
+    path = tmp_path / "private-scq-input.json"
+    if scenario == "options":
+        monkeypatch.setattr(runner, "_read_object", forbid("unexpected read"))
+        for options in (
+            [], ["--candidate"], ["--candidate", "--validate-receipt"], ["--candidate", ""],
+            ["--val", str(path)], [str(path)], ["--validate-receipt", str(path), str(path)],
+            ["--candidate=" + str(path)], ["--candidate", str(path), "--candidate", str(path)],
+        ):
+            assert runner.main(options) == 2
+            assert capsys.readouterr() == ("", "use --candidate PATH or --validate-receipt PATH\n")
+        return
+
+    invalid_nominations = {
+        "zero-source": {"source_commit": "0" * 40}, "zero-image": {"image_digest": "sha256:" + "0" * 64},
+        "bad-target": {"target": "offline-example?unexpected"}, "blank-revision": {"revision": " "},
+        "bad-hash": {"source_commit": "A" * 40}, "extra-input": {"unknown": 1},
+    }
+    if scenario in {*invalid_nominations, "duplicate", "bad-encoding", "non-json", "non-object"}:
+        monkeypatch.setattr(runner, "_candidate_environment", forbid("unexpected source discovery"))
+        if scenario in invalid_nominations:
+            _write(path, _scq_nomination(**invalid_nominations[scenario]))
+        else:
+            path.write_bytes({
+                "duplicate": rb'{"target":"one","\u0074arget":"two"}',
+                "bad-encoding": b"\xff", "non-json": b'{"x":NaN}', "non-object": b"[]",
+            }[scenario])
+        assert runner.main(["--candidate", str(path)]) == 2
+        assert capsys.readouterr() == ("", "invalid candidate input\n")
+        return
+
+    with monkeypatch.context() as patch:
+        _scq_guard_fixture_io(evaluator, patch)
+        nomination, _ = _scq_local_run(runner, patch, tmp_path, changing=scenario == "hold")
+        expected_status = "HOLD" if scenario == "hold" else "offline_complete"
+        assert runner.main(["--candidate", str(nomination)]) == (3 if scenario == "hold" else 0)
+        emitted = capsys.readouterr()
+        assert not emitted.err
+    receipt = json.loads(emitted.out)
+    altered = deepcopy(receipt)
+    run = altered["scq_offline_run"]
+    if scenario == "mixed":
+        altered["gates"] = {"scope_isolation": True}
+    elif scenario == "extra-scope":
+        run["observations"]["inventory_positive"]["scope"]["environment"] = ["unverified"]
+    elif scenario == "duplicate-row":
+        ids = run["observations"]["topology_positive"]["resource_ids"]
+        ids.extend(ids[:])
+    elif scenario == "bool-schema":
+        altered["scq_schema_version"] = True
+    elif scenario == "bool-status":
+        run["observations"]["inventory_positive"]["http_status"] = True
+    elif scenario == "source-mismatch":
+        run["tested_source"]["commit"] = "d" * 40
+    elif scenario == "unexpected-hold":
+        run.update(status="HOLD", reason="source_changed")
+    elif scenario == "missing-observation":
+        run["observations"] = None
+    elif scenario == "extra-provider":
+        run["observations"]["inventory_denial"]["protected_row"] = "do-not-echo"
+    elif scenario == "reversed-time":
+        run["finished_at"] = "2000-01-01T00:00:00Z"
+    elif scenario == "unsafe-timestamp":
+        run["finished_at"] = "2026-01-01"
+    elif scenario == "untested-source":
+        run["tested_source"]["clean_after"] = False
+    elif scenario == "denial-nonzero":
+        run["observations"]["inventory_denial"]["reader_calls"] = 1
+    if scenario in {"full", "cross-type"}:
+        cases, dataset, thresholds = _corpus(module)
+        altered = module.emit_runtime_validation_evidence(
+            _runtime(), case_evidence=[], cases=cases, revision=REVISION, thresholds=thresholds,
+            destination=tmp_path / "valid-full.json",
+        )
+        if scenario == "cross-type":
+            assert _main(module, monkeypatch, *CLI, "--revision", REVISION, "--validation-evidence",
+                         _write(path, receipt)) == 2
+            assert capsys.readouterr() == ("", f"{FULL_MARKED}\n")
+            assert module.validate_artifact(
+                receipt, dataset_version=dataset["dataset_version"],
+                thresholds_version=thresholds["thresholds_version"],
+            ) == (False, [FULL_MARKED])
+    monkeypatch.setattr(runner, "_candidate_environment", forbid("unexpected source discovery"))
+    monkeypatch.setattr(runner, "_fixture", forbid("unexpected fixture start"))
+    monkeypatch.setattr(runner, "_run_git", forbid("unexpected Git invocation"))
+    exit_code = runner.main(["--validate-receipt", str(_write(path, altered))])
+    if scenario in {"complete", "hold"}:
+        assert exit_code == (3 if scenario == "hold" else 0)
+        captured = capsys.readouterr()
+        assert captured.err == "" and json.loads(captured.out) == {"status": expected_status}
+    else:
+        assert exit_code == 2 and capsys.readouterr() == ("", "invalid offline receipt\n")

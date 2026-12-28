@@ -2126,6 +2126,68 @@ _RELEASE_GATE_NAMES = {
 }
 
 
+_SCQ_MARKER_KEYS = frozenset({
+    "scq_evidence_kind",
+    "scq_schema_version",
+    "scq_origin",
+    "scq_intended_deployment",
+    "scq_offline_run",
+})
+_FULL_EVIDENCE_MARKER_ERROR = "single-connection evidence is not full evidence"
+_PROVIDER_MARKER_ERROR = "single-connection markers are not allowed in full provider availability"
+
+
+def _has_single_connection_markers(value: object) -> bool:
+    pending = [value]
+    visited: set[int] = set()
+    while pending:
+        node = pending.pop()
+        if not isinstance(node, (dict, list)) or id(node) in visited:
+            continue
+        visited.add(id(node))
+        if isinstance(node, dict):
+            if (
+                _SCQ_MARKER_KEYS.intersection(node)
+                or node.get("coverage") == "single_connection"
+                or node.get("multi_connection") == "not_exercised"
+            ):
+                return True
+            pending.extend(node.values())
+        else:
+            pending.extend(node)
+    return False
+
+
+def _unique_evidence_members(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    members: dict[str, Any] = {}
+    for name, value in pairs:
+        if name in members:
+            raise ValueError("duplicate JSON member")
+        members[name] = value
+    return members
+
+
+def _reject_json_constant(_value: str) -> None:
+    raise ValueError("non-JSON constant")
+
+
+def _read_evidence_object(path: Path, label: str) -> dict[str, Any]:
+    try:
+        text = path.read_text(encoding="utf-8")
+        payload = json.loads(
+            text,
+            object_pairs_hook=_unique_evidence_members,
+            parse_constant=_reject_json_constant,
+        )
+        if not isinstance(payload, dict):
+            raise TypeError("evidence root is not a JSON object")
+    except OSError as exc:
+        raise ValueError(f"cannot read {label} file") from exc
+    except (ValueError, TypeError, RecursionError) as exc:
+        raise ValueError(f"invalid {label} JSON object") from exc
+    return payload
+
+
 def validate_artifact(
     artifact: dict[str, Any], *, dataset_version: str, thresholds_version: str
 ) -> tuple[bool, list[str]]:
@@ -2136,6 +2198,8 @@ def validate_artifact(
     gate failed -- a model threshold miss must surface as a recorded hold, not
     a fabricated pass.
     """
+    if _has_single_connection_markers(artifact):
+        return False, [_FULL_EVIDENCE_MARKER_ERROR]
     problems: list[str] = []
     if artifact.get("dataset_version") != dataset_version:
         problems.append(
@@ -2315,6 +2379,64 @@ _RUNTIME_E2E_CHECKS = frozenset(
         "runtime_readiness",
     }
 )
+_FULL_VALIDATION_MEMBERS = frozenset({"revision", "runtime_checks", "gates"})
+_CASE_EXEMPT_GATE = "tool_grant_parity"
+_READINESS = frozenset({"runtime_readiness"})
+_PARITY_REQUIREMENTS = _READINESS | {"offline_specialist_parity", "live_specialist_parity"}
+_RUNTIME_GATE_REQUIREMENTS = {
+    "scope_isolation": _READINESS | {"scoped_topology_isolation"},
+    "route_disposition_parity": _READINESS | {"offline_specialist_parity"},
+    "manifest_projection_parity": _PARITY_REQUIREMENTS,
+    _CASE_EXEMPT_GATE: _PARITY_REQUIREMENTS,
+}
+
+
+def _required_runtime_checks(gate: str) -> frozenset[str]:
+    return _RUNTIME_GATE_REQUIREMENTS.get(gate, _READINESS)
+
+
+def _full_validation_gates(
+    evidence: dict[str, Any], revision: str
+) -> dict[str, bool] | None:
+    if _has_single_connection_markers(evidence):
+        raise ValueError(_FULL_EVIDENCE_MARKER_ERROR)
+    evidence_revision = evidence.get("revision")
+    if (
+        not isinstance(evidence_revision, str)
+        or not evidence_revision.strip()
+        or not evidence.keys() <= _FULL_VALIDATION_MEMBERS
+    ):
+        raise ValueError("invalid full validation evidence schema")
+    if evidence_revision != revision:
+        raise ValueError("validation evidence revision does not match --revision")
+
+    checks = evidence.get("runtime_checks", {})
+    gates = evidence.get("gates", {})
+    if (
+        not isinstance(checks, dict)
+        or not isinstance(gates, dict)
+        or not checks.keys() <= _RUNTIME_E2E_CHECKS
+        or not gates.keys() <= _DETERMINISTIC_RESULT_FIELDS.keys()
+        or not all(isinstance(value, bool) for value in checks.values())
+        or not all(isinstance(value, bool) for value in gates.values())
+    ):
+        raise ValueError("invalid full validation evidence schema")
+
+    required_true = {name for name, value in checks.items() if value}
+    for name, value in gates.items():
+        if value:
+            required_true.update(_required_runtime_checks(name))
+    if (
+        any(checks.get(name) is False for name in required_true)
+        or (
+            gates.get(_CASE_EXEMPT_GATE) is False
+            and _required_runtime_checks(_CASE_EXEMPT_GATE) <= required_true
+        )
+    ):
+        raise ValueError("inconsistent full validation evidence")
+    if checks.keys() != _RUNTIME_E2E_CHECKS or gates.keys() != _DETERMINISTIC_RESULT_FIELDS.keys():
+        return None
+    return gates
 
 
 def _deterministic_applicable_case_ids(
@@ -2422,6 +2544,10 @@ def build_release_artifact(
     validation_evidence: dict[str, bool] | None = None,
 ) -> dict[str, Any]:
     """Build the immutable fail-closed release decision artifact."""
+    if _has_single_connection_markers(provider_availability):
+        raise ValueError(_PROVIDER_MARKER_ERROR)
+    if _has_single_connection_markers([validation_evidence, results]):
+        raise ValueError(_FULL_EVIDENCE_MARKER_ERROR)
     if any(case.diagnostic_snapshot is not None for case in cases):
         raise ValueError("diagnostic page bindings cannot produce a release artifact")
     validation_evidence = validation_evidence or {}
@@ -2652,18 +2778,16 @@ def _provider_availability(values: list[str] | None) -> dict[str, str]:
     return providers
 
 
-def emit_runtime_validation_evidence(
+def _validate_runtime_e2e_result(
     runtime_result: dict[str, Any],
     *,
-    case_evidence: list[dict[str, Any]],
-    cases: list[EvalCase],
     revision: str,
     thresholds: dict[str, Any],
-    destination: Path,
-) -> dict[str, Any]:
-    """Derive exact gates from one corpus run and atomically write evidence."""
+) -> dict[str, bool]:
     if not isinstance(runtime_result, dict):
         raise TypeError("runtime E2E result must be a JSON object")
+    if _has_single_connection_markers(runtime_result):
+        raise ValueError(_FULL_EVIDENCE_MARKER_ERROR)
     if runtime_result.get("status") != "passed":
         raise ValueError("runtime E2E result status must be 'passed'")
     if not revision.strip():
@@ -2673,8 +2797,13 @@ def emit_runtime_validation_evidence(
     if runtime_result.get("rollout_mode") != "canary":
         raise ValueError("runtime E2E result rollout_mode must be 'canary'")
 
-    expected_gates = set(thresholds["deterministic_gates"])
-    if expected_gates != set(_DETERMINISTIC_RESULT_FIELDS):
+    try:
+        expected_gates = set(thresholds["deterministic_gates"])
+    except (KeyError, TypeError) as exc:
+        raise ValueError(
+            "thresholds must contain the supported deterministic gate set"
+        ) from exc
+    if expected_gates != _DETERMINISTIC_RESULT_FIELDS.keys():
         raise ValueError(
             "thresholds must contain the supported deterministic gate set"
         )
@@ -2691,7 +2820,24 @@ def emit_runtime_validation_evidence(
     )
     if runtime_result.get("promotion") != expected_promotion:
         raise ValueError("runtime E2E promotion is inconsistent with live parity")
+    return runtime_checks
 
+
+def emit_runtime_validation_evidence(
+    runtime_result: dict[str, Any],
+    *,
+    case_evidence: list[dict[str, Any]],
+    cases: list[EvalCase],
+    revision: str,
+    thresholds: dict[str, Any],
+    destination: Path,
+) -> dict[str, Any]:
+    """Derive exact gates from one corpus run and atomically write evidence."""
+    runtime_checks = _validate_runtime_e2e_result(
+        runtime_result, revision=revision, thresholds=thresholds
+    )
+    if _has_single_connection_markers(case_evidence):
+        raise ValueError(_FULL_EVIDENCE_MARKER_ERROR)
     controlled_results = [
         {field: result.get(field) for field in _CONTROLLED_CASE_FIELDS}
         for result in case_evidence
@@ -2700,38 +2846,20 @@ def emit_runtime_validation_evidence(
         str(result.get("case_id")): result for result in controlled_results
     }
     applicable_case_ids = _deterministic_applicable_case_ids(cases)
-    runtime_requirements = {
-        "scope_isolation": ("scoped_topology_isolation",),
-        "route_disposition_parity": ("offline_specialist_parity",),
-        "manifest_projection_parity": (
-            "offline_specialist_parity",
-            "live_specialist_parity",
-        ),
-        "tool_grant_parity": (
-            "offline_specialist_parity",
-            "live_specialist_parity",
-        ),
-    }
     gates: dict[str, bool] = {}
-    for name in sorted(expected_gates):
+    for name in sorted(_DETERMINISTIC_RESULT_FIELDS):
         field_name = _DETERMINISTIC_RESULT_FIELDS[name]
         case_ids = applicable_case_ids[name]
         cases_proven = (
-            name == "tool_grant_parity"
+            name == _CASE_EXEMPT_GATE
             if not case_ids
             else all(
                 result_by_id.get(case_id, {}).get(field_name) is True
                 for case_id in case_ids
             )
         )
-        runtime_proven = all(
-            runtime_checks[check]
-            for check in runtime_requirements.get(name, ())
-        )
-        gates[name] = (
-            cases_proven
-            and runtime_proven
-            and runtime_checks["runtime_readiness"]
+        gates[name] = cases_proven and all(
+            runtime_checks[check] for check in _required_runtime_checks(name)
         )
 
     evidence = {
@@ -2832,8 +2960,6 @@ def main() -> int:
             "--runtime-e2e-result and --validation-evidence-out must be supplied together"
         )
     if args.runtime_e2e_result is not None:
-        if not args.revision:
-            parser.error("--revision is required with --runtime-e2e-result")
         if args.validate_artifact is not None:
             parser.error(
                 "--runtime-e2e-result cannot be combined with --validate-artifact"
@@ -2842,6 +2968,14 @@ def main() -> int:
             parser.error(
                 "--runtime-e2e-result cannot be combined with --validation-evidence"
             )
+    if not args.revision or not args.revision.strip():
+        for flag, path in (
+            ("--validation-evidence", args.validation_evidence),
+            ("--runtime-e2e-result", args.runtime_e2e_result),
+        ):
+            if path is not None:
+                print(f"{flag} requires a nonblank --revision", file=sys.stderr)
+                return 2
 
     # Offline artifact validation: no live calls, no credentials. Confirms a
     # committed baseline names the exact dataset/thresholds versions it was
@@ -2850,7 +2984,6 @@ def main() -> int:
         try:
             dataset = json.loads(Path(args.dataset).read_text())
             thresholds = json.loads(Path(args.thresholds).read_text())
-            artifact = json.loads(Path(args.validate_artifact).read_text())
         except FileNotFoundError as exc:
             print(
                 json.dumps(
@@ -2863,6 +2996,11 @@ def main() -> int:
                     indent=2,
                 )
             )
+            return 2
+        try:
+            artifact = _read_evidence_object(args.validate_artifact, "release artifact")
+        except ValueError as exc:
+            print(exc, file=sys.stderr)
             return 2
         ok, problems = validate_artifact(
             artifact,
@@ -2884,7 +3022,10 @@ def main() -> int:
                 )
             )
             return 0
-        print(json.dumps({"artifact": str(args.validate_artifact), "status": "invalid", "problems": problems}, indent=2))
+        invalid: dict[str, Any] = {"status": "invalid", "problems": problems}
+        if problems != [_FULL_EVIDENCE_MARKER_ERROR]:
+            invalid = {"artifact": str(args.validate_artifact), **invalid}
+        print(json.dumps(invalid, indent=2))
         return 1
 
     if not args.api or not args.api.strip() or not args.resource or not args.resource.strip():
@@ -2906,30 +3047,32 @@ def main() -> int:
         raise SystemExit(str(exc)) from exc
     if args.revision and args.case:
         raise SystemExit("--case is diagnostic-only and cannot write a release artifact")
+    if args.revision and _has_single_connection_markers(provider_availability):
+        print(_PROVIDER_MARKER_ERROR, file=sys.stderr)
+        return 2
 
     validation_evidence: dict[str, bool] = {}
     runtime_result: dict[str, Any] | None = None
-    if args.validation_evidence:
-        try:
-            evidence_payload = json.loads(args.validation_evidence.read_text())
-        except (FileNotFoundError, OSError, json.JSONDecodeError) as exc:
-            raise SystemExit(str(exc)) from exc
-        evidence_revision = evidence_payload.get("revision")
-        if args.revision and evidence_revision != args.revision:
-            raise SystemExit(
-                "validation evidence revision does not match --revision"
+    try:
+        if args.validation_evidence is not None:
+            evidence_payload = _read_evidence_object(args.validation_evidence, "validation evidence")
+            gates = _full_validation_gates(evidence_payload, args.revision)
+            if gates is None:
+                print(json.dumps({
+                    "kind": "full_evidence_preflight",
+                    "status": "HOLD",
+                    "reason": "incomplete_full_evidence",
+                }))
+                return 3
+            validation_evidence = gates
+        elif args.runtime_e2e_result is not None:
+            runtime_result = _read_evidence_object(args.runtime_e2e_result, "runtime E2E result")
+            _validate_runtime_e2e_result(
+                runtime_result, revision=args.revision, thresholds=thresholds
             )
-        raw_gates = evidence_payload.get("gates") or {}
-        if not isinstance(raw_gates, dict) or any(
-            not isinstance(value, bool) for value in raw_gates.values()
-        ):
-            raise SystemExit("validation evidence gates must be boolean values")
-        validation_evidence = raw_gates
-    elif args.runtime_e2e_result:
-        try:
-            runtime_result = json.loads(args.runtime_e2e_result.read_text())
-        except (FileNotFoundError, OSError, json.JSONDecodeError) as exc:
-            raise SystemExit(str(exc)) from exc
+    except ValueError as exc:
+        print(exc, file=sys.stderr)
+        return 2
 
     # Verify credentials once up front so a misconfigured run fails fast
     # rather than after ten slow cases.
