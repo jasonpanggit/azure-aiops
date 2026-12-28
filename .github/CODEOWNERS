@@ -1,7 +1,7 @@
-# Trust anchors for the Phase 03.8 live-validator gates. The approver registry and the
-# signed owner exceptions/approvals are authenticated only by repository review, so a
-# change to them needs the owner. This is enforced only when branch protection or a
-# ruleset requires code-owner review on main.
+# Trust anchors for the Phase 03.8 live-validator gates. Signatures are verified against
+# the approver registry, so the registry and the signed exceptions/approvals are the
+# trust anchors: a change to them, or to the validator, needs the owner. This takes
+# effect only when branch protection or a ruleset requires code-owner review on main.
 /.planning/eval/fabric-iq/approvers.v1.json  @jasonpanggit
 /.planning/eval/fabric-iq/exceptions/        @jasonpanggit
 /.planning/eval/fabric-iq/approvals/         @jasonpanggit
