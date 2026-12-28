@@ -18,6 +18,7 @@ SERVING = "example-api--serving"
 SUFFIX = "candidate-123"
 CANDIDATE = f"example-api--{SUFFIX}"
 IMAGE = "registry.example/aiops-api@sha256:" + "a" * 64
+PROVIDER = "registry.terraform.io/hashicorp/azurerm"
 
 
 def _environment(mode: str = "compatibility", percentage: str = "0") -> list[dict]:
@@ -40,7 +41,7 @@ def _plan() -> dict:
             ]}
         ],
         "template": [{
-            "revision_suffix": None,
+            "revision_suffix": "serving",
             "container": [{"name": "api", "image": "registry.example/old:tag", "env": _environment()}],
         }],
     }
@@ -52,10 +53,12 @@ def _plan() -> dict:
         "applyable": True,
         "complete": True,
         "errored": False,
+        "variables": {"api_candidate_revision_suffix": {"value": SUFFIX}},
         "resource_changes": [{
             "address": "azurerm_container_app.api",
             "mode": "managed",
             "type": "azurerm_container_app",
+            "provider_name": PROVIDER,
             "change": {
                 "actions": ["update"], "before": before, "after": after, "after_unknown": {}
             },
@@ -76,28 +79,33 @@ def _check_plan(plan: dict) -> None:
 
 
 def _state_with_suffix(suffix) -> dict:
+    values = _plan()["resource_changes"][0]["change"]["before"]
+    values["template"][0]["revision_suffix"] = suffix
     return {
         "format_version": "1.0",
         "values": {"root_module": {"resources": [{
             "address": "azurerm_container_app.api",
             "mode": "managed",
             "type": "azurerm_container_app",
-            "values": {"template": [{"revision_suffix": suffix}]},
+            "provider_name": PROVIDER,
+            "values": values,
         }]}},
     }
 
 
-@pytest.mark.parametrize("suffix", [None, ""])
-def test_unstaged_state_allows_no_candidate_suffix(suffix) -> None:
-    validate_unstaged_state(_state_with_suffix(suffix))
+def _check_state(state: dict) -> None:
+    validate_unstaged_state(state, resource_id=RESOURCE_ID, serving_revision=SERVING)
 
 
-def test_unstaged_state_allows_empty_terraform_state() -> None:
-    validate_unstaged_state({"format_version": "1.0"})
+def test_unstaged_state_accepts_provider_computed_serving_suffix() -> None:
+    _check_state(_state_with_suffix("serving"))
 
 
 @pytest.mark.parametrize("state", [
     _state_with_suffix(SUFFIX),
+    _state_with_suffix(None),
+    _state_with_suffix(""),
+    {"format_version": "1.0"},
     {"format_version": "1.0", "values": {"root_module": {"resources": [
         {"address": "azurerm_container_app.api", "mode": "managed",
          "type": "azurerm_container_app", "values": {"template": [{}]}},
@@ -106,7 +114,24 @@ def test_unstaged_state_allows_empty_terraform_state() -> None:
 ])
 def test_unstaged_state_refuses_staged_or_incomplete_state(state: dict) -> None:
     with pytest.raises(StagingGuardError):
-        validate_unstaged_state(state)
+        _check_state(state)
+
+
+@pytest.mark.parametrize("field", ["id", "provider_name", "route", "duplicate"])
+def test_unstaged_state_refuses_mismatched_serving_identity(field: str) -> None:
+    state = _state_with_suffix("serving")
+    resources = state["values"]["root_module"]["resources"]
+    api = resources[0]
+    if field == "id":
+        api["values"]["id"] = RESOURCE_ID + "-other"
+    elif field == "provider_name":
+        api["provider_name"] = "other"
+    elif field == "route":
+        api["values"]["ingress"][0]["traffic_weight"][0]["latest_revision"] = True
+    else:
+        resources.append(deepcopy(api))
+    with pytest.raises(StagingGuardError):
+        _check_state(state)
 
 
 def _observations() -> tuple[dict, list[dict]]:
@@ -159,7 +184,8 @@ def test_safe_plan_requires_only_the_expected_template_change() -> None:
     ["traffic", "wrong-pin", "identity", "wrong-image", "wrong-mode", "other-env",
      "template", "secret-ref", "unknown", "drift",
      "extra-resource", "duplicate", "moved", "imported", "replace", "missing-target",
-     "wrong-suffix", "output-change", "malformed-outputs"],
+     "wrong-suffix", "output-change", "malformed-outputs", "plan-input", "wrong-provider",
+     "wrong-prior-suffix", "wrong-prior-id", "nested-unknown", "malformed-unknown", "malformed-drift"],
 )
 def test_plan_rejects_unapproved_or_ambiguous_changes(change: str) -> None:
     plan = _plan()
@@ -185,8 +211,22 @@ def test_plan_rejects_unapproved_or_ambiguous_changes(change: str) -> None:
         container["env"][1]["secret_name"] = "unexpected"
     elif change == "unknown":
         row["change"]["after_unknown"] = {"ingress": True}
+    elif change == "nested-unknown":
+        row["change"]["after_unknown"] = {"template": [{"revision_suffix": True}]}
+    elif change == "malformed-unknown":
+        row["change"]["after_unknown"] = None
+    elif change == "plan-input":
+        plan["variables"]["api_candidate_revision_suffix"]["value"] = "other"
+    elif change == "wrong-provider":
+        row["provider_name"] = "other"
+    elif change == "wrong-prior-suffix":
+        row["change"]["before"]["template"][0]["revision_suffix"] = "other"
+    elif change == "wrong-prior-id":
+        row["change"]["before"]["id"] = RESOURCE_ID + "-other"
     elif change == "drift":
         plan["resource_drift"] = [{"address": "azurerm_container_app.api"}]
+    elif change == "malformed-drift":
+        plan["resource_drift"] = None
     elif change == "extra-resource":
         plan["resource_changes"].append(
             {"address": "other.resource", "change": {"actions": ["update"]}}

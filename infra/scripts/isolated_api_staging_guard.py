@@ -10,6 +10,9 @@ import copy
 import re
 from typing import Any
 
+_API_ADDRESS = "azurerm_container_app.api"
+_AZURERM = "registry.terraform.io/hashicorp/azurerm"
+
 
 class StagingGuardError(ValueError):
     """The supplied plan or platform observation is not safe to admit."""
@@ -30,7 +33,7 @@ def _unknown(value: Any) -> bool:
         return any(_unknown(item) for item in value.values())
     if isinstance(value, list):
         return any(_unknown(item) for item in value)
-    return value is not False and value is not None
+    return value is not False
 
 
 def _env(container: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -68,34 +71,50 @@ def _inputs(
     return resource_id.rsplit("/", 1)[1] + "--" + revision_suffix
 
 
-def validate_unstaged_state(state: dict[str, Any]) -> None:
-    """Refuse a new stage when Terraform already records a template suffix."""
+def _serving_suffix(resource_id: str, serving_revision: str) -> str:
+    prefix = resource_id.rsplit("/", 1)[1] + "--"
+    _require(isinstance(serving_revision, str) and serving_revision.startswith(prefix))
+    suffix = serving_revision[len(prefix) :]
+    _require(re.fullmatch(r"[a-z0-9][a-z0-9-]*", suffix) is not None)
+    return suffix
+
+
+def _require_serving_values(values: dict[str, Any], resource_id: str, serving_suffix: str) -> None:
+    _require(values.get("id") == resource_id and values.get("revision_mode") == "Multiple")
+    _require(_one(values.get("template")).get("revision_suffix") == serving_suffix)
+    route = _one(_one(values.get("ingress")).get("traffic_weight"))
+    _require(
+        route.get("revision_suffix") == serving_suffix
+        and route.get("latest_revision") is False
+        and type(route.get("percentage")) is int
+        and route["percentage"] == 100
+        and not route.get("label")
+    )
+
+
+def validate_unstaged_state(
+    state: dict[str, Any], *, resource_id: str, serving_revision: str
+) -> None:
+    """Require the stored API template and ingress to identify the serving revision."""
+    suffix = _serving_suffix(resource_id, serving_revision)
     _require(
         isinstance(state, dict)
         and isinstance(state.get("format_version"), str)
         and re.fullmatch(r"1\.\d+", state["format_version"]) is not None
     )
-    if set(state) == {"format_version"}:
-        return
     _require(isinstance(state.get("values"), dict))
     root = state["values"].get("root_module", {})
     _require(isinstance(root, dict))
     resources = root.get("resources", [])
     _require(isinstance(resources, list) and all(isinstance(item, dict) for item in resources))
-    matches = [item for item in resources if item.get("address") == "azurerm_container_app.api"]
-    _require(len(matches) <= 1)
-    if not matches:
-        return
-    resource = matches[0]
+    resource = _one([item for item in resources if item.get("address") == _API_ADDRESS])
     _require(
         resource.get("mode") == "managed"
         and resource.get("type") == "azurerm_container_app"
+        and resource.get("provider_name") == _AZURERM
         and isinstance(resource.get("values"), dict)
     )
-    template = _one(resource["values"].get("template"))
-    _require("revision_suffix" in template)
-    suffix = template["revision_suffix"]
-    _require(suffix is None or suffix == "")
+    _require_serving_values(resource["values"], resource_id, suffix)
 
 
 def validate_staging_plan(
@@ -115,13 +134,8 @@ def validate_staging_plan(
     Terraform plan and ARM template need separate verification.
     """
     candidate_revision = _inputs(resource_id, image, revision_suffix, mode, percentage)
-    prefix = resource_id.rsplit("/", 1)[1] + "--"
-    _require(
-        isinstance(serving_revision, str)
-        and serving_revision.startswith(prefix)
-        and len(serving_revision) > len(prefix)
-        and serving_revision != candidate_revision
-    )
+    serving_suffix = _serving_suffix(resource_id, serving_revision)
+    _require(serving_revision != candidate_revision)
     _require(
         isinstance(plan, dict)
         and isinstance(plan.get("format_version"), str)
@@ -129,10 +143,14 @@ def validate_staging_plan(
         and plan.get("applyable") is True
         and plan.get("complete") is True
         and plan.get("errored") is False
-        and not plan.get("resource_drift")
-        and not plan.get("deferred_changes")
-        and not plan.get("action_invocations")
+        and plan.get("resource_drift", []) == []
+        and plan.get("deferred_changes", []) == []
+        and plan.get("action_invocations", []) == []
     )
+    variables = plan.get("variables")
+    _require(isinstance(variables, dict))
+    candidate_input = variables.get("api_candidate_revision_suffix")
+    _require(isinstance(candidate_input, dict) and candidate_input.get("value") == revision_suffix)
     outputs = plan.get("output_changes", {})
     _require(isinstance(outputs, dict))
     for change in outputs.values():
@@ -152,28 +170,24 @@ def validate_staging_plan(
         seen.add(address)
         change = row.get("change")
         _require(isinstance(change, dict) and "importing" not in change)
-        if address == "azurerm_container_app.api":
+        if address == _API_ADDRESS:
             target = change
-            _require(row.get("mode") == "managed" and row.get("type") == "azurerm_container_app")
+            _require(
+                row.get("mode") == "managed"
+                and row.get("type") == "azurerm_container_app"
+                and row.get("provider_name") == _AZURERM
+            )
             _require(change.get("actions") == ["update"])
         else:
             _require(change.get("actions") == ["no-op"])
     _require(target is not None)
     assert target is not None
-    _require("after_unknown" in target and not _unknown(target["after_unknown"]))
+    unknown = target.get("after_unknown")
+    _require(isinstance(unknown, dict) and not _unknown(unknown))
     before = copy.deepcopy(target.get("before"))
     after = copy.deepcopy(target.get("after"))
     _require(isinstance(before, dict) and isinstance(after, dict))
-    _require(before.get("id") == resource_id and after.get("id") == resource_id)
-    _require(before.get("revision_mode") == after.get("revision_mode") == "Multiple")
-    route = _one(_one(after.get("ingress")).get("traffic_weight"))
-    _require(
-        route.get("revision_suffix") == serving_revision[len(prefix) :]
-        and route.get("latest_revision") is False
-        and type(route.get("percentage")) is int
-        and route["percentage"] == 100
-        and not route.get("label")
-    )
+    _require_serving_values(before, resource_id, serving_suffix)
     old_template = _one(before.get("template"))
     new_template = _one(after.get("template"))
     old_container = _one(old_template.get("container"))

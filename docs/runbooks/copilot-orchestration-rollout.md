@@ -467,11 +467,18 @@ the wrapper accepts only local plan archives, inspects the private copy it
 will replay, and checks the configured suffix separately from provider-computed
 state. This check does not authenticate arbitrary plan sources.
 
-Offline schema and configuration validation with the locked providers
-does not qualify real plan/state representations, including AzureRM's
-provider-computed template suffix on existing revisions. Before live
-enablement, verify those representations and rehearse postconditions and
-recovery under separate authorization. The disabled
+An offline `terraform test -json -verbose` probe with `mock_provider`
+and the locked AzureRM 5.2.0 schema rendered a serving state with a
+mock-computed template suffix, an in-place candidate template update
+with unchanged pinned ingress, and unknown nested fields on an empty-state
+create. The staging guard now requires the existing state and the plan's
+prior object to identify the same pinned serving revision, and checks the
+saved input against the planned candidate suffix. An empty, ambiguous, or
+drifted state or any unknown value on the API update stays on HOLD.
+The mock emits rendering events, not a replayable saved plan, and does not
+exercise AzureRM refresh or update against Azure. Before live enablement,
+verify real saved-plan and state representations and rehearse postconditions
+and recovery under separate authorization. The disabled
 entry point cannot create a marker or initiate a candidate write. Ordinary
 wrapper commands remain available on an
 uncommissioned host or with a valid idle journal; on a commissioned host

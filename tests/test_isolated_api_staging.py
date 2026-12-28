@@ -90,9 +90,9 @@ def staged(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict:
     (tmp_path / "before.json").write_text(json.dumps({"value": revisions[:1]}), encoding="utf-8")
     (tmp_path / "after.json").write_text(json.dumps({"value": revisions}), encoding="utf-8")
     (tmp_path / "plan.json").write_text(json.dumps(_plan()), encoding="utf-8")
-    (tmp_path / "state.json").write_text(json.dumps({
-        "format_version": "1.0", "values": {"root_module": {"resources": []}},
-    }), encoding="utf-8")
+    (tmp_path / "state.json").write_text(
+        json.dumps(_state_with_suffix("serving")), encoding="utf-8"
+    )
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir()
     executable = f"""#!{sys.executable} -I

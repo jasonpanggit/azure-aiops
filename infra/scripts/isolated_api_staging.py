@@ -269,7 +269,11 @@ def _stage(journal: Journal, window_path: str, variable_args: list[str]) -> None
     _check(input(f"Type {CONFIRMATION}: ") == CONFIRMATION, "operator did not confirm the window")
     _same_window(window_path, window_hash)
     state_hash = journal.state_hash()
-    validate_unstaged_state(_json(_run(["terraform", "show", "-json", str(journal.state)])))
+    validate_unstaged_state(
+        _json(_run(["terraform", "show", "-json", str(journal.state)])),
+        resource_id=resource_id,
+        serving_revision=window["serving_revision"],
+    )
     pre_app, pre_revisions = _observe(resource_id)
     base = _serving_template(pre_app, pre_revisions, window["serving_revision"])
     expected = _candidate_template(base, window["candidate_suffix"], window["candidate_image"])
