@@ -72,7 +72,7 @@ historical checkboxes are not a reconciled completion percentage.
 - [x] **Phase 8: Resource Identity Plane** - Extend inventory to own complete resource identity — all types, containment hierarchy, raw properties, and watermarks — so semantic consumers stop querying ARG for resource identity and consume inventory for graph construction, relationship modelling, and semantic traversal.
 - [x] **Phase 9: Consumer Pivot** - Repoint API providers, agent queries, and affected web pages at the inventory read port so the UI is powered by unified inventory.
 - [ ] **Phase 03.7: Fabric Publication Decoupling and Query Scale** - Dev work closed; formal release and production gates remain open.
-- [ ] **Phase 03.8: Native Fabric IQ Adoption (INSERTED)** - Convert the Fabric IQ-ready ontology, Data Agent items and governed specialist tools into measured native Fabric IQ consumption, preserving inventory authority and deterministic fallback; planning imported, no plan executed.
+- [ ] **Phase 03.8: Native Fabric IQ Adoption (INSERTED)** - Convert the Fabric IQ-ready ontology, Data Agent items and governed specialist tools into measured native Fabric IQ consumption, preserving inventory authority and deterministic fallback; 2 of 39 plans executed offline (01, 15), live and approval-consuming work held.
 - [ ] **Phase 13.1: Agent-led Ontology Maintenance (INSERTED; formerly numbered Phase 14)** - Agent-led, evidence-grounded ontology maintenance with measured admission and a fenced publisher; 5 of 6 plans executed offline, live acceptance blocked.
 - [ ] **Phase 14: Fabric-Native Read Model** - Compute silver/gold and inventory aggregates with Fabric materialized lake views and serve them only through SQL analytics endpoint views.
 - [ ] **Phase 15: Transactional State on Fabric SQL Database** - Move web-driven mutable state from OneLake JSON documents to a Fabric SQL database with real transactions, starting with inventory operator state.
@@ -806,7 +806,7 @@ Plans:
 **Goal:** Make Operations Copilot the single governed reasoning orchestrator across the web experience, with consistent page context, complete specialist/tool parity, cited cross-domain synthesis, and measurable behavior.
 **Requirements**: COP-01, COP-02, COP-03, COP-04, COP-05
 **Depends on:** Phase 10
-**Plans:** 16 plans
+**Plans:** 16 plans; 15 have summaries (11-12 has only a `11-12-CONTINUATION.md`) and no `11-VERIFICATION.md` exists, so Phase 11 does not satisfy Phase 03.8's prerequisite check.
 
 Plans:
 
@@ -869,7 +869,7 @@ Plans:
 **Goal:** Keep the Fabric ontology current without an open browser or manual Sync click by running durable, incremental discovery on a schedule, using a scoped Microsoft Foundry agent to propose evidence-backed relationships, and publishing only relationships that pass deterministic governance, validation, concurrency, and audit controls.
 **Requirements**: AUTO-ONT-01, AUTO-ONT-02, AUTO-ONT-03, AUTO-ONT-04, AUTO-ONT-05, AUTO-ONT-06, AUTO-ONT-07
 **Depends on:** Phase 10, Phase 12
-**Plans:** 19/22 plans executed
+**Plans:** 19/22 plans executed (20 summary files exist, but `13-20-SUMMARY.md` is contradicted by `13-VERIFICATION.md`; 13-21 and 13-22 have none). `13-VERIFICATION.md` is `gaps_found`, so Phase 13 does not satisfy Phase 03.8's prerequisite check.
 **Targeted review artifacts:** 1 (`13-07-TARGETED-PLAN.md`; review-only and excluded from the 22 numbered-plan denominator)
 
 Plans:
@@ -924,11 +924,11 @@ The [delivery reconciliation](phases/03.7-fabric-publication-decoupling-and-quer
 **Goal:** Convert the existing Fabric IQ-ready ontology, Data Agent items, and governed specialist tools into measured native Fabric IQ consumption for topology/blast-radius and policy context, while preserving inventory authority and deterministic fallback.
 **Requirements:** FIQ-01, FIQ-02, FIQ-03, FIQ-04
 **Depends on:** Phase 03.7, Phase 11, Phase 13
-**Plans:** 39 plans, none executed (no summary files exist)
+**Plans:** 39 plans; 2 have summaries (03.8-01 and 03.8-15, offline only) and 37 do not. No VERIFICATION file exists; nothing in this phase is accepted.
 
-Status: the planning history was recovered from an earlier working branch (recovery batch R-01) and is imported unchanged under `.planning/phases/03.8-native-fabric-iq-adoption/`. This entry asserts no execution and no acceptance. The prerequisite verifier hashes the summary and verification files of this phase and, for live evidence, the plan file of each summarized plan, so these files must not be edited casually.
+Status: the planning history was recovered from an earlier working branch (recovery batch R-01) and is imported under `.planning/phases/03.8-native-fabric-iq-adoption/`. On 2026-12-24 the owner amended Plan 01 to start 03.8 **offline only** while 03.7 is set aside for dev and Phases 11 and 13 are not closed (see `03.8-01-PLAN.md`, `owner_amendment`). That amendment authorizes tests, the validator and the schema registry; it creates no dependency receipt and authorizes no cloud, Azure, Fabric, Foundry or Entra mutation. The prerequisite verifier hashes the summary and verification files of this phase and, for live evidence, the plan file of each summarized plan, so these files must not be edited casually.
 
-**Execution hold:** this phase is not eligible for autonomous or unattended execution. Some of its plans contain cloud-changing steps (for example Terraform apply of saved plans) that are gated by the cloud-change gate and need a signed owner approval and saved plan files; none of those approvals or artifacts are part of this recovery. Do not start these plans until 03.7 is reconciled and the owner explicitly schedules the phase.: Agent-led Ontology Maintenance (INSERTED)
+**Execution hold:** this phase is not eligible for autonomous or unattended execution. Some of its plans contain cloud-changing steps (for example Terraform apply of saved plans) that are gated by the cloud-change gate and need a signed owner approval and saved plan files; none of those approvals or artifacts exist. The five mutation verbs of `scripts/validate_native_fabric_live.py` accept only a passed dependency receipt or a scoped, signed, time-limited owner exception bound to one verb and one saved plan, and the final gate (Plan 14) accepts neither waiver: it needs 03.7, 11 and 13 to be unqualified `passed`. As of this entry none is: 03.7 has no VERIFICATION file and 11 of its 24 plans lack summaries; Phase 11 has no VERIFICATION file and 11-12 lacks a summary; Phase 13 is `gaps_found` and 13-21 and 13-22 lack summaries. The owner chose to keep 03.7 open (2026-12-29); live 03.8 work therefore needs a separately authorized owner exception per verb and saved plan.
 
 ### Phase 13.1: Agent-led Ontology Maintenance (INSERTED)
 
