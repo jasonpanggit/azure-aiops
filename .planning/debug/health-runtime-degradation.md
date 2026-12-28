@@ -3,7 +3,7 @@ status: diagnosed
 outcome: ABANDONED
 terminal: true
 blocked_on: request-correlated handler branch evidence
-trigger: "Please triage a separate live Health runtime degradation reported by UI during read-only release374 closure18:32–18:34Z. Initial /resource-health rendered5resources,0responses/CPU,5failed each 'Resource health was not found'; insight 'Investigation continuity is temporarily unavailable'. No Retry/Refresh was used; transport/root cause not captured; retained artifacts are under /Users/jasonmba/.copilot/session-state/<redacted-guid>/files/ui-source-coverage/release374-live/. API remains release372; protected API config/image/jobs unchanged. No causal link to web-only release374 is established. Triage is read-only and diagnosis-only: no resource-health retry, refresh, write, deploy, or cloud mutation."
+trigger: "Please triage a separate live Health runtime degradation reported by UI during read-only release374 closure18:32–18:34Z. Initial /resource-health rendered5resources,0responses/CPU,5failed each 'Resource health was not found'; insight 'Investigation continuity is temporarily unavailable'. No Retry/Refresh was used; transport/root cause not captured; retained artifacts are under ~/.copilot/session-state/<redacted-guid>/files/ui-source-coverage/release374-live/. API remains release372; protected API config/image/jobs unchanged. No causal link to web-only release374 is established. Triage is read-only and diagnosis-only: no resource-health retry, refresh, write, deploy, or cloud mutation."
 created: 2026-10-24T02:35:37+08:00
 updated: 2026-10-24T02:49:00+08:00
 ---

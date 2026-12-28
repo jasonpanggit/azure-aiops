@@ -9,7 +9,14 @@ import pytest
 
 from ontology_discovery import maintenance_release as releases
 from scripts.validate_ontology_agent_maintenance import verify_saved_bundle
+from tests.synthetic_deployment_target import DEPLOYMENT_ENV
 from tests.test_ontology_maintenance_release_evidence import qualified_live_authority
+
+
+@pytest.fixture(autouse=True)
+def deployment_target(monkeypatch):
+    for key, value in DEPLOYMENT_ENV.items():
+        monkeypatch.setenv(key, value)
 
 
 @pytest.mark.parametrize(

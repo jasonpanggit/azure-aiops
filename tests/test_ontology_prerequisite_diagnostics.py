@@ -8,6 +8,13 @@ from pathlib import Path
 import pytest
 
 from scripts import validate_ontology_agent_maintenance as cli
+from tests.synthetic_deployment_target import DEPLOYMENT_ENV
+
+
+@pytest.fixture(autouse=True)
+def deployment_target(monkeypatch):
+    for key, value in DEPLOYMENT_ENV.items():
+        monkeypatch.setenv(key, value)
 
 
 def _corpus(tmp_path: Path) -> Path:

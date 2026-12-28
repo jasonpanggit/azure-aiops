@@ -21,6 +21,7 @@ from ontology_discovery.maintenance_admission import (
 from ontology_discovery.maintenance_materialization import (
     CandidateGenerationMaterializer,
 )
+from tests.synthetic_deployment_target import DEPLOYMENT_ENV
 from tests.test_ontology_maintenance_admission import authority  # noqa: F401
 from tests.test_ontology_maintenance_materialization import Real
 from tests.test_ontology_maintenance_publication import active, dispatched
@@ -33,6 +34,12 @@ from tests.test_ontology_maintenance_writer_evidence import (
     _rehash,
     _setup,
 )
+
+
+@pytest.fixture(autouse=True)
+def deployment_target(monkeypatch):
+    for key, value in DEPLOYMENT_ENV.items():
+        monkeypatch.setenv(key, value)
 
 
 def _change_same_metadata(path):
