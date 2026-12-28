@@ -32,6 +32,13 @@ direction; formal release and production gates remain open. See the
 [closeout record](phases/03.7-fabric-publication-decoupling-and-query-scale/03.7-RECONCILIATION.md#dev-only-closeout-2026-12-27).
 This does not advance Phase 4 or satisfy its entry gates.
 
+**Phase 03.7/03.8 closure decision (2026-12-29):** the owner chose to keep 03.7
+open. Phase 03.8 proceeds offline only (2 of 39 plans have summaries: 01 and 15;
+no VERIFICATION file). Its final gate needs Phases 03.7, 11 and 13 each with an
+unqualified `status: passed` verification; none has one today, and no waiver
+covers the final gate. Live 03.8 steps need a separately authorized, scoped and
+signed owner exception per verb and saved plan. See the 03.8 entry in `ROADMAP.md`.
+
 | Work item | Confirmed state | Completion condition |
 |---|---|---|
 | Publisher recovery | Deployed and manually run successfully: inventory, 204 broad-domain tables, shared-home Gold activation, and graph refresh completed. | Achieved for that execution, not a general scale qualification. |
