@@ -223,7 +223,9 @@ def test_commented_out_credentials_in_backend_config_are_allowed(
 
 
 @pytest.mark.parametrize("command", ["plan", "destroy", "import", "output", "init"])
-@pytest.mark.parametrize("variable", ["TF_CLI_ARGS", "TF_CLI_ARGS_init"])
+@pytest.mark.parametrize(
+    "variable", ["TF_CLI_ARGS", "TF_CLI_ARGS_init", "TF_CLI_ARGS_state_list"]
+)
 def test_terraform_environment_arguments_are_refused_for_every_command(
     tmp_path: Path, command: str, variable: str
 ) -> None:
@@ -418,3 +420,21 @@ def test_validate_on_a_fresh_checkout_initializes_without_a_backend(
 
     assert result.returncode == 0, result.stderr
     assert _calls(environment, "init") == ["init -backend=false -input=false"]
+
+
+def test_legacy_state_scan_stops_at_the_saved_plan_boundary(tmp_path: Path) -> None:
+    script, environment = _workspace(tmp_path)
+    plan = script.parents[1] / "terraform" / "-state=plan"
+    plan.write_text("synthetic plan", encoding="utf-8")
+
+    result = _run(script, environment, "apply", "--", "-state=plan")
+
+    assert "remote Terraform backend" not in result.stderr
+
+
+def test_legacy_state_scan_ignores_option_values(tmp_path: Path) -> None:
+    script, environment = _workspace(tmp_path)
+
+    result = _run(script, environment, "plan", "-var", "-state=x")
+
+    assert "remote Terraform backend" not in result.stderr

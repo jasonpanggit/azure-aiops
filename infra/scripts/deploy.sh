@@ -289,7 +289,7 @@ reject_terraform_cli_args() {
     *) names+=(TF_CLI_ARGS_plan TF_CLI_ARGS_apply TF_CLI_ARGS_show TF_CLI_ARGS_output) ;;
   esac
   # State commands can inject backend or legacy state options; reject them too.
-  names+=(TF_CLI_ARGS_state)
+  names+=(TF_CLI_ARGS_state TF_CLI_ARGS_state_list)
   for name in "${names[@]}"; do
     if [[ -n "${!name:-}" ]]; then
       echo "deploy: ${name} is not supported for this operation; pass arguments explicitly." >&2
@@ -301,9 +301,15 @@ reject_terraform_cli_args() {
 # Legacy local-state options are silently ignored or misapplied with a remote
 # backend, so an operator could believe they act on a different state.
 reject_legacy_state_args() {
-  local argument
+  local argument flag skip_value=0
 
   for argument in "$@"; do
+    if [[ "${skip_value}" == "1" ]]; then
+      skip_value=0
+      continue
+    fi
+    # Everything after -- is a saved plan path, not an option.
+    [[ "${argument}" == "--" ]] && return 0
     case "${argument}" in
       -state|-state=*|--state|--state=*|\
       -state-out|-state-out=*|--state-out|--state-out=*|\
@@ -312,6 +318,14 @@ reject_legacy_state_args() {
         return 1
         ;;
     esac
+    if [[ "${argument}" == -?* && "${argument}" != *=* ]]; then
+      flag="${argument#-}"
+      flag="${flag#-}"
+      case "${flag}" in
+        var|var-file|target|replace|invoke|parallelism|lock-timeout|policies|generate-config-out|out|config)
+          skip_value=1 ;;
+      esac
+    fi
   done
 }
 

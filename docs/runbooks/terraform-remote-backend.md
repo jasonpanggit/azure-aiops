@@ -177,7 +177,12 @@ export AIOPS_TF_BACKEND_CONFIG=/absolute/protected/backend.hcl
 terraform -chdir=infra/terraform init -migrate-state -backend-config="$AIOPS_TF_BACKEND_CONFIG"
 ```
 
-Do not start step 4 until the backup hash is recorded and verified. Answer `yes`
+Do not start step 4 until the backup hash is recorded and verified, and until the
+staging journal is idle. The migration commands call Terraform directly, so they do not
+pass through `deploy.sh`'s journal check: run
+`python3 -I infra/scripts/staging_journal.py require-idle` first (no output and exit 0
+when there is no commissioned journal or it is idle) and stop for reconciliation if it
+reports a pending or unsafe journal. Answer `yes`
 only to copy the existing local state to the new backend. Run this in exactly one
 checkout.
 
@@ -285,7 +290,9 @@ until the staging redesign decides its disposition.
 ## Impact on other work
 
 Any other script that runs `terraform init` or plan against `infra/terraform` needs the
-same backend configuration after this lands, must not pass `-state`/`-state-out`/`-backup`
-(refused by `deploy.sh`), is subject to the Entra-only and non-empty-state guards, and
-should go through the `terraform_init` helper in `deploy.sh` rather than calling
+same backend configuration after this lands and must not pass `-state`/`-state-out`/`-backup`.
+Scripts that go through `deploy.sh` get the Entra-only, legacy-flag and non-empty-state
+guards and the journal check; scripts or commands that call Terraform directly (including
+the migration steps above) get none of them and must apply equivalent checks themselves.
+Prefer going through `deploy.sh` and its `terraform_init` helper over calling
 `terraform init -input=false` directly.
