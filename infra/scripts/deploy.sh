@@ -462,6 +462,17 @@ for checkout in checkouts:
     if resolved == checkout or resolved.startswith(checkout + os.sep):
         fail(f"the Terraform state path {resolved} is inside the checkout {checkout}; use a path outside every checkout.")
 
+# Also refuse any other git checkout (for example an independent clone), where
+# `git add` could pick the state up.
+ancestor = resolved_dir
+while True:
+    if os.path.lexists(os.path.join(ancestor, ".git")):
+        fail(f"the Terraform state path {resolved} is inside the git checkout {ancestor}; use a directory outside every git checkout.")
+    parent = os.path.dirname(ancestor)
+    if parent == ancestor:
+        break
+    ancestor = parent
+
 dir_stat = os.stat(resolved_dir)
 if dir_stat.st_uid != os.geteuid() or dir_stat.st_mode & 0o077:
     fail(f"state directory {resolved_dir} must be owned by you and owner-only (chmod 700).")
@@ -510,15 +521,21 @@ init_skips_backend() {
 }
 
 reject_backend_config_args() {
-  local argument
+  local argument backend_flags=0
   for argument in "$@"; do
     case "${argument}" in
       -backend-config|-backend-config=*|--backend-config|--backend-config=*)
         echo "deploy: ${argument%%=*} is not supported; set AIOPS_TF_STATE_PATH or backend.local.hcl instead." >&2
         return 1
         ;;
+      -backend|--backend|-backend=*|--backend=*) backend_flags=$((backend_flags + 1)) ;;
     esac
   done
+  # Terraform takes the last -backend value, so a repeated flag could undo -backend=false.
+  if [[ "${backend_flags}" -gt 1 ]]; then
+    echo "deploy: pass -backend at most once." >&2
+    return 1
+  fi
 }
 
 prepare_local_state() {
@@ -599,7 +616,22 @@ require_migrated_state() {
 # Hashed, timestamped copy of the state before any state-changing command. The
 # newest AIOPS_TF_BACKUP_KEEP (default 20) copies are kept in backups/ next to
 # the state file. Restore: docs/runbooks/terraform-local-state.md.
+#
+# It first takes an advisory lock for the rest of this deploy.sh run, so two
+# deploy.sh writers on this machine cannot interleave between the backup and
+# Terraform's own state lock. It does not stop direct `terraform` runs.
+lock_state_for_writing() {
+  local lock_file="$(dirname "${state_path}")/.deploy.lock"
+
+  exec 8>"${lock_file}"
+  if ! python3 -I -c 'import fcntl; fcntl.flock(8, fcntl.LOCK_EX | fcntl.LOCK_NB)' 2>/dev/null; then
+    echo "deploy: another deploy.sh state-changing command holds ${lock_file}; wait for it to finish." >&2
+    return 1
+  fi
+}
+
 backup_state() {
+  lock_state_for_writing
   if [[ ! -f "${state_path}" ]]; then
     echo "deploy: no state file at ${state_path} yet; nothing to back up."
     return 0
@@ -648,9 +680,16 @@ with open(target, "rb") as handle:
         fail(f"state backup {target} does not match the state hash; aborting.")
 
 pattern = re.compile(re.escape(base) + r"\.\d{8}T\d{6}Z\.[0-9a-f]{64}")
-backups = sorted(name for name in os.listdir(directory) if pattern.fullmatch(name))
-for name in backups[:-keep]:
+others = sorted(
+    name
+    for name in os.listdir(directory)
+    if pattern.fullmatch(name) and os.path.join(directory, name) != target
+)
+# The backup just taken is always the newest, whatever its timestamp ordering.
+for name in others[: max(len(others) + 1 - keep, 0)]:
     os.unlink(os.path.join(directory, name))
+if not os.path.isfile(target):
+    fail(f"state backup {target} was removed during pruning; aborting.")
 print(f"deploy: state backed up to {target}")
 PY
 }
@@ -672,8 +711,8 @@ fi
 case "${command}" in
   plan|apply|destroy|import|output) prepare_local_state ;;
   init)
+    reject_backend_config_args "$@"
     if ! init_skips_backend "$@"; then
-      reject_backend_config_args "$@"
       prepare_local_state
     fi
     ;;

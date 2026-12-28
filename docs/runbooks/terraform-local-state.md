@@ -52,36 +52,42 @@ step is performed by the operator; the repository change does not do it.** Do no
 the file with tools that print values; compare hashes, serial and lineage only.
 
 Nobody may run `apply`, `destroy` or `import` against this root from any checkout
-between the hash in step 1 and the verification in step 3.
+between step 1 and the verification in step 3. Run it as one script (`bash -euo pipefail`
+semantics, as the subshell below) so any failed check aborts before the old state is archived.
 
 ```bash
+(
 set -euo pipefail
 umask 077
 src=/absolute/path/to/old-checkout/infra/terraform/terraform.tfstate
-dest="$HOME/.aiops/terraform/dev/terraform.tfstate"
+dest_dir="$HOME/.aiops/terraform/dev"
+dest="$dest_dir/terraform.tfstate"
 
 # 1. Record the source hash, serial and lineage.
-shasum -a 256 "$src" | tee "$dest.source.sha256"
+src_hash="$(shasum -a 256 "$src" | cut -d' ' -f1)"
+echo "source sha256: $src_hash"
 python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print("serial",d["serial"],"lineage",d["lineage"],"resources",len(d.get("resources",[])))' "$src"
 
-# 2. Copy (not move) and tighten permissions.
-test ! -e "$dest"                      # never overwrite an existing fixed state
-cp -p "$src" "$dest" && chmod 600 "$dest"
+# 2. Copy (not move) without ever overwriting an existing fixed state.
+test ! -e "$dest"
+cp -p -n "$src" "$dest" && chmod 600 "$dest"
 
-# 3. Verify: the destination hash must equal the recorded source hash.
-shasum -a 256 "$dest"
-echo "expected: $(cut -d' ' -f1 "$dest.source.sha256")"
-shasum -a 256 "$src"                   # source unchanged since step 1
+# 3. Verify programmatically; any mismatch aborts here, before anything is archived.
+[ "$(shasum -a 256 "$dest" | cut -d' ' -f1)" = "$src_hash" ] || { echo "MISMATCH: destination differs from source" >&2; exit 1; }
+[ "$(shasum -a 256 "$src"  | cut -d' ' -f1)" = "$src_hash" ] || { echo "MISMATCH: source changed during the copy" >&2; exit 1; }
+echo "verified: destination hash equals source hash"
 
-# 4. Archive the old checkout's state files so no stale second copy remains.
-install -d -m 700 "$HOME/.aiops/terraform/dev/archive"
-mv /absolute/path/to/old-checkout/infra/terraform/terraform.tfstate* "$HOME/.aiops/terraform/dev/archive/"
+# 4. Archive the old checkout's state files (no overwrite) so no stale second copy remains.
+install -d -m 700 "$dest_dir/archive"
+stamp="$(date -u +%Y%m%dT%H%M%SZ)"
+install -d -m 700 "$dest_dir/archive/$stamp"
+for f in "$(dirname "$src")"/terraform.tfstate*; do mv -n "$f" "$dest_dir/archive/$stamp/"; done
+)
 ```
 
 Step 4 matters: `deploy.sh` refuses to run while `infra/terraform/terraform.tfstate*`
 exists in a checkout, because the implicit local backend would otherwise prefer that
-stale file. Stop and investigate if the hashes differ. Keep the archive until the next
-apply through the fixed path has succeeded.
+stale file. Keep the archive until the next apply through the fixed path has succeeded.
 
 An old checkout that still has a `.terraform/` from before this change is re-initialized
 with `infra/scripts/deploy.sh init -reconfigure`.
@@ -106,16 +112,18 @@ Covered offline by `tests/test_terraform_local_state.py` against a fake Terrafor
 
 - **One fixed, safe path.** The state path (from `AIOPS_TF_STATE_PATH`, or the single
   `path` setting of `AIOPS_TF_BACKEND_CONFIG` / `infra/terraform/backend.local.hcl`) must be
-  absolute, free of `..`, and not inside this checkout or any other worktree of this
-  repository (symlinks are resolved first). Its directory must exist, be yours and have no
+  absolute, free of `..`, and not inside this checkout, any other worktree of this
+  repository or any directory that has a `.git` ancestor (symlinks are resolved first).
+  Its directory must exist, be yours and have no
   group/other access (0700); an existing state file must be a regular file, not a symlink,
   yours, 0600. Terraform runs with `umask 077` so files it creates are owner-only.
   A config file may contain only that one `path` setting.
 - **Initialized for that path.** Initialized means `<TF_DATA_DIR or .terraform>/terraform.tfstate`
   records the local backend at exactly this path (not another path, not another backend
   type, no `workspace_dir`); otherwise `deploy.sh` stops and asks for
-  `deploy.sh init -reconfigure`. `deploy.sh init` always passes the path itself and
-  refuses `-backend-config`. `init -backend=false`, `validate` and `fmt` need no state path.
+  `deploy.sh init -reconfigure`. `deploy.sh init` always passes the path itself and refuses
+  `-backend-config` and a
+  repeated `-backend` flag. `init -backend=false`, `validate` and `fmt` need no state path.
 - **Non-empty state gate** before `plan`, `apply` and `destroy`: `terraform state list`
   must return at least one address (an absent file counts as empty).
   `AIOPS_TF_EXPECTED_STATE_ADDRESS=<address>` additionally requires that resource.
@@ -125,13 +133,22 @@ Covered offline by `tests/test_terraform_local_state.py` against a fake Terrafor
   plan/apply/destroy/import/output; `-lock=false` is refused for apply/destroy/import;
   `TF_CLI_ARGS*` is refused; a non-default workspace (`TF_WORKSPACE` or
   `.terraform/environment`) is refused because it moves state under the checkout.
-- **Backup before every write.** Before `apply`, `destroy` and `import`, a copy of the
-  state is written to `backups/` next to the state file, named
+- **Backup before every write, under a wrapper lock.** Before `apply`, `destroy` and `import`,
+  `deploy.sh` takes an advisory lock (`.deploy.lock` in the state directory, held for the rest
+  of the run) so two `deploy.sh` writers cannot interleave, then writes a copy of the
+  state to `backups/` next to the state file, named
   `terraform.tfstate.<UTC timestamp>.<sha256 of the content>`, mode 0600 in a 0700
   directory, re-read and hash-checked; if that fails, the command stops before
-  Terraform. The newest `AIOPS_TF_BACKUP_KEEP` (default 20) are kept. A staged API
-  release runs several Terraform applies inside one `deploy.sh apply`; only the state
-  before the first is backed up.
+  Terraform. The newest `AIOPS_TF_BACKUP_KEEP` (default 20) are kept, and the backup just
+  taken is never pruned. A staged API release runs several Terraform applies inside one
+  `deploy.sh apply`; only the state before the first is backed up.
+
+**Known limitation: saved plans.** `terraform apply <planfile>` uses the backend recorded
+inside the plan, not the checkout's. The path checks above cover the checkout's backend
+only, so a saved plan created against a different state path is not caught, and the backup
+is of the configured state, not necessarily the plan's. Apply only plans created by
+`deploy.sh plan -out=...` in a checkout initialized for the fixed path, and keep them in
+protected storage (plans embed prior state). A mechanical binding check is not implemented.
 
 ## Backup and restore
 

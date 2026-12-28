@@ -10,6 +10,7 @@ when Terraform is not installed.
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import re
@@ -220,6 +221,18 @@ def test_symlink_into_the_checkout_is_resolved_and_refused(
     assert "inside the checkout" in result.stderr
 
 
+def test_state_path_inside_another_git_clone_is_refused(workspace: _Workspace) -> None:
+    clone = workspace.tmp_path / "other-clone"
+    (clone / ".git").mkdir(parents=True)
+    _point_at(workspace, make_state_path(clone))
+
+    result = workspace.run("plan")
+
+    assert result.returncode != 0
+    assert "git checkout" in result.stderr
+    assert _terraform_log(workspace.environment) == ""
+
+
 def test_state_path_with_parent_components_is_refused(workspace: _Workspace) -> None:
     _point_at(workspace, workspace.state.parent / ".." / "tf-state" / "terraform.tfstate")
 
@@ -425,6 +438,26 @@ def test_init_without_a_backend_needs_no_state_path(fresh: _Workspace) -> None:
 
     assert result.returncode == 0, result.stderr
     assert fresh.calls("init") == ["init -backend=false"]
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ("-backend=false", "-backend=true"),
+        ("-backend=false", "-backend=true", "-backend-config=path=/x"),
+        ("-backend=false", "-backend-config=path=/x"),
+        ("-backend=true", "-backend=false"),
+    ],
+)
+def test_conflicting_init_backend_flags_cannot_bypass_the_guards(
+    fresh: _Workspace, arguments: tuple[str, ...]
+) -> None:
+    fresh.environment.pop("AIOPS_TF_STATE_PATH")
+
+    result = fresh.run("init", *arguments)
+
+    assert result.returncode != 0
+    assert not fresh.calls("init")
 
 
 @pytest.mark.parametrize("command", ["fmt", "validate"])
@@ -688,6 +721,37 @@ def test_invalid_backup_retention_stops_before_apply(
     assert result.returncode != 0
     assert "AIOPS_TF_BACKUP_KEEP" in result.stderr
     assert not workspace.calls("apply")
+
+
+def test_a_concurrent_deploy_writer_is_refused_before_backup(
+    workspace: _Workspace,
+) -> None:
+    lock_path = workspace.state.parent / ".deploy.lock"
+    with lock_path.open("w") as held:
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+        result = workspace.run(*APPLY)
+
+    assert result.returncode != 0
+    assert "holds" in result.stderr
+    assert not workspace.calls("apply")
+    assert _backup_files(workspace) == []
+
+
+def test_the_new_backup_survives_pruning_with_retention_one(
+    workspace: _Workspace,
+) -> None:
+    workspace.backups.mkdir(mode=0o700)
+    future = workspace.backups / f"terraform.tfstate.20990101T000000Z.{'f' * 64}"
+    future.write_text("odd clock", encoding="utf-8")
+    workspace.environment["AIOPS_TF_BACKUP_KEEP"] = "1"
+
+    result = workspace.run(*APPLY)
+
+    assert result.returncode == 0, result.stderr
+    (remaining,) = _backup_files(workspace)
+    assert remaining != future
+    assert remaining.read_bytes() == workspace.state.read_bytes()
 
 
 def test_unsafe_backup_directory_stops_before_apply(workspace: _Workspace) -> None:
