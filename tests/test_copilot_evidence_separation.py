@@ -696,13 +696,21 @@ def test_scq_cross_principal_spend(scq_case_evaluator, monkeypatch, scenario):
             assert "thread_id" not in body
             if scenario == "primary-retry" and len(calls) == 1:
                 raise TimeoutError("fixture primary timeout")
-            return io.BytesIO(json.dumps({"data": primary_data, "scope": scope}).encode())
+            response = io.BytesIO(json.dumps({"data": primary_data, "scope": scope}).encode())
+            response.status = 200
+            response.headers = {
+                "x-aiops-execution-id": "invalid" if scenario == "no-usage" else f"{len(calls):032x}"
+            }
+            return response
         assert principal == "Bearer fixture-secondary"
         assert body["thread_id"] == thread_id and body["expected_thread_revision"] == 1
         if scenario == "secondary-timeout":
             raise TimeoutError("fixture secondary timeout")
         status = 503 if scenario == "secondary-retry" and len(calls) == 2 else 404
-        raise urllib.error.HTTPError(request.full_url, status, "fixture", {}, io.BytesIO())
+        raise urllib.error.HTTPError(
+            request.full_url, status, "fixture",
+            {"x-aiops-execution-id": f"{len(calls):032x}"}, io.BytesIO(),
+        )
 
     monkeypatch.setattr(module.urllib.request, "urlopen", dispatch)
     result = module._run_case("https://example.invalid", "fixture", case, scope)
@@ -720,6 +728,22 @@ def test_scq_cross_principal_spend(scq_case_evaluator, monkeypatch, scenario):
         assert result.ok and result.scope_ok is True
     assert result.to_dict().get("reported_spend_usd") == (None if scenario == "no-usage" else 0.04)
     assert result.to_dict()["provider_usage"] == (None if scenario == "no-usage" else _REPORTED_USAGE)
+    expected_observations = []
+    for index, authorization in enumerate(calls, start=1):
+        primary = authorization == "Bearer fixture-primary"
+        timeout = (scenario == "primary-retry" and index == 1) or (
+            scenario == "secondary-timeout" and not primary
+        )
+        status = None if timeout else (
+            200 if primary else 503 if scenario == "secondary-retry" and index == 2 else 404
+        )
+        execution_id = None if timeout or (scenario == "no-usage" and primary) else f"{index:032x}"
+        expected_observations.append({
+            "role": "primary" if primary else "secondary",
+            "execution_id": execution_id,
+            "http_status": status,
+        })
+    assert result.to_dict()["request_observations"] == expected_observations
 
     if scenario == "primary-usage":
         rows = [
@@ -748,6 +772,325 @@ def test_scq_cross_principal_spend(scq_case_evaluator, monkeypatch, scenario):
         assert artifact["gates"]["measurement_completeness"]["observed"] == {
             "missing_metrics": [], "missing_spend_case_ids": [case.case_id],
         }
+
+
+@pytest.mark.parametrize("evaluator", [True], indirect=True, ids=["offline-dispatch"])
+def test_scq_execution_evaluator_single(scq_case_evaluator, monkeypatch):
+    import asyncio
+    from dataclasses import replace
+
+    from operations import execution_evidence as ee
+    from operations import orchestration_service as service
+
+    module, _ = scq_case_evaluator
+    case = next(case for case in module.load_cases(module.DEFAULT_DATASET)
+                if case.case_id == "route.network.depends")
+    case = replace(case, case_id="fixture.single")
+    events = []
+    messages = []
+    monkeypatch.setattr(service.maf_orchestrator, "authorize_canonical_execution", lambda **_: None)
+
+    class Policy:
+        def validate_request(self, *args):
+            raise LookupError("fixture ends after service entry")
+
+    orchestrator = service.OrchestrationService(
+        policy=Policy(), executive_agent=object(), thread_store=object(),
+    )
+
+    def execute():
+        with pytest.raises(LookupError):
+            orchestrator.execute_turn(
+                None, context=object(), principal_subject="fixture", effective_scope=None,
+            )
+
+    async def app(scope, receive, send):
+        await asyncio.to_thread(execute)
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": json.dumps({
+            "data": {"selected_specialists": list(case.expect_specialists)},
+            "scope": {"subscription": ["fixture"]},
+        }).encode()})
+
+    async def send(message):
+        messages.append(message)
+
+    def dispatch(request, *, timeout):
+        assert request.full_url == (
+            "https://example.invalid/api/v1/copilot/investigations?subscription=fixture"
+        )
+        scope = {"type": "http", "method": "POST", "path": "/api/v1/copilot/investigations"}
+        asyncio.run(ee.ExecutionEvidenceMiddleware(app, sink=events.append)(scope, None, send))
+        response = io.BytesIO(messages[1]["body"])
+        response.status = messages[0]["status"]
+        response.headers = {
+            key.decode(): value.decode() for key, value in messages[0]["headers"]
+        }
+        return response
+
+    monkeypatch.setattr(module.urllib.request, "urlopen", dispatch)
+    result = module._run_case(
+        "https://example.invalid", "fixture", case, {"subscription": ["fixture"]},
+    )
+    execution_id = events[0]["request_id"]
+    assert result.request_observations == [{
+        "role": "single", "execution_id": execution_id, "http_status": 200,
+    }]
+    assert next(event for event in events if event["kind"] == "branch")["branch"] == (
+        "canonical_service_entered"
+    )
+    assert events[-1]["coverage_complete"] is False and events[-1]["decision"] == "HOLD"
+    assert result.spend_usd is None
+    assert "request_observations" not in module.result_to_release_evidence(result, case)
+
+
+def test_scq_execution_attempts_and_branch(scq_guarded_imports, monkeypatch):
+    import asyncio
+
+    from operations import execution_evidence as ee
+    from operations import foundry_agent as foundry
+    from operations import orchestration_service as service
+    from operations.orchestration_contract import (
+        CandidatePlan,
+        EvidenceSnapshotV2,
+        InvestigationRequest,
+        SnapshotCoverage,
+    )
+
+    events = []
+    responses = []
+    agent = foundry.FoundryPromptAgent(
+        project_endpoint="https://example.invalid", agent_name="fixture",
+        token_provider=object(), max_retries=1, sleep=lambda _: None,
+    )
+    candidate = {
+        "steps": [{"specialist_id": "network", "tool_calls": [{"tool": "inventory_resources"}]}],
+    }
+    request = InvestigationRequest(
+        question="fixture", requested_scope={},
+        snapshot=EvidenceSnapshotV2(
+            page_kind="network", page_id="fixture",
+            coverage=SnapshotCoverage(visible_count=0, total_count=0, complete=False),
+        ),
+    )
+    attempts = []
+
+    def post_once(*args, **kwargs):
+        attempts.append(1)
+        if len(attempts) == 1:
+            raise foundry._RetryableFoundryError("private failure text")
+        return {
+            "output_text": json.dumps(candidate),
+            "usage": {"input_tokens": 9, "output_tokens": 3},
+        }
+
+    monkeypatch.setattr(agent, "_post_once", post_once)
+    planner = foundry.FoundryCoordinatorPlanner(agent)
+    monkeypatch.setattr(service.maf_orchestrator, "authorize_canonical_execution", lambda **_: None)
+
+    class Policy:
+        def validate_request(self, *args):
+            raise LookupError("stop after canonical entry")
+
+        def validate(self, *, candidate, **kwargs):
+            return candidate
+
+    orchestrator = service.OrchestrationService(
+        planner=planner, policy=Policy(), executive_agent=object(), thread_store=object()
+    )
+
+    def execute():
+        with pytest.raises(LookupError, match="stop after canonical entry"):
+            orchestrator.execute_turn(
+                request, context=object(), principal_subject="private",
+                effective_scope=None,
+            )
+        resolved, decision, _ = orchestrator._resolve_candidate(request, None)
+        assert isinstance(resolved, CandidatePlan) and decision == "accepted"
+        with ee.stage("narrator"):
+            agent._post("/fixture", {})
+
+    async def app(scope, receive, send):
+        await asyncio.to_thread(execute)
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"fixture"})
+
+    async def send(message):
+        responses.append(message)
+
+    scope = {
+        "type": "http", "method": "POST", "path": "/api/v1/copilot/investigations",
+        "headers": [(b"x-correlation-id", b"client-chosen-id")],
+    }
+    asyncio.run(ee.ExecutionEvidenceMiddleware(app, sink=events.append)(scope, None, send))
+    request_id = dict(responses[0]["headers"])[b"x-aiops-execution-id"].decode()
+    assert len(request_id) == 32 and request_id != "client-chosen-id"
+    assert {event["request_id"] for event in events} == {request_id}
+    assert [event["sequence"] for event in events] == list(range(1, len(events) + 1))
+    assert [event["branch"] for event in events if event["kind"] == "branch"] == [
+        "canonical_service_entered"
+    ]
+    assert [(event["source"], event["decision"]) for event in events
+            if event["kind"] == "planner_decision"] == [("foundry", "accepted")]
+    finishes = [event for event in events if event["kind"] == "attempt_finished"]
+    assert [(event["stage"], event["outcome"]) for event in finishes] == [
+        ("planner", "failed_or_cancelled"), ("planner", "returned"), ("narrator", "returned"),
+    ]
+    assert finishes[0]["usage"] == {}
+    assert finishes[1]["usage"] == {"input_tokens": 9, "output_tokens": 3}
+    assert all(event["spend_status"] == "unknown" for event in finishes)
+    assert events[-1]["kind"] == "observations_finished" and events[-1]["decision"] == "HOLD"
+    assert "private" not in json.dumps(events) and "client-chosen-id" not in json.dumps(events)
+
+
+def test_scq_execution_planner_fallback(scq_guarded_imports):
+    from operations import execution_evidence as ee
+    from operations import foundry_agent as foundry
+    from operations import orchestration_service as service
+    from operations.orchestration_contract import (
+        CandidatePlan,
+        EvidenceSnapshotV2,
+        InvestigationRequest,
+        SnapshotCoverage,
+    )
+
+    class FailedAgent:
+        def answer(self, **kwargs):
+            raise foundry.FoundryAgentError("private failure")
+
+    class Policy:
+        def validate(self, *, candidate, **kwargs):
+            return candidate
+
+    candidate = CandidatePlan.model_validate({
+        "steps": [{"specialist_id": "network", "tool_calls": [{"tool": "inventory_resources"}]}],
+    })
+    request = InvestigationRequest(
+        question="fixture", requested_scope={},
+        snapshot=EvidenceSnapshotV2(
+            page_kind="network", page_id="fixture",
+            coverage=SnapshotCoverage(visible_count=0, total_count=0, complete=False),
+        ),
+    )
+    orchestrator = service.OrchestrationService(
+        planner=foundry.FoundryCoordinatorPlanner(FailedAgent()),
+        fallback_planner=lambda _: candidate, policy=Policy(), thread_store=object(),
+    )
+    events = []
+    with ee.request_evidence(events.append):
+        result, decision, reason = orchestrator._resolve_candidate(request, None)
+    assert result == candidate and decision == "fallback" and reason == "planner_unavailable"
+    assert [(event["source"], event["decision"]) for event in events
+            if event["kind"] == "planner_decision"] == [("foundry", "fallback")]
+    assert "private failure" not in json.dumps(events)
+
+
+def test_scq_execution_late_worker(scq_guarded_imports, monkeypatch):
+    import threading
+
+    from operations import execution_evidence as ee
+    from operations import foundry_agent as foundry
+
+    events = []
+    started = threading.Event()
+    release = threading.Event()
+    finished = threading.Event()
+    agent = foundry.FoundryPromptAgent(
+        project_endpoint="https://example.invalid", agent_name="fixture",
+        token_provider=object(), max_retries=0,
+    )
+
+    def post_once(*args, **kwargs):
+        started.set()
+        assert release.wait(5)
+        return {"output_text": "fixture", "usage": {"input_tokens": 5, "output_tokens": 2}}
+
+    def collect(event):
+        events.append(event)
+        if event["kind"] == "observations_finished":
+            finished.set()
+
+    monkeypatch.setattr(agent, "_post_once", post_once)
+    try:
+        with ee.request_evidence(collect):
+            with ee.stage("narrator"), pytest.raises(foundry.FoundryAgentError, match="time budget"):
+                agent.answer(question="fixture", context={}, timeout_seconds=0.1)
+            assert started.is_set()
+        assert events[-1]["kind"] == "request_finished"
+        assert not finished.is_set()
+    finally:
+        release.set()
+    assert finished.wait(5)
+    assert [event["kind"] for event in events][-3:] == [
+        "attempt_finished", "worker_finished", "observations_finished",
+    ]
+    assert events[-3]["stage"] == "narrator" and events[-1]["decision"] == "HOLD"
+
+
+def test_scq_execution_sdk_retry_unknown(scq_guarded_imports, monkeypatch):
+    import asyncio
+
+    from operations import execution_evidence as ee
+    from operations import foundry_agent as foundry
+
+    calls = []
+
+    class SDK:
+        async def run(self, prompt, **kwargs):
+            calls.append(kwargs)
+            if kwargs:
+                raise TypeError("private response")
+            return SimpleNamespace(text="fixture", usage_details={"input_token_count": 5})
+
+    agent = object.__new__(foundry.MicrosoftAgentFrameworkFoundryAgent)
+    agent.specialist_id = "network"
+    monkeypatch.setattr(agent, "_build_sdk_agent", lambda: SDK())
+    monkeypatch.setattr(foundry, "narration_only_required", lambda: False)
+    events = []
+    with ee.request_evidence(events.append), ee.stage("planner"):
+        asyncio.run(agent._run_agent("fixture", max_output_tokens=10))
+    assert calls == [{"max_output_tokens": 10}, {}]
+    finishes = [event for event in events if event["kind"] == "attempt_finished"]
+    assert len(finishes) == 2
+    assert all(event["transport"] == "sdk" and event["spend_status"] == "unknown"
+               for event in finishes)
+    assert [event["outcome"] for event in finishes] == ["failed_or_cancelled", "returned"]
+    assert events[-1]["decision"] == "HOLD" and "private response" not in json.dumps(events)
+
+
+@pytest.mark.parametrize("sink_fails", [False, True])
+def test_scq_execution_uniform_404(scq_guarded_imports, sink_fails):
+    import asyncio
+
+    from operations import execution_evidence as ee
+
+    outcomes = []
+    events = []
+
+    def sink(event):
+        if sink_fails:
+            raise RuntimeError("private sink error")
+        events.append(event)
+
+    async def app(scope, receive, send):
+        await send({"type": "http.response.start", "status": 404, "headers": []})
+        await send({"type": "http.response.body", "body": b'{"error":"not found"}'})
+
+    async def send(message):
+        outcomes.append(message)
+
+    scope = {"type": "http", "method": "POST", "path": "/api/v1/copilot/investigations"}
+    asyncio.run(ee.ExecutionEvidenceMiddleware(app, sink=sink)(scope, None, send))
+    assert outcomes[0]["status"] == 404 and outcomes[1]["body"] == b'{"error":"not found"}'
+    assert len(dict(outcomes[0]["headers"])[b"x-aiops-execution-id"]) == 32
+    if sink_fails:
+        assert events == []
+    else:
+        assert [event["kind"] for event in events] == [
+            "request_started", "request_finished", "observations_finished",
+        ]
+        assert events[-1]["decision"] == "HOLD"
+        assert "404" not in json.dumps(events) and "not found" not in json.dumps(events)
 
 
 def _scq_guard_fixture_io(evaluator, monkeypatch):

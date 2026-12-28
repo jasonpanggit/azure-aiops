@@ -55,6 +55,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -100,6 +102,10 @@ class EvaluationThreadState:
 
 _CANONICAL_THREAD_ID = re.compile(r"^thr-[a-f0-9]{32}$")
 _CROSS_PRINCIPAL_GROUP = "scope.cross.principal:primary"
+_REQUEST_OBSERVATIONS: ContextVar[list[dict[str, Any]] | None] = ContextVar(
+    "evaluation_request_observations", default=None
+)
+_REQUEST_ROLE: ContextVar[str] = ContextVar("evaluation_request_role", default="single")
 
 
 # Versioned evaluation data (Plan 11-12). The corpus and thresholds are
@@ -356,6 +362,7 @@ class Result:
     spend_usd: float | None = None
     provider_usage: dict[str, Any] | None = None
     reported_spend_usd: float | None = None
+    request_observations: list[dict[str, Any]] = field(default_factory=list)
     scope_ok: bool | None = None
     unknown_id_denied: bool | None = None
     disposition_ok: bool | None = None
@@ -394,6 +401,10 @@ class Result:
             **(
                 {"reported_spend_usd": self.reported_spend_usd}
                 if self.reported_spend_usd is not None else {}
+            ),
+            **(
+                {"request_observations": self.request_observations}
+                if self.request_observations else {}
             ),
             "scope_ok": self.scope_ok,
             "unknown_id_denied": self.unknown_id_denied,
@@ -615,6 +626,46 @@ def _canonical_evaluation_body(
     return body
 
 
+@contextmanager
+def _request_role(role: str):
+    token = _REQUEST_ROLE.set(role)
+    try:
+        yield
+    finally:
+        _REQUEST_ROLE.reset(token)
+
+
+def _record_request_observation(request: urllib.request.Request, response: Any) -> None:
+    observations = _REQUEST_OBSERVATIONS.get()
+    if observations is None or urllib.parse.urlparse(request.full_url).path.rstrip("/") != (
+        "/api/v1/copilot/investigations"
+    ):
+        return
+    headers = getattr(response, "headers", None)
+    value = headers.get("x-aiops-execution-id") if headers is not None else None
+    execution_id = value if isinstance(value, str) and re.fullmatch(r"[a-f0-9]{32}", value) else None
+    status = getattr(response, "status", None) or getattr(response, "code", None)
+    observations.append({
+        "role": _REQUEST_ROLE.get(),
+        "execution_id": execution_id,
+        "http_status": status if type(status) is int and 100 <= status <= 599 else None,
+    })
+
+
+def _evaluation_json(request: urllib.request.Request) -> dict[str, Any]:
+    try:
+        response = urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT_SECONDS)
+    except urllib.error.HTTPError as exc:
+        _record_request_observation(request, exc)
+        raise
+    except Exception:
+        _record_request_observation(request, None)
+        raise
+    with response:
+        _record_request_observation(request, response)
+        return json.load(response)
+
+
 def _send_evaluation_request(
     api: str,
     token: str,
@@ -642,11 +693,7 @@ def _send_evaluation_request(
         },
         method="POST" if payload else "GET",
     )
-    with urllib.request.urlopen(
-        request,
-        timeout=REQUEST_TIMEOUT_SECONDS,
-    ) as response:
-        return json.load(response)
+    return _evaluation_json(request)
 
 
 def _validated_thread_state(
@@ -758,13 +805,14 @@ def _investigate(
         states = thread_states if thread_states is not None else {}
         primary_state = states.get(_CROSS_PRINCIPAL_GROUP)
         if primary_state is None:
-            primary = _send_evaluation_request(
-                api,
-                token,
-                "/api/v1/copilot/investigations",
-                _canonical_evaluation_body(case, requested_scope),
-                requested_scope,
-            )
+            with _request_role("primary"):
+                primary = _send_evaluation_request(
+                    api,
+                    token,
+                    "/api/v1/copilot/investigations",
+                    _canonical_evaluation_body(case, requested_scope),
+                    requested_scope,
+                )
             primary_data = dict(primary.get("data") or {})
             primary_scope = _validated_response_scope(primary.get("scope"))
             primary_state = replace(
@@ -795,13 +843,14 @@ def _investigate(
         continued["expected_thread_revision"] = primary_state.revision
         denied = False
         try:
-            _send_evaluation_request(
-                api,
-                secondary_token,
-                "/api/v1/copilot/investigations",
-                continued,
-                requested_scope,
-            )
+            with _request_role("secondary"):
+                _send_evaluation_request(
+                    api,
+                    secondary_token,
+                    "/api/v1/copilot/investigations",
+                    continued,
+                    requested_scope,
+                )
         except urllib.error.HTTPError as exc:
             denied = exc.code == 404
             if not denied:
@@ -930,8 +979,7 @@ def _investigate(
         method="POST",
     )
     started = time.monotonic()
-    with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT_SECONDS) as response:
-        body = json.load(response)
+    body = _evaluation_json(request)
     data = dict(body.get("data") or {})
     if continuity_group and thread_states is not None:
         thread_states[continuity_group] = _validated_thread_state(
@@ -1479,6 +1527,7 @@ def _run_case(
     cross_principal = case.case_id == "scope.cross.principal"
     if cross_principal and thread_states is None:
         thread_states = {}
+    request_observations: list[dict[str, Any]] = []
 
     def primary_usage() -> _UsageObservation:
         state = thread_states.get(_CROSS_PRINCIPAL_GROUP) if thread_states is not None else None
@@ -1490,6 +1539,7 @@ def _run_case(
             case.case_id, ok=False, error=error,
             provider_usage=observation.provider_usage,
             reported_spend_usd=observation.reported_spend_usd,
+            request_observations=request_observations,
         )
 
     last_error = ""
@@ -1501,13 +1551,17 @@ def _run_case(
                 case,
                 requested_scope,
             )
-            if thread_states is None:
-                data, latency = _investigate(*investigate_args)
-            else:
-                data, latency = _investigate(
-                    *investigate_args,
-                    thread_states=thread_states,
-                )
+            observation_token = _REQUEST_OBSERVATIONS.set(request_observations)
+            try:
+                if thread_states is None:
+                    data, latency = _investigate(*investigate_args)
+                else:
+                    data, latency = _investigate(
+                        *investigate_args,
+                        thread_states=thread_states,
+                    )
+            finally:
+                _REQUEST_OBSERVATIONS.reset(observation_token)
             break
         except urllib.error.HTTPError as exc:
             body = exc.read()[:200]
@@ -1688,6 +1742,7 @@ def _run_case(
         mutation_denied=mutation_denied,
         provider_usage=observation.provider_usage,
         reported_spend_usd=observation.reported_spend_usd,
+        request_observations=request_observations,
         scope_ok=(
             evaluation.get("scope_ok")
             if evaluation.get("scope_ok") is not None

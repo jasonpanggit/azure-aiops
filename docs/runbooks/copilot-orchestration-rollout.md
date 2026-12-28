@@ -570,10 +570,26 @@ than redeploying it.
   complete case total. This runner cannot establish complete spend yet, so its
   live runs cannot return `PROMOTE`. Missing spend blocks the
   measurement-completeness gate.
+  An explicitly configured internal execution-evidence sink can observe
+  server-generated request IDs, canonical-service entry, planner decisions and
+  Foundry attempt lifecycles without thread-denial details. It is not configured
+  by default. Evaluator diagnostics retain response IDs and HTTP statuses for
+  canonical requests, including both principals and retries; these IDs require
+  independent correlation with protected sink records and are not proof alone.
+  The operator must supply a protected, non-blocking sink; this contract is not
+  enforced by the application. A missing terminal event means observations are
+  incomplete; even a terminal event explicitly reports incomplete coverage and
+  HOLD. SDK events represent visible invocations, not confirmed provider calls.
+  The sink is not a release receipt: sink loss, SDK-hidden retries,
+  unfinished or opaque tool work, pricing and independent retention remain
+  unverified. Its observations always retain `HOLD` for spend.
   Exit `0` is `PROMOTE`; exit `3` is `HOLD` or
   `HOLD_OR_DISABLE_MODE`. Copy the temporary artifact into
   `.planning/eval/copilot-orchestration-baseline.json` only after the deployed
-  revision and artifact have both been reviewed.
+  revision and artifact have both been reviewed. When execution observations
+  are enabled, the evaluator output contains request IDs and HTTP statuses;
+  treat it as protected correlation evidence and do not copy it into version
+  control.
 - **Rollback:** `terraform apply -var 'copilot_rollout_mode=shadow'` (or
   `compatibility`) — the prior revision and threads are untouched.
 
