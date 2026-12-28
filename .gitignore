@@ -12,17 +12,19 @@ live-data/
 sample-data/
 mock-fabric-lakehouse/
 
-# Terraform local state and secrets — never commit, state contains resource
-# secrets and tfvars may contain deployment overrides.
+# Terraform state is local and lives at one fixed path OUTSIDE every checkout
+# (see docs/runbooks/terraform-local-state.md). These patterns are a safety net:
+# state, backups, tfvars and the real backend path file are never committed.
 infra/terraform/.terraform/
 infra/terraform/terraform.tfstate
 infra/terraform/terraform.tfstate.backup
 infra/terraform/*.tfstate*
 infra/terraform/*.tfvars
 infra/terraform/*.tfvars.json
-# Real remote-backend settings are operator inputs; only backend.hcl.example is tracked.
-infra/terraform/backend.hcl
-infra/terraform/*.backend.hcl
+infra/terraform/backend.local.hcl
+infra/terraform/*.local.hcl
+*.tfstate
+*.tfstate.*
 
 # Terraform plan files are zips that embed prior state. Write plans to a
 # temporary directory, never the tree.

@@ -17,6 +17,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.terraform_state_fixtures import initialized_local_state
 from tests.test_isolated_api_staging_guard import (
     IMAGE,
     RESOURCE_ID,
@@ -499,8 +500,7 @@ def test_wrapper_honors_staging_journal(
     scripts = repo / "infra" / "scripts"
     scripts.mkdir(parents=True)
     (repo / "infra" / "terraform" / ".terraform").mkdir(parents=True)
-    # The recorded backend marks the checkout initialized for the remote backend.
-    (repo / "infra" / "terraform" / ".terraform" / "terraform.tfstate").write_text("{}")
+    state_environment = initialized_local_state(tmp_path, repo / "infra" / "terraform")
     for name in ("deploy.sh", "staging_journal.py"):
         shutil.copy(SCRIPTS / name, scripts / name)
     account_home = tmp_path / "account"
@@ -597,6 +597,7 @@ os.execv(sys.executable, [sys.executable, "-I", *args])
                 "AIOPS_CAPTURE_APIM_SNAPSHOT": "false",
                 "AIOPS_DEFER_CATALOG_PUBLICATION": "true",
                 "FAKE_LOG": str(log),
+                **state_environment,
                 "FAKE_ACCOUNT_HOME": str(account_home),
                 "FAKE_EXPECT_LOCK": "1" if status == "idle" else "0",
             },

@@ -11,6 +11,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.terraform_state_fixtures import initialized_local_state
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 API_DIGEST = f"sha256:{'a' * 64}"
 API_IMAGE = f"registry.example/aiops-api@{API_DIGEST}"
@@ -33,7 +35,7 @@ def _deploy_workspace(
     for directory in (scripts, terraform_dir / ".terraform", operations, fake_bin):
         directory.mkdir(parents=True, exist_ok=True)
 
-    (terraform_dir / ".terraform" / "terraform.tfstate").write_text("{}")
+    state_environment = initialized_local_state(tmp_path, terraform_dir)
     for name in ("deploy.sh", "staging_journal.py"):
         shutil.copy2(REPO_ROOT / "infra" / "scripts" / name, scripts / name)
     for name in (
@@ -161,10 +163,16 @@ def _deploy_workspace(
                 "${{output_mode}}" "${{percentage}}"
             fi
             ;;
-          plan) ;;
+          plan|destroy|import) ;;
           init)
-            # Like Terraform, record the backend unless it is skipped.
-            [[ "$*" == *-backend=false* ]] || echo '{{}}' >.terraform/terraform.tfstate
+            # Like Terraform, record the local backend path unless the backend is skipped.
+            if [[ "$*" != *-backend=false* ]]; then
+              path=""
+              for argument in "$@"; do
+                case "${{argument}}" in -backend-config=path=*) path="${{argument#-backend-config=path=}}" ;; esac
+              done
+              printf '{{"backend":{{"type":"local","config":{{"path":"%s"}}}}}}' "${{path}}" >.terraform/terraform.tfstate
+            fi
             ;;
           state)
             if [[ "${{FAKE_STATE_LIST_FAIL:-0}}" == "1" ]]; then
@@ -231,6 +239,7 @@ def _deploy_workspace(
             "FAKE_APPLY_COUNT": str(apply_count_file),
             "FAKE_TERRAFORM_LOG": str(log_file),
             "FAKE_EFFECTIVE_MODE": mode,
+            **state_environment,
         }
     )
     return scripts / "deploy.sh", environment

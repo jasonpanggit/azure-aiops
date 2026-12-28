@@ -34,7 +34,7 @@ and one Job create; no changes to existing resources. Apply that exact plan only
 after deployment validation and approval. Preserve state, lock file and receipts.
 Local state is an isolated commissioning arrangement, not a shared operational
 backend; adopt a reviewed encrypted/leased remote backend before shared ownership
-(the main root's backend is described in [terraform-remote-backend.md](terraform-remote-backend.md)).
+(the main root's state handling is described in [terraform-local-state.md](terraform-local-state.md)).
 Do not initialize this root against the main infrastructure state.
 Pass the same explicit state path to both plan and apply: the legacy local
 `-state` option on plan does not select saved-plan apply's output location.

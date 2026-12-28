@@ -1,0 +1,15 @@
+# Partial backend configuration for infra/terraform (local backend).
+#
+# Optional alternative to the AIOPS_TF_STATE_PATH environment variable. Copy to
+# backend.local.hcl (git-ignored; also *.local.hcl) and replace the placeholder
+# with the absolute path of the ONE state file shared by every checkout on this
+# machine. deploy.sh reads the path from it; it must be the only setting.
+#
+# The path must be absolute and outside every checkout of this repository. Its
+# directory must exist, be owned by you and be owner-only:
+#
+#   install -d -m 700 "$HOME/.aiops/terraform/<environment>"
+#
+# This file holds no secret, but the state it points to does: never commit the
+# state file, its backups or any tfvars.
+path = "/absolute/path/to/<state-directory>/terraform.tfstate"
