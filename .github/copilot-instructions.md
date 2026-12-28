@@ -47,6 +47,20 @@ that contradicts this policy. Do not assume this policy overrides a restored rul
   autonomously. Reconciling means re-applying the one-bullet replacement in each file's block with the owner's approval
   and re-running the drift check. When `ask_user` is unavailable, report the conflict as the final disposition.
 
+## Development lifecycle
+
+- When GSD is requested, use its applicable design, planning, execution and verification skills, preserving their
+  checkpoints. Present a recommendation for approval before implementation; do not re-request approval for the same
+  scope when already given.
+- Ground designs in current source and tests. Cite official references for relevant external claims and flag unsupported
+  assumptions. When using Graphify for affected code, check index freshness and refresh it as needed; verify claims
+  against source and disclose gaps.
+- Have the rubber-duck agent independently review the work and resolve material findings. For GSD plans, also use the
+  plan checker. Implement through the production path with focused tests and independently verify acceptance evidence.
+- Distinguish offline results from live observations and release evidence. Bind evidence to its source and live results
+  to the deployed image and revision where applicable. Record unmet criteria honestly, and preserve protected
+  checkpoints and action-scoped authorization for live mutations and other consequential actions.
+
 ## Project
 
 Azure AI Operations Platform ("AIOps Operations Graph"): an Azure-first operational context / digital-twin platform.
@@ -63,6 +77,8 @@ Ontology and Foundry agents. Architectural principles are in `ARCHITECTURE.md`.
 ## Build, run and test
 
 - Install: `uv sync --extra test` (add `--extra api` for the API and agents; the `api` and `eval` extras conflict).
+- Download libraries only through the Microsoft feed proxy; if unavailable or not configured, report the blocker
+  rather than falling back to a public registry. Use existing dependencies when no install is needed.
 - Seed local data: `uv run aiops-inventory local --home .aiops-local`.
 - API (token auth; fixture fallback without SPN env): `cd web && npm run start:api` (runs `scripts/start-api.sh`).
 - Web: `cd web && npm run start`. Build: `cd web && npm run build`.
