@@ -673,6 +673,55 @@ def test_preflight_rejects_qualified_pass_markers(cli, extra) -> None:
     assert any(item["qualified"] for item in result[1]["phases"])
 
 
+@pytest.mark.parametrize(
+    "extra",
+    [
+        "deferred:\n  - item one\n",
+        "gaps:\n  - id: G1\n    status: open\n",
+        "human_verification:\n- check the dashboard\n",
+    ],
+)
+def test_preflight_rejects_block_style_qualified_pass_markers(cli, extra) -> None:
+    _phases(cli.root, extra_front=extra)
+    result = cli("dependency-preflight")
+    blocked(result, "dependency_unqualified")
+    assert any(item["qualified"] for item in result[1]["phases"])
+
+
+def test_preflight_accepts_empty_markers_and_trailing_comments(cli) -> None:
+    _phases(cli.root, extra_front="gaps: []\nhuman_verification: []\ndeferred:\noverrides_applied: 0\n")
+    verification = cli.root / ".planning/phases/13-c/13-VERIFICATION.md"
+    verification.write_text("---\nstatus: passed # reviewed\ngaps: []\n---\nbody\n")
+    passed(cli("dependency-preflight"))
+
+
+def test_preflight_ignores_closed_gaps_but_rejects_remaining_ones(cli) -> None:
+    closed = 're_verification:\n  previous_status: gaps_found\n  gaps_closed:\n    - "fixed"\n  gaps_remaining: [ ]\n'
+    _phases(cli.root, extra_front=closed)
+    passed(cli("dependency-preflight"))
+    remaining = 're_verification:\n  gaps_closed:\n    - "fixed"\n  gaps_remaining:\n    - "still open"\n'
+    _phases(cli.root, extra_front=remaining)
+    result = cli("dependency-preflight")
+    blocked(result, "dependency_unqualified")
+    assert any(item["qualified"] for item in result[1]["phases"])
+
+
+def test_preflight_does_not_strip_a_comment_marker_inside_quotes(cli) -> None:
+    _phases(cli.root)
+    verification = cli.root / ".planning/phases/13-c/13-VERIFICATION.md"
+    verification.write_text('---\nstatus: "passed # pending"\n---\nbody\n')
+    blocked(cli("dependency-preflight"), "dependency_unqualified")
+
+
+def test_preflight_rejects_ambiguous_verification_files(cli) -> None:
+    _phases(cli.root)
+    (cli.root / ".planning/phases/13-c/13-late-VERIFICATION.md").write_text("---\nstatus: passed\n---\n")
+    result = cli("dependency-preflight")
+    blocked(result, "dependency_unqualified")
+    phases = {item["phase"]: item for item in result[1]["phases"]}
+    assert phases["13"]["verification"] == "ambiguous" and phases["13"]["passed"] is False
+
+
 @pytest.mark.parametrize("status", ["gaps_found", "human_needed", "passed_with_waiver", "Passed-ish"])
 def test_preflight_requires_exact_passed(cli, status) -> None:
     _phases(cli.root, verification=status)
@@ -1021,18 +1070,31 @@ def tf_show(changes: list[tuple[str, str, Any]], **extra: Any) -> dict[str, Any]
     }
 
 
-def dependency_receipt(root: Path) -> dict[str, Any]:
-    receipt = make(
+def dependency_receipt_doc(root: Path) -> dict[str, Any]:
+    """A receipt derived from real, passing 03.7/11/13 phase files written under root."""
+
+    _phases(root)
+    return make(
         "fabric-iq-dependency-preflight.v1",
         {
             "status": "PASSED",
             "phases": [
-                {"phase": phase, "plans": 2, "summaries": 2, "verification_status": "passed", "verification_sha256": h("ver-" + phase)}
-                for phase in ("03.7", "11", "13")
+                {
+                    "phase": state["phase"],
+                    "plans": state["plans"],
+                    "summaries": state["summaries"],
+                    "verification_status": "passed",
+                    "verification_sha256": state["verification_sha256"],
+                }
+                for state in v.inspect_dependency_state(root)
             ],
         },
         producer="plan-01",
     )
+
+
+def dependency_receipt(root: Path) -> dict[str, Any]:
+    receipt = dependency_receipt_doc(root)
     put(root, PREFLIGHT, receipt)
     return receipt
 
@@ -2554,17 +2616,7 @@ def final_fixture(root: Path, *, decision_over: dict[str, Any] | None = None, de
     rollback_body.update(rollback_over or {})
     rollback = make("fabric-iq-rollback-report.v1", rollback_body)
     put(root, ROLLBACK_REPORT, rollback)
-    receipt = make(
-        "fabric-iq-dependency-preflight.v1",
-        {
-            "status": "PASSED",
-            "phases": [
-                {"phase": phase, "plans": 2, "summaries": 2, "verification_status": "passed", "verification_sha256": h("ver-" + phase)}
-                for phase in ("03.7", "11", "13")
-            ],
-        },
-        producer="plan-01",
-    )
+    receipt = dependency_receipt_doc(root)
     if dependency:
         put(root, PREFLIGHT, receipt)
     evidence = {
@@ -2614,6 +2666,13 @@ def test_final_gate_accepts_only_a_complete_signed_hold_off(cli) -> None:
 )
 def test_final_gate_fails_closed(cli, kwargs, code) -> None:
     blocked(cli(*final_fixture(cli.root, **kwargs)), code)
+
+
+def test_final_gate_rederives_the_dependency_state(cli) -> None:
+    argv = final_fixture(cli.root)
+    verification = cli.root / ".planning/phases/11-b/11-VERIFICATION.md"
+    verification.write_text("---\nstatus: gaps_found\n---\nregressed after the receipt\n")
+    blocked(cli(*argv), "dependency_unqualified")
 
 
 def test_final_gate_is_stale_after_expiry_and_needs_the_dependency_receipt_again(cli) -> None:
