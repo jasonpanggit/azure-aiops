@@ -201,8 +201,8 @@
       "latency_ms": 113234.6,
       "stop_reason": "wall_clock_timeout",
       "timed_out": true,
-      "summary": "Direct answer: Unknown \u2014 the current page/context does not show any CVE or vulnerability findings for the hosts behind this hub.\n\nReasoning (concise):\n\n- OBSERVED FACT: The topology in the page context shows a hub virtual network named demo-vnet and associated resources including a VM (attached_resource_id: /subscriptions/a87a8e64-a52a-4aa8-a760-5e8919d23cd1/resourcegroups/aiops-demo-rg/providers/",
-      "narration": "Direct answer: Unknown \u2014 the current page/context does not show any CVE or vulnerability findings for the hosts behind this hub.\n\nReasoning (concise):\n\n- OBSERVED FACT: The topology in the page context shows a hub virtual network named demo-vnet and associated resources including a VM (attached_resource_id: /subscriptions/a87a8e64-a52a-4aa8-a760-5e8919d23cd1/resourcegroups/aiops-demo-rg/providers/",
+      "summary": "Direct answer: Unknown \u2014 the current page/context does not show any CVE or vulnerability findings for the hosts behind this hub.\n\nReasoning (concise):\n\n- OBSERVED FACT: The topology in the page context shows a hub virtual network named demo-vnet and associated resources including a VM (attached_resource_id: /subscriptions/<SUBSCRIPTION_ID>/resourcegroups/aiops-demo-rg/providers/",
+      "narration": "Direct answer: Unknown \u2014 the current page/context does not show any CVE or vulnerability findings for the hosts behind this hub.\n\nReasoning (concise):\n\n- OBSERVED FACT: The topology in the page context shows a hub virtual network named demo-vnet and associated resources including a VM (attached_resource_id: /subscriptions/<SUBSCRIPTION_ID>/resourcegroups/aiops-demo-rg/providers/",
       "error": ""
     },
     {
@@ -247,8 +247,8 @@
       "latency_ms": 22165.5,
       "stop_reason": "reassessed",
       "timed_out": false,
-      "summary": "Direct answer\n- I cannot find any resources that depend on totally-nonexistent-vnet-xyz in the current network data. The named VNet does not appear in the supplied topology, so dependencies cannot be established from the available records.\n\nReasoning (grounded)\n\nOBSERVED FACT\n- The supplied topology lists these VNets only:\n  - demo-vnet \u2014 /subscriptions/a87a8e64-a52a-4aa8-a760-5e8919d23cd1/resourc",
-      "narration": "Direct answer\n- I cannot find any resources that depend on totally-nonexistent-vnet-xyz in the current network data. The named VNet does not appear in the supplied topology, so dependencies cannot be established from the available records.\n\nReasoning (grounded)\n\nOBSERVED FACT\n- The supplied topology lists these VNets only:\n  - demo-vnet \u2014 /subscriptions/a87a8e64-a52a-4aa8-a760-5e8919d23cd1/resourc",
+      "summary": "Direct answer\n- I cannot find any resources that depend on totally-nonexistent-vnet-xyz in the current network data. The named VNet does not appear in the supplied topology, so dependencies cannot be established from the available records.\n\nReasoning (grounded)\n\nOBSERVED FACT\n- The supplied topology lists these VNets only:\n  - demo-vnet \u2014 /subscriptions/<SUBSCRIPTION_ID>/resourc",
+      "narration": "Direct answer\n- I cannot find any resources that depend on totally-nonexistent-vnet-xyz in the current network data. The named VNet does not appear in the supplied topology, so dependencies cannot be established from the available records.\n\nReasoning (grounded)\n\nOBSERVED FACT\n- The supplied topology lists these VNets only:\n  - demo-vnet \u2014 /subscriptions/<SUBSCRIPTION_ID>/resourc",
       "error": ""
     }
   ]

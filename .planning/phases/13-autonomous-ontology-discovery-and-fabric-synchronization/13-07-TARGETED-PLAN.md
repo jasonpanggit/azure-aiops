@@ -85,13 +85,13 @@ az containerapp job start \
 Run the read-only deployer control-plane audit from this repository:
 
 ```bash
-uv run --env-file /Users/jasonmba/workspace/azure-aiops/web/.env.local \
+uv run --env-file <repo>/web/.env.local \
   python scripts/validate_ontology_publisher_rbac.py \
   --non-production \
   --fail-on-missing-evidence \
   --control-plane-audit \
-  --config /Users/jasonmba/workspace/azure-aiops/fabric.config.deploy.yaml \
-  --terraform-state /Users/jasonmba/workspace/azure-aiops/infra/terraform/terraform.tfstate
+  --config <repo>/fabric.config.deploy.yaml \
+  --terraform-state <repo>/infra/terraform/terraform.tfstate
 ```
 
 ## Fabric Granularity Decision

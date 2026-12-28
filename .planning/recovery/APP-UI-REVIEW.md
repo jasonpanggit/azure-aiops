@@ -223,7 +223,7 @@ The three unavailable detail routes remain explicit coverage gaps. No fake ident
 
 Persistent screenshots are in the session artifact directory:
 
-`/Users/jasonmba/.copilot/session-state/<redacted-guid>/files/live-ui-audit/`
+`~/.copilot/session-state/<redacted-guid>/files/live-ui-audit/`
 
 Files use `<route>-desktop.png`, `<route>-mobile.png`, and selected `<route>-top.png` names; `/` uses `home`, nested paths use hyphens, and CVE detail uses `cve-detail-1440.png` / `cve-detail-375.png`.
 

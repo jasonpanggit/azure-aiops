@@ -15,6 +15,7 @@ from azure.storage.filedatalake import FileSystemClient
 
 from fabric.sql_endpoint import REQUIRED_EXPOSURE_SCHEMA
 from scripts import exposure_mi_collector as collector
+from tests.synthetic_deployment_target import DEPLOYMENT_ENV, SUBSCRIPTION_ID, TENANT_ID
 
 
 class FixtureResponse(HttpResponse):
@@ -96,8 +97,8 @@ class FixtureTransport(HttpTransport):
                 "connections": [
                     {
                         "connection_id": "offline-connection",
-                        "tenant_id": collector.TENANT,
-                        "subscription_id": collector.SUBSCRIPTION,
+                        "tenant_id": TENANT_ID,
+                        "subscription_id": SUBSCRIPTION_ID,
                         "is_active": True,
                     }
                 ]
@@ -233,6 +234,7 @@ class FixtureCursor:
 
 def cli_environment():
     return {
+        **DEPLOYMENT_ENV,
         "AIOPS_HOME": collector.ROOT,
         "AIOPS_CONNECTION_HOME": collector.ROOT + "/connections",
         "AZURE_CLIENT_ID": collector.CLIENT,
@@ -244,7 +246,7 @@ def cli_environment():
                     "lakehouse_id": collector.LAKEHOUSE,
                     "sql_endpoint": collector.ENDPOINT,
                     "auth": {
-                        "tenant_id": collector.TENANT,
+                        "tenant_id": TENANT_ID,
                         "mode": "managed_identity",
                         "managed_identity_client_id": collector.CLIENT,
                     },

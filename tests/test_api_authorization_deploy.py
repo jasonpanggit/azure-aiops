@@ -16,7 +16,7 @@ from tests.terraform_state_fixtures import initialized_local_state
 REPO_ROOT = Path(__file__).resolve().parents[1]
 API_DIGEST = f"sha256:{'a' * 64}"
 API_IMAGE = f"registry.example/aiops-api@{API_DIGEST}"
-SUBSCRIPTION_ID = "a87a8e64-a52a-4aa8-a760-5e8919d23cd1"
+SUBSCRIPTION_ID = "00000000-0000-0000-0000-0000000000b2"
 
 
 def _write_executable(path: Path, content: str) -> None:

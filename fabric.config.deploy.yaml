@@ -47,7 +47,8 @@ fabric:
     adapter: noop
   auth:
     mode: managed_identity
-    tenant_id: "ffc83107-fcc0-4d2e-8798-d582da36505e"
+    # tenant_id is supplied by Terraform (var.tenant_id) in AIOPS_FABRIC_CONFIG_JSON.
+    tenant_id: ""
     # Explicit client ID required: the Container App's identity block can
     # carry more than one identity, so an empty value is ambiguous and
     # ManagedIdentityCredential falls back to an App Service credential path
@@ -68,7 +69,8 @@ fabric:
     database: "b4089445-1001-45a6-a0ea-2b4a0851eace"
     schema: "dbo"
   capacity:
-    subscription_id: "a87a8e64-a52a-4aa8-a760-5e8919d23cd1"
+    # subscription_id is supplied by Terraform (var.subscription_id).
+    subscription_id: ""
     resource_group: "aiops-dev-rg"
     capacity_name: "aiopsdevcapg6ludc"
   create_lakehouse_if_missing: false

@@ -24,7 +24,6 @@ from fabric.exposure_scalar_migration_cli import (
     NATIVE_ITEM,
     SOURCE_POINTER,
     TABLE,
-    TENANT,
     WORKSPACE,
     ExposureMigrationAuthorityObserver,
     ReadOnlyLakeDocuments,
@@ -37,6 +36,14 @@ from fabric.exposure_scalar_migration_cli import (
 from fabric.schema_registry import schema_for
 from storage.delta_writer import DeltaWriter
 from storage.onelake_writer import OneLakeWriter
+from tests.synthetic_deployment_target import DEPLOYMENT_ENV
+from tests.synthetic_deployment_target import TENANT_ID as TENANT
+
+
+@pytest.fixture(autouse=True)
+def deployment_target(monkeypatch):
+    for key, value in DEPLOYMENT_ENV.items():
+        monkeypatch.setenv(key, value)
 
 
 def fixture(tmp_path):
@@ -698,6 +705,22 @@ def test_identity_claims_are_checked_without_exposing_token(tmp_path):
         with pytest.raises(ValueError, match="identity token"):
             validate_identity_token(token(), request)
         claims[key] = old
+
+
+@pytest.mark.parametrize("value", [None, "", "not-a-uuid"])
+def test_identity_token_fails_closed_without_configured_tenant(tmp_path, monkeypatch, value):
+    request, *_ = fixture(tmp_path)
+    if value is None:
+        monkeypatch.delenv("AIOPS_DEPLOYMENT_TENANT_ID")
+    else:
+        monkeypatch.setenv("AIOPS_DEPLOYMENT_TENANT_ID", value)
+    claims = {
+        "tid": TENANT, "oid": request["publisher_object_id"],
+        "appid": request["publisher_client_id"], "aud": "https://storage.azure.com/",
+    }
+    token = "header." + base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=") + ".signature"
+    with pytest.raises(ValueError, match="tenant is not configured"):
+        validate_identity_token(token, request)
 
 
 def test_actual_observer_drift_during_migration_guard_blocks_write(tmp_path, monkeypatch):

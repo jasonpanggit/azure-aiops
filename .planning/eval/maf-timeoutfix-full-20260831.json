@@ -37,8 +37,8 @@
       "latency_ms": 22184.0,
       "stop_reason": "reassessed",
       "timed_out": false,
-      "summary": "Direct answer \u2014 resources that depend on demo-vnet (observed in the page context):\n\n- OBSERVED FACT: Azure Firewall \"firewall\"\n  - resource id: /subscriptions/a87a8e64-a52a-4aa8-a760-5e8919d23cd1/resourcegroups/aiops-demo-rg/providers/microsoft.network/azurefirewalls/firewall\n  - evidence: details.vnet_id = /subscriptions/a87a8e64-a52a-4aa8-a760-5e8919d23cd1/resourcegroups/aiops-demo-rg/providers/",
-      "narration": "Direct answer \u2014 resources that depend on demo-vnet (observed in the page context):\n\n- OBSERVED FACT: Azure Firewall \"firewall\"\n  - resource id: /subscriptions/a87a8e64-a52a-4aa8-a760-5e8919d23cd1/resourcegroups/aiops-demo-rg/providers/microsoft.network/azurefirewalls/firewall\n  - evidence: details.vnet_id = /subscriptions/a87a8e64-a52a-4aa8-a760-5e8919d23cd1/resourcegroups/aiops-demo-rg/providers/",
+      "summary": "Direct answer \u2014 resources that depend on demo-vnet (observed in the page context):\n\n- OBSERVED FACT: Azure Firewall \"firewall\"\n  - resource id: /subscriptions/<SUBSCRIPTION_ID>/resourcegroups/aiops-demo-rg/providers/microsoft.network/azurefirewalls/firewall\n  - evidence: details.vnet_id = /subscriptions/<SUBSCRIPTION_ID>/resourcegroups/aiops-demo-rg/providers/",
+      "narration": "Direct answer \u2014 resources that depend on demo-vnet (observed in the page context):\n\n- OBSERVED FACT: Azure Firewall \"firewall\"\n  - resource id: /subscriptions/<SUBSCRIPTION_ID>/resourcegroups/aiops-demo-rg/providers/microsoft.network/azurefirewalls/firewall\n  - evidence: details.vnet_id = /subscriptions/<SUBSCRIPTION_ID>/resourcegroups/aiops-demo-rg/providers/",
       "error": ""
     },
     {
@@ -200,8 +200,8 @@
       "latency_ms": 19280.6,
       "stop_reason": "reassessed",
       "timed_out": false,
-      "summary": "Direct answer \u2014 UNKNOWN: I cannot tell from the current page whether there are CVEs on the hosts behind this hub.\n\nReasoning\n\nOBSERVED FACT\n- The topology shows a hub virtual network named \"demo-vnet\" (vnet_id \"/subscriptions/a87a8e64-a52a-4aa8-a760-5e8919d23cd1/.../demo-vnet\"). (source: page tool_results)\n- A network interface \"vm1903\" is present with private IP 10.0.0.4 and attached_resource_id ",
-      "narration": "Direct answer \u2014 UNKNOWN: I cannot tell from the current page whether there are CVEs on the hosts behind this hub.\n\nReasoning\n\nOBSERVED FACT\n- The topology shows a hub virtual network named \"demo-vnet\" (vnet_id \"/subscriptions/a87a8e64-a52a-4aa8-a760-5e8919d23cd1/.../demo-vnet\"). (source: page tool_results)\n- A network interface \"vm1903\" is present with private IP 10.0.0.4 and attached_resource_id ",
+      "summary": "Direct answer \u2014 UNKNOWN: I cannot tell from the current page whether there are CVEs on the hosts behind this hub.\n\nReasoning\n\nOBSERVED FACT\n- The topology shows a hub virtual network named \"demo-vnet\" (vnet_id \"/subscriptions/<SUBSCRIPTION_ID>/.../demo-vnet\"). (source: page tool_results)\n- A network interface \"vm1903\" is present with private IP 10.0.0.4 and attached_resource_id ",
+      "narration": "Direct answer \u2014 UNKNOWN: I cannot tell from the current page whether there are CVEs on the hosts behind this hub.\n\nReasoning\n\nOBSERVED FACT\n- The topology shows a hub virtual network named \"demo-vnet\" (vnet_id \"/subscriptions/<SUBSCRIPTION_ID>/.../demo-vnet\"). (source: page tool_results)\n- A network interface \"vm1903\" is present with private IP 10.0.0.4 and attached_resource_id ",
       "error": ""
     },
     {

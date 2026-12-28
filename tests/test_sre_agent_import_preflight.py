@@ -10,9 +10,17 @@ from pathlib import Path
 
 import pytest
 
+from tests.synthetic_deployment_target import SUBSCRIPTION_ID, TENANT_ID
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 RESOURCE_FIXTURE = REPO_ROOT / "tests/fixtures/sre_agent_resource.sanitized.json"
 RBAC_FIXTURE = REPO_ROOT / "tests/fixtures/sre_agent_rbac.sanitized.json"
+
+
+@pytest.fixture(autouse=True)
+def sre_agent_target(monkeypatch):
+    monkeypatch.setenv("AIOPS_SRE_AGENT_TENANT_ID", TENANT_ID)
+    monkeypatch.setenv("AIOPS_SRE_AGENT_SUBSCRIPTION_ID", SUBSCRIPTION_ID)
 
 
 def _load_module():
@@ -44,7 +52,7 @@ def test_resource_preflight_emits_exact_non_secret_import_contract() -> None:
         "terraform -chdir=infra/terraform import -input=false "
         "-var-file=sre-agent.import.tfvars.json "
         "'azapi_resource.sre_agent[0]' "
-        "'/subscriptions/a87a8e64-a52a-4aa8-a760-5e8919d23cd1/"
+        "'/subscriptions/00000000-0000-0000-0000-0000000000b2/"
         "resourceGroups/rg-sredemo-dev/providers/Microsoft.App/agents/"
         "sre-agent-sredemo'"
     )
@@ -251,3 +259,20 @@ def test_rbac_preflight_rejects_missing_required_user_access() -> None:
 
     with pytest.raises(module.PreflightError, match="no selected-subscription access"):
         module.validate_rbac_evidence(payload)
+
+
+@pytest.mark.parametrize(
+    "name", ["AIOPS_SRE_AGENT_TENANT_ID", "AIOPS_SRE_AGENT_SUBSCRIPTION_ID"]
+)
+@pytest.mark.parametrize("value", [None, "", "not-a-uuid"])
+def test_unconfigured_target_fails_closed(monkeypatch, name, value) -> None:
+    if value is None:
+        monkeypatch.delenv(name)
+    else:
+        monkeypatch.setenv(name, value)
+    module = _load_module()
+
+    with pytest.raises(module.PreflightError, match="must be configured"):
+        module.validate_resource_evidence(_fixture(RESOURCE_FIXTURE))
+    with pytest.raises(module.PreflightError, match="must be configured"):
+        module.validate_rbac_evidence(_fixture(RBAC_FIXTURE))

@@ -16,7 +16,7 @@
   "requestFailures": [
     {
       "method": "GET",
-      "url": "https://login.microsoftonline.com/ffc83107-fcc0-4d2e-8798-d582da36505e/oauth2/v2.0/authorize?client_id=306c1437-0e7d-43bd-940b-79b878166331&scope=api%3A%2F%2F306c1437-0e7d-43bd-940b-79b878166331%2Faccess_as_user%20openid%20profile%20offline_access&redirect_uri=https%3A%2F%2Faiops-dev-web.greenpond-732382e3.australiaeast.azurecontainerapps.io&client-request-id=01a06645-8f14-763e-a55c-bc16e0217431&response_mode=fragment&client_info=1&clidata=1&prompt=none&nonce=01a06645-8f17-7ec1-bb67-b9370ffb5417&state=eyJpZCI6IjAxYTA2NjQ1LThmMTctN2U0MS1hYjllLWNhYWM2ZWY4OWE2NyIsIm1ldGEiOnsiaW50ZXJhY3Rpb25UeXBlIjoic2lsZW50In19&claims=%7B%22id_token%22%3A%7B%22signin_state%22%3A%7B%22essential%22%3Afalse%7D%2C%22login_hint%22%3A%7B%22essential%22%3Afalse%7D%7D%7D&x-client-SKU=msal.js.browser&x-client-VER=5.18.0&response_type=code&code_challenge=gGa_zs27z3AwxNDrLRnYONk5BFQeDjD3opdAdgLuCaU&code_challenge_method=S256",
+      "url": "https://login.microsoftonline.com/<TENANT_ID>/oauth2/v2.0/authorize?client_id=306c1437-0e7d-43bd-940b-79b878166331&scope=api%3A%2F%2F306c1437-0e7d-43bd-940b-79b878166331%2Faccess_as_user%20openid%20profile%20offline_access&redirect_uri=https%3A%2F%2Faiops-dev-web.greenpond-732382e3.australiaeast.azurecontainerapps.io&client-request-id=01a06645-8f14-763e-a55c-bc16e0217431&response_mode=fragment&client_info=1&clidata=1&prompt=none&nonce=01a06645-8f17-7ec1-bb67-b9370ffb5417&state=eyJpZCI6IjAxYTA2NjQ1LThmMTctN2U0MS1hYjllLWNhYWM2ZWY4OWE2NyIsIm1ldGEiOnsiaW50ZXJhY3Rpb25UeXBlIjoic2lsZW50In19&claims=%7B%22id_token%22%3A%7B%22signin_state%22%3A%7B%22essential%22%3Afalse%7D%2C%22login_hint%22%3A%7B%22essential%22%3Afalse%7D%7D%7D&x-client-SKU=msal.js.browser&x-client-VER=5.18.0&response_type=code&code_challenge=gGa_zs27z3AwxNDrLRnYONk5BFQeDjD3opdAdgLuCaU&code_challenge_method=S256",
       "failure": {
         "errorText": "net::ERR_FAILED"
       }
@@ -30,7 +30,7 @@
     },
     {
       "method": "GET",
-      "url": "https://login.microsoftonline.com/ffc83107-fcc0-4d2e-8798-d582da36505e/oauth2/v2.0/authorize?client_id=306c1437-0e7d-43bd-940b-79b878166331&scope=api%3A%2F%2F306c1437-0e7d-43bd-940b-79b878166331%2Faccess_as_user%20openid%20profile%20offline_access&redirect_uri=https%3A%2F%2Faiops-dev-web.greenpond-732382e3.australiaeast.azurecontainerapps.io&client-request-id=01a06645-8f14-763e-a55c-bc16e0217431&response_mode=fragment&client_info=1&clidata=1&prompt=none&nonce=01a06645-8f17-7ec1-bb67-b9370ffb5417&state=eyJpZCI6IjAxYTA2NjQ1LThmMTctN2U0MS1hYjllLWNhYWM2ZWY4OWE2NyIsIm1ldGEiOnsiaW50ZXJhY3Rpb25UeXBlIjoic2lsZW50In19&claims=%7B%22id_token%22%3A%7B%22signin_state%22%3A%7B%22essential%22%3Afalse%7D%2C%22login_hint%22%3A%7B%22essential%22%3Afalse%7D%7D%7D&x-client-SKU=msal.js.browser&x-client-VER=5.18.0&response_type=code&code_challenge=gGa_zs27z3AwxNDrLRnYONk5BFQeDjD3opdAdgLuCaU&code_challenge_method=S256",
+      "url": "https://login.microsoftonline.com/<TENANT_ID>/oauth2/v2.0/authorize?client_id=306c1437-0e7d-43bd-940b-79b878166331&scope=api%3A%2F%2F306c1437-0e7d-43bd-940b-79b878166331%2Faccess_as_user%20openid%20profile%20offline_access&redirect_uri=https%3A%2F%2Faiops-dev-web.greenpond-732382e3.australiaeast.azurecontainerapps.io&client-request-id=01a06645-8f14-763e-a55c-bc16e0217431&response_mode=fragment&client_info=1&clidata=1&prompt=none&nonce=01a06645-8f17-7ec1-bb67-b9370ffb5417&state=eyJpZCI6IjAxYTA2NjQ1LThmMTctN2U0MS1hYjllLWNhYWM2ZWY4OWE2NyIsIm1ldGEiOnsiaW50ZXJhY3Rpb25UeXBlIjoic2lsZW50In19&claims=%7B%22id_token%22%3A%7B%22signin_state%22%3A%7B%22essential%22%3Afalse%7D%2C%22login_hint%22%3A%7B%22essential%22%3Afalse%7D%7D%7D&x-client-SKU=msal.js.browser&x-client-VER=5.18.0&response_type=code&code_challenge=gGa_zs27z3AwxNDrLRnYONk5BFQeDjD3opdAdgLuCaU&code_challenge_method=S256",
       "hasAuthorization": false
     },
     {
@@ -57,11 +57,11 @@
   "ui": {
     "select": "A\nAI Operations\nWorkbench\nOperating context\nAll subscriptions\nAdvisory mode\nSI\nOPERATE\nH\nHome\nI\nInvestigate\nAG\nAgents\nS\nSituations\nSV\nServices\nT\nTopology\nTW\nTwin\nC\nCompliance\nE\nExposure\nIN\nInventory\nCH\nChanges\nR\nRemediation\nF\nFinOps\nID\nIdentity\nRH\nResource Health\nWORKBENCH\nAI\nCopilot\nG\nGovernance\nD\nData & integrations\nKnowledge current\nEvidence-backed operational intelligence\nLIVE OPERATIONAL CONTEXT\nGOVERNED REMEDIATION\nFix safely, one step at a time\n\nSelect a governed fix, review its impact, approve the exact snapshot, run it once, and verify the provider outcome.\n\nAllowlisted actions only\nApproval-bound snapshots\nProvider-verified outcomes\nmedium confidence\nSource intelligence.RemediationPlanner\n›\nUpdated Freshness unknown\n1\nSelect fix\nComplete\n2\nReview impact\nPending\n3\nApprove\nPending\n4\nRun\nPending\n5\nVerify\nPending\nSelect fix\n\nOnly generated plans can enter approval and execution.\n\n0 fixes\nSearch fixes\n○\nNo governed fixes\n\nNo generated remediation plan matches this scope and search.\n\n○\nSelect a fix\n\nChoose a generated plan to begin.",
     "sessionStorageKeys": [
-      "msal.3|authorized-operator.ffc83107-fcc0-4d2e-8798-d582da36505e|login.microsoftonline.com|ffc83107-fcc0-4d2e-8798-d582da36505e",
+      "msal.3|authorized-operator.<TENANT_ID>|login.microsoftonline.com|<TENANT_ID>",
       "msal.3.account.keys",
       "msal.version",
       "msal.3.token.keys.306c1437-0e7d-43bd-940b-79b878166331",
-      "msal.3|authorized-operator.ffc83107-fcc0-4d2e-8798-d582da36505e|login.microsoftonline.com|accesstoken|306c1437-0e7d-43bd-940b-79b878166331|ffc83107-fcc0-4d2e-8798-d582da36505e|api://306c1437-0e7d-43bd-940b-79b878166331/access_as_user||"
+      "msal.3|authorized-operator.<TENANT_ID>|login.microsoftonline.com|accesstoken|306c1437-0e7d-43bd-940b-79b878166331|<TENANT_ID>|api://306c1437-0e7d-43bd-940b-79b878166331/access_as_user||"
     ],
     "targetSelection": {
       "available_plan_count": 0,

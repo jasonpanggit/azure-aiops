@@ -14,7 +14,7 @@ from intelligence.change.change_intelligence import ChangeIntelligence
 
 def test_encoded_and_standalone_identifiers_are_redacted():
     engine = change_engine()
-    arm = "/subscriptions/5ef7423a-80d9-4c44-ae0f-058600202e4a/resourceGroups/rg/providers/x/a"
+    arm = "/subscriptions/00000000-0000-0000-0000-0000000000c3/resourceGroups/rg/providers/x/a"
     engine.changes[0]["summary"] = " ".join(
         [
             base64.b64encode(arm.encode()).decode(),
@@ -23,14 +23,14 @@ def test_encoded_and_standalone_identifiers_are_redacted():
                 for index in range(0, len(base64.b64encode(arm.encode()).decode()), 16)
             ).rstrip("="),
             arm.encode().hex(),
-            "5ef7423a-80d9-4c44-ae0f-058600202e4a",
-            "%2525252Fsubscriptions%2525252F5ef7423a-80d9-4c44-ae0f-058600202e4a",
+            "00000000-0000-0000-0000-0000000000c3",
+            "%2525252Fsubscriptions%2525252F00000000-0000-0000-0000-0000000000c3",
         ]
     )
 
     serialized = json.dumps(engine.analyze()).casefold()
 
-    assert "5ef7423a-80d9-4c44-ae0f-058600202e4a" not in serialized
+    assert "00000000-0000-0000-0000-0000000000c3" not in serialized
     assert base64.b64encode(arm.encode()).decode().casefold() not in serialized
     assert arm.encode().hex() not in serialized
 

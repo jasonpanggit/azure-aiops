@@ -4,18 +4,46 @@
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import os
 import shlex
 import sys
 import tempfile
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-SUBSCRIPTION_ID = "a87a8e64-a52a-4aa8-a760-5e8919d23cd1"
-TENANT_ID = "ffc83107-fcc0-4d2e-8798-d582da36505e"
+
+def _configured_uuid(name: str) -> str:
+    """Return the configured nonzero UUID, or "" when unset or invalid."""
+    try:
+        identifier = UUID(os.environ.get(name, "").strip())
+    except ValueError:
+        return ""
+    return str(identifier) if identifier.int else ""
+
+
+SUBSCRIPTION_ID = _configured_uuid("AIOPS_SRE_AGENT_SUBSCRIPTION_ID")
+TENANT_ID = _configured_uuid("AIOPS_SRE_AGENT_TENANT_ID")
+
+
+def _requires_target(function: Callable[..., Any]) -> Callable[..., Any]:
+    """Refuse to validate against an unconfigured tenant or subscription."""
+
+    @functools.wraps(function)
+    def guarded(*args: Any, **kwargs: Any) -> Any:
+        if not SUBSCRIPTION_ID or not TENANT_ID:
+            raise PreflightError(
+                "AIOPS_SRE_AGENT_TENANT_ID and AIOPS_SRE_AGENT_SUBSCRIPTION_ID "
+                "must be configured as UUIDs"
+            )
+        return function(*args, **kwargs)
+
+    return guarded
+
 RESOURCE_ID = (
     f"/subscriptions/{SUBSCRIPTION_ID}/resourceGroups/rg-sredemo-dev"
     "/providers/Microsoft.App/agents/sre-agent-sredemo"
@@ -143,6 +171,7 @@ def load_json(path: Path) -> dict[str, Any]:
     return value
 
 
+@_requires_target
 def validate_resource_evidence(payload: Mapping[str, Any]) -> dict[str, Any]:
     """Validate the exact sanitized live resource contract and return import data."""
     _reject_unknown_fields(payload, {"apiVersion", "resource"}, "resource evidence")
@@ -216,6 +245,7 @@ def validate_resource_evidence(payload: Mapping[str, Any]) -> dict[str, Any]:
     return build_import_contract(managed_resources)
 
 
+@_requires_target
 def build_import_contract(managed_resources: Sequence[str]) -> dict[str, Any]:
     """Build the exact non-secret tfvars fragment and future import command."""
     tfvars = {
@@ -249,6 +279,7 @@ def _import_command(tfvars_argument: str) -> str:
     )
 
 
+@_requires_target
 def validate_rbac_evidence(
     payload: Mapping[str, Any],
     managed_resources: Sequence[str] = EXPECTED_MANAGED_RESOURCES,
@@ -736,6 +767,7 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
+@_requires_target
 def main(argv: Sequence[str] | None = None) -> int:
     """Run one offline preflight mode and emit deterministic JSON."""
     args = _parser().parse_args(argv)

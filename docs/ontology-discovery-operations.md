@@ -183,7 +183,7 @@ unrelated infrastructure just to emit an output. For the already repaired dev
 target, the bindings are workspace `7fdda9f2-46fa-4ce5-b810-57924ae32491`, item
 `340c485f-3d1c-4277-a1bd-84cdc340af47`, app MI
 `1701d43c-bdc3-4ab7-9964-02cbbbc35a93`, tenant
-`262a3a77-7d74-4684-8937-897d98d2a17a`. Reconfirm the actual API
+`<TENANT_ID>`. Reconfirm the actual API
 `AIOPS_ONTOLOGY_STATE_HOME` and selected MI before any reconciliation.
 
 Reuse `scripts.reconcile_onelake_data_access_roles` from an explicit operator

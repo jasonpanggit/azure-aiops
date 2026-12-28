@@ -1430,6 +1430,16 @@ resource "azurerm_container_app_job" "patch_publication" {
       }
 
       env {
+        name  = "AIOPS_DEPLOYMENT_TENANT_ID"
+        value = var.tenant_id
+      }
+
+      env {
+        name  = "AIOPS_DEPLOYMENT_SUBSCRIPTION_ID"
+        value = var.subscription_id
+      }
+
+      env {
         name  = "APPLICATIONINSIGHTS_CONNECTION_STRING"
         value = azurerm_application_insights.main.connection_string
       }

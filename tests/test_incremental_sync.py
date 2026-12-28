@@ -409,7 +409,7 @@ def test_same_second_syncs_preserve_one_lifecycle_observation_per_resource(
 def test_uuid_subscription_resources_receive_lifecycle_history(tmp_path: Path) -> None:
     source = tmp_path / "source"
     lakehouse = tmp_path / "lakehouse"
-    subscription_id = "5ef7423a-80d9-4c44-ae0f-058600202e4a"
+    subscription_id = "00000000-0000-0000-0000-0000000000c3"
     payload = json.loads(FIXTURE.read_text().replace("sub-1", subscription_id))
     graph = Normalizer().normalize(payload, datetime(2026, 8, 17, tzinfo=UTC))
     DatasetStore(source).publish(

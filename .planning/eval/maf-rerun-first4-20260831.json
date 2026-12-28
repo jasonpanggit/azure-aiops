@@ -37,8 +37,8 @@
       "latency_ms": 42284.2,
       "stop_reason": "reassessed",
       "timed_out": false,
-      "summary": "Direct answer\n- Observed resources that depend on demo-vnet:\n  - Azure Firewall \"firewall\" \u2014 details.vnet_id = /subscriptions/a87a8e64-a52a-4aa8-a760-5e8919d23cd1/.../virtualnetworks/demo-vnet (OBSERVED FACT).\n  - Bastion \"bastion\" \u2014 details.vnet_id = /subscriptions/a87a8e64-a52a-4aa8-a760-5e8919d23cd1/.../virtualnetworks/demo-vnet (OBSERVED FACT).\n  - Private DNS zone \"privatelink.documents.azure",
-      "narration": "Direct answer\n- Observed resources that depend on demo-vnet:\n  - Azure Firewall \"firewall\" \u2014 details.vnet_id = /subscriptions/a87a8e64-a52a-4aa8-a760-5e8919d23cd1/.../virtualnetworks/demo-vnet (OBSERVED FACT).\n  - Bastion \"bastion\" \u2014 details.vnet_id = /subscriptions/a87a8e64-a52a-4aa8-a760-5e8919d23cd1/.../virtualnetworks/demo-vnet (OBSERVED FACT).\n  - Private DNS zone \"privatelink.documents.azure",
+      "summary": "Direct answer\n- Observed resources that depend on demo-vnet:\n  - Azure Firewall \"firewall\" \u2014 details.vnet_id = /subscriptions/<SUBSCRIPTION_ID>/.../virtualnetworks/demo-vnet (OBSERVED FACT).\n  - Bastion \"bastion\" \u2014 details.vnet_id = /subscriptions/<SUBSCRIPTION_ID>/.../virtualnetworks/demo-vnet (OBSERVED FACT).\n  - Private DNS zone \"privatelink.documents.azure",
+      "narration": "Direct answer\n- Observed resources that depend on demo-vnet:\n  - Azure Firewall \"firewall\" \u2014 details.vnet_id = /subscriptions/<SUBSCRIPTION_ID>/.../virtualnetworks/demo-vnet (OBSERVED FACT).\n  - Bastion \"bastion\" \u2014 details.vnet_id = /subscriptions/<SUBSCRIPTION_ID>/.../virtualnetworks/demo-vnet (OBSERVED FACT).\n  - Private DNS zone \"privatelink.documents.azure",
       "error": ""
     },
     {

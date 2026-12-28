@@ -1,8 +1,11 @@
 # Fixed Exposure evidence collector
 
 `scripts/exposure_mi_collector.py` collects read-only observations for the
-corrected tenant `262a3a77-7d74-4684-8937-897d98d2a17a`, subscription
-`890c9bfc-d09c-4143-9ce5-465e75e3eecc`, and existing operational Lakehouse.
+corrected tenant `<TENANT_ID>`, subscription
+`<SUBSCRIPTION_ID>`, and existing operational Lakehouse. The tenant and
+subscription are read from `AIOPS_DEPLOYMENT_TENANT_ID` and
+`AIOPS_DEPLOYMENT_SUBSCRIPTION_ID`; the collector refuses to run when either is
+unset or not a nonzero UUID.
 It is not a general SQL runner, deployment command, fixture writer, or acceptance
 certificate. Changing its target requires a source review and a new image digest.
 

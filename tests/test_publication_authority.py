@@ -25,6 +25,7 @@ from ontology_discovery.maintenance_release import (
 )
 from ontology_discovery.publication_authority import PublicationAuthorityIssuer
 from ontology_discovery.sql_publication_control import SqlPublicationError
+from tests.synthetic_deployment_target import SUBSCRIPTION_ID, TENANT_ID
 
 TARGET_ID = "191c9b47-2839-4983-97e8-2d8c6f1889eb"
 OWNER = "38666bd3-5d4d-4d24-9fe3-fe279785ca93"
@@ -36,8 +37,8 @@ ATTEMPT = "18655a3e-83af-46ce-a0c2-4659f1831ad5"
 def scenario(tmp_path):
     now = datetime(2026, 10, 30, 8, 0, tzinfo=UTC)
     target = {
-        "tenant_id": "262a3a77-7d74-4684-8937-897d98d2a17a",
-        "subscription_id": "890c9bfc-d09c-4143-9ce5-465e75e3eecc",
+        "tenant_id": TENANT_ID,
+        "subscription_id": SUBSCRIPTION_ID,
         "connection_id": "demo",
         "workspace_id": "2c1fea36-104d-4c26-86db-12e09e432b41",
         "item_id": TARGET_ID,

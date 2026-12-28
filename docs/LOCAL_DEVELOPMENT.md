@@ -3,7 +3,7 @@
 ## Install
 
 ```bash
-cd /Users/jasonmba/workspace/azure-aiops
+cd <repo>
 uv sync --extra test
 ```
 

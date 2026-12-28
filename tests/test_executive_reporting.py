@@ -147,7 +147,7 @@ def test_lifecycle_agent_commands_are_bounded_read_only_and_advisory():
 
 
 def test_lifecycle_agent_never_exposes_raw_subscription_identifier():
-    raw_subscription_id = "5ef7423a-80d9-4c44-ae0f-058600202e4a"
+    raw_subscription_id = "00000000-0000-0000-0000-0000000000c3"
     engine = LifecycleIntelligence(
         resources=[
             {

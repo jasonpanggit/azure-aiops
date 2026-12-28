@@ -23,6 +23,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
+from uuid import UUID
 
 from azure.core.exceptions import AzureError
 from cryptography.exceptions import InvalidSignature
@@ -35,10 +36,28 @@ from ontology_discovery.policy import evaluate_release_eligibility
 ATTESTATION_VERSION = "maintenance-attestation/v1"
 PURPOSE_LIVE = "live-release"
 PURPOSE_OFFLINE = "offline-qualification"
-CORRECTED_TARGET = {
-    "tenant_id": "262a3a77-7d74-4684-8937-897d98d2a17a",
-    "subscription_id": "890c9bfc-d09c-4143-9ce5-465e75e3eecc",
+_CORRECTED_TARGET_ENV = {
+    "tenant_id": "AIOPS_DEPLOYMENT_TENANT_ID",
+    "subscription_id": "AIOPS_DEPLOYMENT_SUBSCRIPTION_ID",
 }
+
+
+def corrected_target(environment: Mapping[str, str] | None = None) -> dict[str, str]:
+    """Return the release-authority target from configuration; unset fails closed."""
+
+    values = os.environ if environment is None else environment
+    target: dict[str, str] = {}
+    for key, name in _CORRECTED_TARGET_ENV.items():
+        try:
+            identifier = UUID(str(values.get(name) or "").strip())
+        except ValueError:
+            raise MaintenanceDenied("corrected_target_unconfigured") from None
+        if not identifier.int:
+            raise MaintenanceDenied("corrected_target_unconfigured")
+        target[key] = str(identifier)
+    return target
+
+
 # Local saved evidence contracts, NOT Fabric API operations. Each artifact is
 # independently signed by an operator-pinned collector, then digest-bound by
 # the release attestor and all three approvers.
@@ -420,7 +439,7 @@ def _verify_live_evidence(
     live-schema cases using isolated in-memory trust, never production config.
     """
     release = payload["release"]
-    for key, expected in CORRECTED_TARGET.items():
+    for key, expected in corrected_target().items():
         if release.get(key) != expected:
             raise MaintenanceDenied(f"corrected_target_mismatch:{key}")
     if release["lineage"].get("provider") != "foundry":

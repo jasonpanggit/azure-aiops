@@ -56,7 +56,7 @@ def test_incident_agent_redacts_identifiers_embedded_in_values():
         "/subscriptions/SECRET/resourceGroups/rg/providers/x/alerts/a1"
     )
     scenario["alerts"][0]["title"] = "TENANT-SECRET RUN-SECRET unavailable"
-    secret_guid = "5ef7423a-80d9-4c44-ae0f-058600202e4a"
+    secret_guid = "00000000-0000-0000-0000-0000000000c3"
     encoded_arm = quote(
         quote(f"/subscriptions/{secret_guid}/resourceGroups/rg/providers/x/a")
     )

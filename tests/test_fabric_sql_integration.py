@@ -419,8 +419,8 @@ def test_server_aum_query_reads_bounded_silver_without_gold_generation() -> None
 
 
 def test_server_aum_query_uses_production_tenant_for_barrier_and_findings() -> None:
-    tenant_id = "ffc83107-fcc0-4d2e-8798-d582da36505e"
-    subscription_id = "a87a8e64-a52a-4aa8-a760-5e8919d23cd1"
+    tenant_id = "00000000-0000-0000-0000-0000000000a1"
+    subscription_id = "00000000-0000-0000-0000-0000000000b2"
     reader = SilverPatchReader(tenant_id=tenant_id, finding_count=10)
     authorization = ExposureAuthorization(
         subject="operator@example.com",

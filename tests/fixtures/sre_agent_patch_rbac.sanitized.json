@@ -1,27 +1,27 @@
 {
-  "subscriptionId": "a87a8e64-a52a-4aa8-a760-5e8919d23cd1",
-  "tenantId": "ffc83107-fcc0-4d2e-8798-d582da36505e",
+  "subscriptionId": "00000000-0000-0000-0000-0000000000b2",
+  "tenantId": "00000000-0000-0000-0000-0000000000a1",
   "visibleTenantSubscriptionIds": [
-    "a87a8e64-a52a-4aa8-a760-5e8919d23cd1"
+    "00000000-0000-0000-0000-0000000000b2"
   ],
   "assignmentCaptures": [
     {
       "principalId": "2c367602-bb4f-4868-8dbb-7f4ca117a719",
-      "subscriptionId": "a87a8e64-a52a-4aa8-a760-5e8919d23cd1",
+      "subscriptionId": "00000000-0000-0000-0000-0000000000b2",
       "includeInherited": true,
       "rawRowCount": 2,
-      "rawSha256": "9eeb6d595115f9b9fb900bd4d840a6f1a672993a16091e03a4aac466cdcb173a",
+      "rawSha256": "784030d813e621d02e1a13249fb79413500d8e0bde39c35c70ed1d29e8d197c3",
       "rawAssignments": [
         {
-          "scope": "/subscriptions/a87a8e64-a52a-4aa8-a760-5e8919d23cd1/resourceGroups/rg-sredemo-dev/providers/Microsoft.App/agents/sre-agent-sredemo",
-          "roleDefinitionId": "/subscriptions/a87a8e64-a52a-4aa8-a760-5e8919d23cd1/providers/Microsoft.Authorization/roleDefinitions/10000000-0000-0000-0000-000000000001",
+          "scope": "/subscriptions/00000000-0000-0000-0000-0000000000b2/resourceGroups/rg-sredemo-dev/providers/Microsoft.App/agents/sre-agent-sredemo",
+          "roleDefinitionId": "/subscriptions/00000000-0000-0000-0000-0000000000b2/providers/Microsoft.Authorization/roleDefinitions/10000000-0000-0000-0000-000000000001",
           "principalId": "2c367602-bb4f-4868-8dbb-7f4ca117a719",
           "principalType": "ServicePrincipal",
           "condition": null
         },
         {
-          "scope": "/subscriptions/a87a8e64-a52a-4aa8-a760-5e8919d23cd1/resourceGroups/rg-sredemo-dev/providers/Microsoft.App/agents/sre-agent-sredemo",
-          "roleDefinitionId": "/subscriptions/a87a8e64-a52a-4aa8-a760-5e8919d23cd1/providers/Microsoft.Authorization/roleDefinitions/10000000-0000-0000-0000-000000000003",
+          "scope": "/subscriptions/00000000-0000-0000-0000-0000000000b2/resourceGroups/rg-sredemo-dev/providers/Microsoft.App/agents/sre-agent-sredemo",
+          "roleDefinitionId": "/subscriptions/00000000-0000-0000-0000-0000000000b2/providers/Microsoft.Authorization/roleDefinitions/10000000-0000-0000-0000-000000000003",
           "principalId": "2c367602-bb4f-4868-8dbb-7f4ca117a719",
           "principalType": "ServicePrincipal",
           "condition": null
@@ -30,14 +30,14 @@
     },
     {
       "principalId": "5b3b9ec4-16fb-4c0f-96fb-16887062f976",
-      "subscriptionId": "a87a8e64-a52a-4aa8-a760-5e8919d23cd1",
+      "subscriptionId": "00000000-0000-0000-0000-0000000000b2",
       "includeInherited": true,
       "rawRowCount": 1,
-      "rawSha256": "e28ebe3637885134fdab0473735c6f7140c4edb48c89eea2c95568e0640c8659",
+      "rawSha256": "6b6b1c419f6aa016cb58a5c1f80ca0aa413b54055075e66209eb2d529154f6a4",
       "rawAssignments": [
         {
-          "scope": "/subscriptions/a87a8e64-a52a-4aa8-a760-5e8919d23cd1/resourceGroups/rg-sredemo-dev",
-          "roleDefinitionId": "/subscriptions/a87a8e64-a52a-4aa8-a760-5e8919d23cd1/providers/Microsoft.Authorization/roleDefinitions/10000000-0000-0000-0000-000000000002",
+          "scope": "/subscriptions/00000000-0000-0000-0000-0000000000b2/resourceGroups/rg-sredemo-dev",
+          "roleDefinitionId": "/subscriptions/00000000-0000-0000-0000-0000000000b2/providers/Microsoft.Authorization/roleDefinitions/10000000-0000-0000-0000-000000000002",
           "principalId": "5b3b9ec4-16fb-4c0f-96fb-16887062f976",
           "principalType": "ServicePrincipal",
           "condition": null
@@ -47,12 +47,12 @@
   ],
   "roleDefinitionCaptures": [
     {
-      "rawSha256": "d540992db49dc7b5df1f1d6ae4490f55f905b76bca94173471c93cdd015a9b81",
+      "rawSha256": "17ebed20cd1bb0d9e79bbbe66cb0c3bb2b55492278b5069264ba5860624bd871",
       "raw": {
-        "id": "/subscriptions/a87a8e64-a52a-4aa8-a760-5e8919d23cd1/providers/Microsoft.Authorization/roleDefinitions/10000000-0000-0000-0000-000000000001",
+        "id": "/subscriptions/00000000-0000-0000-0000-0000000000b2/providers/Microsoft.Authorization/roleDefinitions/10000000-0000-0000-0000-000000000001",
         "roleName": "aiops-dev-sre-agent-trigger-invoker",
         "assignableScopes": [
-          "/subscriptions/a87a8e64-a52a-4aa8-a760-5e8919d23cd1"
+          "/subscriptions/00000000-0000-0000-0000-0000000000b2"
         ],
         "permissions": [
           {
@@ -68,12 +68,12 @@
       }
     },
     {
-      "rawSha256": "38cd768998de1bd54b19ce6f2647b96547293deb51d034213022b35f39dfc8fb",
+      "rawSha256": "378e01ac4055ad46445ebec6ab12153cb738f9a979c4efa3697ba44373d8a237",
       "raw": {
-        "id": "/subscriptions/a87a8e64-a52a-4aa8-a760-5e8919d23cd1/providers/Microsoft.Authorization/roleDefinitions/10000000-0000-0000-0000-000000000002",
+        "id": "/subscriptions/00000000-0000-0000-0000-0000000000b2/providers/Microsoft.Authorization/roleDefinitions/10000000-0000-0000-0000-000000000002",
         "roleName": "aiops-dev-sre-agent-patch-executor",
         "assignableScopes": [
-          "/subscriptions/a87a8e64-a52a-4aa8-a760-5e8919d23cd1"
+          "/subscriptions/00000000-0000-0000-0000-0000000000b2"
         ],
         "permissions": [
           {
@@ -91,12 +91,12 @@
       }
     },
     {
-      "rawSha256": "b6ca7c3a35d14572bac023e965694a77822f67cd3e92e300bf8059befd98a0c6",
+      "rawSha256": "f0cd9c409bc9c2725778e11e5919bd3836953902eeeaaca0c57bc4872e7f6aae",
       "raw": {
-        "id": "/subscriptions/a87a8e64-a52a-4aa8-a760-5e8919d23cd1/providers/Microsoft.Authorization/roleDefinitions/10000000-0000-0000-0000-000000000003",
+        "id": "/subscriptions/00000000-0000-0000-0000-0000000000b2/providers/Microsoft.Authorization/roleDefinitions/10000000-0000-0000-0000-000000000003",
         "roleName": "aiops-dev-sre-agent-thread-reader",
         "assignableScopes": [
-          "/subscriptions/a87a8e64-a52a-4aa8-a760-5e8919d23cd1"
+          "/subscriptions/00000000-0000-0000-0000-0000000000b2"
         ],
         "permissions": [
           {
