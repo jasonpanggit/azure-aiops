@@ -507,8 +507,10 @@ fi
 if [[ "${command}" == "plan" || "${command}" == "apply" ]]; then
   inspect_plan_apply_args "$@"
   ensure_terraform_initialized
-  require_migrated_state
+  # The candidate/isolated-staging refusal comes first so it is the first Terraform
+  # evaluation of an ordinary operation; the state gate follows before any change.
   effective_copilot_configuration
+  require_migrated_state
   if [[ "${requested_rollout_mode}" == "canary" ]] ||
     [[ "${requested_rollout_mode}" == "default" ]]; then
     api_authorization_release=1
@@ -1068,10 +1070,6 @@ else:
 if [[ "${command}" != "init" && "${command}" != "fmt" ]]; then
   ensure_terraform_initialized
 fi
-if [[ "${command}" == "destroy" ]]; then
-  require_migrated_state
-fi
-
 case "${command}" in
   plan)
     terraform plan -input=false "$@" \
@@ -1139,6 +1137,7 @@ with open(sys.argv[1], "rb") as plan:
   destroy)
     collect_variable_args "$@"
     effective_candidate_configuration
+    require_migrated_state
     terraform destroy -input=false "$@" \
       "-var-file=${setup_vars_file}"
     ;;

@@ -499,6 +499,8 @@ def test_wrapper_honors_staging_journal(
     scripts = repo / "infra" / "scripts"
     scripts.mkdir(parents=True)
     (repo / "infra" / "terraform" / ".terraform").mkdir(parents=True)
+    # The recorded backend marks the checkout initialized for the remote backend.
+    (repo / "infra" / "terraform" / ".terraform" / "terraform.tfstate").write_text("{}")
     for name in ("deploy.sh", "staging_journal.py"):
         shutil.copy(SCRIPTS / name, scripts / name)
     account_home = tmp_path / "account"
@@ -537,6 +539,7 @@ def test_wrapper_honors_staging_journal(
         '\'var.copilot_rollout_mode\') echo \'"compatibility"\' ;; '
         'var.api_candidate_revision_suffix*) echo \'"unset"\' ;; '
         '\'var.api_image_digest\') echo \'""\' ;; *) exit 9 ;; esac ;;\n'
+        'state) echo azurerm_resource_group.example ;;\n'
         'plan|apply|destroy|import)\n'
         '  if [ "$FAKE_EXPECT_LOCK" = "1" ]; then\n'
         '    python3 -I -c \'import fcntl, os\n'
@@ -612,11 +615,12 @@ os.execv(sys.executable, [sys.executable, "-I", *args])
 
     if status in ("uncommissioned", "idle"):
         assert result.returncode == 0, result.stderr
-        expected = (
-            ["console", "console", "console", command]
-            if command in ("plan", "apply")
-            else ["console", command]
-        )
+        # plan/apply/destroy also pass the non-empty remote-state gate before Terraform.
+        expected = {
+            "plan": ["console", "console", "console", "state", command],
+            "apply": ["console", "console", "console", "state", command],
+            "destroy": ["console", "state", command],
+        }.get(command, ["console", command])
         assert log.read_text().splitlines() == expected
     else:
         assert result.returncode == 1, result.stderr

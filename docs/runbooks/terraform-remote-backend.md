@@ -248,12 +248,44 @@ AUTHORIZATION for the Azure-touching ones.
   [reusable-setup-job.md](reusable-setup-job.md)) and is not changed by this.
   It must never be pointed at this backend key.
 
-## Impact on unmerged work
+## Interaction with isolated API staging (HOLD)
 
-The isolated-API-staging journal work on `jasonpanggit-single-connection-qualification`
-is not part of this change and was not inspected here. Any script there that runs
-`terraform init` or plan against `infra/terraform` will need the same backend
-configuration after this lands, must not pass `-state`/`-state-out`/`-backup` (now
-refused by `deploy.sh`), is subject to the Entra-only and non-empty-state guards, and
-should rebase over the `terraform_init` helper in `deploy.sh` rather than calling
+`deploy.sh isolated-api-staging` and `infra/scripts/isolated_api_staging.py` (merged in
+#644) are a **hard HOLD**: `_require_qualified_platform()` raises before any Terraform
+call, and nothing in this change loosens that. This change also keeps, unchanged,
+`deploy.sh`'s staging journal idle check (`staging_journal.py require-idle`, which runs
+first for every Terraform-facing command), the ordinary-operation guard that requires an
+empty `api_candidate_revision_suffix` and disabled `api_isolated_staging`, and the
+saved-plan argument inspection. The backend guards (Entra-only, legacy-flag refusal,
+`TF_CLI_ARGS*` refusal, non-empty-state gate) are added in front of or beside them; they
+only make existing operations stricter. The `isolated-api-staging` command now also passes
+through the Entra-only and `TF_CLI_ARGS*` checks before it reaches the HOLD.
+
+The staging design was an interim workaround for the absence of shared state: it keeps
+a designated, host-local `terraform.tfstate` in the journal directory and runs
+`terraform plan/apply -state=<journal state>`. A remote backend supersedes that design,
+and the two are incompatible as written:
+
+- Against an initialized `azurerm` backend, `-state=` is a legacy local-backend option
+  that does not select the journal's state, so staging would not be operating on the
+  state its journal hashes and validates. `deploy.sh` refuses `-state`, `-state-out` and
+  `-backup` for ordinary commands for the same reason; the staging script calls Terraform
+  directly and so is not covered by that refusal.
+- The journal's state-hash, pending-marker and `require-idle` checks would guard a file
+  that is no longer authoritative.
+
+Therefore, while the HOLD stands, no action is needed and staging cannot run. Before the
+HOLD is ever lifted, staging must be redesigned against the remote backend (candidate
+journal bound to the backend key and the blob's serial/lineage, no `-state`/`-state-out`),
+re-reviewed and separately authorized. Do not lift the HOLD or point `-state` at the
+migrated state to make it run. A commissioned journal directory on the designated host
+holds a local state of its own: do not migrate it into this backend key, and keep it
+until the staging redesign decides its disposition.
+
+## Impact on other work
+
+Any other script that runs `terraform init` or plan against `infra/terraform` needs the
+same backend configuration after this lands, must not pass `-state`/`-state-out`/`-backup`
+(refused by `deploy.sh`), is subject to the Entra-only and non-empty-state guards, and
+should go through the `terraform_init` helper in `deploy.sh` rather than calling
 `terraform init -input=false` directly.
