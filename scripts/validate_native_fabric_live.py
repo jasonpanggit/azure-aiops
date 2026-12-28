@@ -932,18 +932,58 @@ def observation(ctx: Context, kinds: Sequence[str], stages: Sequence[str]) -> di
 _FRONT_KEY = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*):\s*(.*?)\s*$")
 
 
+_NESTED_FRONT_KEY = re.compile(r"^\s+([A-Za-z_][A-Za-z0-9_]*):\s*(.*?)\s*$")
+
+
+def _inline_value(raw: str) -> str:
+    raw = raw.strip()
+    if raw[:1] in {"'", '"'}:
+        closing = raw.find(raw[0], 1)
+        if closing > 0:
+            return raw[1:closing]
+        return raw
+    return re.sub(r"\s+#.*$", "", raw).strip()
+
+
 def _front_matter(text: str) -> dict[str, str]:
+    """Front-matter values by key; nested keys are added as ``parent.child``.
+
+    An empty inline value takes its indented block, so multi-line lists and mappings
+    are visible to the qualification check.
+    """
+
     lines = text.splitlines()
     if not lines or lines[0].strip() != "---":
         return {}
     values: dict[str, str] = {}
+    top: str | None = None
+    leaf: str | None = None
     for line in lines[1:]:
         if line.strip() == "---":
             break
-        match = _FRONT_KEY.match(line)
-        if match:
-            values[match.group(1)] = match.group(2).strip("'\"")
+        top_match = _FRONT_KEY.match(line) if not line[:1].isspace() else None
+        if top_match:
+            top = leaf = top_match.group(1)
+            values[top] = _inline_value(top_match.group(2))
+            continue
+        if top is None or not line.strip() or line.lstrip().startswith("#"):
+            continue
+        nested = _NESTED_FRONT_KEY.match(line)
+        if nested and not line.lstrip().startswith("-"):
+            leaf = f"{top}.{nested.group(1)}"
+            values[leaf] = _inline_value(nested.group(2))
+            text_line = line.strip()
+        else:
+            text_line = _inline_value(line.strip().lstrip("-").strip()) or line.strip()
+            if leaf is not None and leaf != top and not values[leaf]:
+                values[leaf] = text_line
+        values[top] = f"{values[top]} {text_line}".strip()
     return values
+
+
+_EMPTY_FRONT_VALUES = {"", "0", "false", "[]", "{}", "none", "null", "~"}
+_QUALIFYING_KEY_WORDS = ("waiver", "defer", "conditional", "human_needed", "human_verification", "gap")
+_HISTORICAL_KEY_WORDS = ("closed", "resolved", "fixed")
 
 
 def _verification_state(path: Path) -> tuple[str, bool, str]:
@@ -953,8 +993,13 @@ def _verification_state(path: Path) -> tuple[str, bool, str]:
     qualified = False
     for key, value in front.items():
         lowered_key = key.casefold()
-        lowered = value.casefold()
-        if any(word in lowered_key for word in ("waiver", "defer", "conditional", "human_needed")) and lowered not in {"", "0", "false", "[]", "none"}:
+        lowered = re.sub(r"\s+", "", value.casefold())
+        historical = any(word in lowered_key.rsplit(".", 1)[-1] for word in _HISTORICAL_KEY_WORDS)
+        if (
+            any(word in lowered_key.rsplit(".", 1)[-1] for word in _QUALIFYING_KEY_WORDS)
+            and not historical
+            and lowered not in _EMPTY_FRONT_VALUES
+        ):
             qualified = True
         if key == "overrides_applied" and lowered not in {"", "0"}:
             qualified = True
@@ -978,6 +1023,7 @@ def inspect_dependency_state(root: Path) -> list[dict[str, Any]]:
         verification = "missing"
         qualified = False
         digest = ""
+        verification_files: list[Path] = []
         for directory in directories:
             for child in directory.iterdir():
                 plan = re.fullmatch(r".+-(\d{2})-PLAN\.md", child.name)
@@ -987,7 +1033,15 @@ def inspect_dependency_state(root: Path) -> list[dict[str, Any]]:
                 elif summary:
                     summaries.add(summary.group(1))
                 elif child.name.endswith("-VERIFICATION.md") and child.is_file():
-                    verification, qualified, digest = _verification_state(child)
+                    verification_files.append(child)
+        if len(verification_files) == 1:
+            try:
+                verification, qualified, digest = _verification_state(verification_files[0])
+            except OSError:
+                verification, qualified = "unreadable", True
+        elif verification_files:
+            # Several candidates make "the" verification result ambiguous, never a pass.
+            verification, qualified = "ambiguous", True
         missing = len(plans - summaries)
         passed = bool(plans) and missing == 0 and verification == "passed" and not qualified
         states.append(
@@ -1334,11 +1388,26 @@ def verb_cloud_change_inspect(ctx: Context) -> None:
 # --------------------------------------------------------------------------- #
 
 
+def require_dependency_state_current(ctx: Context, receipt: Mapping[str, Any]) -> None:
+    """A receipt is only a cache: the phase files must still say PASSED and match it."""
+
+    states = inspect_dependency_state(ctx.root)
+    require(all(state["passed"] for state in states), "dependency_unqualified", "state_not_passed")
+    recorded = {item["phase"]: item for item in receipt["phases"]}
+    for state in states:
+        item = recorded.get(state["phase"])
+        require(item is not None, "binding_mismatch", "phase_missing")
+        assert item is not None
+        require(item["verification_sha256"] == state["verification_sha256"], "digest_mismatch", "verification")
+        require(item["plans"] == state["plans"] and item["summaries"] == state["summaries"], "binding_mismatch", "counts")
+
+
 def require_prerequisites(ctx: Context, saved_plan_sha256: str) -> None:
     """A mutation gate needs a PASSED dependency receipt OR a scoped owner exception."""
 
     try:
-        ctx.fixed_doc(DEPENDENCY_PATH, "fabric-iq-dependency-preflight.v1", "dependency_unqualified")
+        receipt = ctx.fixed_doc(DEPENDENCY_PATH, "fabric-iq-dependency-preflight.v1", "dependency_unqualified")
+        require_dependency_state_current(ctx, receipt)
     except ValidatorError:
         if not ctx.has("--owner-exception"):
             raise
@@ -2074,6 +2143,8 @@ def verb_final_gate(ctx: Context) -> None:
     require(PRESERVED_KEYS <= set(rollback["preserved_artifacts"]), "preserved_missing", "preserved_artifacts")
     require(decision["preserved_artifacts"] == rollback["preserved_artifacts"], "preserved_missing", "decision_preserved")
     dependency = ctx.fixed_doc(DEPENDENCY_PATH, "fabric-iq-dependency-preflight.v1", "dependency_unqualified")
+    require(ctx.has("--require-unqualified-dependency-passes"), "switch_missing", "unqualified_dependency_passes")
+    require_dependency_state_current(ctx, dependency)
     evidence = decision["decision_evidence"]
     expected = {
         "shadow": shadow["content_sha256"],

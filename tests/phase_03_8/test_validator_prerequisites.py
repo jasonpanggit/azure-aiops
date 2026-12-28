@@ -138,6 +138,38 @@ def test_a_tampered_or_unqualified_receipt_does_not_satisfy_the_gate(cli, verb) 
 
 
 @VERB_PARAM
+def test_a_receipt_is_rechecked_against_the_phase_files(cli, verb) -> None:
+    sc = SCENARIOS[verb](cli)
+    t.dependency_receipt(cli.root)
+    verification = cli.root / ".planning/phases/13-c/13-VERIFICATION.md"
+    verification.write_text("---\nstatus: passed\n---\nedited after the receipt\n")
+    t.blocked(cli(*sc.argv), "digest_mismatch")
+    verification.write_text("---\nstatus: gaps_found\n---\nregressed\n")
+    t.blocked(cli(*sc.argv), "dependency_unqualified")
+    verification.unlink()
+    t.blocked(cli(*sc.argv), "dependency_unqualified")
+
+
+@VERB_PARAM
+def test_a_changed_phase_count_invalidates_the_receipt_but_a_covering_exception_still_works(cli, verb) -> None:
+    sc = SCENARIOS[verb](cli)
+    t.dependency_receipt(cli.root)
+    (cli.root / ".planning/phases/11-b/11-03-PLAN.md").write_text("a new plan without a summary")
+    t.blocked(cli(*sc.argv), "dependency_unqualified")
+    _exception(cli, verb, sc.saved)
+    assert t.passed(cli(*_with_exception(sc)))["prerequisite_basis"] == "owner_exception"
+
+
+def test_a_hand_written_receipt_without_phase_files_is_rejected(cli) -> None:
+    sc = SCENARIOS["image-gate"](cli)
+    t.put(cli.root, t.PREFLIGHT, t.dependency_receipt_doc(cli.root))
+    for child in (cli.root / ".planning/phases").iterdir():
+        for file in child.iterdir():
+            file.unlink()
+    t.blocked(cli(*sc.argv), "dependency_unqualified")
+
+
+@VERB_PARAM
 def test_a_signed_scoped_owner_exception_satisfies_the_gate(cli, verb) -> None:
     sc = SCENARIOS[verb](cli)
     _exception(cli, verb, sc.saved)
