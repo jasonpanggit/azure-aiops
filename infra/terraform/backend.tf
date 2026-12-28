@@ -1,22 +1,21 @@
-# Remote state for the application root, stored in Azure Blob Storage.
+# Local state for the application root, kept at ONE fixed absolute path outside
+# every checkout so that all worktrees and sessions on a machine share it.
 #
-# Only non-secret, environment-independent settings live here. The storage
-# account, container and state key are operator inputs supplied through partial
-# configuration, so nothing environment-specific is committed:
+# The path is an operator input supplied through partial configuration, so no
+# machine-specific path is committed. infra/scripts/deploy.sh passes it:
 #
-#   terraform init -backend-config=backend.hcl
+#   terraform init -backend-config=path=/absolute/path/to/terraform.tfstate
 #
-# See backend.hcl.example and docs/runbooks/terraform-remote-backend.md.
+# from AIOPS_TF_STATE_PATH or the path setting in backend.local.hcl (git-ignored;
+# template: backend.local.hcl.example). State and tfvars hold secrets in plain
+# text and are never committed. See docs/runbooks/terraform-local-state.md.
 #
-# `use_azuread_auth` makes the backend authenticate to the blob data plane with
-# Microsoft Entra ID (Azure CLI login or the ARM_* service principal variables),
-# so no storage account key or SAS token is ever configured. The backend takes
-# a blob lease on the state blob for every state-writing operation.
+# Without a path the local backend would default to ./terraform.tfstate inside
+# the checkout, which is why deploy.sh refuses to run without one and verifies
+# the path recorded by init.
 #
 # Offline validation does not need a backend:
 #   terraform init -backend=false && terraform validate
 terraform {
-  backend "azurerm" {
-    use_azuread_auth = true
-  }
+  backend "local" {}
 }

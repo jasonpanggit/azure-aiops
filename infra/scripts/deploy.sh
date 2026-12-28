@@ -7,6 +7,10 @@
 #   ./infra/scripts/deploy.sh output
 #   AIOPS_DEPLOY_ARTIFACT_DIR=/secure/path ./infra/scripts/deploy.sh apply
 #
+# Terraform state is local, at one fixed absolute path outside every checkout
+# (AIOPS_TF_STATE_PATH, or backend.local.hcl); see
+# docs/runbooks/terraform-local-state.md. State and tfvars are never committed.
+#
 # Credentials are read from the selected protected setup file. The temporary
 # Terraform variable file is owner-only and removed when this script exits.
 
@@ -298,8 +302,10 @@ reject_terraform_cli_args() {
   done
 }
 
-# Legacy local-state options are silently ignored or misapplied with a remote
-# backend, so an operator could believe they act on a different state.
+# Terraform state lives at one fixed absolute path outside every checkout
+# (AIOPS_TF_STATE_PATH or a backend.local.hcl file). The legacy -state options
+# would silently act on a different file, and -lock=false removes the only
+# protection against concurrent local writers.
 reject_legacy_state_args() {
   local argument flag skip_value=0
 
@@ -314,8 +320,15 @@ reject_legacy_state_args() {
       -state|-state=*|--state|--state=*|\
       -state-out|-state-out=*|--state-out|--state-out=*|\
       -backup|-backup=*|--backup|--backup=*)
-        echo "deploy: ${argument%%=*} is not supported with the remote Terraform backend." >&2
+        echo "deploy: ${argument%%=*} is not supported; state lives at the fixed local state path (AIOPS_TF_STATE_PATH)." >&2
         return 1
+        ;;
+      -lock=0|-lock=f|-lock=F|-lock=false|-lock=False|-lock=FALSE|\
+      --lock=0|--lock=f|--lock=F|--lock=false|--lock=False|--lock=FALSE)
+        if [[ "${command}" != "plan" && "${command}" != "output" ]]; then
+          echo "deploy: ${argument} is not supported for ${command}; the state lock must stay enabled." >&2
+          return 1
+        fi
         ;;
     esac
     if [[ "${argument}" == -?* && "${argument}" != *=* ]]; then
@@ -329,135 +342,214 @@ reject_legacy_state_args() {
   done
 }
 
-# The azurerm backend is partially configured (infra/terraform/backend.tf), so a
-# fresh init needs operator-provided backend settings: AIOPS_TF_BACKEND_CONFIG
-# (absolute path), or infra/terraform/backend.hcl. Authentication is Entra ID
-# only: shared-key, SAS and secret-bearing backend settings are refused for
-# every command. See docs/runbooks/terraform-remote-backend.md.
-backend_forbidden_key='access_key|sas_token|client_secret|client_certificate_password|oidc_token'
+# Resolves and validates the one fixed state path shared by every checkout on
+# this machine. See docs/runbooks/terraform-local-state.md. The path comes from
+# AIOPS_TF_STATE_PATH, or from the single `path = "..."` setting of
+# AIOPS_TF_BACKEND_CONFIG (absolute file) or infra/terraform/backend.local.hcl.
+# It must be absolute, outside this and every other checkout of the repository,
+# in an owner-only (0700) directory; an existing state file must be owner-only
+# (0600) and not a symlink.
+state_path=""
 
-entra_only_failure() {
-  echo "deploy: the Terraform backend uses Entra ID only; $1" >&2
+resolve_state_path() {
+  local config="${AIOPS_TF_BACKEND_CONFIG:-}" explicit="${AIOPS_TF_STATE_PATH:-}"
+
+  if [[ -n "${explicit}" && -n "${config}" ]]; then
+    echo "deploy: set only one of AIOPS_TF_STATE_PATH and AIOPS_TF_BACKEND_CONFIG." >&2
+    return 1
+  fi
+  if [[ -z "${explicit}" && -z "${config}" && -f "${tf_dir}/backend.local.hcl" ]]; then
+    config="${tf_dir}/backend.local.hcl"
+  fi
+  if [[ -z "${explicit}" && -z "${config}" ]]; then
+    echo "deploy: no Terraform state path configured. Set AIOPS_TF_STATE_PATH to an absolute path outside every checkout," >&2
+    echo "deploy: or copy infra/terraform/backend.local.hcl.example to backend.local.hcl; see docs/runbooks/terraform-local-state.md." >&2
+    return 1
+  fi
+  state_path="$(validate_state_path "${explicit}" "${config}")" || return 1
+}
+
+# Prints the validated, symlink-resolved state path; errors go to stderr.
+validate_state_path() {
+  python3 -I - "$1" "$2" "${repo_root}" <<'PY'
+import os
+import re
+import subprocess
+import sys
+
+explicit, config, repo_root = sys.argv[1:4]
+
+
+def fail(message):
+    print(f"deploy: {message}", file=sys.stderr)
+    sys.exit(1)
+
+
+def strip_comments(text):
+    out, i, in_string = [], 0, False
+    while i < len(text):
+        ch = text[i]
+        if in_string:
+            out.append(ch)
+            if ch == "\\" and i + 1 < len(text):
+                out.append(text[i + 1])
+                i += 1
+            elif ch == '"':
+                in_string = False
+        elif ch == '"':
+            in_string = True
+            out.append(ch)
+        elif text.startswith("/*", i):
+            fail(f"block comments are not supported in {config}; use # comments.")
+        elif ch == "#" or text.startswith("//", i):
+            while i < len(text) and text[i] != "\n":
+                i += 1
+            continue
+        else:
+            out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+if config:
+    if not os.path.isabs(config):
+        fail("AIOPS_TF_BACKEND_CONFIG must be an absolute path.")
+    if not os.path.isfile(config):
+        fail(f"Terraform backend configuration {config} not found.")
+    with open(config, encoding="utf-8") as handle:
+        lines = [line.strip() for line in strip_comments(handle.read()).splitlines()]
+    settings = {}
+    for line in filter(None, lines):
+        match = re.fullmatch(r'([A-Za-z_][A-Za-z0-9_]*)\s*=\s*"([^"\\]*)"', line)
+        if not match or match.group(1) in settings:
+            fail(f"{config} must contain only a single path = \"/absolute/path\" setting.")
+        settings[match.group(1)] = match.group(2)
+    if set(settings) != {"path"}:
+        fail(f"{config} must contain only a single path = \"/absolute/path\" setting.")
+    raw = settings["path"]
+else:
+    raw = explicit
+
+if not raw or "\0" in raw or "\n" in raw:
+    fail("the Terraform state path is empty or malformed.")
+if not raw.startswith("/"):
+    fail("the Terraform state path must be absolute; a relative path would resolve inside the checkout.")
+if ".." in raw.split("/"):
+    fail("the Terraform state path must not contain '..' components.")
+
+directory, name = os.path.split(raw.rstrip("/"))
+if not name:
+    fail("the Terraform state path must name a file.")
+if not os.path.isdir(directory):
+    fail(f"state directory {directory} does not exist; create it with: install -d -m 700 {directory}")
+resolved_dir = os.path.realpath(directory)
+resolved = os.path.join(resolved_dir, name)
+
+checkouts = {os.path.realpath(repo_root)}
+try:
+    listing = subprocess.run(
+        ["git", "-C", repo_root, "worktree", "list", "--porcelain"],
+        capture_output=True, text=True, check=True,
+    ).stdout
+    checkouts.update(
+        os.path.realpath(line[len("worktree "):])
+        for line in listing.splitlines()
+        if line.startswith("worktree ")
+    )
+except (OSError, subprocess.CalledProcessError):
+    pass
+for checkout in checkouts:
+    if resolved == checkout or resolved.startswith(checkout + os.sep):
+        fail(f"the Terraform state path {resolved} is inside the checkout {checkout}; use a path outside every checkout.")
+
+dir_stat = os.stat(resolved_dir)
+if dir_stat.st_uid != os.geteuid() or dir_stat.st_mode & 0o077:
+    fail(f"state directory {resolved_dir} must be owned by you and owner-only (chmod 700).")
+if os.path.lexists(resolved):
+    if os.path.islink(resolved) or not os.path.isfile(resolved):
+        fail(f"{resolved} must be a regular file, not a symlink.")
+    file_stat = os.stat(resolved)
+    if file_stat.st_uid != os.geteuid() or file_stat.st_mode & 0o077:
+        fail(f"state file {resolved} must be owned by you and owner-only (chmod 600).")
+print(resolved)
+PY
+}
+
+# A state file left inside the checkout is a stale second copy that the implicit
+# local backend would pick up instead of the fixed state.
+reject_in_checkout_state() {
+  if compgen -G "${tf_dir}/terraform.tfstate*" >/dev/null; then
+    echo "deploy: Terraform state files exist inside the checkout (${tf_dir}/terraform.tfstate*)." >&2
+    echo "deploy: move them out of the checkout (for example into the protected archive) before continuing; they are never the authoritative state." >&2
+    return 1
+  fi
+}
+
+# A non-default workspace moves state to terraform.tfstate.d/ inside the checkout.
+reject_workspace_override() {
+  local selected="${TF_WORKSPACE:-}" environment_file="${TF_DATA_DIR:-.terraform}/environment"
+
+  if [[ -z "${selected}" && -f "${environment_file}" ]]; then
+    selected="$(<"${environment_file}")"
+  fi
+  if [[ -n "${selected}" && "${selected}" != "default" ]]; then
+    echo "deploy: Terraform workspace '${selected}' is not supported; state uses the default workspace at the fixed state path." >&2
+    return 1
+  fi
+}
+
+# Arguments of an explicit `init` that skip the backend need no state path.
+init_skips_backend() {
+  local argument
+  for argument in "$@"; do
+    case "${argument}" in
+      -backend=false|--backend=false) return 0 ;;
+    esac
+  done
   return 1
 }
 
-validate_backend_config_file() {
-  if [[ ! -f "$1" ]]; then
-    echo "deploy: Terraform backend configuration $1 not found." >&2
-    return 1
-  fi
-  if ! python3 - "$1" "${backend_forbidden_key}" <<'PY'
-import re
-import sys
-
-path, forbidden = sys.argv[1], set(sys.argv[2].split("|"))
-text = open(path, encoding="utf-8").read()
-
-# Remove HCL comments (#, //, /* */) outside quoted strings.
-out, i, in_string = [], 0, False
-while i < len(text):
-    ch = text[i]
-    if in_string:
-        out.append(ch)
-        if ch == "\\" and i + 1 < len(text):
-            out.append(text[i + 1])
-            i += 1
-        elif ch == '"':
-            in_string = False
-    elif ch == '"':
-        in_string = True
-        out.append(ch)
-    elif ch == "#" or text.startswith("//", i):
-        while i < len(text) and text[i] != "\n":
-            i += 1
-        continue
-    elif text.startswith("/*", i):
-        end = text.find("*/", i + 2)
-        i = len(text) if end == -1 else end + 1
-        out.append(" ")
-    else:
-        out.append(ch)
-    i += 1
-
-for match in re.finditer(r'(?m)(?:^|;)\s*"?([A-Za-z_][A-Za-z0-9_]*)"?\s*=\s*(.*)$', "".join(out)):
-    name, value = match.group(1), match.group(2).strip().strip('"').lower()
-    if name in forbidden or (name == "use_azuread_auth" and value != "true"):
-        sys.exit(1)
-PY
-  then
-    entra_only_failure "remove credential settings and keep use_azuread_auth enabled in $1."
-    return 1
-  fi
-}
-
-validate_explicit_backend_args() {
-  local args=("$@") value i
-
-  for ((i = 0; i < ${#args[@]}; i++)); do
-    value=""
-    case "${args[i]}" in
-      -backend-config|--backend-config)
-        value="${args[i + 1]:-}"
-        i=$((i + 1))
-        ;;
-      -backend-config=*|--backend-config=*)
-        value="${args[i]#*=}"
-        ;;
-      *) continue ;;
-    esac
-    if [[ "${value}" == *=* ]]; then
-      if [[ "${value}" =~ ^(${backend_forbidden_key})= ]] ||
-        [[ "${value}" =~ ^use_azuread_auth=[[:space:]]*false ]]; then
-        entra_only_failure "refusing the inline backend setting ${value%%=*}."
+reject_backend_config_args() {
+  local argument
+  for argument in "$@"; do
+    case "${argument}" in
+      -backend-config|-backend-config=*|--backend-config|--backend-config=*)
+        echo "deploy: ${argument%%=*} is not supported; set AIOPS_TF_STATE_PATH or backend.local.hcl instead." >&2
         return 1
-      fi
-    else
-      validate_backend_config_file "${value}" || return 1
-    fi
+        ;;
+    esac
   done
 }
 
-enforce_entra_only_backend() {
-  local data_dir="${TF_DATA_DIR:-.terraform}"
+prepare_local_state() {
+  resolve_state_path
+  reject_in_checkout_state
+  reject_workspace_override
+}
 
-  if [[ -n "${ARM_ACCESS_KEY:-}${ARM_SAS_TOKEN:-}" ]]; then
-    entra_only_failure "unset ARM_ACCESS_KEY and ARM_SAS_TOKEN."
-    return 1
-  fi
-  # Backend settings Terraform recorded at init time.
-  if [[ -f "${data_dir}/terraform.tfstate" ]] &&
-    ! python3 - "${data_dir}/terraform.tfstate" "${backend_forbidden_key}" <<'PY'
+# The checkout's recorded backend must be the local backend at the resolved path;
+# otherwise Terraform would operate on a different (or in-checkout) state.
+verify_recorded_backend() {
+  local marker="${TF_DATA_DIR:-.terraform}/terraform.tfstate"
+
+  if ! python3 -I - "${marker}" "${state_path}" <<'PY'
 import json
 import sys
 
-path, forbidden = sys.argv[1], set(sys.argv[2].split("|"))
+marker, expected = sys.argv[1:3]
 try:
-    config = (json.load(open(path, encoding="utf-8")).get("backend") or {}).get("config") or {}
+    backend = json.load(open(marker, encoding="utf-8")).get("backend") or {}
 except (OSError, ValueError, AttributeError):
     sys.exit(1)
-if any(config.get(name) for name in forbidden) or config.get("use_azuread_auth") is False:
+config = backend.get("config") or {}
+if backend.get("type") != "local" or config.get("path") != expected or config.get("workspace_dir"):
     sys.exit(1)
 PY
   then
-    entra_only_failure "the initialized backend in ${data_dir} is unreadable, holds credential settings or disables use_azuread_auth; re-initialize it with an Entra-only configuration."
+    echo "deploy: the initialized backend in ${marker} is not the local backend at ${state_path}." >&2
+    echo "deploy: re-initialize it with: infra/scripts/deploy.sh init -reconfigure" >&2
     return 1
   fi
-}
-
-terraform_init() {
-  local backend_config="${AIOPS_TF_BACKEND_CONFIG:-${tf_dir}/backend.hcl}"
-
-  if [[ "${backend_config}" != /* ]]; then
-    echo "deploy: AIOPS_TF_BACKEND_CONFIG must be an absolute path." >&2
-    return 1
-  fi
-  if [[ ! -f "${backend_config}" ]]; then
-    echo "deploy: Terraform backend configuration ${backend_config} not found." >&2
-    echo "deploy: copy infra/terraform/backend.hcl.example to backend.hcl, or set AIOPS_TF_BACKEND_CONFIG." >&2
-    return 1
-  fi
-  validate_backend_config_file "${backend_config}" || return 1
-  terraform init -input=false "-backend-config=${backend_config}"
 }
 
 # Terraform writes the configured backend to <data dir>/terraform.tfstate. An
@@ -468,31 +560,30 @@ terraform_initialized() {
 }
 
 ensure_terraform_initialized() {
-  if terraform_initialized; then
+  if [[ "${command}" == "validate" ]]; then
+    terraform_initialized || terraform init -backend=false -input=false
     return 0
   fi
-  if [[ "${command}" == "validate" ]]; then
-    terraform init -backend=false -input=false
-  else
-    terraform_init
-    # Re-check what Terraform actually recorded for the backend.
-    enforce_entra_only_backend
+  if ! terraform_initialized; then
+    terraform init -input=false "-backend-config=path=${state_path}"
   fi
+  verify_recorded_backend
 }
 
-# An empty result usually means a mistyped backend `key` or an unmigrated state,
-# and a plan/apply would then try to recreate existing resources. A genuine
-# first-time state must be requested explicitly.
+# An empty result usually means a mistyped state path or a state that was never
+# copied to the fixed path, and a plan/apply would then try to recreate existing
+# resources. A genuine first-time state must be requested explicitly.
 require_migrated_state() {
-  local addresses
+  local addresses=""
 
-  if ! addresses="$(terraform state list)"; then
+  # `terraform state list` fails (rather than listing nothing) when the file is absent.
+  if [[ -e "${state_path}" ]] && ! addresses="$(terraform state list)"; then
     echo "deploy: could not list Terraform state; resolve the Terraform error above (for example re-run init) before continuing." >&2
     return 1
   fi
   if [[ -n "${AIOPS_TF_EXPECTED_STATE_ADDRESS:-}" ]] &&
     ! printf '%s\n' "${addresses}" | grep -Fxq -- "${AIOPS_TF_EXPECTED_STATE_ADDRESS}"; then
-    echo "deploy: expected resource ${AIOPS_TF_EXPECTED_STATE_ADDRESS} is not in the Terraform state; wrong backend key or stale state." >&2
+    echo "deploy: expected resource ${AIOPS_TF_EXPECTED_STATE_ADDRESS} is not in the Terraform state; wrong state path or stale state." >&2
     return 1
   fi
   if [[ -z "${addresses}" ]]; then
@@ -500,9 +591,74 @@ require_migrated_state() {
       echo "deploy: WARNING: Terraform state is empty; continuing because AIOPS_TF_BOOTSTRAP_EMPTY_STATE=1." >&2
       return 0
     fi
-    echo "deploy: Terraform state is empty. Check the backend key and that the state was migrated; set AIOPS_TF_BOOTSTRAP_EMPTY_STATE=1 only for a genuine first-time deployment." >&2
+    echo "deploy: Terraform state at ${state_path} is empty. Check the state path and that the existing state was copied there; set AIOPS_TF_BOOTSTRAP_EMPTY_STATE=1 only for a genuine first-time deployment." >&2
     return 1
   fi
+}
+
+# Hashed, timestamped copy of the state before any state-changing command. The
+# newest AIOPS_TF_BACKUP_KEEP (default 20) copies are kept in backups/ next to
+# the state file. Restore: docs/runbooks/terraform-local-state.md.
+backup_state() {
+  if [[ ! -f "${state_path}" ]]; then
+    echo "deploy: no state file at ${state_path} yet; nothing to back up."
+    return 0
+  fi
+  python3 -I - "${state_path}" "${AIOPS_TF_BACKUP_KEEP:-20}" <<'PY'
+import datetime
+import hashlib
+import os
+import re
+import sys
+
+state, keep = sys.argv[1], sys.argv[2]
+
+
+def fail(message):
+    print(f"deploy: {message}", file=sys.stderr)
+    sys.exit(1)
+
+
+if not keep.isdigit() or int(keep) < 1:
+    fail("AIOPS_TF_BACKUP_KEEP must be a positive integer.")
+keep = int(keep)
+base = os.path.basename(state)
+directory = os.path.join(os.path.dirname(state), "backups")
+os.makedirs(directory, mode=0o700, exist_ok=True)
+info = os.stat(directory)
+if os.path.islink(directory) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
+    fail(f"{directory} must be an owner-only (0700) directory.")
+
+with open(state, "rb") as handle:
+    data = handle.read()
+digest = hashlib.sha256(data).hexdigest()
+stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+target = os.path.join(directory, f"{base}.{stamp}.{digest}")
+try:
+    descriptor = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+except FileExistsError:
+    descriptor = None
+if descriptor is not None:
+    with os.fdopen(descriptor, "wb") as handle:
+        handle.write(data)
+        handle.flush()
+        os.fsync(handle.fileno())
+with open(target, "rb") as handle:
+    if hashlib.sha256(handle.read()).hexdigest() != digest:
+        fail(f"state backup {target} does not match the state hash; aborting.")
+
+pattern = re.compile(re.escape(base) + r"\.\d{8}T\d{6}Z\.[0-9a-f]{64}")
+backups = sorted(name for name in os.listdir(directory) if pattern.fullmatch(name))
+for name in backups[:-keep]:
+    os.unlink(os.path.join(directory, name))
+print(f"deploy: state backed up to {target}")
+PY
+}
+
+# Terraform creates state, backup and plan files with the caller's umask; keep
+# them owner-only so the state's plaintext secrets are not group/world readable.
+terraform() {
+  ( umask 077; command terraform "$@" )
 }
 
 cd "${tf_dir}"
@@ -512,11 +668,16 @@ case "${command}" in
 esac
 if [[ "${command}" != "fmt" ]]; then
   reject_terraform_cli_args
-  enforce_entra_only_backend
 fi
-if [[ "${command}" == "init" ]]; then
-  validate_explicit_backend_args "$@"
-fi
+case "${command}" in
+  plan|apply|destroy|import|output) prepare_local_state ;;
+  init)
+    if ! init_skips_backend "$@"; then
+      reject_backend_config_args "$@"
+      prepare_local_state
+    fi
+    ;;
+esac
 
 if [[ "${command}" == "plan" || "${command}" == "apply" ]]; then
   inspect_plan_apply_args "$@"
@@ -1127,6 +1288,7 @@ with open(sys.argv[1], "rb") as plan:
         NVD_API_KEY="${NVD_API_KEY}" \
         python3 "${repo_root}/infra/scripts/deployment_plan_guard.py"
     fi
+    backup_state
     verify_images_exist "$@"
     if [[ "${api_authorization_release}" != "1" ]]; then
       capture_apim_snapshot
@@ -1152,6 +1314,7 @@ with open(sys.argv[1], "rb") as plan:
     collect_variable_args "$@"
     effective_candidate_configuration
     require_migrated_state
+    backup_state
     terraform destroy -input=false "$@" \
       "-var-file=${setup_vars_file}"
     ;;
@@ -1176,6 +1339,7 @@ with open(sys.argv[1], "rb") as plan:
     done
     collect_variable_args ${import_options[@]+"${import_options[@]}"}
     effective_candidate_configuration
+    backup_state
     terraform import -input=false ${import_options[@]+"${import_options[@]}"} \
       "-var-file=${setup_vars_file}" "$@"
     ;;
@@ -1184,10 +1348,11 @@ with open(sys.argv[1], "rb") as plan:
     terraform output "$@"
     ;;
   init)
-    if [[ $# -eq 0 ]]; then
-      terraform_init
-    else
+    if init_skips_backend "$@"; then
       terraform init "$@"
+    else
+      terraform init -input=false "-backend-config=path=${state_path}" "$@"
+      verify_recorded_backend
     fi
     ;;
   validate|fmt)

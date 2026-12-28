@@ -14,6 +14,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from tests.terraform_state_fixtures import initialized_local_state
+
 ROOT = Path(__file__).resolve().parents[1]
 SETTINGS = {
     "AZURE_SUBSCRIPTION_ID": "11111111-1111-1111-1111-111111111111",
@@ -241,8 +243,8 @@ def offline_scripts(tmp_path):
     scripts = root / "infra" / "scripts"
     scripts.mkdir(parents=True)
     (root / "infra" / "terraform" / ".terraform").mkdir(parents=True)
-    # Terraform records the initialized backend here; deploy.sh treats it as initialized.
-    (root / "infra" / "terraform" / ".terraform" / "terraform.tfstate").write_text("{}")
+    # deploy.sh needs the fixed local state path and an initialized local backend.
+    state_environment = initialized_local_state(tmp_path, root / "infra" / "terraform")
     web = root / "web"
     web.mkdir()
     for name in (
@@ -270,6 +272,7 @@ def offline_scripts(tmp_path):
     plan = _saved_plan(SETTINGS)
     environment = {
         **os.environ,
+        **state_environment,
         "PATH": f"{tools}:{os.environ['PATH']}",
         "AIOPS_ENV_FILE": str(env_file),
         "AIOPS_DEPLOYER_OBJECT_ID": "synthetic-object",

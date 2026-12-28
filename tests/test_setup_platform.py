@@ -10,6 +10,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from tests.terraform_state_fixtures import initialized_local_state
+
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location(
     "setup_platform", ROOT / "infra/scripts/setup-platform.py"
@@ -459,14 +461,15 @@ def test_symlink_config_is_not_followed(tmp_path):
     assert target.read_text() == "original"
 
 
-def test_deploy_without_fabric_does_not_require_fabric_config(tmp_path):
+def test_deploy_without_fabric_does_not_require_fabric_config(tmp_path, tmp_path_factory):
     script = tmp_path / "infra/scripts/deploy.sh"
     script.parent.mkdir(parents=True)
     script.write_text((ROOT / "infra/scripts/deploy.sh").read_text())
     (script.parent / "staging_journal.py").write_text((ROOT / "infra/scripts/staging_journal.py").read_text())
     terraform = tmp_path / "infra/terraform"
     (terraform / ".terraform").mkdir(parents=True)
-    (terraform / ".terraform" / "terraform.tfstate").write_text("{}")
+    # The state path must be outside the checkout, which is tmp_path here.
+    state_environment = initialized_local_state(tmp_path_factory.mktemp("tf-state-home"), terraform)
     env_file = tmp_path / "spn.env"
     env_file.write_text(
         "\n".join(f"{key}='{value}'" for key, value in ENVIRONMENT.items())
@@ -502,6 +505,7 @@ def test_deploy_without_fabric_does_not_require_fabric_config(tmp_path):
             "PATH": f"{tools}:{os.environ['PATH']}",
             "AIOPS_ENV_FILE": str(env_file),
             "AIOPS_DEPLOYER_OBJECT_ID": CLIENT,
+            **state_environment,
             "AIOPS_CAPTURE_APIM_SNAPSHOT": "false",
             "AIOPS_API_AUTHORIZATION_RELEASE": "0",
         },
