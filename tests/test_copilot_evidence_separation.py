@@ -1352,7 +1352,8 @@ def test_scq_execution_late_event_after_terminal_is_not_emitted(scq_guarded_impo
     assert events[-1]["coverage_complete"] is False and events[-1]["decision"] == "HOLD"
 
 
-def test_scq_execution_real_fastapi_route(scq_guarded_imports, evaluator, monkeypatch, tmp_path):
+@pytest.mark.parametrize("console", [False, True], ids=["explicit-sink", "console-setting"])
+def test_scq_execution_real_fastapi_route(scq_guarded_imports, evaluator, monkeypatch, tmp_path, console):
     from fastapi.testclient import TestClient
 
     from api.app import create_app
@@ -1362,7 +1363,12 @@ def test_scq_execution_real_fastapi_route(scq_guarded_imports, evaluator, monkey
     from api.routers import copilot
     from api.telemetry import ApiTelemetry
     from onboarding.service import SubscriptionOnboardingService
-    from operations import foundry_agent, maf_orchestrator, orchestration_service
+    from operations import (
+        execution_diagnostics,
+        foundry_agent,
+        maf_orchestrator,
+        orchestration_service,
+    )
     from operations.investigation_thread_store import InvestigationThreadStore
     from operations.tools import STATUS_UNAVAILABLE, ToolResult
 
@@ -1408,7 +1414,17 @@ def test_scq_execution_real_fastapi_route(scq_guarded_imports, evaluator, monkey
         executive_summary_agent_provider=lambda: narrator,
     )
     events, collect, finished = _scq_event_collector()
-    app = create_app(context, execution_evidence_sink=collect)
+    if console:
+        def write(line):
+            collect(json.loads(line[len(execution_diagnostics.CONSOLE_PREFIX):]))
+
+        monkeypatch.setenv("AIOPS_EXECUTION_DIAGNOSTICS", "console")
+        diagnostic_sink = execution_diagnostics.console_sink(write)
+        monkeypatch.setattr(execution_diagnostics, "console_sink", lambda: diagnostic_sink)
+        app = create_app(context)
+    else:
+        monkeypatch.delenv("AIOPS_EXECUTION_DIAGNOSTICS", raising=False)
+        app = create_app(context, execution_evidence_sink=collect)
     body = {
         "contract_version": "1", "question": "Summarize this page.",
         "requested_scope": {"subscription": ["fixture"]},
@@ -1444,6 +1460,243 @@ def test_scq_execution_real_fastapi_route(scq_guarded_imports, evaluator, monkey
     assert foreign.status_code == absent.status_code == 404
     assert foreign.json() == absent.json()
     assert foreign.headers["x-aiops-execution-id"] != absent.headers["x-aiops-execution-id"]
+
+
+def _scq_diag_rows():
+    from operations.execution_diagnostics import CONSOLE_PREFIX
+
+    request_id = "a" * 32
+    common = {"schema_version": 1, "request_id": request_id}
+    events = [
+        {**common, "sequence": 1, "kind": "request_started"},
+        {**common, "sequence": 2, "kind": "branch", "branch": "canonical_service_entered"},
+        {**common, "sequence": 3, "kind": "request_finished"},
+        {**common, "sequence": 4, "kind": "observations_finished", "canonical_entered": True,
+         "coverage_complete": False, "spend_status": "unknown", "decision": "HOLD"},
+    ]
+    return [{
+        "app": "fixture-api", "revision": "fixture-api--candidate", "replica": "replica-a",
+        "container": "container-a", "line": CONSOLE_PREFIX + json.dumps(event),
+    } for event in events]
+
+
+def _scq_diag_payload(rows):
+    columns = ("app", "revision", "replica", "container", "line")
+    return {"tables": [{"columns": [{"name": name, "type": "string"} for name in columns],
+                        "rows": [[row[name] for name in columns] for row in rows]}]}
+
+
+@pytest.fixture
+def scq_diagnostic_guards(scq_guarded_imports, evaluator, monkeypatch):
+    _scq_guard_fixture_io(evaluator, monkeypatch)
+
+
+def test_scq_diag_console_export_and_fixed_query(scq_diagnostic_guards):
+    import threading
+
+    import httpx
+
+    from onboarding.monitor_logs import AzureMonitorLogsClient
+    from operations import execution_diagnostics as diag
+    from operations import execution_evidence as ee
+
+    lines = []
+    finished = threading.Event()
+
+    def write(line):
+        lines.append(line)
+        if '"kind":"observations_finished"' in line:
+            finished.set()
+
+    with ee.request_evidence(diag.console_sink(write)) as evidence:
+        evidence.branch("canonical_service_entered")
+        with ee.stage("planner"), ee.provider_attempt("rest") as attempt:
+            attempt.observe({"usage": {"input_tokens": 2, "output_tokens": 1},
+                             "private": "do-not-export"})
+    assert finished.wait(5)
+    rows = [{
+        "app": "fixture-api", "revision": "fixture-api--candidate", "replica": "replica-a",
+        "container": "container-a", "line": line,
+    } for line in lines]
+    queries = []
+
+    class Credential:
+        def get_token(self, scope):
+            return SimpleNamespace(token="fixture-token")
+
+    def requester(method, url, **kwargs):
+        queries.append(kwargs["json"]["query"])
+        return httpx.Response(200, json=_scq_diag_payload(rows))
+
+    result = diag.read_execution_diagnostic(
+        AzureMonitorLogsClient(Credential(), requester=requester), "fixture-workspace",
+        app_name="fixture-api", revision="fixture-api--candidate", request_id=evidence.request_id,
+    )
+    assert result == {
+        "decision": "HOLD", "diagnostic_status": "self_reported_observed", "reason": "self_reported_only",
+        "canonical_branch_observed": True, "spend_status": "unknown", "release_credit": False,
+    }
+    assert "ContainerAppConsoleLogs_CL" in queries[0]
+    assert evidence.request_id in queries[0] and "fixture-api--candidate" not in queries[0]
+    assert "do-not-export" not in json.dumps(lines)
+
+
+def test_scq_diag_not_enabled_by_default(scq_diagnostic_guards, monkeypatch):
+    from api import app as api_app
+    from api.telemetry import ApiTelemetry
+    from operations.execution_evidence import ExecutionEvidenceMiddleware
+
+    monkeypatch.delenv("AIOPS_EXECUTION_DIAGNOSTICS", raising=False)
+    for name in ("_start_background_refresh", "_start_remediation_planner_refresh",
+                 "_start_verification_coordinator"):
+        monkeypatch.setattr(api_app, name, lambda *_: None)
+    app = api_app.create_app(SimpleNamespace(telemetry=ApiTelemetry()))
+    assert all(middleware.cls is not ExecutionEvidenceMiddleware for middleware in app.user_middleware)
+
+
+def test_scq_diag_explicit_activation_and_response_id(scq_diagnostic_guards, monkeypatch):
+    import asyncio
+    import threading
+
+    from api import app as api_app
+    from api.telemetry import ApiTelemetry
+    from operations import execution_diagnostics as diag
+    from operations.execution_evidence import ExecutionEvidenceMiddleware
+
+    lines = []
+    finished = threading.Event()
+
+    def write(line):
+        lines.append(line)
+        if '"kind":"observations_finished"' in line:
+            finished.set()
+
+    sink = diag.console_sink(write)
+    monkeypatch.setattr(diag, "console_sink", lambda: sink)
+    monkeypatch.setenv("AIOPS_EXECUTION_DIAGNOSTICS", "console")
+    for name in ("_start_background_refresh", "_start_remediation_planner_refresh",
+                 "_start_verification_coordinator"):
+        monkeypatch.setattr(api_app, name, lambda *_: None)
+    app = api_app.create_app(SimpleNamespace(telemetry=ApiTelemetry()))
+    installed = next(m for m in app.user_middleware if m.cls is ExecutionEvidenceMiddleware)
+    assert installed.kwargs["sink"] is sink
+
+    messages = []
+
+    async def responder(scope, receive, send):
+        await send({"type": "http.response.start", "status": 404, "headers": []})
+        await send({"type": "http.response.body", "body": b"not found"})
+
+    async def send(message):
+        messages.append(message)
+
+    scope = {"type": "http", "method": "POST", "path": "/api/v1/copilot/investigations"}
+    asyncio.run(ExecutionEvidenceMiddleware(responder, sink=sink)(scope, None, send))
+    assert finished.wait(5)
+    request_id = dict(messages[0]["headers"])[b"x-aiops-execution-id"].decode()
+    assert {json.loads(line[len(diag.CONSOLE_PREFIX):])["request_id"] for line in lines} == {request_id}
+    assert messages[0]["status"] == 404 and messages[1]["body"] == b"not found"
+
+
+def test_scq_diag_invalid_activation_is_explicit(scq_diagnostic_guards, monkeypatch):
+    from api import app as api_app
+
+    monkeypatch.setenv("AIOPS_EXECUTION_DIAGNOSTICS", "private-invalid-value")
+    with pytest.raises(ValueError, match="Invalid AIOPS_EXECUTION_DIAGNOSTICS setting") as exc:
+        api_app.create_app(object())
+    assert "private-invalid-value" not in str(exc.value)
+
+
+@pytest.mark.parametrize("kind", ["extra-field", "unknown-kind", "invalid-usage", "sensitive"])
+def test_scq_diag_export_rejects_nonallowlisted_fields(scq_diagnostic_guards, kind):
+    from operations import execution_diagnostics as diag
+
+    event = {"schema_version": 1, "request_id": "a" * 32, "sequence": 1, "kind": "request_started"}
+    if kind == "extra-field":
+        event["subject"] = "private-subject"
+    elif kind == "unknown-kind":
+        event["kind"] = "private-kind"
+    elif kind == "invalid-usage":
+        event.update(kind="attempt_finished", attempt_id="b" * 32, transport="rest", stage="planner",
+                     outcome="returned", usage={"input_tokens": True}, spend_status="unknown")
+    else:
+        event["prompt"] = "private-prompt"
+    lines = []
+    with pytest.raises(ValueError, match="Invalid execution observation"):
+        diag.console_sink(lines.append)(event)
+    assert lines == []
+
+
+@pytest.mark.parametrize("fault", [
+    "missing", "partial", "wrong-revision", "wrong-request", "mixed-replica", "sequence-gap",
+    "duplicate", "malformed", "duplicate-json", "unmatched-attempt", "timeout", "http-error",
+    "query-partial", "missing-column", "row-cap", "invalid-selector",
+])
+def test_scq_diag_join_failure_is_hold(scq_diagnostic_guards, fault):
+    import httpx
+
+    from onboarding.monitor_logs import AzureMonitorLogsClient
+    from operations import execution_diagnostics as diag
+
+    rows = _scq_diag_rows()
+    request_id = "a" * 32
+    if fault == "missing":
+        rows = []
+    elif fault == "partial":
+        rows.pop()
+    elif fault == "wrong-revision":
+        rows[1]["revision"] = "fixture-api--other"
+    elif fault == "wrong-request":
+        rows[1]["line"] = rows[1]["line"].replace(request_id, "b" * 32)
+    elif fault == "mixed-replica":
+        rows[1]["replica"] = "replica-b"
+    elif fault == "sequence-gap":
+        rows.pop(1)
+    elif fault == "duplicate":
+        rows.append(rows[1].copy())
+    elif fault == "malformed":
+        rows[1]["line"] = diag.CONSOLE_PREFIX + "{"
+    elif fault == "duplicate-json":
+        rows[1]["line"] = rows[1]["line"].replace('"sequence": 2', '"sequence": 2, "sequence": 2')
+    elif fault == "unmatched-attempt":
+        event = json.loads(rows[1]["line"][len(diag.CONSOLE_PREFIX):])
+        event.update(kind="attempt_started", attempt_id="c" * 32, transport="rest", stage="planner")
+        del event["branch"]
+        rows[1]["line"] = diag.CONSOLE_PREFIX + json.dumps(event)
+    elif fault == "row-cap":
+        rows = [rows[0]] * 513
+    elif fault == "invalid-selector":
+        request_id = "private' | take 1"
+    calls = []
+
+    class Credential:
+        def get_token(self, scope):
+            calls.append("token")
+            return SimpleNamespace(token="fixture-token")
+
+    def requester(method, url, **kwargs):
+        if fault == "timeout":
+            raise httpx.ReadTimeout("private timeout")
+        if fault == "http-error":
+            return httpx.Response(503, text="private error")
+        payload = _scq_diag_payload(rows)
+        if fault == "query-partial":
+            payload["error"] = {"code": "PartialError", "message": "private"}
+        elif fault == "missing-column":
+            payload["tables"][0]["columns"].pop()
+            for row in payload["tables"][0]["rows"]:
+                row.pop()
+        return httpx.Response(200, json=payload)
+
+    result = diag.read_execution_diagnostic(
+        AzureMonitorLogsClient(Credential(), requester=requester), "fixture-workspace",
+        app_name="fixture-api", revision="fixture-api--candidate", request_id=request_id,
+    )
+    assert result["decision"] == "HOLD" and result["diagnostic_status"] == "incomplete"
+    assert result["spend_status"] == "unknown" and result["release_credit"] is False
+    assert "private" not in json.dumps(result)
+    if fault == "invalid-selector":
+        assert calls == []
 
 
 def _scq_guard_fixture_io(evaluator, monkeypatch):

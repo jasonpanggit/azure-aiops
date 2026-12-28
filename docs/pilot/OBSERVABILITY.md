@@ -24,6 +24,26 @@
 - Per-connection health: `GET /api/v1/connections/{id}/health` (discovery
   freshness and last successful sync per `SubscriptionConnection`).
 
+## Opt-in execution diagnostics
+
+Execution diagnostics are off by default. An explicitly authorized deployment
+may set `AIOPS_EXECUTION_DIAGNOSTICS=console`; do not enable this merely to
+qualify a release. The API emits bounded, allowlisted observations to stdout
+and returns a server-generated `X-AIOps-Execution-ID` on the instrumented
+Copilot response. That opaque ID is a correlation handle, not a credential or
+proof of execution. Console-log readers can see it alongside other app logs;
+verify effective reader access and retention before enabling the setting. An
+explicit sink passed to the app factory takes precedence over this setting.
+
+The explicit `read_execution_diagnostic` function queries the prior 24 hours of
+`ContainerAppConsoleLogs_CL` for one app and request ID and checks the expected
+platform revision and single replica/container. Missing records, delayed
+ingestion, truncated lines, query errors, and mixed identities yield HOLD.
+Console writes can block: a blocked console can stall the shared dispatcher and
+cause missing observations. These self-reported diagnostics always return
+`release_credit: false` and unknown spend; neither log matching nor a terminal
+event establishes independent branch provenance or complete billable usage.
+
 ## Alerting (new in this phase)
 
 `infra/terraform/alerting.tf` adds an opt-in (`alert_email_addresses`)

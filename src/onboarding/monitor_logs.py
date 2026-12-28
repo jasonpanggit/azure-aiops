@@ -261,6 +261,39 @@ class AzureMonitorLogsClient:
             required_columns=CONTAINER_INSIGHTS_RESULT_COLUMNS["container_image_inventory"],
         )
 
+    def query_execution_diagnostic(
+        self, workspace_id: str, app_name: str, request_id: str
+    ) -> list[dict[str, Any]]:
+        """Read bounded, explicitly requested console observations for one request."""
+        from operations.execution_diagnostics import _APP_NAME, _HEX_ID, CONSOLE_PREFIX
+
+        if (
+            type(app_name) is not str
+            or not _APP_NAME.fullmatch(app_name)
+            or type(request_id) is not str
+            or not _HEX_ID.fullmatch(request_id)
+        ):
+            raise ValueError("Invalid execution diagnostic selector")
+        query = f"""
+ContainerAppConsoleLogs_CL
+| where TimeGenerated > ago(1d)
+| where ContainerAppName_s == {json.dumps(app_name)}
+| where Log_s startswith {json.dumps(CONSOLE_PREFIX)}
+| extend event = parse_json(substring(Log_s, {len(CONSOLE_PREFIX)}))
+| where tostring(event.request_id) == {json.dumps(request_id)}
+| project app=ContainerAppName_s, revision=RevisionName_s, replica=tostring(ContainerGroupName_g),
+          container=ContainerId_s, line=substring(Log_s, 0, 2049)
+| take 513
+""".strip()
+        return self._execute(
+            workspace_id,
+            query,
+            "execution diagnostic",
+            require_complete=True,
+            result_cap=513,
+            required_columns=frozenset({"app", "revision", "replica", "container", "line"}),
+        )
+
     def query_request_telemetry(self, resource_id: str, window_hours: int) -> dict[str, Any]:
         """Read only fixed aggregate AppRequests for one server-authorized component.
 

@@ -344,6 +344,14 @@ def create_app(
     :mod:`api.runtime`), so ``uvicorn --factory api.app:create_app`` serves a
     working API instead of failing on every request.
     """
+    if execution_evidence_sink is None:
+        diagnostics = os.environ.get("AIOPS_EXECUTION_DIAGNOSTICS", "")
+        if diagnostics == "console":
+            from operations.execution_diagnostics import console_sink
+
+            execution_evidence_sink = console_sink()
+        elif diagnostics:
+            raise ValueError("Invalid AIOPS_EXECUTION_DIAGNOSTICS setting")
     if context is None:
         from .runtime import build_context
 
