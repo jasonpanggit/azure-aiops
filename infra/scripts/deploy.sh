@@ -285,8 +285,11 @@ reject_terraform_cli_args() {
   case "${command}" in
     destroy) names+=(TF_CLI_ARGS_destroy) ;;
     import) names+=(TF_CLI_ARGS_import) ;;
+    validate) names+=(TF_CLI_ARGS_validate) ;;
     *) names+=(TF_CLI_ARGS_plan TF_CLI_ARGS_apply TF_CLI_ARGS_show TF_CLI_ARGS_output) ;;
   esac
+  # State commands can inject backend or legacy state options; reject them too.
+  names+=(TF_CLI_ARGS_state TF_CLI_ARGS_state_list)
   for name in "${names[@]}"; do
     if [[ -n "${!name:-}" ]]; then
       echo "deploy: ${name} is not supported for this operation; pass arguments explicitly." >&2
@@ -295,15 +298,233 @@ reject_terraform_cli_args() {
   done
 }
 
+# Legacy local-state options are silently ignored or misapplied with a remote
+# backend, so an operator could believe they act on a different state.
+reject_legacy_state_args() {
+  local argument flag skip_value=0
+
+  for argument in "$@"; do
+    if [[ "${skip_value}" == "1" ]]; then
+      skip_value=0
+      continue
+    fi
+    # Everything after -- is a saved plan path, not an option.
+    [[ "${argument}" == "--" ]] && return 0
+    case "${argument}" in
+      -state|-state=*|--state|--state=*|\
+      -state-out|-state-out=*|--state-out|--state-out=*|\
+      -backup|-backup=*|--backup|--backup=*)
+        echo "deploy: ${argument%%=*} is not supported with the remote Terraform backend." >&2
+        return 1
+        ;;
+    esac
+    if [[ "${argument}" == -?* && "${argument}" != *=* ]]; then
+      flag="${argument#-}"
+      flag="${flag#-}"
+      case "${flag}" in
+        var|var-file|target|replace|invoke|parallelism|lock-timeout|policies|generate-config-out|out|config)
+          skip_value=1 ;;
+      esac
+    fi
+  done
+}
+
+# The azurerm backend is partially configured (infra/terraform/backend.tf), so a
+# fresh init needs operator-provided backend settings: AIOPS_TF_BACKEND_CONFIG
+# (absolute path), or infra/terraform/backend.hcl. Authentication is Entra ID
+# only: shared-key, SAS and secret-bearing backend settings are refused for
+# every command. See docs/runbooks/terraform-remote-backend.md.
+backend_forbidden_key='access_key|sas_token|client_secret|client_certificate_password|oidc_token'
+
+entra_only_failure() {
+  echo "deploy: the Terraform backend uses Entra ID only; $1" >&2
+  return 1
+}
+
+validate_backend_config_file() {
+  if [[ ! -f "$1" ]]; then
+    echo "deploy: Terraform backend configuration $1 not found." >&2
+    return 1
+  fi
+  if ! python3 - "$1" "${backend_forbidden_key}" <<'PY'
+import re
+import sys
+
+path, forbidden = sys.argv[1], set(sys.argv[2].split("|"))
+text = open(path, encoding="utf-8").read()
+
+# Remove HCL comments (#, //, /* */) outside quoted strings.
+out, i, in_string = [], 0, False
+while i < len(text):
+    ch = text[i]
+    if in_string:
+        out.append(ch)
+        if ch == "\\" and i + 1 < len(text):
+            out.append(text[i + 1])
+            i += 1
+        elif ch == '"':
+            in_string = False
+    elif ch == '"':
+        in_string = True
+        out.append(ch)
+    elif ch == "#" or text.startswith("//", i):
+        while i < len(text) and text[i] != "\n":
+            i += 1
+        continue
+    elif text.startswith("/*", i):
+        end = text.find("*/", i + 2)
+        i = len(text) if end == -1 else end + 1
+        out.append(" ")
+    else:
+        out.append(ch)
+    i += 1
+
+for match in re.finditer(r'(?m)(?:^|;)\s*"?([A-Za-z_][A-Za-z0-9_]*)"?\s*=\s*(.*)$', "".join(out)):
+    name, value = match.group(1), match.group(2).strip().strip('"').lower()
+    if name in forbidden or (name == "use_azuread_auth" and value != "true"):
+        sys.exit(1)
+PY
+  then
+    entra_only_failure "remove credential settings and keep use_azuread_auth enabled in $1."
+    return 1
+  fi
+}
+
+validate_explicit_backend_args() {
+  local args=("$@") value i
+
+  for ((i = 0; i < ${#args[@]}; i++)); do
+    value=""
+    case "${args[i]}" in
+      -backend-config|--backend-config)
+        value="${args[i + 1]:-}"
+        i=$((i + 1))
+        ;;
+      -backend-config=*|--backend-config=*)
+        value="${args[i]#*=}"
+        ;;
+      *) continue ;;
+    esac
+    if [[ "${value}" == *=* ]]; then
+      if [[ "${value}" =~ ^(${backend_forbidden_key})= ]] ||
+        [[ "${value}" =~ ^use_azuread_auth=[[:space:]]*false ]]; then
+        entra_only_failure "refusing the inline backend setting ${value%%=*}."
+        return 1
+      fi
+    else
+      validate_backend_config_file "${value}" || return 1
+    fi
+  done
+}
+
+enforce_entra_only_backend() {
+  local data_dir="${TF_DATA_DIR:-.terraform}"
+
+  if [[ -n "${ARM_ACCESS_KEY:-}${ARM_SAS_TOKEN:-}" ]]; then
+    entra_only_failure "unset ARM_ACCESS_KEY and ARM_SAS_TOKEN."
+    return 1
+  fi
+  # Backend settings Terraform recorded at init time.
+  if [[ -f "${data_dir}/terraform.tfstate" ]] &&
+    ! python3 - "${data_dir}/terraform.tfstate" "${backend_forbidden_key}" <<'PY'
+import json
+import sys
+
+path, forbidden = sys.argv[1], set(sys.argv[2].split("|"))
+try:
+    config = (json.load(open(path, encoding="utf-8")).get("backend") or {}).get("config") or {}
+except (OSError, ValueError, AttributeError):
+    sys.exit(1)
+if any(config.get(name) for name in forbidden) or config.get("use_azuread_auth") is False:
+    sys.exit(1)
+PY
+  then
+    entra_only_failure "the initialized backend in ${data_dir} is unreadable, holds credential settings or disables use_azuread_auth; re-initialize it with an Entra-only configuration."
+    return 1
+  fi
+}
+
+terraform_init() {
+  local backend_config="${AIOPS_TF_BACKEND_CONFIG:-${tf_dir}/backend.hcl}"
+
+  if [[ "${backend_config}" != /* ]]; then
+    echo "deploy: AIOPS_TF_BACKEND_CONFIG must be an absolute path." >&2
+    return 1
+  fi
+  if [[ ! -f "${backend_config}" ]]; then
+    echo "deploy: Terraform backend configuration ${backend_config} not found." >&2
+    echo "deploy: copy infra/terraform/backend.hcl.example to backend.hcl, or set AIOPS_TF_BACKEND_CONFIG." >&2
+    return 1
+  fi
+  validate_backend_config_file "${backend_config}" || return 1
+  terraform init -input=false "-backend-config=${backend_config}"
+}
+
+# Terraform writes the configured backend to <data dir>/terraform.tfstate. An
+# existing but empty data directory, or one left by `init -backend=false`, is not
+# an initialized backend.
+terraform_initialized() {
+  [[ -f "${TF_DATA_DIR:-.terraform}/terraform.tfstate" ]]
+}
+
+ensure_terraform_initialized() {
+  if terraform_initialized; then
+    return 0
+  fi
+  if [[ "${command}" == "validate" ]]; then
+    terraform init -backend=false -input=false
+  else
+    terraform_init
+    # Re-check what Terraform actually recorded for the backend.
+    enforce_entra_only_backend
+  fi
+}
+
+# An empty result usually means a mistyped backend `key` or an unmigrated state,
+# and a plan/apply would then try to recreate existing resources. A genuine
+# first-time state must be requested explicitly.
+require_migrated_state() {
+  local addresses
+
+  if ! addresses="$(terraform state list)"; then
+    echo "deploy: could not list Terraform state; resolve the Terraform error above (for example re-run init) before continuing." >&2
+    return 1
+  fi
+  if [[ -n "${AIOPS_TF_EXPECTED_STATE_ADDRESS:-}" ]] &&
+    ! printf '%s\n' "${addresses}" | grep -Fxq -- "${AIOPS_TF_EXPECTED_STATE_ADDRESS}"; then
+    echo "deploy: expected resource ${AIOPS_TF_EXPECTED_STATE_ADDRESS} is not in the Terraform state; wrong backend key or stale state." >&2
+    return 1
+  fi
+  if [[ -z "${addresses}" ]]; then
+    if [[ "${AIOPS_TF_BOOTSTRAP_EMPTY_STATE:-}" == "1" ]]; then
+      echo "deploy: WARNING: Terraform state is empty; continuing because AIOPS_TF_BOOTSTRAP_EMPTY_STATE=1." >&2
+      return 0
+    fi
+    echo "deploy: Terraform state is empty. Check the backend key and that the state was migrated; set AIOPS_TF_BOOTSTRAP_EMPTY_STATE=1 only for a genuine first-time deployment." >&2
+    return 1
+  fi
+}
+
 cd "${tf_dir}"
 
-if [[ "${command}" == "plan" || "${command}" == "apply" ]]; then
+case "${command}" in
+  plan|apply|destroy|import|output) reject_legacy_state_args "$@" ;;
+esac
+if [[ "${command}" != "fmt" ]]; then
   reject_terraform_cli_args
+  enforce_entra_only_backend
+fi
+if [[ "${command}" == "init" ]]; then
+  validate_explicit_backend_args "$@"
+fi
+
+if [[ "${command}" == "plan" || "${command}" == "apply" ]]; then
   inspect_plan_apply_args "$@"
-  if [[ ! -d .terraform ]]; then
-    terraform init -input=false
-  fi
+  ensure_terraform_initialized
+  # The candidate/isolated-staging refusal comes first so it is the first Terraform
+  # evaluation of an ordinary operation; the state gate follows before any change.
   effective_copilot_configuration
+  require_migrated_state
   if [[ "${requested_rollout_mode}" == "canary" ]] ||
     [[ "${requested_rollout_mode}" == "default" ]]; then
     api_authorization_release=1
@@ -858,14 +1079,11 @@ else:
       --config "${fabric_config}"
 }
 
-if [[ "${command}" == "destroy" || "${command}" == "import" ]]; then
-  reject_terraform_cli_args
+# An explicit `init` carries its own arguments, and `fmt` needs no backend, so
+# neither is preceded by an automatic init.
+if [[ "${command}" != "init" && "${command}" != "fmt" ]]; then
+  ensure_terraform_initialized
 fi
-
-if [[ ! -d .terraform ]]; then
-  terraform init -input=false
-fi
-
 case "${command}" in
   plan)
     terraform plan -input=false "$@" \
@@ -933,6 +1151,7 @@ with open(sys.argv[1], "rb") as plan:
   destroy)
     collect_variable_args "$@"
     effective_candidate_configuration
+    require_migrated_state
     terraform destroy -input=false "$@" \
       "-var-file=${setup_vars_file}"
     ;;
@@ -964,7 +1183,14 @@ with open(sys.argv[1], "rb") as plan:
     # No -var needed: outputs are read from state.
     terraform output "$@"
     ;;
-  init|validate|fmt)
+  init)
+    if [[ $# -eq 0 ]]; then
+      terraform_init
+    else
+      terraform init "$@"
+    fi
+    ;;
+  validate|fmt)
     terraform "${command}" "$@"
     ;;
   *)

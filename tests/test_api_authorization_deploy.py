@@ -33,6 +33,7 @@ def _deploy_workspace(
     for directory in (scripts, terraform_dir / ".terraform", operations, fake_bin):
         directory.mkdir(parents=True, exist_ok=True)
 
+    (terraform_dir / ".terraform" / "terraform.tfstate").write_text("{}")
     for name in ("deploy.sh", "staging_journal.py"):
         shutil.copy2(REPO_ROOT / "infra" / "scripts" / name, scripts / name)
     for name in (
@@ -161,7 +162,19 @@ def _deploy_workspace(
             fi
             ;;
           plan) ;;
-          init) ;;
+          init)
+            # Like Terraform, record the backend unless it is skipped.
+            [[ "$*" == *-backend=false* ]] || echo '{{}}' >.terraform/terraform.tfstate
+            ;;
+          state)
+            if [[ "${{FAKE_STATE_LIST_FAIL:-0}}" == "1" ]]; then
+              echo "Error: Backend initialization required" >&2
+              exit 1
+            fi
+            addresses="${{FAKE_STATE_ADDRESSES-azurerm_resource_group.example}}"
+            [[ -z "${{addresses}}" ]] || echo "${{addresses}}"
+            ;;
+          fmt|validate) ;;
           *) exit 2 ;;
         esac
         """,
@@ -402,8 +415,7 @@ def test_command_specific_cli_variable_input_fails_closed(
     assert result.returncode != 0
     assert "TF_CLI_ARGS_apply is not supported" in result.stderr
     assert not any(
-        line.startswith("apply ")
-        for line in _terraform_log(environment).splitlines()
+        line.startswith("apply ") for line in _terraform_log(environment).splitlines()
     )
 
 
@@ -423,8 +435,7 @@ def test_command_specific_destroy_cannot_change_guarded_apply(
     assert result.returncode != 0
     assert "TF_CLI_ARGS_apply is not supported" in result.stderr
     assert not any(
-        line.startswith("apply ")
-        for line in _terraform_log(environment).splitlines()
+        line.startswith("apply ") for line in _terraform_log(environment).splitlines()
     )
 
 
@@ -446,8 +457,7 @@ def test_explicit_destroy_cannot_change_guarded_apply(
     assert result.returncode != 0
     assert f"{destroy_flag} is not permitted" in result.stderr
     assert not any(
-        line.startswith("apply ")
-        for line in _terraform_log(environment).splitlines()
+        line.startswith("apply ") for line in _terraform_log(environment).splitlines()
     )
 
 

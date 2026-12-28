@@ -143,6 +143,8 @@ if tool == "terraform":
         if expression not in answers:
             sys.exit(2)
         print(json.dumps(answers[expression]))
+    elif args[:2] == ["state", "list"]:
+        print("azurerm_resource_group.example")
     elif args[:2] == ["output", "-json"]:
         print(os.environ.get("TEST_OUTPUT_JSON", "{}"))
     elif args[:3] == ["output", "-raw", "container_registry"]:
@@ -239,6 +241,8 @@ def offline_scripts(tmp_path):
     scripts = root / "infra" / "scripts"
     scripts.mkdir(parents=True)
     (root / "infra" / "terraform" / ".terraform").mkdir(parents=True)
+    # Terraform records the initialized backend here; deploy.sh treats it as initialized.
+    (root / "infra" / "terraform" / ".terraform" / "terraform.tfstate").write_text("{}")
     web = root / "web"
     web.mkdir()
     for name in (
