@@ -176,6 +176,18 @@ variable "api_traffic_revision" {
   }
 }
 
+variable "api_candidate_revision_suffix" {
+  description = "Reserved API template suffix for isolated staging. Must remain empty while staging is on HOLD."
+  type        = string
+  default     = ""
+  nullable    = false
+
+  validation {
+    condition     = var.api_candidate_revision_suffix == ""
+    error_message = "api_candidate_revision_suffix must be empty: isolated API staging is on HOLD."
+  }
+}
+
 variable "copilot_default_base_image_digest" {
   description = "Exact immutable canary-tested API image digest from which a default-promotion image was derived. Required only for default rollout."
   type        = string

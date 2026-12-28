@@ -337,8 +337,9 @@ resource "azurerm_container_app" "api" {
   }
 
   template {
-    min_replicas = var.api_min_replicas
-    max_replicas = var.api_max_replicas
+    revision_suffix = var.api_candidate_revision_suffix == "" ? null : var.api_candidate_revision_suffix
+    min_replicas    = var.api_min_replicas
+    max_replicas    = var.api_max_replicas
 
     container {
       name   = "api"

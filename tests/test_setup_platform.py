@@ -482,6 +482,8 @@ def test_deploy_without_fabric_does_not_require_fabric_config(tmp_path):
         "  read expression\n"
         '  if [ "$expression" = var.copilot_rollout_mode ]; then\n'
         "    printf '\"compatibility\"'\n"
+        '  elif [ "${expression%% *}" = var.api_candidate_revision_suffix ]; then\n'
+        "    printf '\"unset\"'\n"
         "  else\n"
         "    printf '\"\"'\n"
         "  fi\n"

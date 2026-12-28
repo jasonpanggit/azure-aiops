@@ -84,9 +84,6 @@ def _deploy_workspace(
         shift || true
         case "${{command}}" in
           console)
-            if [[ "${{FAKE_CONSOLE_FAIL:-0}}" == "1" ]]; then
-              exit 1
-            fi
             read -r expression
             mode="${{FAKE_EFFECTIVE_MODE:-{mode}}}"
             case "${{TF_CLI_ARGS_console:-}}" in
@@ -108,7 +105,10 @@ def _deploy_workspace(
               previous="${{argument}}"
             done
             case "${{expression}}" in
-              var.copilot_rollout_mode) printf '"%s"\\n' "${{mode}}" ;;
+              var.copilot_rollout_mode)
+                [[ "${{FAKE_CONSOLE_FAIL:-0}}" != "1" ]] || exit 1
+                printf '"%s"\\n' "${{mode}}" ;;
+              var.api_candidate_revision_suffix*) printf '"unset"\\n' ;;
               var.api_image_digest) printf '"%s"\\n' "{API_DIGEST}" ;;
               *) exit 2 ;;
             esac

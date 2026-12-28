@@ -15,6 +15,47 @@ class PlanBindingError(ValueError):
     """A plan is missing or conflicts with an explicit setup binding."""
 
 
+def _validate_candidate_suffix(plan: dict, variables: dict) -> None:
+    name = "api_candidate_revision_suffix"
+    error = "Terraform saved plan cannot prove an unset API candidate template suffix"
+    if name in variables and (
+        not isinstance(variables[name], dict) or variables[name].get("value") != ""
+    ):
+        raise PlanBindingError(error)
+
+    configuration = plan.get("configuration")
+    root = configuration.get("root_module") if isinstance(configuration, dict) else None
+    declared = root.get("variables") if isinstance(root, dict) else None
+    resources = root.get("resources") if isinstance(root, dict) else None
+    if not isinstance(declared, dict) or not isinstance(resources, list):
+        raise PlanBindingError(error)
+    api = [
+        resource for resource in resources
+        if isinstance(resource, dict) and resource.get("address") == "azurerm_container_app.api"
+    ]
+    expressions = api[0].get("expressions") if len(api) == 1 else None
+    template = expressions.get("template") if isinstance(expressions, dict) else None
+    if not isinstance(template, list) or len(template) != 1 or not isinstance(template[0], dict):
+        raise PlanBindingError(error)
+
+    # AzureRM may populate revision_suffix in state even when the plan does
+    # not configure it. Check the configuration and input, not computed state.
+    if name not in declared:
+        if name in variables or "revision_suffix" in template[0]:
+            raise PlanBindingError(error)
+        return
+    declaration = declared[name]
+    suffix = template[0].get("revision_suffix")
+    refs = suffix.get("references") if isinstance(suffix, dict) else None
+    if (
+        not isinstance(declaration, dict) or declaration.get("default") != ""
+        or not isinstance(refs, list) or not refs
+        or any(ref != f"var.{name}" for ref in refs)
+        or "constant_value" in suffix
+    ):
+        raise PlanBindingError(error)
+
+
 def _scope_name(audience: str, scope: str) -> str:
     prefixes = (f"{audience}/", f"api://{audience.removeprefix('api://')}/")
     return next(
@@ -36,6 +77,7 @@ def validate_plan_settings(plan: dict, settings: Mapping[str, str]) -> None:
     variables = plan.get("variables")
     if not isinstance(variables, dict):
         raise PlanBindingError("Terraform plan is missing its input variables")
+    _validate_candidate_suffix(plan, variables)
     expected = {
         "subscription_id": "AZURE_SUBSCRIPTION_ID",
         "tenant_id": "AZURE_TENANT_ID",

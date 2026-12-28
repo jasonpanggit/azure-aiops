@@ -237,6 +237,7 @@ def _require_qualified_platform() -> None:
 
 def stage(window_path: str, variable_args: list[str]) -> None:
     _require_qualified_platform()
+    _check(bool(window_path), "a separately authorized operator window is required")
     with locked_journal() as journal:
         journal.require_idle()
         _stage(journal, window_path, variable_args)
@@ -339,9 +340,6 @@ def _stage(journal: Journal, window_path: str, variable_args: list[str]) -> None
 
 def main() -> int:
     window_path = os.environ.get("AIOPS_ISOLATED_STAGE_WINDOW", "")
-    if not window_path:
-        print("isolated staging requires a separately authorized operator window", file=sys.stderr)
-        return 1
     if os.environ.get("AIOPS_API_AUTHORIZATION_RELEASE", "0") != "0":
         print("isolated staging cannot be combined with an authorization release", file=sys.stderr)
         return 1

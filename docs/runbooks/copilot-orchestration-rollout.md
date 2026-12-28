@@ -457,15 +457,23 @@ than redeploying it.
 The opt-in `deploy.sh isolated-api-staging` path is **disabled on HOLD** and
 cannot stage a revision. The intended path would stage a compatibility/0
 revision without intentionally changing the 100%-pinned serving revision.
-Its provider-specific behavior and live postconditions have not been verified.
-There is no runtime override for this hold, and the active Terraform
-configuration has no candidate-template suffix input. Any future enablement
-must prove ordinary applies cannot select a candidate outside the journal.
-Existing authorization manifests do not cover this changed source tree.
-Retain their admission checks; include the journal helper in the reviewed
-tree when preparing new authorization evidence.
-The disabled staging entry point cannot create a marker or initiate a
-candidate write. Ordinary wrapper commands run as before on an
+The entry point stops after protected setup and before Terraform, Azure, or
+journal access. There is no runtime override. The reserved candidate suffix
+is wired to the API template, not ingress. Terraform rejects nonempty values
+while staging is on HOLD. Ordinary wrapper plans and fresh applies reject a
+nonempty or indeterminate effective suffix, then bind an empty value in the
+protected setup file. For saved plans made from the approved Terraform root,
+the wrapper accepts only local plan archives, inspects the private copy it
+will replay, and checks the configured suffix separately from provider-computed
+state. This check does not authenticate arbitrary plan sources.
+
+Offline schema and configuration validation with the locked providers
+does not qualify real plan/state representations, including AzureRM's
+provider-computed template suffix on existing revisions. Before live
+enablement, verify those representations and rehearse postconditions and
+recovery under separate authorization. The disabled
+entry point cannot create a marker or initiate a candidate write. Ordinary
+wrapper commands remain available on an
 uncommissioned host or with a valid idle journal; on a commissioned host
 they refuse while staging is pending, the local lock is held, or the journal
 is missing or unreadable.

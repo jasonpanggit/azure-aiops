@@ -326,15 +326,28 @@ def test_window_must_be_private_and_interactively_confirmed(staged: dict, monkey
     assert not _log(staged["root"])
 
 
-@pytest.mark.parametrize("authorization_release", ["0", "1"])
-def test_wrapper_refuses_without_prerequisites_before_external_commands(
-    tmp_path: Path, authorization_release: str
+@pytest.mark.parametrize(("authorization_release", "message"), [
+    ("0", "isolated staging is on HOLD"),
+    ("1", "cannot be combined with an authorization release"),
+])
+def test_wrapper_dispatches_after_protected_setup_without_staging(
+    tmp_path: Path, authorization_release: str, message: str
 ) -> None:
     repo = tmp_path / "repo"
     scripts = repo / "infra" / "scripts"
     scripts.mkdir(parents=True)
     (repo / "infra" / "terraform").mkdir()
-    shutil.copy(SCRIPTS / "deploy.sh", scripts / "deploy.sh")
+    for name in ("deploy.sh", "isolated_api_staging.py", "isolated_api_staging_guard.py"):
+        shutil.copy(SCRIPTS / name, scripts / name)
+    (scripts / "staging_journal.py").write_text(
+        "class Journal: pass\n"
+        "class JournalError(Exception): pass\n"
+        "def locked_journal():\n"
+        "    raise AssertionError('unexpected journal access')\n"
+        "if __name__ == '__main__':\n"
+        "    raise AssertionError('unexpected journal access')\n",
+        encoding="utf-8",
+    )
     env_file = tmp_path / "setup.env"
     env_file.write_text(
         "\n".join(f"{name}=example" for name in (
@@ -346,24 +359,51 @@ def test_wrapper_refuses_without_prerequisites_before_external_commands(
     )
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir()
-    for name in ("terraform", "az", "python3"):
+    for name in ("terraform", "az"):
         command = fake_bin / name
-        command.write_text("#!/bin/sh\nexit 99\n", encoding="utf-8")
+        command.write_text('#!/bin/sh\ntouch "$UNEXPECTED_CALL"\nexit 99\n', encoding="utf-8")
         command.chmod(0o700)
+    python = fake_bin / "python3"
+    python.write_text(
+        f"""#!{sys.executable} -I
+import json
+import os
+import stat
+import sys
+from pathlib import Path
+args = sys.argv[1:]
+if any(arg.endswith("/isolated_api_staging.py") for arg in args):
+    setup = Path(args[-1].removeprefix("-var-file="))
+    assert stat.S_IMODE(setup.stat().st_mode) == 0o600
+    assert json.loads(setup.read_text())["subscription_id"] == "example"
+    Path(os.environ["DISPATCHED"]).touch()
+os.execv(sys.executable, [sys.executable, *args])
+""",
+        encoding="utf-8",
+    )
+    python.chmod(0o700)
+    invoked = tmp_path / "unexpected"
+    dispatched = tmp_path / "dispatched"
     result = subprocess.run(
         ["/bin/bash", str(scripts / "deploy.sh"), "isolated-api-staging"],
         env={
             "PATH": f"{fake_bin}:/usr/bin:/bin",
             "HOME": str(tmp_path),
+            "TMPDIR": str(tmp_path),
             "AIOPS_ENV_FILE": str(env_file),
             "AIOPS_API_AUTHORIZATION_RELEASE": authorization_release,
+            "DISPATCHED": str(dispatched),
+            "UNEXPECTED_CALL": str(invoked),
         },
         capture_output=True,
         text=True,
         check=False,
     )
     assert result.returncode == 1
-    assert "on HOLD" in result.stderr
+    assert message in result.stderr
+    assert dispatched.exists()
+    assert not invoked.exists()
+    assert not list(tmp_path.glob("aiops-setup-vars.*"))
 
 
 @pytest.mark.parametrize(("status", "command", "override"), [
@@ -430,6 +470,7 @@ def test_wrapper_honors_staging_journal(
         'case "$1" in\n'
         'console) read -r expr; case "$expr" in '
         '\'var.copilot_rollout_mode\') echo \'"compatibility"\' ;; '
+        'var.api_candidate_revision_suffix*) echo \'"unset"\' ;; '
         '\'var.api_image_digest\') echo \'""\' ;; *) exit 9 ;; esac ;;\n'
         'plan|apply|destroy|import)\n'
         '  if [ "$FAKE_EXPECT_LOCK" = "1" ]; then\n'
@@ -506,7 +547,7 @@ os.execv(sys.executable, [sys.executable, "-I", *args])
 
     if status in ("uncommissioned", "idle"):
         assert result.returncode == 0, result.stderr
-        expected = ["console", "console", command] if command in ("plan", "apply") else [command]
+        expected = ["console", "console", "console", command] if command in ("plan", "apply") else [command]
         assert log.read_text().splitlines() == expected
     else:
         assert result.returncode == 1, result.stderr

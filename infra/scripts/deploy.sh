@@ -22,10 +22,6 @@ shift || true
 export PATH="${PATH}:/opt/homebrew/bin:/usr/local/bin"
 
 case "${command}" in
-  isolated-api-staging)
-    echo "deploy: isolated-api-staging is on HOLD; provider and live recovery verification are outstanding." >&2
-    exit 1
-    ;;
   plan|apply|destroy|import|init|validate|fmt|output)
     journal_helper="${repo_root}/infra/scripts/staging_journal.py"
     journal_lock="$(python3 -I "${journal_helper}" locate)"
@@ -168,26 +164,51 @@ fi
 
 api_authorization_release="${AIOPS_API_AUTHORIZATION_RELEASE:-0}"
 
-terraform_variable_args() {
+# Match Terraform's apply argument boundary, not whether a path happens to
+# exist while parsing. Options below are the flags that consume a separate word.
+inspect_plan_apply_args() {
   local args=("$@")
-  local i
+  local i flag argument
+  local end_options=0
 
   TERRAFORM_VARIABLE_ARGS=()
+  saved_plan_index=-1
   for ((i = 0; i < ${#args[@]}; i++)); do
-    case "${args[i]}" in
-      -var|-var-file|--var-file)
-        if [[ -z "${args[i + 1]:-}" ]]; then
-          echo "deploy: ${args[i]} requires a value; effective rollout mode is uncertain." >&2
-          return 1
-        fi
-        TERRAFORM_VARIABLE_ARGS+=("${args[i]}" "${args[i + 1]}")
-        i=$((i + 1))
-        ;;
-      -var=*|-var-file=*|--var-file=*)
-        TERRAFORM_VARIABLE_ARGS+=("${args[i]}")
-        ;;
-    esac
+    argument="${args[i]}"
+    if [[ "${end_options}" == "0" && "${argument}" == "--" ]]; then
+      end_options=1
+      continue
+    fi
+    if [[ "${end_options}" == "0" && "${argument}" == -?* ]]; then
+      flag="${argument#-}"
+      flag="${flag#-}"
+      case "${flag}" in
+        var|var-file|target|replace|invoke|parallelism|lock-timeout|state|state-out|backup|policies|generate-config-out|out)
+          if [[ -z "${args[i + 1]:-}" ]]; then
+            echo "deploy: ${argument} requires a value." >&2
+            return 1
+          fi
+          if [[ "${flag}" == "var" || "${flag}" == "var-file" ]]; then
+            TERRAFORM_VARIABLE_ARGS+=("${argument}" "${args[i + 1]}")
+          fi
+          i=$((i + 1))
+          ;;
+        var=*|var-file=*)
+          TERRAFORM_VARIABLE_ARGS+=("${argument}")
+          ;;
+      esac
+      continue
+    fi
+    if [[ "${command}" != "apply" || "$((i + 1))" -ne "${#args[@]}" || ! -f "${argument}" ]]; then
+      echo "deploy: expected at most one existing saved plan, after all apply options." >&2
+      return 1
+    fi
+    saved_plan_index="${i}"
   done
+  if [[ "${end_options}" == "1" && "${saved_plan_index}" -lt 0 ]]; then
+    echo "deploy: -- is only supported before a saved plan path." >&2
+    return 1
+  fi
 }
 
 terraform_console_string() {
@@ -213,7 +234,19 @@ PY
 }
 
 effective_copilot_configuration() {
-  terraform_variable_args "$@" || return 1
+  local candidate_status
+  if ! candidate_status="$(
+    terraform_console_string \
+      'var.api_candidate_revision_suffix == "" ? "unset" : "configured"' \
+      ${TERRAFORM_VARIABLE_ARGS[@]+"${TERRAFORM_VARIABLE_ARGS[@]}"}
+  )"; then
+    echo "deploy: Terraform could not prove the effective API candidate suffix." >&2
+    return 1
+  fi
+  if [[ "${candidate_status}" != "unset" ]]; then
+    echo "deploy: ordinary plan/apply requires an empty API candidate suffix; isolated staging is on HOLD." >&2
+    return 1
+  fi
   if ! requested_rollout_mode="$(
     terraform_console_string \
       "var.copilot_rollout_mode" \
@@ -248,6 +281,7 @@ reject_terraform_cli_args() {
     TF_CLI_ARGS_plan \
     TF_CLI_ARGS_apply \
     TF_CLI_ARGS_console \
+    TF_CLI_ARGS_show \
     TF_CLI_ARGS_output; do
     if [[ -n "${!name:-}" ]]; then
       echo "deploy: ${name} is not supported for plan/apply; pass arguments explicitly." >&2
@@ -260,10 +294,11 @@ cd "${tf_dir}"
 
 if [[ "${command}" == "plan" || "${command}" == "apply" ]]; then
   reject_terraform_cli_args
+  inspect_plan_apply_args "$@"
   if [[ ! -d .terraform ]]; then
     terraform init -input=false
   fi
-  effective_copilot_configuration "$@"
+  effective_copilot_configuration
   if [[ "${requested_rollout_mode}" == "canary" ]] ||
     [[ "${requested_rollout_mode}" == "default" ]]; then
     api_authorization_release=1
@@ -384,15 +419,15 @@ restore_and_verify_api_compatibility() {
 
 # CLI var files take precedence over auto-tfvars and earlier user flags. Keep
 # the selected setup bindings in a private temporary file, not process args.
-attachment_plan_file=""
+reviewed_plan_file=""
 case "${command}" in
-  plan|apply|destroy|import)
+  plan|apply|destroy|import|isolated-api-staging)
     setup_vars_file="$(mktemp "${TMPDIR:-/tmp}/aiops-setup-vars.XXXXXXXX.tfvars.json")"
     cleanup_setup_files() {
       local cleanup_status=0
       rm -f -- "${setup_vars_file}" || cleanup_status=1
-      if [[ -n "${attachment_plan_file}" ]]; then
-        rm -f -- "${attachment_plan_file}" || cleanup_status=1
+      if [[ -n "${reviewed_plan_file}" ]]; then
+        rm -f -- "${reviewed_plan_file}" || cleanup_status=1
       fi
       if [[ "${cleanup_status}" -ne 0 ]]; then
         echo "deploy: temporary-file cleanup failed; Terraform may already have applied" >&2
@@ -417,12 +452,19 @@ values["enable_fabric_data_agent_obo_identity_attachment"] = (
 values["enable_fabric_data_agent_delegation_check"] = (
     os.environ["TF_VAR_enable_fabric_data_agent_delegation_check"] == "true"
 )
+values["api_candidate_revision_suffix"] = ""
 values.update({name: os.environ["TF_VAR_" + name] for name in optional
                if "TF_VAR_" + name in os.environ})
 json.dump(values, sys.stdout)
 ' >"${setup_vars_file}"
     ;;
 esac
+
+if [[ "${command}" == "isolated-api-staging" ]]; then
+  python3 -EsB "${repo_root}/infra/scripts/isolated_api_staging.py" \
+    "$@" "-var-file=${setup_vars_file}"
+  exit
+fi
 
 # Pointing Container Apps at a tag that was never pushed produces a revision
 # stuck in ActivationFailed with MANIFEST_UNKNOWN, so verify the images exist
@@ -487,7 +529,13 @@ verify_images_exist() {
 
 if [[ "${api_authorization_release}" == "1" ]]; then
   case "${command}" in
-    plan|apply) validate_api_authorization_target "$@" ;;
+    plan|apply)
+      if [[ "${saved_plan_index}" -ge 0 ]]; then
+        echo "deploy: API authorization releases cannot replay a saved plan; use the two-apply workflow." >&2
+        exit 1
+      fi
+      validate_api_authorization_target "$@"
+      ;;
   esac
 fi
 
@@ -795,38 +843,21 @@ case "${command}" in
       "-var-file=${setup_vars_file}"
     ;;
   apply)
-    saved_plan=""
-    saved_plan_index=-1
-    saved_plan_count=0
     apply_args=("$@")
-    argument_value=0
-    for ((argument_index = 0; argument_index < ${#apply_args[@]}; argument_index++)); do
-      argument="${apply_args[argument_index]}"
-      if [[ "${argument_value}" -eq 1 ]]; then
-        argument_value=0
-        continue
+    if [[ "${saved_plan_index}" -ge 0 ]]; then
+      reviewed_plan_file="$(mktemp "${TMPDIR:-/tmp}/aiops-reviewed-plan.XXXXXXXX")"
+      cp -- "${apply_args[saved_plan_index]}" "${reviewed_plan_file}"
+      # A cloud bookmark names a remote plan; copying it does not bind its bytes.
+      if ! python3 -I -c '
+import sys
+with open(sys.argv[1], "rb") as plan:
+    raise SystemExit(plan.read(4) != b"PK\x03\x04")
+' "${reviewed_plan_file}"; then
+        echo "deploy: saved plan must be a local Terraform plan archive." >&2
+        exit 1
       fi
-      case "${argument}" in
-        -var|-var-file|-target|-replace|-parallelism|-lock-timeout|-state|-state-out|-backup|-input)
-          argument_value=1 ;;
-        -*) ;;
-        *)
-          if [[ -f "${argument}" ]]; then
-            saved_plan="${argument}"
-            saved_plan_index="${argument_index}"
-            saved_plan_count=$((saved_plan_count + 1))
-          fi
-          ;;
-      esac
-    done
-    if [[ "${DATA_AGENT_OBO_ATTACHMENT}" == "true" && "${saved_plan_count}" -eq 1 ]]; then
-      attachment_plan_file="$(mktemp "${TMPDIR:-/tmp}/aiops-reviewed-plan.XXXXXXXX")"
-      cp -- "${saved_plan}" "${attachment_plan_file}"
-      saved_plan="${attachment_plan_file}"
-      apply_args[saved_plan_index]="${saved_plan}"
-    fi
-    if [[ -n "${saved_plan}" ]]; then
-      terraform show -json "${saved_plan}" | \
+      apply_args[saved_plan_index]="${reviewed_plan_file}"
+      terraform show -json "${reviewed_plan_file}" | \
         AZURE_SUBSCRIPTION_ID="${ARM_SUBSCRIPTION_ID}" \
         AZURE_TENANT_ID="${ARM_TENANT_ID}" \
         AZURE_CLIENT_ID="${ARM_CLIENT_ID}" \
@@ -856,7 +887,7 @@ case "${command}" in
     if [[ "${api_authorization_release}" == "1" ]]; then
       apply_api_authorization_release "$@" "-var-file=${setup_vars_file}"
     else
-      if [[ -n "${saved_plan}" ]]; then
+      if [[ -n "${reviewed_plan_file}" ]]; then
         terraform apply -input=false "${apply_args[@]}"
       else
         terraform apply -input=false "$@" \
@@ -905,7 +936,7 @@ case "${command}" in
     ;;
   *)
     echo "deploy: unknown command '${command}'" >&2
-    echo "usage: deploy.sh {init|validate|fmt|plan|apply|import|destroy|output}" >&2
+    echo "usage: deploy.sh {init|validate|fmt|plan|apply|import|destroy|output|isolated-api-staging}" >&2
     exit 1
     ;;
 esac
