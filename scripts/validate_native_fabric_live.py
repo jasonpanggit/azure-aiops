@@ -763,8 +763,16 @@ class Context:
         require(requested in producers, "schema_invalid", "producer")
         return str(requested)
 
-    def create(self, flag: str, document: dict[str, Any], *, expected_path: str | None = None) -> None:
-        schema_id = self.schemas_for(flag)[0]
+    def create(
+        self,
+        flag: str,
+        document: dict[str, Any],
+        *,
+        expected_path: str | None = None,
+        schema_id: str | None = None,
+    ) -> None:
+        schema_id = schema_id or self.schemas_for(flag)[0]
+        require(schema_id in self.schemas_for(flag), "schema_invalid", "output_schema")
         rel = self.rel_paths[flag]
         patterns = self.registry["schemas"][schema_id]["paths"]
         require(matches_any(rel, patterns), "path_unknown", "not_declared")
@@ -1801,9 +1809,168 @@ def verb_signed_artifact(ctx: Context) -> None:
 # --------------------------------------------------------------------------- #
 
 
-def verb_stage_start(ctx: Context) -> None:
-    require(ctx.value("--stage") == "shadow", "usage", "stage")
+_CANARY_STAGES = ("canary1", "canary2")
+_CANARY_START_PRODUCER = {"canary1": "plan-13", "canary2": "plan-23"}
+_CANARY_INTERVAL_DAYS = {"canary1": 7, "canary2": 14}
+_CANARY_PRIOR_FLAGS = ("--prior-final", "--exit-review")
+_CANARY_ONLY_FLAGS = (
+    "--saved-plan", "--plan-json", "--inspection", "--plan-show-json", "--shadow", "--cost", *_CANARY_PRIOR_FLAGS,
+)
+_SHADOW_ONLY_FLAGS = (
+    "--observation", "--require-no-native-display", "--require-deployed-stage-observation",
+    "--require-off-kill-zero-native-calls", "--require-real-operation-child-spans",
+)
+
+
+def _pin_canary_inputs(ctx: Context, stage: str) -> None:
+    root = ".planning/eval/fabric-iq"
+    pinned = {
+        "--authorization": f"{root}/approvals/{stage}-01.json",
+        "--apply-receipt": f"{root}/cloud-applies/{stage}-01.apply.json",
+        "--plan-json": f"{root}/cloud-plans/{stage}-01.plan.json",
+        "--inspection": f"{root}/cloud-plans/{stage}-01.inspection.json",
+        "--shadow": f"{root}/rollout/shadow-01/final.json",
+        "--cost": f"{root}/rollout/shadow-01/cost.json",
+    }
+    if stage == "canary2":
+        pinned["--prior-final"] = f"{root}/rollout/canary1-01/final.json"
+        pinned["--exit-review"] = f"{root}/approvals/canary1-exit-01.json"
+    for flag, rel in pinned.items():
+        require(ctx.has(flag), "evidence_missing", "flag_absent")
+        require(ctx.rel_paths.get(flag) == rel, "path_unknown", "stage_input_path")
+
+
+def _canary_stage_start(ctx: Context, stage: str) -> None:
+    """Record that a signed, inspected, applied canary window has opened (canary1 or canary2).
+
+    Never applies anything. The start time is the validator clock: a late record only lengthens
+    the wait, and the apply timestamp must fall between the last signature and the expiry. The apply
+    receipt is unsigned, as on the Shadow path: STARTED records that an apply was reported, and the
+    deployed behaviour is established only by live observation, not by this verb.
+    """
+
+    require(not any(ctx.has(flag) for flag in _SHADOW_ONLY_FLAGS), "usage", "shadow_only_input")
+    if stage == "canary1":
+        require(not any(ctx.has(flag) for flag in _CANARY_PRIOR_FLAGS), "usage", "cross_stage_input")
+    _pin_canary_inputs(ctx, stage)
     authorization = ctx.doc("--authorization")
+    require(authorization["schema_version"] == "fabric-iq-stage-authorization.v1", "schema_invalid", "authorization_schema")
+    apply = ctx.doc("--apply-receipt")
+    image = ctx.doc("--image")
+    plan = ctx.doc("--plan-json")
+    inspection = ctx.doc("--inspection")
+    shadow = ctx.doc("--shadow")
+    cost = ctx.doc("--cost")
+    require_prerequisites(ctx, authorization["saved_plan_sha256"])
+    require(authorization["stage"] == stage, "plan_mismatch", "authorization_stage")
+    max_rate = float(authorization["max_rate"])
+    require(0 < max_rate <= _CANARY_CAPS[stage], "threshold_not_met", "rate_cap")
+    require(ctx.raw_digest("--saved-plan") == plan["saved_plan_sha256"], "digest_mismatch", "saved_plan_file")
+    check_plan_internal(plan, ctx.registry)
+    require(plan["scope"] == "canary" and plan["stage"] == stage, "plan_mismatch", "scope_stage")
+    check_cloud_bindings(plan, authorization, apply)
+    bind_inspection(ctx, plan, inspection, authorization)
+    require(apply["stage"] == stage, "plan_mismatch", "apply_stage")
+    require(bool(apply["rates"]) and apply["rates"] == plan["rates"], "plan_mismatch", "apply_rates")
+    require(any(value > 0 for value in apply["rates"].values()), "threshold_not_met", "zero_rates")
+    require(all(value <= max_rate for value in apply["rates"].values()), "threshold_not_met", "apply_rate")
+    require(apply["kill_switch_armed"] is True and plan["kill_switch_armed"] is True, "threshold_not_met", "kill")
+    require(plan["audit_enabled"] is True, "threshold_not_met", "audit")
+    require(apply["display_enabled"] == plan["display_enabled"], "plan_mismatch", "apply_display")
+    require(apply.get("deployed_image_digest") == image["registry_digest"], "binding_mismatch", "deployed_image")
+    require(plan["image_sha256"] == image_binding(image), "binding_mismatch", "plan_image")
+    require(
+        shadow["stage"] == "shadow"
+        and shadow["content_sha256"] == authorization["shadow_final_content_sha256"]
+        and shadow["elapsed_days"] >= 7
+        and shadow["turns"] >= 200,
+        "threshold_not_met",
+        "shadow_interval",
+    )
+    probe_ok(shadow.get("data_agent_probe"))
+    require(
+        cost["content_sha256"] == authorization["cost_content_sha256"]
+        and cost["shadow_final_content_sha256"] == shadow["content_sha256"],
+        "binding_mismatch",
+        "cost_shadow",
+    )
+    digests = {
+        "authorization": authorization["content_sha256"],
+        "apply_receipt": apply["content_sha256"],
+        "image": image["content_sha256"],
+        "plan": plan["content_sha256"],
+        "inspection": inspection["content_sha256"],
+        "shadow": shadow["content_sha256"],
+        "cost": cost["content_sha256"],
+    }
+    if stage == "canary2":
+        prior = ctx.doc("--prior-final")
+        exit_review = ctx.doc("--exit-review")
+        require(
+            prior["stage"] == "canary1" and prior["elapsed_days"] >= 7 and prior["turns"] >= 200 and prior["max_rate_observed"] <= _CANARY_CAPS["canary1"],
+            "threshold_not_met",
+            "canary1_interval",
+        )
+        require(authorization.get("exit_review_content_sha256") == exit_review["content_sha256"], "binding_mismatch", "exit_review")
+        require(exit_review["stage_report_content_sha256"] == prior["content_sha256"], "binding_mismatch", "exit_review_report")
+        review_signed = [parse_timestamp(entry["signed_at"]) for entry in exit_review["signatures"]]
+        auth_signed = [parse_timestamp(entry["signed_at"]) for entry in authorization["signatures"]]
+        # Approval events are ordered strictly: clock skew is for freshness, not for ordering approvals.
+        require(
+            parse_timestamp(prior["ended_at"]) <= min(review_signed) and max(review_signed) <= min(auth_signed),
+            "binding_mismatch",
+            "exit_review_order",
+        )
+        digests.update(prior_final=prior["content_sha256"], exit_review=exit_review["content_sha256"])
+    else:
+        require(not any(ctx.has(flag) for flag in _CANARY_PRIOR_FLAGS), "usage", "cross_stage_input")
+    skew = timedelta(seconds=ctx.registry["limits"]["clock_skew_seconds"])
+    applied = parse_timestamp(apply["applied_at"])
+    last_signed = max(parse_timestamp(entry["signed_at"]) for entry in authorization["signatures"])
+    expires = parse_timestamp(authorization["expires_at"])
+    require(applied >= last_signed, "binding_mismatch", "apply_before_approval")
+    require(applied <= ctx.now + skew, "not_yet_valid", "apply_future")
+    require(applied <= expires, "expired", "apply_after_expiry")
+    require(
+        expires - ctx.now >= timedelta(days=_CANARY_INTERVAL_DAYS[stage] + 1),
+        "expired",
+        "authorization_ends_before_interval",
+    )
+    producer = _CANARY_START_PRODUCER[stage]
+    require(ctx.args.get("--producer") in (None, producer), "usage", "producer_stage")
+    body = {
+        "status": "STARTED",
+        "stage": stage,
+        "authorization_content_sha256": authorization["content_sha256"],
+        "apply_content_sha256": apply["content_sha256"],
+        "started_at": iso(ctx.now),
+        "max_rate": max_rate,
+        "native_display_enabled": apply["display_enabled"],
+    }
+    start = finalize_document(
+        "fabric-iq-stage-start.v1",
+        body,
+        ctx.registry,
+        ctx.now,
+        producer=producer,
+        input_digests=digests,
+    )
+    ctx.create(
+        "--start",
+        start,
+        expected_path=f".planning/eval/fabric-iq/rollout/{stage}-01/start.json",
+        schema_id="fabric-iq-stage-start.v1",
+    )
+
+
+def verb_stage_start(ctx: Context) -> None:
+    if ctx.value("--stage") in _CANARY_STAGES:
+        _canary_stage_start(ctx, str(ctx.value("--stage")))
+        return
+    require(ctx.value("--stage") == "shadow", "usage", "stage")
+    require(not any(ctx.has(flag) for flag in _CANARY_ONLY_FLAGS), "usage", "canary_only_input")
+    authorization = ctx.doc("--authorization")
+    require(authorization["schema_version"] == "fabric-iq-cloud-change-approval.v1", "schema_invalid", "authorization_schema")
     apply = ctx.doc("--apply-receipt")
     image = ctx.doc("--image")
     require_prerequisites(ctx, authorization["saved_plan_sha256"])

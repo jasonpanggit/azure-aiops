@@ -103,8 +103,8 @@ def test_baseline_only_lists_commands_that_are_still_invalid() -> None:
 
 
 def test_the_parser_flags_the_common_plan_mistakes() -> None:
-    errors = _errors("stage-start", _tokens("--stage canary1"))
-    assert "bad enum --stage canary1" in errors and "missing --image" in errors
+    errors = _errors("stage-start", _tokens("--stage canary3"))
+    assert "bad enum --stage canary3" in errors and "missing --image" in errors
     assert "no value --stage" in _errors("stage-start", _tokens("--stage --image x"))
     assert "stray argument shadow" in _errors("stage-start", _tokens("--stage shadow shadow"))
     assert not [e for e in _errors("stage-start", _tokens("--stage=shadow")) if e.startswith(("unknown", "stray", "no value", "bad enum"))]
