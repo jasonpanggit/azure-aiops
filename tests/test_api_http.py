@@ -8,7 +8,9 @@ are validated end to end rather than in isolation.
 from __future__ import annotations
 
 import json
+import logging
 from datetime import UTC, datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -365,6 +367,40 @@ class TestAuthorization:
         )
         assert response.headers["x-correlation-id"] == "trace_0001"
 
+    def test_request_log_is_emitted_with_route_templates_and_no_resource_ids(
+        self, onboarding, monkeypatch, capsys
+    ):
+        # Uvicorn configures no application logging, so start with no handlers at all.
+        monkeypatch.setattr(logging.getLogger(), "handlers", [])
+        monkeypatch.setattr(logging.getLogger("aiops.api.request"), "handlers", [])
+        context = ApiContext(
+            onboarding=onboarding,
+            authenticator=StaticTokenAuthenticator(_principals()),
+            authorizer=Authorizer(),
+            telemetry=ApiTelemetry(),
+        )
+        client = TestClient(create_app(context), raise_server_exceptions=False)
+        resource_id = f"/subscriptions/{SUB_A}/resourceGroups/example-rg"
+
+        client.get("/api/v1/inventory/asset", params={"resource_id": resource_id}, headers=_auth(ADMIN_TOKEN))
+        client.get("/api/v1/subscription-connections/conn-b", headers=_auth(ADMIN_TOKEN))
+        client.get(f"/no-such-route/{SUB_A}", headers=_auth(ADMIN_TOKEN))
+
+        lines = [line for line in capsys.readouterr().out.splitlines() if " api_request " in line]
+        assert [line.split("route=")[1].split()[0] for line in lines] == [
+            "/api/v1/inventory/asset",
+            "/api/v1/subscription-connections/{connection_id}",
+            "unmatched",
+        ]
+        assert not any(SUB_A in line or "conn-b" in line or "example-rg" in line for line in lines)
+        # Enabling the request line must not start emitting other API loggers' INFO lines.
+        assert not logging.getLogger("aiops.api.copilot.audit").isEnabledFor(logging.INFO)
+
+    def test_every_api_launcher_turns_off_uvicorns_raw_access_log(self):
+        root = Path(__file__).resolve().parents[1]
+        for launcher in ("Dockerfile", "scripts/start-api.sh", "docs/OPERATIONS_API.md"):
+            text = (root / launcher).read_text(encoding="utf-8")
+            assert "api.app:create_app" in text and "--no-access-log" in text, launcher
     def test_error_carries_a_correlation_id(self, client):
         response = client.get("/api/v1/subscription-connections")
         assert response.status_code == 401

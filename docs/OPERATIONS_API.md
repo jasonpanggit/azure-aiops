@@ -1418,8 +1418,11 @@ comparisons and late responses. Capturing does not overwrite the live catalog.
 
 ```bash
 pip install -e ".[api]"
-uvicorn --factory api.app:create_app --port 8080
+uvicorn --factory api.app:create_app --no-access-log --port 8080
 ```
+
+Keep `--no-access-log`: Uvicorn's access log records raw paths and query strings, including resource
+and subscription IDs. The API writes its own `api_request` line with the route template instead.
 
 When no context is supplied, one is assembled from the environment:
 

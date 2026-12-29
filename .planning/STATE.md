@@ -39,6 +39,12 @@ unqualified `status: passed` verification; none has one today, and no waiver
 covers the final gate. Live 03.8 steps need a separately authorized, scoped and
 signed owner exception per verb and saved plan. See the 03.8 entry in `ROADMAP.md`.
 
+**Dev deployment (2026-12-29):** dev runs source revision `2ef789b98` (API
+revision `aiops-dev-api--0000030` at 100%, previous revision kept at 0%).
+Read-only checks and their limits are in
+[03.7-LIVE-CHECKS-2026-12-29.md](phases/03.7-fabric-publication-decoupling-and-query-scale/03.7-LIVE-CHECKS-2026-12-29.md).
+No phase was closed.
+
 | Work item | Confirmed state | Completion condition |
 |---|---|---|
 | Publisher recovery | Deployed and manually run successfully: inventory, 204 broad-domain tables, shared-home Gold activation, and graph refresh completed. | Achieved for that execution, not a general scale qualification. |
