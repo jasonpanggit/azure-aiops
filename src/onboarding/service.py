@@ -51,6 +51,7 @@ from .credentials import (
     redact_mapping,
 )
 from .health import HealthEvaluator
+from .log_redaction import log_ref
 from .metadata import BusinessMetadata
 from .registry import (
     ConnectionRegistry,
@@ -212,7 +213,7 @@ class SubscriptionOnboardingService:
                 )
                 logger.warning(
                     "Reconciled orphaned sync for connection %s (run_id=%s)",
-                    connection.connection_id,
+                    log_ref(connection.connection_id),
                     state.run_id,
                 )
                 return saved
@@ -223,7 +224,7 @@ class SubscriptionOnboardingService:
         except Exception:
             logger.warning(
                 "Unable to reconcile orphaned sync for %s",
-                connection.connection_id,
+                log_ref(connection.connection_id),
                 exc_info=True,
             )
             return connection
@@ -726,7 +727,7 @@ class SubscriptionOnboardingService:
                         assert_source_lock_held=owner.assert_held if owner is not None else None,
                     )
                 except Exception:
-                    logger.exception("Unable to persist queue failure for %s", connection_id)
+                    logger.exception("Unable to persist queue failure for %s", log_ref(connection_id))
             ownership.close()
             raise
         return {
@@ -952,14 +953,14 @@ class SubscriptionOnboardingService:
                     assert_source_lock_held=_assert_held,
                 )
             except Exception:
-                logger.debug("Unable to persist sync progress for %s", connection_id, exc_info=True)
+                logger.debug("Unable to persist sync progress for %s", log_ref(connection_id), exc_info=True)
 
         def _record_failure(exc: Exception, guard: Callable[[], None]) -> None:
             message = str(exc).strip() or exc.__class__.__name__
             current = self.registry.get(connection_id).sync_state or SyncState()
             if current.run_id != run_id:
                 logger.warning(
-                    "Discarded stale sync result for %s (run_id=%s)", connection_id, run_id
+                    "Discarded stale sync result for %s (run_id=%s)", log_ref(connection_id), run_id
                 )
                 return
             failed_state = dataclasses.replace(
@@ -1019,7 +1020,7 @@ class SubscriptionOnboardingService:
         except LeaseLostError:
             logger.warning(
                 "Sync lease lost for %s (run_id=%s); leaving state for reconciliation",
-                connection_id,
+                log_ref(connection_id),
                 run_id,
                 exc_info=True,
             )
@@ -1029,16 +1030,16 @@ class SubscriptionOnboardingService:
                     _record_failure(exc, _assert_held)
                 else:
                     logger.exception(
-                        "Sync failed after releasing the source lease for %s", connection_id
+                        "Sync failed after releasing the source lease for %s", log_ref(connection_id)
                     )
             except Exception:
-                logger.exception("Unable to persist failed sync state for %s", connection_id)
+                logger.exception("Unable to persist failed sync state for %s", log_ref(connection_id))
         finally:
             if ownership is not None:
                 try:
                     ownership.close()
                 except Exception:
-                    logger.exception("Unable to release sync ownership for %s", connection_id)
+                    logger.exception("Unable to release sync ownership for %s", log_ref(connection_id))
             with self._live_run_ids_lock:
                 self._live_run_ids.discard(run_id)
 

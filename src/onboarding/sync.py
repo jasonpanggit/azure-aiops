@@ -20,6 +20,7 @@ from ontology.subscription_connection import SubscriptionConnection, SyncState
 from storage.fs import resolve_root
 from storage.locking import LeaseLostError
 
+from .log_redaction import log_ref
 from .paths import connection_dataset_root
 
 DEFAULT_STALE_AFTER_HOURS = 24
@@ -335,7 +336,7 @@ class ConnectionSyncCoordinator:
                         raise
                 logger.exception(
                     "Fabric publish failed for connection '%s' during %s sync",
-                    connection.connection_id,
+                    log_ref(connection.connection_id),
                     mode,
                 )
                 publish_message = (
@@ -448,7 +449,7 @@ class ConnectionSyncCoordinator:
                 logger.warning(
                     "Transient discovery failure for connection '%s'"
                     " (attempt %d/%d); retrying: %s",
-                    connection.connection_id,
+                    log_ref(connection.connection_id),
                     attempt + 1,
                     self.transient_retry_attempts,
                     exc,
@@ -480,7 +481,7 @@ class ConnectionSyncCoordinator:
                 logger.warning(
                     "Transient Fabric publish failure for connection '%s'"
                     " (attempt %d/%d); retrying: %s",
-                    connection.connection_id,
+                    log_ref(connection.connection_id),
                     attempt + 1,
                     self.transient_retry_attempts,
                     exc,

@@ -24,7 +24,10 @@ from api.workload_identity import (
     _configured_uuid,
 )
 from onboarding.credentials import KeyVaultSecretProvider, SecretNotFoundError
+from onboarding.log_redaction import install_log_redaction, log_ref
 from onboarding.registry import ConnectionRegistry
+
+install_log_redaction()
 
 logger = logging.getLogger(__name__)
 UPSTREAM_MCP_URL_ENV = "AIOPS_OPERATIONS_MCP_URL"
@@ -88,11 +91,8 @@ class MCPServerState:
             connections = self.registry.load()
             self.connections = connections
             logger.info(f"Loaded {len(connections)} subscription connections from registry")
-            for conn_id, conn in connections.items():
-                logger.debug(
-                    f"  {conn_id}: subscription={conn.subscription_id}, "
-                    f"credential_ref={conn.credential.secret_ref}"
-                )
+            for conn_id in connections:
+                logger.debug("  connection=%s", log_ref(conn_id))
         except Exception as e:
             logger.error(f"Failed to load subscription connections: {e}")
             raise
@@ -168,7 +168,12 @@ async def startup() -> None:
         if os.getenv("AIOPS_SUBSCRIPTION_IDS")
         else None,
     )
-    logger.info(f"Initializing MCP server with config: {config}")
+    logger.info(
+        "Initializing MCP server: aiops_home=%s vault=%s subscriptions=%d",
+        config.aiops_home,
+        log_ref(config.akv_name),
+        len(config.subscription_ids or []),
+    )
     init_state(config)
 
 
@@ -222,10 +227,7 @@ async def execute_tool(request: MCPToolRequest) -> MCPToolResponse:
 
     # TODO: Dispatch tool call to azure-mcp-server library with resolved credential
     # For now, return a placeholder that shows the contract works
-    logger.info(
-        f"Tool request: subscription={request.subscription_id}, "
-        f"tool={request.tool_name}, args={request.arguments}"
-    )
+    logger.info("Tool request: tool=%s argument_count=%d", request.tool_name, len(request.arguments or {}))
 
     try:
         # Placeholder: actual tool dispatch will be implemented
@@ -418,4 +420,5 @@ if __name__ == "__main__":
         host="0.0.0.0",
         port=int(os.getenv("PORT", "8000")),
         log_level="info",
+        access_log=False,  # raw paths and query strings can carry identifiers
     )

@@ -403,6 +403,8 @@ class TestAuthorization:
         for launcher in ("Dockerfile", "scripts/start-api.sh", "docs/OPERATIONS_API.md"):
             text = (root / launcher).read_text(encoding="utf-8")
             assert "api.app:create_app" in text and "--no-access-log" in text, launcher
+        mcp = (root / "Dockerfile.mcp").read_text(encoding="utf-8")
+        assert "mcp_server.app:app" in mcp and "--no-access-log" in mcp
     def test_error_carries_a_correlation_id(self, client):
         response = client.get("/api/v1/subscription-connections")
         assert response.status_code == 401

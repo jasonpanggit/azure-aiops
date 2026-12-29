@@ -33,6 +33,7 @@ from intelligence.inventory.source_provenance import (
 from onboarding.activation import publish_combined_snapshot
 from onboarding.config import ConnectorConfig
 from onboarding.credentials import CredentialResolver, default_secret_provider
+from onboarding.log_redaction import install_log_redaction, log_ref
 from onboarding.registry import ConnectionRegistry
 from onboarding.runtime import build_connection_ingestion
 from onboarding.service import SubscriptionOnboardingService
@@ -398,8 +399,16 @@ def run_domain_refresh_locked(
     }
 
 
+def hashed_connections(result: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Hash connection IDs for job output; run and generation IDs stay, operators feed them back in."""
+    if not result or "connections" not in result:
+        return result
+    return {**result, "connections": [log_ref(key) for key in result["connections"]]}
+
+
 def main() -> int:
     """Run a finite domain refresh using the job identity and shared lease."""
+    install_log_redaction()
     names = ("AIOPS_CONFIG_PATH", "AIOPS_FABRIC_CONFIG", "AIOPS_CONNECTION_HOME")
     values = {name: os.environ.get(name, "").strip() for name in names}
     missing = [name for name, value in values.items() if not value]
@@ -418,7 +427,7 @@ def main() -> int:
                 "AIOPS_DOMAIN_BOOTSTRAP_SOURCE_GENERATION", ""
             ).strip(),
         )
-    print(json.dumps(result, sort_keys=True))
+    print(json.dumps(hashed_connections(result), sort_keys=True))
     return 0
 
 

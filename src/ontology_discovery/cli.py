@@ -11,6 +11,8 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 
+from onboarding.log_redaction import install_log_redaction
+
 from .coordinator import OntologyDiscoveryCoordinator
 from .diagnostics import Stage, timed_stage
 from .runtime import build_production_runtime
@@ -138,6 +140,7 @@ def _process_owner() -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
+    install_log_redaction()
     args = _parser().parse_args(argv)
     if args.command == "schema-proposal-import":
         print(json.dumps(run_schema_import(args), sort_keys=True))

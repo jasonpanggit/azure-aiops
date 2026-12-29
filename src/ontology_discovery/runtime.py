@@ -18,6 +18,7 @@ from urllib.parse import urlparse
 from fabric.dataset_mapper import InventoryDatasetMapper
 from onboarding.config import ConnectorConfig
 from onboarding.credentials import CredentialResolver, default_secret_provider
+from onboarding.log_redaction import install_log_redaction
 from onboarding.registry import ConnectionNotFoundError, ConnectionRegistry
 from onboarding.runtime import build_connection_inventory_pipeline
 from ontology.ontology_validator import OntologyValidator
@@ -1478,6 +1479,8 @@ def _fixture_lifecycle_from_env() -> ValidationFixtureLifecycle:
 
 def main(argv: list[str] | None = None) -> int:
     """Run one fixed validation fixture lifecycle command."""
+
+    install_log_redaction()
 
     import argparse
 
