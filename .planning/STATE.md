@@ -39,9 +39,11 @@ unqualified `status: passed` verification; none has one today, and no waiver
 covers the final gate. Live 03.8 steps need a separately authorized, scoped and
 signed owner exception per verb and saved plan. See the 03.8 entry in `ROADMAP.md`.
 
-**Dev deployment (2026-12-29):** dev runs source revision `2ef789b98` (API
-revision `aiops-dev-api--0000030` at 100%, previous revision kept at 0%).
-Read-only checks and their limits are in
+**Dev deployment (2026-12-29):** dev runs API source revision `ec52e037d` (revision
+`aiops-dev-api--0000031` at 100%, two earlier revisions kept at 0%); the web app and
+jobs run the earlier `2ef789b98` or older builds. The git-ignored Terraform variables
+in the operator's previous checkout are stale and would roll this back.
+Checks and their limits are in
 [03.7-LIVE-CHECKS-2026-12-29.md](phases/03.7-fabric-publication-decoupling-and-query-scale/03.7-LIVE-CHECKS-2026-12-29.md).
 No phase was closed.
 
