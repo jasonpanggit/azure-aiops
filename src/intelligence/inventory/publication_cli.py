@@ -14,7 +14,7 @@ from api.inventory_orchestration import (
     run_inventory_refresh_all_connections,
     validate_inventory_product_receipt,
 )
-from fabric.domain_refresh import run_domain_refresh_locked
+from fabric.domain_refresh import hashed_connections, run_domain_refresh_locked
 from fabric.graph_refresh import (
     GraphRefreshAmbiguousError,
     GraphRefresher,
@@ -25,6 +25,7 @@ from fabric.product_publisher import (
     ProductPublicationUncertainError,
 )
 from onboarding.config import ConnectorConfig
+from onboarding.log_redaction import install_log_redaction, log_ref
 from storage.locking import RunLock
 from storage.onelake_documents import OneLakeDocumentStore
 from storage.renewing_run import renewing_run_lock
@@ -80,6 +81,7 @@ def _graph_refresher(state_root: str, guard=lambda: None) -> GraphRefresher | No
 
 def main() -> int:
     """Acquire registered inventory and publish it using the job identity."""
+    install_log_redaction()
     names = ("AIOPS_CONFIG_PATH", "AIOPS_FABRIC_CONFIG", "AIOPS_CONNECTION_HOME")
     config = {name: os.environ.get(name, "").strip() for name in names}
     missing = [name for name, value in config.items() if not value]
@@ -163,14 +165,14 @@ def main() -> int:
     summary = {
         "status": result["status"],
         "connections": {
-            key: value["status"]
+            log_ref(key): value["status"]
             for key, value in result["connections"].items()
         },
         "source_generation": publication.get("sourceRunId"),
         "publication_status": publication.get("status"),
         "tables": publication.get("fabricTables") or [],
         "graph_refresh": graph_refresh,
-        "domain_refresh": domain_refresh,
+        "domain_refresh": hashed_connections(domain_refresh),
     }
     refresh_ok = graph_refresh is None or graph_refresh.get("status") == "Completed"
     domain_ok = (

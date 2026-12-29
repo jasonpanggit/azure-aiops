@@ -22,6 +22,8 @@ from azure.core import MatchConditions
 from azure.identity import ManagedIdentityCredential
 from azure.storage.filedatalake import FileSystemClient
 
+from onboarding.log_redaction import install_log_redaction
+
 MANAGEMENT_SCOPE = "https://management.azure.com/.default"
 FABRIC_SCOPE = "https://api.fabric.microsoft.com/.default"
 ONELAKE_HOST = "onelake.dfs.fabric.microsoft.com"
@@ -1165,6 +1167,7 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    install_log_redaction()
     _parser().parse_args(argv)
     try:
         record = collect()

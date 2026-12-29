@@ -26,6 +26,7 @@ from intelligence.inventory.query_adapter import (
     InventoryQueryUnavailableError,
 )
 from onboarding.credentials import SecretNotFoundError, SecretStorageError
+from onboarding.log_redaction import TraceId, install_log_redaction
 from onboarding.service import OnboardingError
 from operations.copilot_canary_authorization import canary_authorization_health
 from operations.execution_evidence import EvidenceSink, ExecutionEvidenceMiddleware
@@ -364,6 +365,7 @@ def create_app(
     working API instead of failing on every request.
     """
     _emit_request_log()
+    install_log_redaction()
     if execution_evidence_sink is None:
         diagnostics = os.environ.get("AIOPS_EXECUTION_DIAGNOSTICS", "")
         if diagnostics == "console":
@@ -463,7 +465,7 @@ def create_app(
 
             request = Request(scope, receive=receive)
             timer = Timer()
-            correlation_id = _correlation_id(request)
+            correlation_id = TraceId(_correlation_id(request))
             request.state.correlation_id = correlation_id
             status_holder: dict[str, int] = {}
 

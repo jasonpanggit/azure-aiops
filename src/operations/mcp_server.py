@@ -16,6 +16,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
+from onboarding.log_redaction import TraceId
 from operations.specialist_manifest import load_specialist_manifest
 
 LOGGER = logging.getLogger("uvicorn.error.aiops.mcp")
@@ -265,7 +266,7 @@ def _audit_authorization(
     LOGGER.info(
         "mcp_authorization correlation_id=%s specialist=%s operation=%s "
         "tool=%s decision=%s status=%s duration_ms=%s",
-        correlation, specialist, operation, tool if tool in REVIEWED_TOOLS else "unknown",
+        TraceId(correlation), specialist, operation, tool if tool in REVIEWED_TOOLS else "unknown",
         decision, status, duration_ms if duration_ms is not None else "unknown",
     )
 

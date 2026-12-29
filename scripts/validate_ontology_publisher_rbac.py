@@ -37,6 +37,8 @@ from azure.identity import (
     WorkloadIdentityCredential,
 )
 
+from onboarding.log_redaction import install_log_redaction
+
 STORAGE_TOKEN_SCOPE = "https://storage.azure.com/.default"
 FABRIC_TOKEN_SCOPE = "https://api.fabric.microsoft.com/.default"
 FOUNDRY_TOKEN_SCOPE = "https://ai.azure.com/.default"
@@ -1120,6 +1122,7 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    install_log_redaction()
     args = _parser().parse_args(argv)
     try:
         if not args.non_production:

@@ -9,6 +9,7 @@ from pathlib import Path
 
 from onboarding.graph_normalize import Normalizer
 from onboarding.ingestion_storage import DatasetStore
+from onboarding.log_redaction import install_log_redaction
 
 from .agent_queries import ContextQueryService
 from .config import ConnectorConfig
@@ -506,6 +507,7 @@ def _metadata_from_args(args: argparse.Namespace, metadata_cls):
 
 
 def main(argv: list[str] | None = None) -> int:
+    install_log_redaction()
     parser = argparse.ArgumentParser(prog="aiops-inventory")
     register_cli(parser)
     args = parser.parse_args(argv)

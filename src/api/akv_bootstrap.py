@@ -16,6 +16,8 @@ import re
 from collections.abc import Callable, Mapping
 from typing import Any
 
+from onboarding.log_redaction import install_log_redaction, log_ref
+
 _LOGGER = logging.getLogger(__name__)
 _SECRET_NAME = re.compile(r"^[0-9A-Za-z-]{1,127}$")
 _ENV_NAME = re.compile(r"^[A-Z][A-Z0-9_]{0,127}$")
@@ -102,24 +104,24 @@ def sync_secrets(
             if getattr(exc, "status_code", None) == 404 or exc.__class__.__name__ == "ResourceNotFoundError":
                 existing_value = ""
             else:
-                _LOGGER.warning("key_vault_bootstrap_read_failed secret=%s", secret_name)
+                _LOGGER.warning("key_vault_bootstrap_read_failed secret=%s", log_ref(secret_name))
                 raise RuntimeError(
-                    f"Unable to read bootstrap secret {secret_name!r} from Key Vault"
+                    f"Unable to read bootstrap secret {log_ref(secret_name)} from Key Vault"
                 ) from exc
         if existing_value == value:
             continue
         try:
             client.set_secret(secret_name, value)
         except Exception as exc:
-            _LOGGER.warning("key_vault_bootstrap_write_failed secret=%s", secret_name)
+            _LOGGER.warning("key_vault_bootstrap_write_failed secret=%s", log_ref(secret_name))
             raise RuntimeError(
-                f"Unable to write bootstrap secret {secret_name!r} to Key Vault"
+                f"Unable to write bootstrap secret {log_ref(secret_name)} to Key Vault"
             ) from exc
         changed += 1
 
     _LOGGER.info(
         "key_vault_bootstrap_complete vault=%s configured=%d changed=%d",
-        vault_name,
+        log_ref(vault_name),
         len(mapping),
         changed,
     )
@@ -129,6 +131,7 @@ def sync_secrets(
 def main() -> None:
     """Run the startup synchronization as a fail-fast process entry point."""
 
+    install_log_redaction()
     sync_secrets()
 
 

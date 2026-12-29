@@ -115,6 +115,7 @@ from network.models import PRIVATE_LINK_RESOURCE_TYPES
 from network.service import NetworkIntelligenceService
 from onboarding.azure_clients import AzureMonitorDiagnosticSettingsClient
 from onboarding.credentials import KeyVaultSecretWriter
+from onboarding.log_redaction import log_ref
 from onboarding.monitor_prometheus import (
     resource_scoped_endpoint,
     workspace_scoped_endpoint,
@@ -707,7 +708,7 @@ def _build_governance_generation_snapshot(
         except (LookupError, OSError, TypeError, ValueError, json.JSONDecodeError):
             _LOGGER.warning(
                 "governance_generation_load_failed connection_id=%s",
-                connection.get("connection_id") or "",
+                log_ref(connection.get("connection_id") or ""),
                 exc_info=True,
             )
             warnings.append(

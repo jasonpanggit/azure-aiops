@@ -30,6 +30,7 @@ from intelligence.vulnerability.exposure_prefetch import (
     ExposureGenerationDiscovery,
     ExposurePrefetchService,
 )
+from onboarding.log_redaction import install_log_redaction
 from storage.delta_writer import DeltaWriter
 from storage.fs import is_onelake_uri
 from storage.onelake_documents import OneLakeDocumentStore
@@ -240,6 +241,7 @@ def main(
 ) -> int:
     """Run one bounded refresh and emit only scheduler-safe JSON."""
 
+    install_log_redaction()
     args = _parser().parse_args(argv)
     outcomes: list[dict[str, Any]] = []
     stage = "arguments"

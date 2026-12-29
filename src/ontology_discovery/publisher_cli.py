@@ -19,6 +19,7 @@ from fabric.dataset_mapper import ONTOLOGY_RELATIONSHIP_TYPES
 from fabric.fabric_client import FabricClient
 from fabric.lakehouse_manager import LakehouseManager
 from fabric.runtime import FabricRuntimeMode, build_runtime
+from onboarding.log_redaction import install_log_redaction
 from onboarding.registry import ConnectionRegistry
 from ontology.native_publication import NativeOntologyPublication
 from ontology.ontology_manager import OntologyManager
@@ -311,6 +312,7 @@ def build_drill_control(
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    install_log_redaction()
     parser = argparse.ArgumentParser(prog="ontology-publisher")
     parser.add_argument(
         "command",
