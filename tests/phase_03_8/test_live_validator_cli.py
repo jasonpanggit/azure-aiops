@@ -1985,7 +1985,7 @@ def test_stage_start_needs_observation_switches_and_distinct_paths(cli) -> None:
     blocked(cli(*argv), "path_duplicate")
     argv = _start_argv(cs)
     argv[argv.index("--stage") + 1] = "canary1"
-    blocked(cli(*argv), "usage")
+    blocked(cli(*argv), "usage")  # canary stages take no shadow observation or shadow-only switches
 
 
 def test_stage_start_rejects_wrong_observation_kind(cli) -> None:
@@ -2417,6 +2417,199 @@ def test_promotion_gate_canary2_requires_the_exit_review(cli) -> None:
     argv = _promotion_argv(fx)
     argv[argv.index("--stage") + 1] = "canary2"
     blocked(cli(*argv), "plan_mismatch")
+
+
+# --------------------------------------------------------------------------- #
+# stage-start for canary1 / canary2
+# --------------------------------------------------------------------------- #
+
+CANARY_AUTH = {"canary1": f"{EV}/approvals/canary1-01.json", "canary2": f"{EV}/approvals/canary2-01.json"}
+CANARY_START = {"canary1": f"{EV}/rollout/canary1-01/start.json", "canary2": f"{EV}/rollout/canary2-01/start.json"}
+EXIT_REVIEW = f"{EV}/approvals/canary1-exit-01.json"
+
+
+def canary_start_fixture(
+    root: Path,
+    stage: str = "canary1",
+    *,
+    apply_over: dict[str, Any] | None = None,
+    auth_over: dict[str, Any] | None = None,
+    exit_over: dict[str, Any] | None = None,
+    prior_over: dict[str, Any] | None = None,
+    expires_days: int = 30,
+    plan_over: dict[str, Any] | None = None,
+    inspection_over: dict[str, Any] | None = None,
+    auth_drop: tuple[str, ...] = (),
+    exit_created: datetime | None = None,
+    rates: float | None = None,
+    image_sha: str | None = None,
+) -> SimpleNamespace:
+    rate = {"canary1": 0.01, "canary2": 0.05}[stage]
+    plan_rate = rate if rates is None else rates
+    shadow = shadow_final(root)
+    cost = cost_doc(root, shadow)
+    image_rel, image = simple_image(root)
+    cs = cloud_set(
+        root, f"{stage}-01", scope="canary", stage=stage, kinds=["stage", "rate"],
+        approval_rel=f"{EV}/approvals/cloud-change-set.v1.json", rates={"main": plan_rate},
+        image_sha=image_sha or v.image_binding(image), plan_over=plan_over, inspection_over=inspection_over,
+    )
+    body: dict[str, Any] = {
+        "status": "APPROVED", "stage": stage, "max_rate": rate,
+        "plan_content_sha256": cs.plan_doc["content_sha256"], "saved_plan_sha256": cs.saved,
+        "shadow_final_content_sha256": shadow["content_sha256"], "cost_content_sha256": cost["content_sha256"],
+        "inspected_digest": cs.inspection_doc["inspected_digest"],
+    }
+    prior = exit_doc = None
+    if stage == "canary2":
+        prior_body: dict[str, Any] = {
+            "status": "COMPLETE", "stage": "canary1", "start_content_sha256": h("s1"),
+            "observation_content_sha256": h("o1"), "started_at": iso(NOW - timedelta(days=12)), "ended_at": iso(NOW - timedelta(days=3)),
+            "turns": 250, "additional_turns": 0, "elapsed_days": 9.0, "max_rate_observed": 0.005, "native_display_enabled": True,
+        }
+        prior_body.update(prior_over or {})
+        prior = make("fabric-iq-stage-report.v1", prior_body, producer="plan-21")
+        put(root, CANARY1_FINAL, prior)
+        exit_body = {"status": "PASS", "stage": "canary1", "stage_report_content_sha256": prior["content_sha256"], "disagreement_reviewed": True}
+        exit_body.update(exit_over or {})
+        exit_doc = make("fabric-iq-stage-exit-review.v1", exit_body, created=exit_created)
+        put(root, EXIT_REVIEW, exit_doc)
+        body["exit_review_content_sha256"] = exit_doc["content_sha256"]
+    body.update(auth_over or {})
+    for key in auth_drop:
+        del body[key]
+    created = NOW - timedelta(hours=2)
+    auth = make(
+        "fabric-iq-stage-authorization.v1", body, created=created, expires=created + timedelta(days=expires_days),
+        producer="plan-33" if stage == "canary1" else "plan-34",
+    )
+    put(root, CANARY_AUTH[stage], auth)
+    apply_body: dict[str, Any] = {
+        "status": "APPLIED", "approval_content_sha256": auth["content_sha256"],
+        "plan_content_sha256": cs.plan_doc["content_sha256"], "saved_plan_sha256": cs.saved, **cs.hashes,
+        "state_sha256": h("state"), "applied_at": iso(NOW - timedelta(minutes=30)), "stage": stage,
+        "rates": {"main": plan_rate}, "kill_switch_armed": True, "display_enabled": False,
+        "deployed_image_digest": image["registry_digest"],
+    }
+    apply_body.update(apply_over or {})
+    put(root, cs.apply, make("fabric-iq-cloud-apply.v1", apply_body))
+    return SimpleNamespace(cs=cs, shadow=shadow, cost=cost, auth=auth, image_rel=image_rel, stage=stage, prior=prior, exit=exit_doc)
+
+
+def _canary_start_argv(fx: SimpleNamespace, *extra: str) -> list[str]:
+    argv = [
+        "stage-start", "--stage", fx.stage, "--authorization", CANARY_AUTH[fx.stage], "--apply-receipt", fx.cs.apply,
+        "--image", fx.image_rel, "--saved-plan", fx.cs.tf, "--plan-json", fx.cs.plan, "--inspection", fx.cs.inspection,
+        "--shadow", SHADOW_FINAL, "--cost", COST, "--start", CANARY_START[fx.stage], *switches("stage-start"), *extra,
+    ]
+    if fx.stage == "canary2":
+        argv += ["--prior-final", CANARY1_FINAL, "--exit-review", EXIT_REVIEW]
+    return argv
+
+
+@pytest.mark.parametrize("stage", ["canary1", "canary2"])
+def test_canary_stage_start_creates_the_stage_start_the_interval_verbs_consume(cli, stage) -> None:
+    fx = canary_start_fixture(cli.root, stage)
+    passed(cli(*_canary_start_argv(fx)))
+    start = json.loads((cli.root / CANARY_START[stage]).read_text())
+    assert start["status"] == "STARTED" and start["stage"] == stage
+    assert start["authorization_content_sha256"] == fx.auth["content_sha256"]
+    assert start["apply_content_sha256"] == json.loads((cli.root / fx.cs.apply).read_text())["content_sha256"]
+    assert start["started_at"] == iso(NOW) and start["max_rate"] == fx.auth["max_rate"]
+    assert start["producer"] == {"canary1": "plan-13", "canary2": "plan-23"}[stage]
+    passed(cli("interval-ready", "--stage", stage, "--start", CANARY_START[stage]))
+    blocked(cli(*_canary_start_argv(fx)), "output_exists")
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "code"),
+    [
+        ({"apply_over": {"approval_content_sha256": h("other")}}, "binding_mismatch"),
+        ({"apply_over": {"rates": {"main": 0.02}}}, "plan_mismatch"),
+        ({"apply_over": {"rates": {}}}, "plan_mismatch"),
+        ({"apply_over": {"kill_switch_armed": False}}, "threshold_not_met"),
+        ({"apply_over": {"display_enabled": True}}, "plan_mismatch"),
+        ({"apply_over": {"stage": "canary2"}}, "plan_mismatch"),
+        ({"apply_over": {"deployed_image_digest": "sha256:" + h("rogue")}}, "binding_mismatch"),
+        ({"apply_over": {"applied_at": iso(NOW - timedelta(hours=3))}}, "binding_mismatch"),
+        ({"apply_over": {"applied_at": iso(NOW + timedelta(hours=1))}}, "not_yet_valid"),
+        ({"auth_over": {"max_rate": 0.02}}, "threshold_not_met"),
+        ({"auth_over": {"shadow_final_content_sha256": h("other-shadow")}}, "threshold_not_met"),
+        ({"auth_over": {"cost_content_sha256": h("other-cost")}}, "binding_mismatch"),
+        ({"expires_days": 5}, "expired"),
+        ({"plan_over": {"audit_enabled": False}}, "threshold_not_met"),
+        ({"inspection_over": {"inspected_digest": h("tampered")}}, "digest_mismatch"),
+        ({"auth_drop": ("inspected_digest",)}, "evidence_missing"),
+        ({"auth_over": {"status": "HOLD"}}, "status_not_executable"),
+        ({"rates": 0.02}, "threshold_not_met"),
+        ({"rates": 0}, "threshold_not_met"),
+        ({"image_sha": h("another-image")}, "binding_mismatch"),
+    ],
+)
+def test_canary1_stage_start_fails_closed(cli, kwargs, code) -> None:
+    fx = canary_start_fixture(cli.root, "canary1", **kwargs)
+    blocked(cli(*_canary_start_argv(fx)), code)
+    assert not (cli.root / CANARY_START["canary1"]).exists()
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "code"),
+    [
+        ({"exit_over": {"stage_report_content_sha256": h("another-report")}}, "binding_mismatch"),
+        ({"prior_over": {"turns": 100}}, "threshold_not_met"),
+        ({"prior_over": {"max_rate_observed": 0.02}}, "threshold_not_met"),
+        ({"auth_over": {"exit_review_content_sha256": h("another-review")}}, "binding_mismatch"),
+        ({"expires_days": 12}, "expired"),
+        ({"exit_created": NOW - timedelta(hours=1)}, "binding_mismatch"),
+        ({"exit_created": NOW - timedelta(hours=2) + timedelta(seconds=1)}, "binding_mismatch"),
+        ({"prior_over": {"ended_at": iso(NOW - timedelta(hours=1, minutes=50))}}, "binding_mismatch"),
+    ],
+)
+def test_canary2_stage_start_needs_the_canary1_chain(cli, kwargs, code) -> None:
+    fx = canary_start_fixture(cli.root, "canary2", **kwargs)
+    blocked(cli(*_canary_start_argv(fx)), code)
+
+
+def test_canary_stage_start_rejects_altered_plan_and_authorization_bytes(cli) -> None:
+    fx = canary_start_fixture(cli.root, "canary1")
+    argv = _canary_start_argv(fx)
+    saved = cli.root / fx.cs.tf
+    saved.write_bytes(saved.read_bytes() + b"x")
+    blocked(cli(*argv), "digest_mismatch")
+    saved.write_bytes(saved.read_bytes()[:-1])
+    auth_path = cli.root / CANARY_AUTH["canary1"]
+    tampered = json.loads(auth_path.read_text())
+    tampered["max_rate"] = 0.009
+    auth_path.write_text(json.dumps(tampered))
+    blocked(cli(*argv), "digest_mismatch")
+
+
+def test_shadow_stage_start_rejects_canary_inputs_and_stage_authorizations(cli) -> None:
+    fx = canary_start_fixture(cli.root, "canary1")
+    cs = activation(cli.root)
+    shadow_start_obs(cli.root)
+    blocked(cli(*_start_argv(cs), "--plan-json", fx.cs.plan), "usage")
+    argv = _start_argv(cs)
+    argv[argv.index("--authorization") + 1] = CANARY_AUTH["canary1"]
+    blocked(cli(*argv), "schema_invalid")
+
+
+def test_canary_stage_start_rejects_wrong_stage_inputs_producer_and_dependency(cli) -> None:
+    fx = canary_start_fixture(cli.root, "canary1")
+    argv = _canary_start_argv(fx)
+    other = [*argv]
+    other[other.index("--stage") + 1] = "canary2"
+    blocked(cli(*other), "path_unknown")  # canary1 inputs are not canary2 inputs
+    blocked(cli(*argv, "--prior-final", CANARY1_FINAL), "usage")
+    blocked(cli(*argv, "--producer", "plan-23"), "usage")
+    blocked(cli(*argv, "--observation", f"{EV}/observations/shadow-start.json"), "usage")
+    blocked(cli(*argv, "--require-no-native-display"), "usage")
+    other = [*argv]
+    other[other.index("--apply-receipt") + 1] = f"{EV}/cloud-applies/canary2-01.apply.json"
+    blocked(cli(*other), "path_unknown")
+    blocked(cli(*argv, now=NOW + timedelta(days=24)), "expired")
+    (cli.root / PREFLIGHT).unlink()
+    blocked(cli(*argv), "dependency_unqualified")
 
 
 # --------------------------------------------------------------------------- #
