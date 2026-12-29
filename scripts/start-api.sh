@@ -74,6 +74,7 @@ esac
 
 exec .venv/bin/uvicorn api.app:create_app \
   --factory \
+  --no-access-log \
   --host "${AIOPS_API_HOST:-127.0.0.1}" \
   --port "${AIOPS_API_PORT:-8080}" \
   --reload \
