@@ -91,7 +91,9 @@ def _emit_request_log() -> None:
     """
     request_logger.setLevel(logging.INFO)
     if not request_logger.handlers and not logging.getLogger().handlers:
-        handler = logging.StreamHandler(sys.stdout)
+        # stderr, not stdout: callers that run the app in-process (the web contract tests) read
+        # JSON from stdout.
+        handler = logging.StreamHandler(sys.stderr)
         handler.setFormatter(logging.Formatter("%(levelname)s %(name)s %(message)s"))
         request_logger.addHandler(handler)
 _CORRELATION_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{7,127}$")

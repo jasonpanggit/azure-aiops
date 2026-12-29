@@ -386,7 +386,9 @@ class TestAuthorization:
         client.get("/api/v1/subscription-connections/conn-b", headers=_auth(ADMIN_TOKEN))
         client.get(f"/no-such-route/{SUB_A}", headers=_auth(ADMIN_TOKEN))
 
-        lines = [line for line in capsys.readouterr().out.splitlines() if " api_request " in line]
+        output = capsys.readouterr()
+        assert "api_request" not in output.out  # stdout stays clean for callers that parse it
+        lines = [line for line in output.err.splitlines() if " api_request " in line]
         assert [line.split("route=")[1].split()[0] for line in lines] == [
             "/api/v1/inventory/asset",
             "/api/v1/subscription-connections/{connection_id}",
