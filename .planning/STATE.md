@@ -39,6 +39,13 @@ unqualified `status: passed` verification; none has one today, and no waiver
 covers the final gate. Live 03.8 steps need a separately authorized, scoped and
 signed owner exception per verb and saved plan. See the 03.8 entry in `ROADMAP.md`.
 
+**Stale Exposure findings (2026-12-29):** the owner accepted UAT 11 for dev and
+archived 03.7 plans 17, 18, 22, 23 and 24. 121 of 29,525 open image findings were
+stale, and 1,532 reported findings were not yet published because the publication
+job is parked. See the
+[disposition](archive/unexecuted/03.7-17-18-22-23-24-DISPOSITION.md). 03.7 plans
+14, 16 and 21 remain without summaries.
+
 **Dev deployment (2026-12-29):** dev runs API source revision `5d69dcd60` (revision
 `aiops-dev-api--0000032` at 100%, three earlier revisions kept at 0%); the web app and
 jobs run the earlier `2ef789b98` or older builds. The git-ignored Terraform variables
