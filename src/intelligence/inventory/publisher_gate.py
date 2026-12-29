@@ -197,7 +197,8 @@ class _Probes:
         self.items: list[dict[str, Any]] = []
         self._current: tuple[str, float] | None = None
         self.current_id: str | None = None
-
+        #: Why a served-behaviour comparison failed; fixed text, never data.
+        self.reason = ""
     def begin(self, probe_id: str) -> None:
         self.close("passed")
         self._current = (probe_id, self._monotonic())
@@ -290,6 +291,8 @@ class InventoryCandidateGate:
             probes.close("timeout")
             outcome = "timeout"
         except InventoryQueryUnavailableError as exc:
+            # These messages are fixed text in the code, never data.
+            probes.reason = probes.reason or str(exc)
             if _is_difference(exc):
                 probes.close("failed")
                 outcome = "failed"
@@ -315,6 +318,7 @@ class InventoryCandidateGate:
             "outcome": outcome,
             "failed_probe": failed_probe,
             "error_class": error_class,
+            "reason": probes.reason,
             "seconds": round(seconds, 3),
             "recorded_at": self._now().isoformat(),
             "probes": probes.items,
@@ -325,9 +329,9 @@ class InventoryCandidateGate:
         log = _LOGGER.info if outcome == "passed" else _LOGGER.warning
         log(
             "inventory_gate_result gate_version=%d generation=%s mode=%s outcome=%s "
-            "seconds=%.2f probes=%d failed_probe=%s",
+            "seconds=%.2f probes=%d failed_probe=%s reason=%s",
             GATE_VERSION, generation, self.mode.value, outcome, seconds,
-            len(probes.items), failed_probe or "none",
+            len(probes.items), failed_probe or "none", probes.reason or "none",
         )
         if self.mode is GateMode.ENFORCE and (outcome != "passed" or not recorded):
             probe = failed_probe or ("gate-result" if not recorded else outcome)
@@ -359,6 +363,7 @@ class InventoryCandidateGate:
         except InventoryQueryUnavailableError as exc:
             if not _is_difference(exc):
                 raise
+            probes.reason = probes.reason or str(exc)
             probes.close("failed")
         if (probes.failed and enforce) or self._served is None:
             return

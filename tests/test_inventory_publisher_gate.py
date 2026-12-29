@@ -326,6 +326,8 @@ def test_reference_divergence_fails_the_served_behaviour_probe_not_the_data_gate
     result = _run(readers, source_datasets=diverged)
     assert result["outcome"] == "failed"
     assert result["failed_probe"].startswith("g2.") and result["failed_probe"] != "g2.setup"
+    # The probe id covers several comparisons; the reason names the one that differed.
+    assert result["reason"].startswith("Inventory ")
     assert all(
         probe["outcome"] == "passed" for probe in result["probes"] if probe["id"].startswith("g1.")
     )
