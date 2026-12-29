@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import io
 import json
+import re
 from typing import Any
 
 import pytest
@@ -4970,3 +4971,110 @@ def test_groundedness_judge_negation_follows_real_hub_dependents_facts():
     # Non-negated claims keep their behaviour.
     assert _judge_hub_dependents("The dependent count is 2", HUB_VNET) == "supported"
     assert _judge_hub_dependents("The dependent count is 0", HUB_VNET) == "unsupported"
+
+
+def _preflight(monkeypatch, capsys, *arguments, vnets=("demo-vnet",), **env):
+    """Run --preflight with every prerequisite present unless overridden (None removes one)."""
+    import sys
+
+    evaluate_agents = _load_evaluate_agents()
+    values = dict.fromkeys(evaluate_agents._RUNTIME_E2E_ENV, "example")
+    values |= {
+        "API_URL": "https://api.example.test",
+        "AIOPS_EVALUATION_SECONDARY_TOKEN": "secret-token",
+        "HUB_CONNECTION_ID": "example-hub",
+        "SPOKE_CONNECTION_ID": "example-spoke",
+        "COPILOT_ROLLOUT_MODE": "canary",
+        **env,
+    }
+    monkeypatch.delenv("AIOPS_EVALUATION_VNET_RESOURCE_ID", raising=False)
+    for name, value in values.items():
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
+    rows = [
+        {"resource_id": f"/subscriptions/sub-a/x/{name}", "resource_type": "Microsoft.Network/virtualNetworks"}
+        for name in vnets
+    ]
+    monkeypatch.setattr(
+        evaluate_agents, "_send_evaluation_request", lambda *_, **__: {"data": {"resources": rows}}
+    )
+    monkeypatch.setattr(sys, "argv", ["evaluate_agents.py", "--preflight", *arguments])
+    code = evaluate_agents.main()
+    output = capsys.readouterr().out
+    return code, dict(line.split(": ", 1) for line in output.splitlines()), output
+
+
+def test_preflight_passes_only_when_everything_is_present_and_canary_is_observed(monkeypatch, capsys):
+    code, statuses, output = _preflight(monkeypatch, capsys, "--deployed-rollout-mode", "canary")
+
+    assert code == 0
+    assert set(statuses.values()) == {"ok", "ok (1 selected)"}
+    assert not any(value in output for value in ("secret-token", "example", "sub-a"))
+
+
+@pytest.mark.parametrize(
+    ("env", "name", "status"),
+    [
+        ({"AIOPS_EVALUATION_SECONDARY_TOKEN": None}, "secondary_token", "missing"),
+        ({"SPOKE_CONNECTION_ID": "example-hub"}, "runtime_e2e_connections", "missing_or_not_distinct"),
+        ({"HUB_CONNECTION_ID": None}, "runtime_e2e_connections", "missing_or_not_distinct"),
+        ({"WEB_URL": None, "API_APP": None}, "runtime_e2e_env", "missing WEB_URL API_APP"),
+        ({"COPILOT_ROLLOUT_MODE": None}, "rollout_mode", "unset"),
+        ({"COPILOT_ROLLOUT_MODE": "shadow"}, "rollout_mode", "not_canary"),
+        ({"COPILOT_ROLLOUT_MODE": "compatibility"}, "rollout_mode", "not_canary"),
+        ({"COPILOT_ROLLOUT_MODE": "default"}, "rollout_mode", "not_canary"),
+        ({"COPILOT_ROLLOUT_MODE": "Canary"}, "rollout_mode", "invalid_value"),
+    ],
+)
+def test_preflight_names_each_missing_prerequisite(monkeypatch, capsys, env, name, status):
+    code, statuses, output = _preflight(monkeypatch, capsys, "--deployed-rollout-mode", "canary", **env)
+
+    assert code == 1
+    assert statuses[name] == status
+    assert "secret-token" not in output
+
+
+def test_preflight_release_stage_needs_the_observed_deployed_mode(monkeypatch, capsys):
+    unobserved = _preflight(monkeypatch, capsys)
+    assert (unobserved[0], unobserved[1]["rollout_mode"]) == (1, "deployed_mode_unobserved")
+    mismatch = _preflight(monkeypatch, capsys, "--deployed-rollout-mode", "shadow")
+    assert (mismatch[0], mismatch[1]["rollout_mode"]) == (1, "mismatch_with_deployed")
+
+
+def test_preflight_diagnostic_stage_skips_only_the_rollout_mode(monkeypatch, capsys):
+    code, statuses, _ = _preflight(
+        monkeypatch, capsys, "--preflight-stage", "diagnostic", COPILOT_ROLLOUT_MODE=None
+    )
+
+    assert code == 0
+    assert statuses["rollout_mode"] == "not_checked_in_diagnostic_stage"
+
+
+def test_preflight_reports_an_unresolved_vnet_with_counts_only(monkeypatch, capsys):
+    code, statuses, output = _preflight(
+        monkeypatch, capsys, "--preflight-stage", "diagnostic", vnets=("other-vnet",)
+    )
+
+    assert code == 1
+    assert statuses["network_vnet"].startswith("unresolved (")
+    assert "0 of 1 scoped virtual networks" in statuses["network_vnet"]
+    assert "other-vnet" not in output
+
+
+def test_preflight_never_sends_the_token_over_plain_http(monkeypatch, capsys):
+    code, statuses, _ = _preflight(
+        monkeypatch, capsys, "--preflight-stage", "diagnostic", API_URL="http://api.example.test"
+    )
+
+    assert code == 1
+    assert statuses["network_vnet"] == "unresolved (not checked: the API URL must be https)"
+
+
+def test_preflight_env_list_matches_the_runtime_e2e_script():
+    script = (_REPO_ROOT / "infra" / "scripts" / "validate-runtime-e2e.sh").read_text()
+    required = set(re.findall(r'^: "\$\{([A-Z_]+):\?', script, re.MULTILINE))
+
+    evaluate_agents = _load_evaluate_agents()
+    assert required == {*evaluate_agents._RUNTIME_E2E_ENV, "HUB_CONNECTION_ID", "SPOKE_CONNECTION_ID"}

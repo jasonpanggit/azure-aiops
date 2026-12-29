@@ -2985,6 +2985,86 @@ def emit_runtime_validation_evidence(
     return evidence
 
 
+# What infra/scripts/validate-runtime-e2e.sh requires besides the two connection ids.
+_RUNTIME_E2E_ENV = (
+    "API_URL",
+    "WEB_URL",
+    "API_TOKEN",
+    "AIOPS_ARG_CONFIG",
+    "AIOPS_FABRIC_CONFIG",
+    "COPILOT_DEPLOYED_REVISION",
+    "AZURE_SUBSCRIPTION_ID",
+    "AZURE_RESOURCE_GROUP",
+    "API_APP",
+)
+_ROLLOUT_MODES = frozenset({"compatibility", "shadow", "canary", "default"})
+
+
+def _env(name: str) -> str:
+    return os.environ.get(name, "").strip()
+
+
+def _rollout_mode_status(deployed: str | None) -> str:
+    mode = os.environ.get("COPILOT_ROLLOUT_MODE", "")
+    if not mode:
+        return "unset"
+    if mode not in _ROLLOUT_MODES:
+        return "invalid_value"
+    if mode != "canary":
+        return "not_canary"
+    if not deployed:
+        return "deployed_mode_unobserved"
+    return "ok" if deployed == "canary" else "mismatch_with_deployed"
+
+
+def _network_vnet_status(args: argparse.Namespace) -> str:
+    api = (args.api or _env("API_URL")).strip()
+    subscriptions = args.subscription or [s for s in [_env("AZURE_SUBSCRIPTION_ID")] if s]
+    token = _env("API_TOKEN")  # never fetched here: preflight must not contact Azure
+    if not (api and token and subscriptions):
+        return "unresolved (not checked: needs the API URL, API_TOKEN and a subscription)"
+    if not api.startswith("https://"):
+        return "unresolved (not checked: the API URL must be https)"
+    try:
+        _resolve_evaluation_vnet(api, token, {"subscription": sorted(set(subscriptions))})
+    except EvaluationConfigurationError as exc:  # counts only, by contract
+        return f"unresolved ({exc})"
+    except Exception as exc:  # noqa: BLE001 - report the type, never the detail
+        return f"unresolved ({type(exc).__name__})"
+    return "ok (1 selected)"
+
+
+def _preflight(args: argparse.Namespace) -> int:
+    """Name every missing release prerequisite. Prints names and statuses, never values.
+
+    It checks presence; the runtime-E2E script and the run itself still validate the values,
+    including that the two principals differ. It never contacts Azure; only the VNet check
+    reads inventory through the Operations API, over https, with API_TOKEN.
+    """
+    hub, spoke = _env("HUB_CONNECTION_ID"), _env("SPOKE_CONNECTION_ID")
+    missing = [name for name in _RUNTIME_E2E_ENV if not _env(name)]
+    statuses = {
+        "secondary_token": "ok" if _env("AIOPS_EVALUATION_SECONDARY_TOKEN") else "missing",
+        "runtime_e2e_connections": (
+            "ok" if hub and spoke and hub != spoke else "missing_or_not_distinct"
+        ),
+        "runtime_e2e_env": f"missing {' '.join(missing)}" if missing else "ok",
+        "rollout_mode": (
+            _rollout_mode_status(args.deployed_rollout_mode)
+            if args.preflight_stage == "release"
+            else "not_checked_in_diagnostic_stage"
+        ),
+        "network_vnet": _network_vnet_status(args),
+    }
+    for name, status in statuses.items():
+        print(f"{name}: {status}")
+    passed = all(
+        status.startswith("ok") or status == "not_checked_in_diagnostic_stage"
+        for status in statuses.values()
+    )
+    return 0 if passed else 1
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--api", help="deployed API base URL (required for live runs)")
@@ -3047,7 +3127,25 @@ def main() -> int:
         type=Path,
         help="atomically write revision-bound validation evidence",
     )
+    parser.add_argument(
+        "--preflight",
+        action="store_true",
+        help="list missing release prerequisites and exit; runs no investigation",
+    )
+    parser.add_argument(
+        "--preflight-stage",
+        choices=("diagnostic", "release"),
+        default="release",
+        help="diagnostic skips the canary rollout-mode requirement",
+    )
+    parser.add_argument(
+        "--deployed-rollout-mode",
+        help="rollout mode read from the running revision (for --preflight)",
+    )
     args = parser.parse_args()
+
+    if args.preflight:
+        return _preflight(args)
 
     if bool(args.runtime_e2e_result) != bool(args.validation_evidence_out):
         parser.error(
