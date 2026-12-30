@@ -646,6 +646,8 @@ class InventoryService:
         matching = tuple(row for row in rows if resource_group_key(row) == key)
         if not matching:
             return None
+        # Page in the listing's order (exact characters), which the SQL port also uses.
+        page = sorted(matching, key=lambda row: row.resource_id)[offset : offset + limit]
         return {
             "data": {
                 "group": {
@@ -655,7 +657,7 @@ class InventoryService:
                     "tier": matching[0].tier,
                     "resource_count": len(matching),
                 },
-                "resources": [row.to_api_dict() for row in matching[offset : offset + limit]],
+                "resources": [row.to_api_dict() for row in page],
                 "source_status": {"paas": {**self.family_availability()["paas"], "row_count": len(rows)}},
                 "observed_at": self.observed_at,
                 "query_version": self.query_version,
