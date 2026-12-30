@@ -208,6 +208,8 @@ def test_a_later_successful_install_is_not_counted_as_pending() -> None:
 
     reconcile_exposure_gold(gold_datasets, projection)  # raises when the check and the view disagree
     assert {fact["weakness_id"] for fact in projection.facts if fact["active"]} == {"KB1", "KB3"}
+    # Updates that are no longer pending leave the current view instead of lingering as closed rows.
+    assert {row["weakness_id"] for row in materialized.current_rows} == {"KB1", "KB3"}
 
 
 def test_complete_snapshot_reconciles_five_to_one_and_keeps_history() -> None:
