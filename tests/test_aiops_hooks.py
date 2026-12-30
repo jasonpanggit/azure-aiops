@@ -264,6 +264,8 @@ BOUNDARIES = [
     _bash("if true; then gh pr create --fill; fi"),
     _bash('git -c user.name="a b" push'),
     _bash('git -C "/path with space" push'),
+    _bash("git -C My\\ Repo push"),
+    _bash('git -C "a\\" b" push'),
     _bash("git --no-pager \\\n  push origin HEAD"),
     _bash("gh -R owner/repo pr create"),
     _bash("gh pr --repo owner/repo merge 1"),
@@ -395,13 +397,13 @@ def test_quoted_text_in_a_search_or_commit_message_is_not_a_call(tmp_path):
         "rg -n 'foo|gsd-tools quick-tasks-append' docs",
         'git commit -m "fix: gate (gsd-tools quick-tasks-append)"',
         "git commit -m 'fix: gate\n\ngsd-tools quick-tasks-append is checked # here'",
-        "git --no-pager commit -m 'gate (gsd-tools quick-tasks-append)'",
-        "git -C . commit -m 'gate (gsd-tools quick-tasks-append)'",
     ):
         assert _decide(tmp_path, _bash(command)) == "", command
     call = "gsd_run quick-tasks-append --task x"
     for command in (
-        "git -c core.editor=x commit -m 'gate (gsd-tools quick-tasks-append)'",
+        # Only a plain ``git commit`` is inert: with options before it, the real subcommand can be another.
+        f"git -C x\\ commit -c 'alias.z=!true; {call}' z",
+        f"git -C \"a\\\" commit x\" -c 'alias.z=!true; {call}' z",
         f"rg --p''re ./x foo; {call}",
         f"git commit -m 'a\nb'\n{call}",
         f'grep "x" . ; {call}',

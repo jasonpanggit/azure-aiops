@@ -49,13 +49,13 @@ AUTO_MODE = re.compile(GSD_CALL + r"config-set\s+workflow\.(?:auto_advance|_auto
 # Where completed work is claimed or published. The files are checked there, however they were written.
 BOUNDARY_TOOLS = {"task_complete", "create_pull_request"}
 # One shell argument, possibly quoted.
-ARGUMENT = r"""(?:"[^"]*"|'[^']*'|[^\s"';&|])+"""
+ARGUMENT = r"""(?:\\.|"(?:\\.|[^"\\])*"|'[^']*'|[^\s"';&|\\])+"""
 PUBLISH = re.compile(
     r"\bgit(?:\s+(?:(?:-[Cc]|--git-dir|--work-tree|--namespace)\s+" + ARGUMENT + r"|-{1,2}\w[\w-]*(?:=" + ARGUMENT
     + r")?))*\s+push\b|\bgh(?:\s+(?:-R|--repo)(?:\s+|=)" + ARGUMENT + r")?\s+pr(?:\s+(?:-R|--repo)(?:\s+|=)" + ARGUMENT
     + r")?\s+(?:create|merge)\b"
 )
-INERT = re.compile(r"\s*(?:grep|rg|echo|git(?:\s+(?:--no-pager|-C\s+" + ARGUMENT + r"))*\s+commit)\s")
+INERT = re.compile(r"\s*(?:grep|rg|echo|git[ \t]+commit)[ \t]")
 # Quoted spans that expand nothing, and escaped characters.
 QUOTED = re.compile(r"'[^']*'|\"(?:\\.|[^\"\\$`])*\"|\\.")
 RERUN_REVIEW = "If a reviewer ran and left no receipt, run a new one (at most three attempts); never write the receipt."
