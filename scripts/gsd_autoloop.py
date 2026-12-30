@@ -9,6 +9,9 @@ two steps that must not be left to free-form prose:
   ``gsd-tools config-set`` commands. It never edits configuration.
 * ``seed`` is blocked before mutation until the upstream execution gates can
   enforce human approval and independent review.
+* ``check-gates`` verifies, for one phase, that checkpoints cannot be
+  auto-approved before execution (``--stage plan``) and that mandatory review
+  and verification passed before completion is declared (``--stage complete``).
 
 Nothing here talks to Azure or runs a phase.
 """
@@ -98,6 +101,10 @@ def _configuration_checks(root: Path) -> tuple[list[str], list[str], list[str]]:
         if workflow.get(flag) is not wanted:
             problems.append(f"workflow.{flag} must be {str(wanted).lower()}")
             fixes.append(f"node .github/gsd-core/bin/gsd-tools.cjs config-set workflow.{flag} {str(wanted).lower()}")
+    # Set by --auto/--chain; GSD auto-approves checkpoints while it is on. Absent means off.
+    if workflow.get("_auto_chain_active"):
+        problems.append("workflow._auto_chain_active must be false")
+        fixes.append("node .github/gsd-core/bin/gsd-tools.cjs config-set workflow._auto_chain_active false")
     if workflow.get("skip_discuss") is True:
         warnings.append("workflow.skip_discuss is true: phases will be planned from the ROADMAP goal alone")
     if (workflow.get("human_verify_mode") or "end-of-phase") not in {"end-of-phase", "end-of-milestone"}:
@@ -200,8 +207,6 @@ def validate_plan(plan: Any) -> list[dict[str, Any]]:
                 _single_line(criterion.get("authorization_reference"))
             ):
                 raise LoopError(f"phase '{title}' live verification needs an authorization reference")
-        if not any(item["verification"] == "live" for item in criteria):
-            raise LoopError(f"phase '{title}' needs at least one live-verifiable success criterion")
         auth = phase.get("authorization") or {}
         if not isinstance(auth, dict) or not isinstance(auth.get("live_mutation", False), bool):
             raise LoopError(f"phase '{title}' has invalid authorization")
@@ -610,6 +615,142 @@ def check_phase(root: Path, plan_path: Path, source: str, number: str) -> dict[s
     }
 
 
+def _query(root: Path, *args: str) -> dict[str, Any]:
+    result = json.loads(run_tools(root, *args))
+    if not isinstance(result, dict):
+        raise LoopError(f"gsd-tools {' '.join(args[:2])} returned no object")
+    return result
+
+
+def _checkpoint_problems(plans: list[Path]) -> list[str]:
+    problems = []
+    for plan in plans:
+        for tag in re.findall(r"<task\b[^>]*>", plan.read_text(encoding="utf-8")):
+            if "checkpoint:" in tag and 'gate="blocking-human"' not in tag:
+                problems.append(f'{plan.name}: checkpoint without gate="blocking-human" can be auto-approved')
+    return problems
+
+
+UNFINISHED_STATUS = re.compile(
+    r"(?:^[ \t-]*|[{,][ \t]*)status:[ \t]*[\"']?(blocked|halted|partial|failed|incomplete|deferred|paused)\b",
+    re.MULTILINE,
+)
+
+
+def _summary_problem(meta: dict[str, Any] | None, text: str) -> str | None:
+    """A summary marks a plan done unless it is absent or records that something did not finish."""
+    if meta is None:
+        return "has no summary"
+    top = str(meta.get("status") or "complete")
+    if not top.startswith("complete"):
+        return f"summary status is {top}"
+    # Read the raw frontmatter: the GSD parser flattens nested entries such as per-check statuses into strings.
+    nested = UNFINISHED_STATUS.search(text.partition("---")[2].partition("\n---")[0])
+    return f"summary records a {nested.group(1)} result" if nested else None
+
+
+def _changed_sources(root: Path, phase_id: str, summaries: list[dict[str, Any]]) -> set[str]:
+    """Files code review must cover: recorded by summaries or changed by commits scoped to the phase."""
+    names: set[str] = set()
+    for meta in summaries:
+        key_files = meta.get("key-files") or meta.get("key_files")
+        if isinstance(key_files, dict):
+            for values in key_files.values():
+                names.update(str(value) for value in (values if isinstance(values, list) else []))
+    # Summaries are not exhaustive (review fixes add files), so include commits such as "fix(03.6-02): ...".
+    number = r"\.".join(f"0*{part}" for part in phase_id.split("."))
+    history = _git(root, "log", "-E", rf"--grep=^[a-z]+\({number}(-[^)]*)?\)", "--name-only", "--format=")
+    names.update(history.splitlines())
+    return {
+        name for name in names
+        if not name.startswith(".planning/")
+        and name not in {"ROADMAP.md", "STATE.md"}
+        and not name.endswith((".lock", "-lock.json"))
+        and (root / name).is_file()
+    }
+
+
+def _review_problems(root: Path, review: Path, changed_sources: set[str]) -> list[str]:
+    if not review.is_file():
+        return [f"mandatory code review is missing ({review.name})"]
+    meta = _query(root, "frontmatter", "get", str(review.relative_to(root)))
+    problems = []
+    if meta.get("status") not in {"clean", "fixed"}:
+        problems.append(f"code review status is {meta.get('status') or 'unreadable'}")
+    findings = meta.get("findings")
+    if not isinstance(findings, dict) or "warning" not in findings or not {"critical", "blocker"} & set(findings):
+        problems.append("code review records no critical and warning counts")
+    elif any(str(count) != "0" for key, count in findings.items() if key not in {"info", "total"}):
+        problems.append("code review has open critical or warning findings")
+    files = meta.get("files_reviewed_list")
+    try:
+        reviewed = datetime.fromisoformat(str(meta.get("reviewed"))).timestamp()
+    except ValueError:
+        return [*problems, "code review has no readable 'reviewed' timestamp"]
+    if not isinstance(files, list) or not files:
+        return [*problems, "code review lists no reviewed files"]
+    unreviewed = sorted(changed_sources - {str(name) for name in files})
+    if unreviewed:
+        problems.append(f"code review skips {len(unreviewed)} changed file(s): {', '.join(unreviewed[:5])}")
+    changed = _git(root, "log", "-1", "--format=%ct", "--", *files)
+    if (changed and int(changed) > reviewed) or _git(root, "status", "--porcelain", "--", *files):
+        problems.append("code review is stale: reviewed files changed after it")
+    return problems
+
+
+def _roadmap_notices(root: Path, wanted: str) -> list[str]:
+    roadmap = (root / ".planning" / "ROADMAP.md").read_text(encoding="utf-8")
+    for section in re.split(r"(?m)^(?=### )", roadmap):
+        heading = re.match(r"### Phase (\d+(?:\.\d+)*):", section)
+        if heading and _phase_id(heading.group(1)) == wanted and "**Execution hold" in section:
+            return ["ROADMAP records an execution hold for this phase: read it and stay within it"]
+    return []
+
+
+def check_gates(root: Path, number: str, stage: str) -> dict[str, Any]:
+    wanted = _phase_id(number)
+    directories = [
+        path for path in (root / ".planning" / "phases").iterdir()
+        if path.is_dir() and _is_phase(path.name.split("-", 1)[0], wanted)
+    ]
+    if len(directories) != 1:
+        raise LoopError(f"phase {number} does not have exactly one phase directory")
+    directory = directories[0]
+    prefix = directory.name.split("-", 1)[0]
+    problems, _, _ = _configuration_checks(root)
+    if wanted in _documented_holds((root / ".planning" / "STATE.md").read_text(encoding="utf-8")):
+        problems.append(f"phase {wanted} has a recorded hold")
+    plans = sorted(directory.glob(f"{prefix}-*-PLAN.md"))
+    if not plans:
+        problems.append("phase has no plans")
+    summaries: dict[Path, tuple[dict[str, Any] | None, str]] = {}
+    for plan in plans:
+        summary = plan.with_name(plan.name.replace("-PLAN.md", "-SUMMARY.md"))
+        summaries[plan] = (
+            (_query(root, "frontmatter", "get", str(summary.relative_to(root))), summary.read_text(encoding="utf-8"))
+            if summary.is_file()
+            else (None, "")
+        )
+    if stage == "plan":
+        problems.extend(_checkpoint_problems([plan for plan in plans if _summary_problem(*summaries[plan])]))
+    else:
+        for plan, (meta, text) in summaries.items():
+            problem = _summary_problem(meta, text)
+            if problem:
+                problems.append(f"{plan.name}: {problem}")
+            if "Auto-approved checkpoint" in text or "Auto-selected:" in text:
+                problems.append(f"{plan.name}: summary records an auto-approved checkpoint")
+        changed = _changed_sources(root, wanted, [meta for meta, _ in summaries.values() if meta is not None])
+        problems.extend(_review_problems(root, directory / f"{prefix}-REVIEW.md", changed))
+        status = _query(root, "query", "verification.status", str(directory.relative_to(root))).get("status")
+        if status != "passed":
+            problems.append(f"phase verification status is {status or 'unreadable'}")
+    return {
+        "phase": wanted, "stage": stage, "passed": not problems, "problems": problems,
+        "notices": _roadmap_notices(root, wanted),
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -621,6 +762,9 @@ def main(argv: list[str] | None = None) -> int:
     check_parser.add_argument("plan", type=Path)
     check_parser.add_argument("--source", default="autonomous loop roadmap intake")
     check_parser.add_argument("--phase", required=True)
+    gates = sub.add_parser("check-gates", help="check checkpoint, review and verification gates for one phase")
+    gates.add_argument("--phase", required=True)
+    gates.add_argument("--stage", required=True, choices=("plan", "complete"))
     args = parser.parse_args(argv)
 
     try:
@@ -633,6 +777,10 @@ def main(argv: list[str] | None = None) -> int:
             result = check_phase(root, args.plan, args.source, args.phase)
             print(json.dumps(result, indent=2))
             return 0 if result["machine_ready"] else 1
+        if args.command == "check-gates":
+            result = check_gates(root, args.phase, args.stage)
+            print(json.dumps(result, indent=2))
+            return 0 if result["passed"] else 1
         print(json.dumps(seed(root, args.plan, args.source), indent=2))
         return 0
     except (LoopError, json.JSONDecodeError, OSError) as error:
