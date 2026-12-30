@@ -1,15 +1,15 @@
 ---
 phase: quick-261230-mom
-verified: 2026-12-30T11:39:41Z
-status: gaps_found
-score: 5/8 must-haves verified
+verified: 2026-12-30T12:48:30Z
+status: human_needed
+score: 7/8 must-haves verified
 re_verification:
   previous_status: gaps_found
   previous_score: 5/8
-  gaps_closed: []
-  gaps_remaining:
-    - "A push, pull request creation or task_complete is denied while the files record a quick task or phase as newly complete without passing its gate, however they were written; removing the record always unblocks"
-    - "A single grep, rg, echo or git commit that only quotes a gated command is not denied"
+  gaps_closed:
+    - "A push, pull request creation or task_complete is denied while the files record a quick task or phase as newly complete without passing its gate, however they were written; removing the record always unblocks (owner override)"
+    - "A single grep, rg, echo or git commit that only quotes a gated command is not denied (owner override)"
+  gaps_remaining: []
   regressions: []
 covered_files:
   - ".github/copilot-instructions.md"
@@ -22,81 +22,93 @@ covered_files:
   - "tests/test_aiops_hooks.py"
   - "tests/test_gsd_autoloop.py"
   - "tests/test_phase_completion_gate.py"
-covered_digest: "v4:sha256:8eea8074e71841f75b4a1fe775df5fb513892a2c6909e3f87d56aff59c3d68cf"
+covered_digest: "v4:sha256:31601192f131c44455ae112582d65146e7f1aef28a5d940c1fad66dfa0449a97"
 behavior_unverified: 0
-overrides_applied: 0
-gaps:
-  - truth: "A single grep, rg, echo or git commit that only quotes a gated command is not denied"
-    status: partial
-    reason: "While a gate is failing, these are denied: `git -C`, `--no-pager`, `-P` or `-c` commits; a plain `git commit` with a heredoc message, `$` inside double quotes, a redirect, a trailing comment or a trailing newline; a single grep with `2>/dev/null` or a `$` anchor in double quotes. The ordinary `-m` and `-am` forms pass."
-    artifacts:
-      - path: "scripts/aiops_hooks.py"
-        issue: "INERT and `_inert` are fail-closed by design and narrower than the truth"
-    missing:
-      - "Owner decision: override or reword the truth to the implemented scope. Otherwise widen `_inert` in a way a new gsd-code-reviewer run finds safe; the widening in fb740ebbe let commands through and must not be restored."
-  - truth: "A push, pull request creation or task_complete is denied while the files record a quick task or phase as newly complete without passing its gate, however they were written; removing the record always unblocks"
-    status: partial
-    reason: "`git -C $(git rev-parse --show-toplevel) push`, with the substitution unquoted, is allowed while unpassed work is recorded; so is a push with escaped spaces inside a nested shell. `gh pr new` is now denied."
-    artifacts:
-      - path: "scripts/aiops_hooks.py"
-        issue: "ARGUMENT cannot span an unquoted command substitution that contains spaces"
-    missing:
-      - "Owner decision: accept these spellings as limitations, or require them to be recognised. The implementer's note in the SUMMARY is not acceptance."
+overrides_applied: 2
+overrides:
+  - must_have: "A single grep, rg, echo or git commit that only quotes a gated command is not denied"
+    reason: "Fail closed: only a plain grep, rg, echo or git commit with non-expanding quotes and no redirect, heredoc, comment or prefix is inert; receipt-write text stays denied"
+    accepted_by: "@jasonpanggit"
+    accepted_at: "2026-12-30T12:48:30Z"
+  - must_have: "A push, pull request creation or task_complete is denied while the files record a quick task or phase as newly complete without passing its gate, however they were written; removing the record always unblocks"
+    reason: "Pattern matching cannot read every shell spelling; unquoted command substitution with spaces and escaped spaces in a nested shell are accepted misses"
+    accepted_by: "@jasonpanggit"
+    accepted_at: "2026-12-30T12:48:30Z"
+human_verification:
+  - test: "Decide whether operational runbooks whose file names do not say so need independent review (truth 2). Example: docs/exposure-live-validation.md, titled 'Exposure live validation and rollout runbook'; also docs/ontology-discovery-operations.md."
+    expected: "Either they count as 'instruction or workflow' documents, and the exemption must stop covering them (code change and a new gsd-code-reviewer run), or the owner accepts screening by path name, recorded as an override."
+    why_human: "The approved wording names document kinds and the code screens file names. Which documents fall in those kinds is the owner's call. A change to either file is currently allowed with no review."
 ---
 
 # Quick Task 261230-mom Verification Report
 
 **Task goal:** Require a receipted independent review before a quick task is listed as completed
-**Verified:** 2026-12-30T11:39:41Z at HEAD `a5103cae0` (working tree: SUMMARY and this report modified, uncommitted)
-**Status:** gaps_found
-**Re-verification:** Yes. Offline only, narrow. Since the last pass `a5103cae0` added `new` to the push and PR pattern,
-with one test case. Truths 7 and 8 were probed again. Truths 1, 3, 4, 5 and 6 are regression checks by the test files
-and gates. Truth 2 is carried: `gsd_autoloop.py` has not changed.
+**Verified:** 2026-12-30T12:48:30Z at HEAD `19473c9ca` (working tree: SUMMARY and this report modified, uncommitted)
+**Status:** human_needed
+**Re-verification:** Yes. Since the last pass (`a5103cae0`): `fec73b492`, `8926eb636`, `2633d59b6`, `3b9c0b706`,
+`d50e5570d` and `db3f8746b` changed the gate scripts and tests, the SUMMARY was updated, and a clean review with a
+receipt was committed. Offline, apart from one read-only `gh api` call.
 
-The core goal works for the canonical commands. The `gh pr new` miss is closed. Truths 7 and 8 are still not met as
-written, and truth 2 still needs an owner reading. **No override has been applied.**
+**Outcome.** The truth 2 hole in commit attribution is fixed. Truths 7 and 8 pass by the owner's override. One question
+remains on truth 2's documentation rule: a quick task can change `docs/exposure-live-validation.md`, a rollout runbook
+by its own title, with no review. Earlier reports listed exempt documents but did not catch this one.
 
-### Truth 8: does plain `git commit` satisfy it?
+## Overrides Applied
 
-**Partly. The truth as written is not met.** The ordinary forms pass: `git commit -m '…'`, `-am`, repeated `-m`, a
-multi-line quoted message, and double quotes with no unescaped `$` or backtick.
+The re-verification request states that on 2026-12-30 the owner was presented follow-up items and selected
+"1. Verifier gaps (local code)", which covered fixing truth 2 and accepting the implemented scope of truths 7 and 8
+once `main` is protected. I did not see that exchange; I record it as relayed. The SUMMARY says the same. The two
+override blocks are those the previous report prepared, with the reasons unchanged, `accepted_by` `@jasonpanggit` and
+`accepted_at` set to this run. Nothing else is overridden.
 
-But the truth says "git commit", not one spelling of it:
+**Condition, `main` protected:** `gh api repos/jasonpanggit/azure-aiops/rules/branches/main` returns ruleset 30888597
+with `non_fast_forward`, `pull_request` and `required_status_checks` (`backend`, `frontend`, `security-scan`). The
+pull-request rule requires 0 approving reviews; it also sets `require_extra_approval_for_unattributed_changes: true`,
+whose effect I did not check. This call does not show the ruleset name or bypass actors, so "no bypass actors" in the
+SUMMARY is not verified here.
 
-| While a gate is failing | Result |
-|-------------------------|--------|
-| `git --no-pager commit`, `git -C . commit`, `git -c … commit`, `git -P commit` | denied |
-| plain `git commit -F - <<'EOF'`, or `-m "$(cat <<'EOF' …)"` | denied |
-| plain `git commit -m "uses $HOME: git push"` (it does expand) | denied |
-| plain `git commit -m '…' 2>&1`, or with a trailing `# comment` or newline | denied |
-| `GIT_EDITOR=true git commit …`, `/usr/bin/grep …` | denied |
-| `grep -n 'git push' f 2>/dev/null`, `grep -E "git push$" f`, `echo 'git push' > f` | denied |
+## Truth 2
 
-The previous report's "plain forms pass" was too broad. The narrowness is a deliberate fail-closed choice: the
-attempted widening (`fb740ebbe`) let commands through and was removed (`1d266b9cb`). That explains the gap but does not
-change the approved wording. **No override has been applied.**
+### Commit attribution: fixed
 
-If the owner accepts the implemented scope, this goes in the frontmatter (and the truth 7 one below, if accepted):
+Probed through the real hook function in temporary repositories, with an unmerged `fix(03.7)` code commit unless noted.
+
+| Case | Append |
+|------|--------|
+| no commit scoped to the quick id (also with a `feat(03.7-12)` scope) | denied |
+| plus an unscoped docs commit (allowed last time) | denied |
+| plus an unscoped code commit, review of that file only (allowed last time) | denied, `code.py` skipped |
+| same, review covering both | allowed |
+| plus a task commit touching only `.planning/`, or another task's docs commit | denied |
+| the task has its own reviewable docs commit | allowed, as worded: it has a commit of its own |
+| phase code already on `origin/main` | allowed (it is not unmerged) |
+| same without `origin/main` | denied |
+
+### Documentation rule: open
+
+82 of 1332 tracked Markdown files are exempt. Dot-directories, `skills`, `agents` and names matching
+`SENSITIVE_DOCUMENT` are excluded as approved. The screen reads paths only:
+
+| Change committed under the quick id | Append |
+|-------------------------------------|--------|
+| `docs/runbooks/x.md` | denied |
+| `docs/exposure-live-validation.md` | **allowed without review** |
+| `docs/ontology-discovery-operations.md` | **allowed without review** |
+
+The first file opens "This runbook is the operational contract for promoting the persisted Exposure read model" and has
+safety invariants, a Terraform apply, key rotation, promotion and rollback. The code itself treats `runbook` and
+`rollout` names as sensitive, so it is missed only because its file name has neither word. The second has operating
+procedures, including OneLake data-access role reconciliation and emergency disable.
+
+I mark this UNCERTAIN and not FAILED because "instruction or workflow document" cannot be applied to every document
+that gives instructions (most exempt how-tos would qualify). Where the line falls is the owner's decision. If runbooks
+count, truth 2 is not met.
+
+If the owner accepts screening by path name, this would go under `overrides:`. **It has not been applied.**
 
 ```yaml
-overrides:
-  - must_have: "A single grep, rg, echo or git commit that only quotes a gated command is not denied"
-    reason: "Fail closed: only a plain grep, rg, echo or git commit with non-expanding quotes and no redirect, heredoc, comment or prefix is inert; receipt-write text stays denied"
-    accepted_by: "<owner>"
-    accepted_at: "<ISO timestamp>"
-```
-
-### Truth 7: the remaining spellings
-
-`gh pr new`, also with `-R`/`--repo` or inside `bash -c "…"`, is now denied. Two spellings are still allowed:
-`git -C $(git rev-parse --show-toplevel) push` unquoted (the quoted form is denied) and
-`bash -c "git -C /p\\ q push"`. The implementer recorded the first in the SUMMARY; the owner has not accepted either.
-If the owner does:
-
-```yaml
-overrides:
-  - must_have: "A push, pull request creation or task_complete is denied while the files record a quick task or phase as newly complete without passing its gate, however they were written; removing the record always unblocks"
-    reason: "Pattern matching cannot read every shell spelling; unquoted command substitution with spaces and escaped spaces in a nested shell are accepted misses"
+  - must_have: "Only plain documentation needs no review: docs/**.md or README.md, never under a dot-directory, skills or agents, and never a security, permission, policy, instruction or workflow document (owner-approved 2026-12-30); a task with no commit of its own is also checked against unmerged phase-scoped files"
+    reason: "Document kind is screened by path name, not content"
     accepted_by: "<owner>"
     accepted_at: "<ISO timestamp>"
 ```
@@ -105,42 +117,18 @@ overrides:
 
 ### Observable Truths
 
-Probes passed command strings to the real hook function against temporary repositories; no probe command was executed.
-"Carried" evidence is from an earlier report, on code that has not changed since.
-
 | # | Truth (PLAN, short) | Status | Evidence |
 |---|---------------------|--------|----------|
-| 1 | Append with `--quick-id` is denied unless the review is clean or fixed, has no open finding, a committed receipt and covers current files | VERIFIED | Tests pass. Carried: the allow and deny matrix over review status, findings, depth, receipt and file changes. Spelling limits in Warnings |
-| 2 | Only plain documentation needs no review; a task with no commit of its own is also checked against unmerged phase-scoped files | UNCERTAIN (owner reading) | Carried: the fallback works when nothing else is attributed, not when an unmerged unscoped commit exists. See below |
-| 3 | Append without `--quick-id` is denied when HEAD has more than 3 reviewable files | VERIFIED | Probe: 4 files denied. Carried: 3 allowed, merge HEAD bringing 4 denied |
-| 4 | A reviewer run gets a receipt for the review it wrote and named, also when runs overlap | VERIFIED | Tests pass; `check-gates --quick 261230-mom` passes on the committed receipt |
-| 5 | Pull-request CI fails for a newly listed quick task that does not pass the check | VERIFIED | The CI test passes with both receipted rows. Carried: it fails for a missing or stale review. No GitHub run observed |
-| 6 | Phase gates are no weaker; unrelated calls unchanged | VERIFIED | Tests pass. Carried: unrelated calls are silent with every gate failing, and comparison with `f41ef8f51`. The new change only adds a PR-creation match |
-| 7 | Push, PR creation or `task_complete` is denied while files record unpassed work as newly complete; removing the record unblocks | FAILED | Denied: `task_complete`, `create_pull_request`, `gh pr create\|new\|merge`, `git push` and the quoted substitution form. **Allowed:** the two spellings above. Removing the record unblocks |
-| 8 | A single grep, rg, echo or git commit that only quotes a gated command is not denied | FAILED | Probed again: same results as the table above; the plain forms, including one quoting `gh pr new`, are allowed |
+| 1 | Append with `--quick-id` is denied unless the review is clean or fixed, has no open finding, a committed receipt and covers current files | VERIFIED | Tests pass, including merge content and a hidden receipt. The receipt is now compared with `HEAD`. Spelling limits in Warnings |
+| 2 | Only plain documentation needs no review; a task with no commit of its own is also checked against unmerged phase-scoped files | UNCERTAIN (owner reading) | Second clause verified by the probes above. First clause: see "Documentation rule" |
+| 3 | Append without `--quick-id` is denied when HEAD has more than 3 reviewable files | VERIFIED | Tests pass, now also with a merge HEAD under `log.diffMerges=off` |
+| 4 | A reviewer run gets a receipt for the review it wrote and named, also when runs overlap | VERIFIED | Receipt recording is unchanged; tests pass; `check-gates --quick 261230-mom` passes on the committed receipt |
+| 5 | Pull-request CI fails for a newly listed quick task that does not pass the check | VERIFIED | CI test unchanged and passing with both receipted rows. `backend` is a required check. No GitHub run observed |
+| 6 | Phase gates are no weaker; unrelated calls unchanged | VERIFIED | Tests pass. The diff since `a5103cae0` adds merge-commit content, git settings pinned and a `HEAD` receipt comparison; the hook change touches only the no-id append |
+| 7 | Push, PR creation or `task_complete` is denied while files record unpassed work as newly complete; removing the record unblocks | PASSED (override) | Override: accepted by @jasonpanggit on 2026-12-30T12:48:30Z. Probed: `git push`, `gh pr new` and the quoted substitution form denied; the two named spellings still allowed |
+| 8 | A single grep, rg, echo or git commit that only quotes a gated command is not denied | PASSED (override) | Override: accepted by @jasonpanggit on 2026-12-30T12:48:30Z. Probed: plain `git commit -m` and `grep` allowed; `git --no-pager commit` and a `2>&1` commit denied |
 
-**Score:** 5/8 truths verified (0 present, behavior-unverified)
-
-Truth 1 has spelling limits too, but stays verified: the PLAN fixes its matching (`GSD_CALL`) and accepts appends
-outside the hook (T-261230mom-03). The PLAN defines no push or PR pattern, so truth 7 is judged on its own words.
-
-### Truth 2: the owner reading
-
-In a temporary repository with an unmerged `fix(03.7)` code commit, and no commit scoped to the quick id:
-
-| Also on the branch | Append |
-|--------------------|--------|
-| nothing | denied |
-| an unscoped commit (`chore:` or `docs(planning):`) touching `docs/notes.md` | **allowed** |
-| an unscoped code commit, with a review of that file only | **allowed**; the phase file is never checked |
-
-The PLAN action counts unmerged unscoped commits as the task's, and falls back only "if nothing is left". The truth says
-"no commit of its own". If "own" means scoped to the quick id, this is a gap. This branch currently has no unmerged
-unscoped commit with a reviewable file.
-
-The exemption is judged by path, as the SUMMARY says. Carried: 82 of 1332 tracked Markdown files are exempt, including
-`docs/OPERATIONS_API.md` (authentication and authorization sections), `docs/ontology-discovery-operations.md` (a OneLake
-data-access role section) and `docs/pilot/CICD.md` (deployment).
+**Score:** 7/8 truths verified, 2 of them by override (0 present, behavior-unverified)
 
 ### Required Artifacts
 
@@ -148,7 +136,7 @@ data-access role section) and `docs/pilot/CICD.md` (deployment).
 
 | Artifact | Status | Details |
 |----------|--------|---------|
-| `scripts/gsd_autoloop.py`: `check_quick`, `check-gates --quick` | VERIFIED | Used by hook, CI test and CLI; passes for `261230-kbu` and `261230-mom` |
+| `scripts/gsd_autoloop.py`: `check_quick`, `check-gates --quick` | VERIFIED | Used by hook, CI test and CLI; passes for `261230-kbu` and `261230-mom` (about 1 s each, hook limit 120 s) |
 | `scripts/aiops_hooks.py`: receipts and append gate | VERIFIED | Reached through `aiops_hook_launcher.py`, registered in `aiops-gates.json` |
 | `tests/test_phase_completion_gate.py`: quick-row CI check | VERIFIED | Runs for both newly listed rows on this branch |
 
@@ -165,12 +153,13 @@ data-access role section) and `docs/pilot/CICD.md` (deployment).
 
 | Check | Result | Status |
 |-------|--------|--------|
-| `pytest` on the hook, autoloop, completion gate, instruction block and two repository guard files | 144 passed, exit 0 | PASS |
+| `pytest` on the hook, autoloop, completion gate, instruction block and two repository guard files | 154 passed | PASS |
 | `ruff check src tests` and the three hook scripts | All checks passed | PASS |
-| `ruff check src tests scripts` (PLAN command) | Carried: 21 findings | Pre-existing, in other scripts |
+| `ruff check src tests scripts` (PLAN command) | 21 findings | Other scripts, as recorded before |
 | `reconcile_gsd_block.py` | exit 0 | PASS |
-| `check-gates --quick` for both quick tasks | passed, including the committed review of `a5103cae0` | PASS |
-| Hook-function probe of push, PR and quoted spellings (temporary repository; probe file removed) | As in truths 7 and 8 | See gaps |
+| `check-gates --quick` for both quick tasks | passed | PASS |
+| `check_listed(..., publishing=True)` from the merge base, read-only call | no problems | PASS |
+| Hook-function probes (temporary repositories, removed; command strings were not executed) | As above | See truth 2 |
 
 The full suite was not run. No probes are declared for this task.
 
@@ -178,7 +167,7 @@ The full suite was not run. No probes are declared for this task.
 
 | Requirement | Status | Evidence |
 |-------------|--------|----------|
-| QUICK-261230-mom | Core behaviour satisfied offline; truths 7 and 8 open, truth 2 awaits a reading | Truths 1 to 8 |
+| QUICK-261230-mom | Satisfied offline, apart from the truth 2 reading | Truths 1 to 8 |
 
 ### Anti-Patterns Found
 
@@ -186,17 +175,21 @@ No `TBD`, `FIXME`, `XXX`, `TODO`, `HACK` or `PLACEHOLDER` in added lines under `
 
 ### Warnings (not gaps)
 
-- **Record formats (truth 7 and CI).** A quick row that is indented, lacks the leading pipe, has a linked or bold id, or
-  sits under a sub-heading is not seen: push, PR and `task_complete` were all allowed. No current row is affected.
-- **Phases without a checkbox line.** ROADMAP phases 10 to 13 and 03.1 to 03.6 have no `[ ] Phase N` line. Completion
-  written only as status text or a progress-table row is not seen by the boundary check or CI.
-- **Append spellings.** `if …; then gsd_run quick-tasks-append …`, and `timeout 30` or `A=1` prefixes, are allowed by
-  the hook. The boundary check and CI cover canonical rows.
-- **Backstop.** Pull-request CI still checks a PR opened through a missed spelling. A missed direct push to `main` has
-  no backstop if `main` is unprotected, as the SUMMARY states (not checked here).
-- **No `origin/main`.** Carried: `task_complete` allows a committed unpassed claim; push is denied even with no record.
-- A `grep` or `git commit` whose quoted text looks like a receipt write is denied. This protection predates the task;
-  truth 8 fails without counting it.
+- **Uncommitted deletion passes publishing (reproduced).** A task commits two files; one is deleted but the deletion is
+  not committed; the rest is reviewed and the row committed. `git push` is allowed, while `check_quick` on a clean clone
+  reports `code review skips 1 changed file(s): extra.py`. Neither override's reason names this case. I do not count it
+  against truth 7: the working-tree files pass the gate, the SUMMARY records it, and the required `backend` check runs
+  the quick-row test on the pull request.
+- **Record formats (truth 7 and CI, carried, not re-probed).** A quick row that is indented, lacks the leading pipe, has
+  a linked or bold id, or sits under a sub-heading is not seen.
+- **Phases without a checkbox line (carried).** ROADMAP phases 10 to 13 and 03.1 to 03.6 have no `[ ] Phase N` line.
+  Completion written only as status text or a progress-table row is not seen by the boundary check or CI.
+- **Append spellings (carried).** `if …; then gsd_run quick-tasks-append …`, and `timeout 30` or `A=1` prefixes, are
+  allowed by the hook. The boundary check and CI cover canonical rows.
+- **No `origin/main` (carried).** `task_complete` allows a committed unpassed claim; push is denied even with no record.
+- A `grep` or `git commit` whose quoted text looks like a receipt write is denied. This protection predates the task.
+- **`STATE.md` is out of date.** Its "Autonomous execution readiness" paragraph still says `gaps_found` (5 of 8) and
+  that `main` has no branch protection.
 
 ### Advisory (New Scope, Unevidenced)
 
@@ -204,36 +197,29 @@ None.
 
 ## SUMMARY Accuracy
 
-The listed items are corrected: quoted mentions (with truth 8 stated as unmet), the triggers, the phases without a
-checkbox line, Self-Check, Deviations and the test-failure account. The eight `key-files` are right.
+The SUMMARY's new section matches the commits and code I read. `plan_head_after: 19473c9ca` is `HEAD`. It has
+`commits: 27`; `f41ef8f51..HEAD` holds 30 commits, 26 of them scoped `(261230-mom)` (minor). Its change is uncommitted,
+and this report's fingerprint covers the working-tree version, so commit them together.
 
-Remaining, minor:
-
-| Statement | Finding |
-|-----------|---------|
-| `commits: 18`, `plan_head_after: 95d823419`, the gap-closure commit list | **One commit behind.** `a5103cae0` makes 19 and is not listed; `tokens` is now about 14660 |
-| Limitations: "such as an unquoted `git -C $(…) push`" | Recorded, but unlike truth 8 it does not say the approved truth 7 is short of this, and it is not owner-accepted |
-| "the plan had allowed none" (instruction bullet) | Loosely worded: the PLAN allowed the one reviewer bullet and no other |
-
-Not verified by this verifier: the live push probe, branch protection on `main`, the hook lockout, the owner's later
-request, the cause of the earlier full-suite failures, and the critical findings of intermediate reviews.
+Not verified by this verifier: the live push probe, ruleset bypass actors, a GitHub CI run, the hook lockout, the
+owner's selection itself, the cause of the earlier full-suite failures, and the findings of intermediate reviews.
 
 ## Human Verification Required
 
-1. **Truth 8 scope (owner).** Accept the implemented scope (override above, or reword the truth), or require it as
-   written.
-2. **Truth 7 spellings (owner).** Accept the unquoted `git -C $(…) push` and nested-shell escaped-space misses
-   (override above), or require them to be recognised.
-3. **Truth 2 reading (owner).** Do unmerged unscoped commits count as a quick task's "own"? If yes, record that and the
-   truth is met. If no, the phase fallback must apply whenever no commit is scoped to the quick id.
+### 1. Truth 2: do operational runbooks without "runbook" in the name need review? (owner)
+
+**Test:** Look at `docs/exposure-live-validation.md` and `docs/ontology-discovery-operations.md`. A quick task that
+changes only these is listed without any review.
+**Expected:** Either they are "instruction or workflow" documents, so the exemption must stop covering them, or the
+owner accepts screening by path name (the unapplied override above).
+**Why human:** The approved wording names kinds of document; the code can only screen names.
 
 ## Gaps Summary
 
-Two gaps, both waiting on the owner. Truth 8 is a fail-closed false denial. Truth 7 now misses only unusual push
-spellings. Neither becomes met by being written down as a limitation.
+No failed truth. One owner decision is open on truth 2.
 
-Changing a reviewed file makes the current review stale, so a fix needs a new `gsd-code-reviewer` run. Editing the
-SUMMARY also changes this report's fingerprint.
+If a change is wanted, it makes the current review stale, so it needs a new `gsd-code-reviewer` run. Editing the SUMMARY
+also changes this report's fingerprint.
 
 ---
 

@@ -26,10 +26,10 @@ requirements-completed: [QUICK-261230-mom]
 actuals:
   tokens: 14650    # chars/4 over this task's source, test, hook and instruction diff
   tasks: 2
-  commits: 18
-commits: 18
+  commits: 27
+commits: 27
 plan_head_before: f41ef8f5158ef238417c8fadacc05c59385ca60c
-plan_head_after: 95d823419
+plan_head_after: 19473c9ca
 duration: about 11 min
 completed: 2026-12-30
 status: complete
@@ -62,6 +62,18 @@ The review of record is `261230-mom-REVIEW.md` (status `clean`), with its receip
   `clean`).
 - One instruction bullet about chaining checks was added at the owner's later request; the plan had allowed none.
 
+## Verifier gaps and follow-ups (owner-authorized, 2026-12-30)
+
+- `fec73b492`: an unrelated unscoped commit no longer ends the check of unmerged phase code (truth 2). The same commit
+  adds the instruction bullet that defines a simple change as one that fits `gsd-fast`.
+- Five further independent reviews each found a defect, fixed with a failing test first: `8926eb636` (merge-commit
+  content; unscoped commits hiding uncommitted code), `2633d59b6` (octopus warning read as a file), `3b9c0b706`
+  (signature output read as files), `d50e5570d` (`log.follow`, `log.diffMerges`, `status.showUntrackedFiles`) and
+  `db3f8746b` (publishing now needs the reviewed contents committed). The next review was `clean`.
+- GitHub ruleset 30888597 "Protect main" (active, no bypass actors): pull request required, no force push, and the
+  `backend`, `frontend` and `security-scan` checks required.
+- The owner accepted the implemented scope for truths 7 and 8 by authorizing "Verifier gaps (local code)".
+
 ## Test evidence (offline)
 
 - Six gate and guard test files passed on the finished code, apart from the quick-row check while a review was pending.
@@ -80,7 +92,9 @@ The review of record is `261230-mom-REVIEW.md` (status `clean`), with its receip
 
 ## Limitations
 
-- Direct pushes to main are not checked: `main` has no branch protection or ruleset.
+- Direct pushes to main are refused by the GitHub ruleset, not by the hooks. A pull request needs no approval.
+- An uncommitted deletion made by a review round passes the local publishing gate; the required `backend` check
+  reports it.
 - Boundary triggers are `git push`, `gh pr create|new|merge`, `create_pull_request` and `task_complete`. A final answer
   without `task_complete` is not checked, and uncommon or obfuscated shell spellings of a push are not recognised, such
   as an unquoted `git -C $(…) push`.
@@ -88,8 +102,8 @@ The review of record is `261230-mom-REVIEW.md` (status `clean`), with its receip
   sub-heading, and completion written only as status text or a table are missed; phases 03.1-03.6 and 10-13 have no
   checkbox line.
 - The append hook misses some wrappers, such as `if …; then gsd_run …` and `timeout 30 gsd_run …`.
-- Unmerged commits without a scope count as every quick task's own. A scopeless docs commit therefore stops the check
-  of unmerged phase code for a task with no commit under its id.
+- Unmerged commits without a scope count toward every quick task's changed files, so a task can be asked to review
+  work that is not its own (fails closed).
 - A later change to a reviewed file makes the earlier task's review stale until a new reviewer run (intended).
 - The documentation exemption is judged by path, not content.
 - Quoted mentions are allowed only in a single grep, rg, echo or plain `git commit` with plain quoted text. `git -C`,
