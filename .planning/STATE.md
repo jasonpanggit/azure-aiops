@@ -46,11 +46,19 @@ job is parked. See the
 [disposition](archive/unexecuted/03.7-17-18-22-23-24-DISPOSITION.md). 03.7 plans
 14, 16 and 21 remain without summaries.
 
-**Dev deployment (2026-12-29):** dev runs API source revision `5d69dcd60` (revision
-`aiops-dev-api--0000032` at 100%, three earlier revisions kept at 0%); the web app and
-jobs run the earlier `2ef789b98` or older builds. The git-ignored Terraform variables
-in the operator's previous checkout are stale and would roll this back.
-Checks and their limits are in
+**Publication refresh (2026-12-30, closed):** inventory is current (151 of 151
+resources served) and the Exposure history is current (14 reported image findings
+unpublished). The Exposure view was **not** rebuilt. **Next plan:** make the
+Exposure projection close patch findings that have left the latest complete patch
+scan, then run publication once (needs owner authorization). Details and other
+open items:
+[03.7-PUBLICATION-REFRESH-2026-12-30.md](phases/03.7-fabric-publication-decoupling-and-query-scale/03.7-PUBLICATION-REFRESH-2026-12-30.md).
+
+**Dev deployment (2026-12-30):** dev runs API source revision `5d69dcd60` (revision
+`aiops-dev-api--0000032` at 100%, three earlier revisions kept at 0%) and the
+publication job image from `76e9fac02`; the web app and the other jobs run older
+builds. The git-ignored Terraform variables in the operator's previous checkout are
+stale and would roll this back. Earlier checks and their limits are in
 [03.7-LIVE-CHECKS-2026-12-29.md](phases/03.7-fabric-publication-decoupling-and-query-scale/03.7-LIVE-CHECKS-2026-12-29.md).
 No phase was closed.
 
