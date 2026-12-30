@@ -2,7 +2,8 @@
 """Copilot runtime hooks that enforce the phase gates (registered in .github/hooks/aiops-gates.json).
 
 ``preToolUse`` denies starting a GSD phase execution or completing a phase unless
-the matching gate in ``gsd_autoloop.py`` passes, denies switching GSD auto mode on
+the matching gate in ``gsd_autoloop.py`` passes, denies listing a quick task as
+completed unless its independent review passes, denies switching GSD auto mode on
 and denies writing review receipts. ``subagentStart`` gives every custom agent the
 project rules. ``subagentStop`` records that a ``gsd-code-reviewer`` agent ran and
 what it reviewed.
@@ -14,6 +15,7 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
 import sys
 from pathlib import Path
 from typing import Any
@@ -26,11 +28,13 @@ AUTO_CONFIG = re.compile(r"\"(?:auto_advance|_auto_chain_active)\"\s*:\s*true\b"
 RECEIPT = "REVIEW-RECEIPT"
 RECEIPT_WRITE = re.compile(r"(?:>|\btee\b|\b(?:cp|mv|sed|python3?|node|perl|truncate)\b)[^\n;|&]*REVIEW-RECEIPT")
 PHASE_PATH = re.compile(r"\.planning/phases/(\d+(?:\.\d+)*)-")
-REVIEW_FILE = re.compile(r"\.planning/phases/[^/]+/\d+(?:\.\d+)*-REVIEW\.md$")
+REVIEW_FILE = re.compile(r"\.planning/(?:phases/[^/]+/\d+(?:\.\d+)*|quick/[^/]+/\d{6}-[a-z0-9]+)-REVIEW\.md$")
 # A gsd-tools invocation in command position, so that searching for these strings is not an attempt to run them.
 GSD_CALL = r"(?:^|[\n;&|({]|\$\()\s*(?:node\s+\S*gsd-tools(?:\.cjs)?|\S*gsd_run|gsd-tools)[\"']?\s+(?:query\s+)?"
 EXECUTE = re.compile(GSD_CALL + r"init[ .]execute-phase\b([^\n;|&]*)")
 COMPLETE = re.compile(GSD_CALL + r"phase[ .]complete\b([^\n;|&]*)")
+# Quoted strings and escapes are skipped whole, so a separator inside --task cannot hide a later --quick-id.
+APPEND = re.compile(GSD_CALL + r"quick-tasks-append\b((?:\"(?:\\[\s\S]|[^\"\\])*\"|'[^']*'|\\[\s\S]|[^\n;|&\"'\\])*)")
 AUTO_MODE = re.compile(GSD_CALL + r"config-set\s+workflow\.(?:auto_advance|_auto_chain_active)\s+[\"']?true\b")
 
 
@@ -61,6 +65,50 @@ def _gate(root: Path, phase: str | None, stage: str) -> str | None:
     return f"The {stage} gate for phase {phase} fails: {problems}. Resolve these; do not work around the gate."
 
 
+def _quick_ids(arguments: str, command: str) -> list[str]:
+    """The quick ids a quick-tasks-append call names; one that cannot be read literally is empty."""
+    tokens = shlex.split(arguments.replace("\\\n", ""))
+    ids = []
+    for index, token in enumerate(tokens):
+        flag, equals, value = token.partition("=")
+        if flag != "--quick-id":
+            continue
+        if not equals:
+            value = tokens[index + 1] if index + 1 < len(tokens) else ""
+        value = value.rstrip(")")
+        variable = re.fullmatch(r"\$\{?([A-Za-z_]\w*)\}?", value)
+        if variable:
+            assigned = re.search(rf"\b{variable.group(1)}=[\"']?(\d{{6}}-[a-z0-9]+)(?![\w-])", command)
+            value = assigned.group(1) if assigned else ""
+        ids.append(value if gsd_autoloop.QUICK_ID.fullmatch(value) else "")
+    return ids
+
+
+def _quick_gate(root: Path, arguments: str, command: str) -> str | None:
+    """Deny listing a quick task as completed unless its independent review passes."""
+    advice = (
+        "Run a gsd-code-reviewer agent that writes <quick_id>-REVIEW.md in the task directory, "
+        "commit it with its receipt, then append."
+    )
+    try:
+        if "--quick-id" not in command:
+            # fast.md's rule: without a quick task, and so without a review, only a trivial change.
+            names = gsd_autoloop._git(
+                root, "log", "-1", "-m", "--first-parent", "--format=", "--name-only", "HEAD"
+            ).splitlines()
+            if len(gsd_autoloop._reviewable(filter(None, names))) <= 3:
+                return None
+            return "HEAD changes more than 3 reviewable files: use /gsd-quick, which can be independently reviewed."
+        ids = _quick_ids(arguments, command)
+        if not ids or not all(ids):
+            problems = ["no literal --quick-id can be read from the command; pass the id itself"]
+        else:
+            problems = [item for quick_id in ids for item in gsd_autoloop.check_quick(root, quick_id)["problems"]]
+    except Exception as error:  # noqa: BLE001 - an unevaluated gate must deny
+        return f"The quick-task review gate could not be evaluated: {error}. {advice}"
+    return f"The quick-task review gate fails: {'; '.join(problems[:8])}. {advice}" if problems else None
+
+
 def deny_reason(root: Path, tool: str, args: dict[str, Any]) -> str | None:
     if tool in {"bash", "powershell"}:
         command = str(args.get("command", ""))
@@ -73,6 +121,10 @@ def deny_reason(root: Path, tool: str, args: dict[str, Any]) -> str | None:
                 reason = _gate(root, _phase_argument(match.group(1), command), stage)
                 if reason:
                     return reason
+        for match in APPEND.finditer(command):
+            reason = _quick_gate(root, match.group(1), command)
+            if reason:
+                return reason
     elif tool in {"edit", "create", "str_replace_editor"}:
         path = str(args.get("path", ""))
         written = f"{args.get('new_str', '')}{args.get('file_text', '')}"
@@ -98,7 +150,9 @@ def _policy(root: Path) -> str:
 
 def _reviews(root: Path) -> dict[str, str]:
     names = [
-        str(path.relative_to(root)) for path in root.glob(".planning/phases/*/*-REVIEW.md")
+        str(path.relative_to(root))
+        for pattern in (".planning/phases/*/*-REVIEW.md", ".planning/quick/*/*-REVIEW.md")
+        for path in root.glob(pattern)
         if REVIEW_FILE.search(path.relative_to(root).as_posix())
     ]
     return dict(zip(names, gsd_autoloop._blobs(root, names), strict=True))

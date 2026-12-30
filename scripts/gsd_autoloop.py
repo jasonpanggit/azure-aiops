@@ -11,7 +11,8 @@ two steps that must not be left to free-form prose:
   enforce human approval and independent review.
 * ``check-gates`` verifies, for one phase, that checkpoints cannot be
   auto-approved before execution (``--stage plan``) and that mandatory review
-  and verification passed before completion is declared (``--stage complete``).
+  and verification passed before completion is declared (``--stage complete``);
+  with ``--quick`` it verifies the independent review of one quick task.
 
 Nothing here talks to Azure or runs a phase.
 """
@@ -27,6 +28,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from collections.abc import Callable, Iterable
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -652,6 +654,40 @@ def _summary_problem(meta: dict[str, Any] | None, text: str) -> str | None:
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 # Commit scopes that name a phase ("03.7", "03.7-12") or a quick task ("260920-cvi").
 WORK_SCOPE = re.compile(r"^[a-z]+\((\d{6}-[a-z0-9]+|\d+(?:\.\d+)*)(?:-[^)]*)?\)")
+# Quick tasks also see "(quick-260920-cvi)", which the phase gate treats as unscoped.
+QUICK_WORK_SCOPE = re.compile(r"^[a-z]+\((?:quick-(?=\d{6}-))?(\d{6}-[a-z0-9]+|\d+(?:\.\d+)*)(?:-[^)]*)?\)")
+QUICK_ID = re.compile(r"\d{6}-[a-z0-9]+")
+
+
+def _changes(
+    root: Path, revisions: str | None, counts: Callable[[str], bool], pattern: re.Pattern[str] = WORK_SCOPE
+) -> set[str]:
+    """Files changed by the commits in ``revisions``, plus uncommitted and untracked files.
+
+    A scoped commit counts when ``counts`` accepts its scope. An unscoped commit counts while it is
+    not yet on ``origin/main``.
+    """
+    names: set[str] = set()
+    if revisions:
+        try:
+            _git(root, "rev-parse", "--verify", "--quiet", "origin/main")
+            unmerged: set[str] | None = set(_git(root, "rev-list", "origin/main..HEAD").split())
+        except LoopError:
+            unmerged = None
+        history = _git(root, "log", "--no-merges", "--format=%x01%H %s", "--name-only", revisions)
+        for commit in history.split("\x01")[1:]:
+            header, *files = commit.splitlines()
+            sha, _, subject = header.partition(" ")
+            scope = pattern.match(subject)
+            if scope:
+                if not counts(scope.group(1)):
+                    continue
+            elif unmerged is not None and sha not in unmerged:
+                continue
+            names.update(files)
+    names.update(_git(root, "diff", "--name-only", "HEAD").splitlines())
+    names.update(_git(root, "ls-files", "--others", "--exclude-standard").splitlines())
+    return names
 
 
 def _phase_changes(root: Path, plans: list[Path], phase_id: str) -> set[str]:
@@ -663,31 +699,22 @@ def _phase_changes(root: Path, plans: list[Path], phase_id: str) -> set[str]:
     added = _git(
         root, "log", "--diff-filter=A", "--format=%H", "--reverse", "--", *[str(p.relative_to(root)) for p in plans]
     ).splitlines()
-    names: set[str] = set()
+    revisions = None
     if added:
         parents = _git(root, "rev-list", "--parents", "-n", "1", added[0]).split()[1:]
-        try:
-            _git(root, "rev-parse", "--verify", "--quiet", "origin/main")
-            unmerged: set[str] | None = set(_git(root, "rev-list", "origin/main..HEAD").split())
-        except LoopError:
-            unmerged = None
-        history = _git(
-            root, "log", "--no-merges", "--format=%x01%H %s", "--name-only",
-            f"{parents[0]}..HEAD" if parents else "HEAD",
-        )
-        for commit in history.split("\x01")[1:]:
-            header, *files = commit.splitlines()
-            sha, _, subject = header.partition(" ")
-            scope = WORK_SCOPE.match(subject)
-            if scope:
-                if "-" in scope.group(1) or _phase_id(scope.group(1)) != phase_id:
-                    continue
-            elif unmerged is not None and sha not in unmerged:
-                continue
-            names.update(files)
-    names.update(_git(root, "diff", "--name-only", "HEAD").splitlines())
-    names.update(_git(root, "ls-files", "--others", "--exclude-standard").splitlines())
-    return names
+        revisions = f"{parents[0]}..HEAD" if parents else "HEAD"
+    return _changes(root, revisions, lambda scope: "-" not in scope and _phase_id(scope) == phase_id)
+
+
+def _reviewable(names: Iterable[str]) -> set[str]:
+    """The files a gsd-code-reviewer reviews: its exclusions, since it cannot receipt what it never reviews."""
+    return {
+        name for name in names
+        if not name.startswith((".planning/", "dist/", "build/"))
+        and name not in {"ROADMAP.md", "STATE.md"}
+        and not name.endswith(("-SUMMARY.md", "-VERIFICATION.md", "-PLAN.md", ".min.js", ".bundle.js", ".DS_Store"))
+        and Path(name).name not in {"package-lock.json", "yarn.lock", "Gemfile.lock", "poetry.lock", "uv.lock"}
+    }
 
 
 def _changed_sources(root: Path, phase_id: str, plans: list[Path], summaries: list[dict[str, Any]]) -> set[str]:
@@ -698,14 +725,7 @@ def _changed_sources(root: Path, phase_id: str, plans: list[Path], summaries: li
         if isinstance(key_files, dict):
             for values in key_files.values():
                 names.update(str(value) for value in (values if isinstance(values, list) else []))
-    # Mirror the exclusions of the gsd-code-reviewer agent, which cannot receipt what it never reviews.
-    return {
-        name for name in names
-        if not name.startswith((".planning/", "dist/", "build/"))
-        and name not in {"ROADMAP.md", "STATE.md"}
-        and not name.endswith(("-SUMMARY.md", "-VERIFICATION.md", "-PLAN.md", ".min.js", ".bundle.js", ".DS_Store"))
-        and Path(name).name not in {"package-lock.json", "yarn.lock", "Gemfile.lock", "poetry.lock", "uv.lock"}
-    }
+    return _reviewable(names)
 
 
 def _receipt_path(review: Path) -> Path:
@@ -836,6 +856,30 @@ def check_gates(root: Path, number: str, stage: str) -> dict[str, Any]:
     }
 
 
+def check_quick(root: Path, quick_id: str) -> dict[str, Any]:
+    """The independent-review gate for one quick task."""
+    if not QUICK_ID.fullmatch(quick_id):
+        raise LoopError(f"unsupported quick task identity: {quick_id}")
+    directories = [path for path in (root / ".planning" / "quick").glob(f"{quick_id}-*") if path.is_dir()]
+    if len(directories) != 1:
+        raise LoopError(f"quick task {quick_id} does not have exactly one task directory")
+    # git log puts a blank line between each subject and its files, hence the empty name to drop.
+    changed = _reviewable(_changes(root, "HEAD", lambda scope: scope == quick_id, QUICK_WORK_SCOPE)) - {""}
+    if not changed:
+        # Nothing is attributed to this task: unmerged phase commits must not pass unreviewed under its name.
+        try:
+            _git(root, "rev-parse", "--verify", "--quiet", "origin/main")
+            revisions = "origin/main..HEAD"
+        except LoopError:
+            revisions = "HEAD"
+        changed = _reviewable(_changes(root, revisions, lambda scope: "-" not in scope, QUICK_WORK_SCOPE)) - {""}
+    problems: list[str] = []
+    if not all(name.endswith(".md") and not name.startswith(".github/") for name in changed):
+        present = {name for name in changed if (root / name).is_file()}
+        problems = _review_problems(root, directories[0] / f"{quick_id}-REVIEW.md", present)
+    return {"quick": quick_id, "passed": not problems, "problems": problems}
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -847,10 +891,14 @@ def main(argv: list[str] | None = None) -> int:
     check_parser.add_argument("plan", type=Path)
     check_parser.add_argument("--source", default="autonomous loop roadmap intake")
     check_parser.add_argument("--phase", required=True)
-    gates = sub.add_parser("check-gates", help="check checkpoint, review and verification gates for one phase")
-    gates.add_argument("--phase", required=True)
-    gates.add_argument("--stage", required=True, choices=("plan", "complete"))
+    gates = sub.add_parser("check-gates", help="check the gates for one phase, or the review of one quick task")
+    target = gates.add_mutually_exclusive_group(required=True)
+    target.add_argument("--phase")
+    target.add_argument("--quick", help="quick task id")
+    gates.add_argument("--stage", choices=("plan", "complete"), help="required with --phase")
     args = parser.parse_args(argv)
+    if args.command == "check-gates" and args.phase is not None and args.stage is None:
+        gates.error("--stage is required with --phase")
 
     try:
         root = repo_root()
@@ -863,7 +911,10 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(result, indent=2))
             return 0 if result["machine_ready"] else 1
         if args.command == "check-gates":
-            result = check_gates(root, args.phase, args.stage)
+            if args.quick is not None:
+                result = check_quick(root, args.quick)
+            else:
+                result = check_gates(root, args.phase, args.stage)
             print(json.dumps(result, indent=2))
             return 0 if result["passed"] else 1
         print(json.dumps(seed(root, args.plan, args.source), indent=2))

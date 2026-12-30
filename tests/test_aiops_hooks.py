@@ -100,6 +100,7 @@ def test_unrelated_calls_pass_and_every_agent_receives_the_rules(tmp_path):
         "rg -n init.execute-phase .github",
         "grep -rn 'gsd_run query phase.complete' .github",
         "rg 'config-set workflow.auto_advance true' docs",
+        "rg -n quick-tasks-append .github",
         "python -m pytest -q",
     ):
         assert _decide(tmp_path, _bash(command)) == "", command
@@ -110,6 +111,105 @@ def test_unrelated_calls_pass_and_every_agent_receives_the_rules(tmp_path):
     shutil.copy(ROOT / ".github" / "skills" / "aiops-delegated-policy" / "SKILL.md", skill)
     context = hooks.handle("subagentStart", {"cwd": str(tmp_path), "agentName": "gsd-verifier"})["additionalContext"]
     assert "Read `.github/copilot-instructions.md`" in context
+
+
+QUICK = "261230-abc"
+
+
+def _quick_project(root: Path) -> Path:
+    """A project with one planned quick task, everything so far already on origin/main."""
+    _project(root)
+    task = root / ".planning" / "quick" / f"{QUICK}-slice"
+    task.mkdir(parents=True)
+    (task / f"{QUICK}-PLAN.md").write_text("plan\n")
+    skill = root / ".github" / "skills" / "aiops-delegated-policy"
+    skill.mkdir(parents=True)
+    shutil.copy(ROOT / ".github" / "skills" / "aiops-delegated-policy" / "SKILL.md", skill)
+    (root / ".git" / "info" / "exclude").write_text(".github/gsd-core\n.github/skills\n")
+    _git(root, "add", ".planning")
+    _git(root, "commit", "-qm", f"docs({QUICK}): plan")
+    _git(root, "update-ref", "refs/remotes/origin/main", "HEAD")
+    return task
+
+
+def _commit(root: Path, message: str, *names: str) -> None:
+    for name in names:
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"{message}\n")
+    _git(root, "add", *names)
+    _git(root, "commit", "-qm", message)
+
+
+def _append(arguments: str = f'--quick-id "{QUICK}" --slug "slice" --task "Title"') -> dict:
+    return _bash(f"gsd_run quick-tasks-append {arguments}")
+
+
+@needs_node
+def test_a_quick_task_is_listed_only_after_a_receipted_review(tmp_path):
+    task = _quick_project(tmp_path)
+    _commit(tmp_path, f"fix({QUICK}): code", "code.py")
+    _commit(tmp_path, "fix(261230-zzz): another task", "other.py")
+    _commit(tmp_path, "docs(quick-261230-zzz): another task", "another.py")
+    assert f"mandatory code review is missing ({QUICK}-REVIEW.md)" in _decide(tmp_path, _append())
+    run = {"cwd": str(tmp_path), "sessionId": "s1", "agentName": "gsd-code-reviewer", "agentId": "a1"}
+    hooks.handle("subagentStart", run)
+    (task / f"{QUICK}-REVIEW.md").write_text(
+        "---\nfiles_reviewed_list:\n  - code.py\nstatus: clean\nfindings:\n  critical: 0\n  warning: 0\n---\n"
+    )
+    hooks.handle("subagentStop", {**run, "response": f"Wrote {QUICK}-REVIEW.md"})
+    _git(tmp_path, "add", ".planning/quick")
+    _git(tmp_path, "commit", "-qm", f"docs({QUICK}): review")
+    assert _decide(tmp_path, _append()) == ""
+    assigned = f'quick_id={QUICK}\ngsd_run quick-tasks-append --quick-id "${{quick_id}}" --task "Title"'
+    assert _decide(tmp_path, _bash(assigned)) == ""
+
+
+@needs_node
+def test_a_quick_task_that_changes_only_documentation_needs_no_review(tmp_path):
+    _quick_project(tmp_path)
+    assert _decide(tmp_path, _append()) == ""
+    _commit(tmp_path, f"docs({QUICK}): notes", "docs/notes.md")
+    assert _decide(tmp_path, _append()) == ""
+    _commit(tmp_path, f"docs({QUICK}): policy", ".github/copilot-instructions.md")
+    assert "mandatory code review is missing" in _decide(tmp_path, _append())
+
+
+@needs_node
+def test_a_quick_task_without_files_of_its_own_cannot_pass_over_unmerged_phase_code(tmp_path):
+    _quick_project(tmp_path)
+    _commit(tmp_path, "fix(03.7): code", "code.py")
+    assert "mandatory code review is missing" in _decide(tmp_path, _append())
+
+
+@needs_node
+def test_the_quick_id_must_be_read_literally_from_the_append(tmp_path):
+    _quick_project(tmp_path)  # nothing changed, so the task itself passes: only the arguments decide
+    for arguments in (
+        f"--quick-id {QUICK} --task x",
+        f"--task 'a; b | c & d' --quick-id={QUICK}",
+        f'--task "first\nsecond; \\"third\\"" \\\n  --quick-id {QUICK}',
+    ):
+        assert _decide(tmp_path, _append(arguments)) == "", arguments
+    assert _decide(tmp_path, _bash(f"OUT=$(gsd_run query quick-tasks-append --quick-id {QUICK})")) == ""
+    for arguments in (
+        '--quick-id "${quick_id}" --task x',
+        f"--task $(echo a; echo b) --quick-id {QUICK}",
+        f"--task unbalanced' --quick-id {QUICK}",
+        "--quick-id --task x",
+        "--quick-id 261230-nodirectory --task x",
+    ):
+        assert "quick-task review gate" in _decide(tmp_path, _append(arguments)), arguments
+
+
+@needs_node
+def test_an_append_without_a_quick_id_is_limited_to_a_trivial_change(tmp_path):
+    _quick_project(tmp_path)
+    fast = _append('--task "Title"')
+    _commit(tmp_path, "fix: three", "a.py", "b.py", "c.py")
+    assert _decide(tmp_path, fast) == ""
+    _commit(tmp_path, "fix: four", "d.py", "e.py", "f.py", "g.py")
+    assert "/gsd-quick" in _decide(tmp_path, fast)
 
 
 @needs_node
