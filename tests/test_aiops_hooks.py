@@ -502,6 +502,23 @@ def test_a_merge_setting_does_not_empty_the_trivial_change_limit(tmp_path):
 
 
 @needs_node
+@pytest.mark.parametrize("left_out", ["code.py", "new.py"])  # a tracked fix, and a file never added
+def test_publishing_needs_the_reviewed_contents_to_be_committed(tmp_path, left_out):
+    task = _quick_project(tmp_path)
+    _commit(tmp_path, f"fix({QUICK}): code", "code.py")
+    (tmp_path / left_out).write_text("reviewed, then left out of the commit\n")
+    _reviewed(tmp_path, task, *{"code.py", left_out})
+    _record_in_state(tmp_path, QUICK)
+    _git(tmp_path, "add", ".planning/STATE.md")
+    _git(tmp_path, "commit", "-qm", f"docs({QUICK}): state")
+    assert f"commit before publishing: {left_out}" in _decide(tmp_path, _bash("git push"))
+    assert _decide(tmp_path, {"toolName": "task_complete", "toolArgs": {}}) == ""
+    _git(tmp_path, "add", left_out)
+    _git(tmp_path, "commit", "-qm", f"fix({QUICK}): reviewed")
+    assert _decide(tmp_path, _bash("git push")) == ""
+
+
+@needs_node
 def test_the_quick_id_must_be_read_literally_from_the_append(tmp_path):
     _quick_project(tmp_path)  # nothing changed, so the task itself passes: only the arguments decide
     for arguments in (

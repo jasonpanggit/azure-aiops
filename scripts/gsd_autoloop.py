@@ -927,6 +927,28 @@ def _documentation(name: str) -> bool:
     return path.parts[0] == "docs" or path.name == "README.md"
 
 
+def _unpublished(root: Path, quick_ids: list[str], phases: list[str]) -> list[str]:
+    """Claimed records' reviews and reviewed files that differ from HEAD: a push would publish something else."""
+    receipts = [
+        receipt
+        for item in quick_ids
+        for receipt in (root / ".planning" / "quick").glob(f"{item}-*/{item}-REVIEW-RECEIPT.json")
+    ]
+    wanted = {_phase_id(item) for item in phases}
+    receipts += [
+        receipt
+        for receipt in (root / ".planning" / "phases").glob("*/*-REVIEW-RECEIPT.json")
+        if any(_is_phase(receipt.parent.name.split("-", 1)[0], item) for item in wanted)
+    ]
+    reviewed: set[str] = set()
+    for receipt in receipts:
+        reviewed.update(json.loads(receipt.read_text(encoding="utf-8")).get("files") or {})
+        reviewed.add(receipt.with_name(receipt.name.replace("-RECEIPT.json", ".md")).relative_to(root).as_posix())
+    dirty = set(_git(root, "diff", "--no-renames", "--name-only", "HEAD").splitlines())
+    dirty.update(_git(root, "ls-files", "--others", "--exclude-standard").splitlines())
+    return sorted(dirty & reviewed)
+
+
 def check_listed(root: Path, start: str, *, publishing: bool = False) -> list[str]:
     """Gate problems for each quick task and phase recorded as complete since ``start``.
 
@@ -968,6 +990,14 @@ def check_listed(root: Path, start: str, *, publishing: bool = False) -> list[st
         except (LoopError, OSError, ValueError) as error:
             found = [str(error)]
         problems.extend(f"{label}: {problem}" for problem in found)
+    if publishing:
+        try:
+            left = _unpublished(root, quick_ids, phases)
+        except (LoopError, OSError, ValueError) as error:
+            problems.append(str(error))
+        else:
+            if left:
+                problems.append(f"commit before publishing: {', '.join(left[:5])}")
     return problems
 
 
