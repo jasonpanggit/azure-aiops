@@ -55,7 +55,7 @@ PUBLISH = re.compile(
     + r")?))*\s+push\b|\bgh(?:\s+(?:-R|--repo)(?:\s+|=)" + ARGUMENT + r")?\s+pr(?:\s+(?:-R|--repo)(?:\s+|=)" + ARGUMENT
     + r")?\s+(?:create|merge)\b"
 )
-INERT = re.compile(r"\s*(?:grep|rg|echo|git\s+commit)\s")
+INERT = re.compile(r"\s*(?:grep|rg|echo|git(?:\s+(?:--no-pager|-C\s+" + ARGUMENT + r"))*\s+commit)\s")
 # Quoted spans that expand nothing, and escaped characters.
 QUOTED = re.compile(r"'[^']*'|\"(?:\\.|[^\"\\$`])*\"|\\.")
 RERUN_REVIEW = "If a reviewer ran and left no receipt, run a new one (at most three attempts); never write the receipt."

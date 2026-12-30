@@ -395,10 +395,13 @@ def test_quoted_text_in_a_search_or_commit_message_is_not_a_call(tmp_path):
         "rg -n 'foo|gsd-tools quick-tasks-append' docs",
         'git commit -m "fix: gate (gsd-tools quick-tasks-append)"',
         "git commit -m 'fix: gate\n\ngsd-tools quick-tasks-append is checked # here'",
+        "git --no-pager commit -m 'gate (gsd-tools quick-tasks-append)'",
+        "git -C . commit -m 'gate (gsd-tools quick-tasks-append)'",
     ):
         assert _decide(tmp_path, _bash(command)) == "", command
     call = "gsd_run quick-tasks-append --task x"
     for command in (
+        "git -c core.editor=x commit -m 'gate (gsd-tools quick-tasks-append)'",
         f"rg --p''re ./x foo; {call}",
         f"git commit -m 'a\nb'\n{call}",
         f'grep "x" . ; {call}',
