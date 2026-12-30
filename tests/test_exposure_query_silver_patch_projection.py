@@ -13,6 +13,7 @@ remains healthy.
 from __future__ import annotations
 
 import re
+import sqlite3
 
 from src.api.exposure_query import (
     _PAGE_COLUMNS,
@@ -76,6 +77,51 @@ def test_silver_patch_projection_aliases_every_shared_page_column() -> None:
             f"[{column}]; selecting it from [silver_patch] will raise "
             f"'Invalid column name' at query time"
         )
+
+
+def test_silver_patch_queries_keep_only_the_latest_attempt_of_each_update() -> None:
+    """A failed attempt followed by a successful install must not stay listed as pending."""
+    compiled = _compile_silver_patch_queries(
+        _authorization(), snapshot=_snapshot(), query=_query(), after=None, schema="dbo"
+    )
+    # Run the compiled CTE on SQLite; only the SQL Server date conversion needs replacing.
+    scoped = compiled.page_sql.split(", [deduped] AS (")[0].replace(
+        "TRY_CONVERT(datetimeoffset, NULLIF([last_modified], ''))", "NULLIF([last_modified], '')"
+    )
+    columns = (
+        "tenant_id", "subscription_id", "connection_id", "ingestion_run_id", "resource_id", "target_resource_id",
+        "kb_id", "status", "last_modified", "severity", "update_name", "timestamp",
+    )
+    attempts = [
+        ("KB1", "missing", "2026-09-13T01:00:00Z"),
+        ("KB2", "installation_failed", "2026-09-13T01:00:00Z"),
+        ("KB2", "installed", "2026-09-13T03:00:00Z"),
+        ("KB3", "installed", "2026-09-13T01:00:00Z"),
+        ("KB3", "installation_failed", "2026-09-13T02:00:00Z"),
+        ("KB4", "installation_failed", "2026-09-13T01:00:00Z"),
+        ("KB4", "installed", "2026-09-13T01:00:00Z"),
+    ]
+    database = sqlite3.connect(":memory:")
+    database.execute("ATTACH ':memory:' AS dbo")
+    database.execute(f"CREATE TABLE dbo.silver_patch_snapshot_findings ({', '.join(columns)})")
+    for index, (kb, status, modified) in enumerate(attempts):
+        database.execute(
+            f"INSERT INTO dbo.silver_patch_snapshot_findings VALUES ({', '.join('?' * len(columns))})",
+            ("tenant-1", "sub-1", "connection-1", "run-1", f"row-{index}", "/vm-1", kb, status, modified,
+             "critical", f"Update {kb}", "2026-09-14T00:00:00Z"),
+        )
+
+    rows = database.execute(
+        f"{scoped} SELECT [weakness_id], [source_state], [active] FROM [scoped] ORDER BY [weakness_id]",
+        compiled.parameters,
+    ).fetchall()
+
+    assert rows == [
+        ("KB1", "missing", 1),
+        ("KB2", "installed", 0),
+        ("KB3", "installation_failed", 1),
+        ("KB4", "installed", 0),
+    ]
 
 
 def test_silver_patch_projection_derives_finding_title_from_update_name() -> None:

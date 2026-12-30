@@ -873,9 +873,6 @@ class ExposureQueryService:
         else:
             predicates.append("[ingestion_run_id] = ?")
             parameters.append(snapshot.ingestion_run_id)
-        predicates.append(
-            "LOWER([status]) IN ('missing', 'installation_failed')"
-        )
         sql = (
             "SELECT "
             "COUNT_BIG(DISTINCT [resource_id]) AS [active_fact_count], "
@@ -886,7 +883,8 @@ class ExposureQueryService:
             "COUNT_BIG(DISTINCT CASE WHEN "
             "LOWER(COALESCE([connection_id], '')) <> ? "
             "THEN [resource_id] END) AS [unexpected_connection_fact_count] "
-            f"FROM {table} WHERE {' AND '.join(predicates)}"
+            f"FROM {_latest_silver_patch_sql(table, ' AND '.join(predicates))} "
+            "WHERE [update_rank] = 1 AND LOWER([status]) IN ('missing', 'installation_failed')"
         )
         rows = self._reader.query(
             sql,
@@ -2262,7 +2260,8 @@ def _compile_silver_patch_queries(
     )
     base_cte = (
         "WITH [silver_patch] AS ("
-        f"SELECT {source_projection} FROM {table} WHERE {' AND '.join(predicates)}"
+        f"SELECT {source_projection} FROM {_latest_silver_patch_sql(table, ' AND '.join(predicates))} "
+        "WHERE [update_rank] = 1"
         ")"
     )
     filter_predicates: list[str] = []
@@ -2319,6 +2318,22 @@ def _compile_silver_patch_queries(
         page_parameters=tuple(page_parameters),
         page_limit=page_limit,
         sort_position_column=position_column,
+    )
+
+
+def _latest_silver_patch_sql(table: str, where_sql: str) -> str:
+    """A source holding one row per update: a scan can hold a failed attempt and a later success.
+
+    Same order as the publication rule: an unknown time first, then the newest, then ``installed``.
+    """
+    return (
+        "(SELECT [resource_id], [connection_id], [target_resource_id], [kb_id], [status], [severity], "
+        "[update_name], [timestamp], ROW_NUMBER() OVER ("
+        "PARTITION BY [subscription_id], [connection_id], LOWER([target_resource_id]), UPPER([kb_id]) "
+        "ORDER BY CASE WHEN NULLIF([last_modified], '') IS NULL THEN 0 ELSE 1 END, "
+        "TRY_CONVERT(datetimeoffset, NULLIF([last_modified], '')) DESC, "
+        "CASE WHEN LOWER([status]) = 'installed' THEN 0 ELSE 1 END) AS [update_rank] "
+        f"FROM {table} WHERE {where_sql}) AS [updates]"
     )
 
 
