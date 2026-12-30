@@ -58,6 +58,7 @@ def _decide(root: Path, payload: dict) -> str:
         "gsd_run query init.execute-phase 2",
         'PHASE="2"; INIT=$(gsd_run query init.execute-phase "${PHASE}")',
         "node .github/gsd-core/bin/gsd-tools.cjs init execute-phase 2",
+        'node "$GSD_TOOLS" query init.execute-phase 2',
         'gsd_run query init.execute-phase ${GSD_WS:+--ws=${GSD_WS##* }} "2"',
     ],
 )

@@ -30,7 +30,10 @@ RECEIPT_WRITE = re.compile(r"(?:>|\btee\b|\b(?:cp|mv|sed|python3?|node|perl|trun
 PHASE_PATH = re.compile(r"\.planning/phases/(\d+(?:\.\d+)*)-")
 REVIEW_FILE = re.compile(r"\.planning/(?:phases/[^/]+/\d+(?:\.\d+)*|quick/[^/]+/\d{6}-[a-z0-9]+)-REVIEW\.md$")
 # A gsd-tools invocation in command position, so that searching for these strings is not an attempt to run them.
-GSD_CALL = r"(?:^|[\n;&|({]|\$\()\s*(?:node\s+\S*gsd-tools(?:\.cjs)?|\S*gsd_run|gsd-tools)[\"']?\s+(?:query\s+)?"
+GSD_CALL = (
+    r"(?:^|[\n;&|({]|\$\()\s*"
+    r"(?:node\s+\S*gsd-tools(?:\.cjs)?|(?:node\s+)?[\"']?\$\{?GSD_TOOLS\}?|\S*gsd_run|gsd-tools)[\"']?\s+(?:query\s+)?"
+)
 EXECUTE = re.compile(GSD_CALL + r"init[ .]execute-phase\b([^\n;|&]*)")
 COMPLETE = re.compile(GSD_CALL + r"phase[ .]complete\b([^\n;|&]*)")
 # Quoted strings and escapes are skipped whole, so a separator inside --task cannot hide a later --quick-id.
