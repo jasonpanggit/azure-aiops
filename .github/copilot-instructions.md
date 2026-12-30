@@ -54,8 +54,12 @@ that contradicts this policy. Do not assume this policy overrides a restored rul
 ## Development lifecycle
 
 - For substantive engineering work, use the applicable GSD design, planning, execution and verification skills,
-  preserving their checkpoints. Present a recommendation for approval before implementation; do not re-request approval for the same
-  scope when already given.
+  preserving mandatory checkpoints.
+- An explicit request to implement an objective authorizes routine design decisions, planning and implementation within
+  that scope and existing permissions.
+- Present recommendations for approval only when a material requirement, consequential architectural decision or
+  protected action genuinely requires operator authorization. Do not create an additional approval checkpoint merely
+  because a design or implementation plan has been produced.
 - Ground designs in current source and tests. Cite official references for relevant external claims and flag unsupported
   assumptions. When using Graphify for affected code, check index freshness and refresh it as needed; verify claims
   against source and disclose gaps.
