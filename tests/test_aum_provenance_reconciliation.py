@@ -5,6 +5,10 @@ from dataclasses import replace
 import pytest
 
 from fabric.dataset_mapper import temporal_products_from_legacy
+from fabric_pipelines.exposure_history_slim import (
+    load_slim_exposure_history,
+    materialize_temporal_exposure_tables_slim,
+)
 from fabric_pipelines.vulnerability_pipeline import (
     ExposureGoldFabricPublisher,
     materialize_temporal_exposure_tables,
@@ -14,6 +18,7 @@ from intelligence.vulnerability.exposure_projection import (
     project_exposure_gold,
     reconcile_exposure_gold,
 )
+from intelligence.vulnerability.exposure_provenance import ExposureProvenanceIndex
 from storage.delta_writer import DeltaWriter
 from storage.onelake_documents import OneLakeDocumentStore
 
@@ -624,17 +629,54 @@ def _partial(connection_id: str, *, day: int) -> dict[str, list[dict]]:
     )
 
 
-def test_reconciliation_rejects_finding_left_on_unscanned_connection() -> None:
-    unfiltered = _scan_step(11, _reported("conn-old", ("KB1", "KB2"), day=11))
-    gold_datasets = _gold_datasets(_healthy_empty("demo", day=13), unfiltered)
+def _project_gold(datasets, materialized, *, from_index: bool):
+    """Project Gold from full history rows or from the provenance index."""
+
+    gold_datasets = _gold_datasets(datasets, materialized)
+    index = None
+    if from_index:
+        index = ExposureProvenanceIndex.from_observation_rows(
+            materialized.all_observation_rows,
+            generation_id=materialized.current_rows[0]["projection_generation_id"],
+        )
     projection = project_exposure_gold(
         gold_datasets,
         generation_id="gold-current",
         projected_at=_day(13, 5),
+        provenance_index=index,
+    )
+    return gold_datasets, projection, index
+
+
+def _observation_id(materialized, *, connection_id: str, kb: str) -> str:
+    (observation_id,) = [
+        row["observation_id"]
+        for row in materialized.all_observation_rows
+        if row["connection_id"] == connection_id and row["weakness_id"] == kb
+    ]
+    return observation_id
+
+
+@pytest.mark.parametrize("from_index", [False, True], ids=["history", "index"])
+@pytest.mark.parametrize("leftover_connection", ["conn-old", "demo"])
+def test_reconciliation_rejects_leftover_finding(
+    leftover_connection: str,
+    from_index: bool,
+) -> None:
+    # With the leftover on ``demo`` itself, every provenance candidate would be
+    # excluded; selection must fall back and leave the gate failing.
+    unfiltered = _scan_step(
+        11,
+        _reported(leftover_connection, ("KB1", "KB2"), day=11),
+    )
+    gold_datasets, projection, index = _project_gold(
+        _healthy_empty("demo", day=13),
+        unfiltered,
+        from_index=from_index,
     )
 
     with pytest.raises(ValueError, match="authoritative_patch_snapshot"):
-        reconcile_exposure_gold(gold_datasets, projection)
+        reconcile_exposure_gold(gold_datasets, projection, index)
 
 
 def test_non_authoritative_sibling_preserves_unscanned_connection_findings() -> None:
@@ -695,3 +737,125 @@ def test_unscanned_subscription_keeps_its_findings() -> None:
         "KB3"
     ]
     reconcile_exposure_gold(gold_datasets, projection)
+
+
+def _partial_sibling_history():
+    old = _scan_step(11, _reported("conn-old", ("KB1", "KB2"), day=11))
+    return _scan_step(12, _reported("demo", ("KB1", "KB2"), day=12), previous=old)
+
+
+def _partial_sibling_datasets() -> dict[str, list[dict]]:
+    return _merge_snapshots(
+        _reported("demo", ("KB1",), day=13),
+        _partial("connection-b", day=13),
+    )
+
+
+def test_preserved_key_is_attributed_to_the_evidence_that_keeps_it_open() -> None:
+    historical = _partial_sibling_history()
+    datasets = _partial_sibling_datasets()
+    materialized = _scan_step(13, datasets, previous=historical)
+
+    assert [
+        (row["weakness_id"], row["active"]) for row in materialized.current_rows
+    ] == [("KB1", True), ("KB2", True)]
+    gold_datasets, projection, _index = _project_gold(
+        datasets,
+        materialized,
+        from_index=False,
+    )
+    facts = {fact["weakness_id"]: fact for fact in projection.facts}
+    assert len(projection.facts) == 2
+    assert facts["KB1"]["connection_id"] == "demo"
+    assert facts["KB2"]["connection_id"] == "conn-old"
+    assert facts["KB2"]["source_observation_id"] == _observation_id(
+        historical,
+        connection_id="conn-old",
+        kb="KB2",
+    )
+    reconcile_exposure_gold(gold_datasets, projection)
+
+
+def test_preserved_key_attribution_matches_on_the_slim_path() -> None:
+    historical = _partial_sibling_history()
+    datasets = _partial_sibling_datasets()
+    materialized = _scan_step(13, datasets, previous=historical)
+    history = load_slim_exposure_history(
+        [list(historical.all_observation_rows)],
+        generation_id="generation-day-13",
+    )
+    slim = materialize_temporal_exposure_tables_slim(
+        temporal_products_from_legacy(
+            datasets,
+            generation_id="generation-day-13",
+            ingested_at=_day(13, 5),
+        ),
+        history=history,
+    )
+
+    assert slim.current_rows == materialized.current_rows
+    slim_datasets = {**datasets, "gold_exposure_current": list(slim.current_rows)}
+    slim_projection = project_exposure_gold(
+        slim_datasets,
+        generation_id="gold-current",
+        projected_at=_day(13, 5),
+        provenance_index=slim.provenance,
+    )
+    reconcile_exposure_gold(slim_datasets, slim_projection, slim.provenance)
+    _gold_datasets_full, projection, _index = _project_gold(
+        datasets,
+        materialized,
+        from_index=False,
+    )
+    assert slim_projection.as_tables() == projection.as_tables()
+
+
+@pytest.mark.parametrize("from_index", [False, True], ids=["history", "index"])
+def test_dropped_legacy_observation_is_never_chosen_as_provenance(
+    from_index: bool,
+) -> None:
+    legacy_connection = f"legacy:{SUBSCRIPTION}"
+    sibling = _scan_step(11, _reported("connection-b", ("KB1",), day=11))
+    historical = _scan_step(
+        12,
+        {
+            "silver_patch_findings": [
+                _finding(
+                    "KB1",
+                    legacy_connection,
+                    generation="generation-day-12",
+                    observed_at=_day(12),
+                )
+            ]
+        },
+        previous=sibling,
+    )
+    datasets = _merge_snapshots(
+        _snapshot(
+            "demo",
+            generation="generation-day-13",
+            completeness="healthy-empty",
+            replaces_legacy_connection_id=legacy_connection,
+        ),
+        _partial("connection-b", day=13),
+    )
+    materialized = _scan_step(13, datasets, previous=historical)
+
+    assert [
+        (row["weakness_id"], row["active"]) for row in materialized.current_rows
+    ] == [("KB1", True)]
+    gold_datasets, projection, index = _project_gold(
+        datasets,
+        materialized,
+        from_index=from_index,
+    )
+    assert [
+        (fact["connection_id"], fact["source_observation_id"])
+        for fact in projection.facts
+    ] == [
+        (
+            "connection-b",
+            _observation_id(sibling, connection_id="connection-b", kb="KB1"),
+        )
+    ]
+    reconcile_exposure_gold(gold_datasets, projection, index)
