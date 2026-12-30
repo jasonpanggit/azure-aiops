@@ -445,14 +445,27 @@ def test_an_unscoped_commit_does_not_hide_the_task_s_uncommitted_code(tmp_path):
 @pytest.mark.parametrize("sides", [1, 2])  # two sides make an octopus merge
 def test_code_added_by_a_merge_commit_needs_review(tmp_path, sides):
     _quick_project(tmp_path)
-    for index in range(sides):
-        _git(tmp_path, "checkout", "-qb", f"side{index}", "origin/main")
-        _commit(tmp_path, "docs: side", f"docs/side{index}.md")
-    _git(tmp_path, "checkout", "-qb", "work", "origin/main")
-    _commit(tmp_path, "docs: work", "docs/work.md")
-    _git(tmp_path, "merge", "-q", "--no-ff", "--no-commit", *[f"side{index}" for index in range(sides)])
+    _merge_docs_branches(tmp_path, sides)
     _commit(tmp_path, f"fix({QUICK}): merge", "code.py")
     assert "mandatory code review is missing" in _decide(tmp_path, _append())
+
+
+@needs_node
+def test_an_octopus_merge_of_documentation_needs_no_review(tmp_path):
+    _quick_project(tmp_path)
+    _merge_docs_branches(tmp_path, 2)
+    _git(tmp_path, "commit", "-qm", f"docs({QUICK}): merge")
+    assert _decide(tmp_path, _append()) == ""
+
+
+def _merge_docs_branches(root: Path, sides: int) -> None:
+    """Start an uncommitted merge of ``sides`` documentation branches into a diverged branch."""
+    for index in range(sides):
+        _git(root, "checkout", "-qb", f"side{index}", "origin/main")
+        _commit(root, "docs: side", f"docs/side{index}.md")
+    _git(root, "checkout", "-qb", "work", "origin/main")
+    _commit(root, "docs: work", "docs/work.md")
+    _git(root, "merge", "-q", "--no-ff", "--no-commit", *[f"side{index}" for index in range(sides)])
 
 
 @needs_node

@@ -686,7 +686,7 @@ def _changes(
         log = ("log", "--no-renames", "--format=%x01%H %s", "--name-only")
         # A merge commit counts for what it changed beyond the automatic merge. Git cannot remerge an
         # octopus, so those count everything they brought in.
-        history = _git(root, *log, "--diff-merges=remerge", revisions) + _git(
+        history = _git(root, *log, "--max-parents=2", "--diff-merges=remerge", revisions) + _git(
             root, *log, "--min-parents=3", "--diff-merges=first-parent", revisions
         )
         for commit in history.split("\x01")[1:]:
