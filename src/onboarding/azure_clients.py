@@ -1078,21 +1078,11 @@ class AzureCostManagementClient:
             properties = payload.get("properties") if isinstance(payload, dict) else None
             if not isinstance(properties, dict):
                 raise _CostQueryFailure("Cost Management returned an invalid payload")
-            columns = [
-                str(column.get("name") or "")
-                for column in properties.get("columns") or []
-                if isinstance(column, dict)
-            ]
-            raw_rows = properties.get("rows")
-            if not isinstance(raw_rows, list) or any(
-                not isinstance(raw, list) for raw in raw_rows
-            ):
-                raise _CostQueryFailure("Cost Management returned an invalid rows payload")
-            rows.extend(_cost_row(subscription_id, columns, raw) for raw in raw_rows)
+            rows.extend(_cost_page_rows(subscription_id, properties))
 
             link = properties.get("nextLink")
             if link is None or link == "":
-                return rows
+                return _combine_cost_rows(rows)
             self._check_next_link(subscription_id, link)
             if link in seen_links:
                 raise _CostQueryFailure("Cost Management repeated a nextLink")
@@ -1352,6 +1342,62 @@ def _parse_metrics_payload(payload: dict[str, Any]) -> dict[str, Any]:
             "series": points,
         }
     return result
+
+
+def _cost_page_rows(subscription_id: str, properties: dict[str, Any]) -> list[dict[str, Any]]:
+    """Parse one query page, refusing any value that would be published as zero or blank."""
+    raw_columns = properties.get("columns")
+    raw_rows = properties.get("rows")
+    if not isinstance(raw_rows, list) or any(not isinstance(raw, list) for raw in raw_rows):
+        raise _CostQueryFailure("Cost Management returned an invalid rows payload")
+    if not isinstance(raw_columns, list) or any(
+        not isinstance(column, dict) or not isinstance(column.get("name"), str) or not column["name"]
+        for column in raw_columns
+    ):
+        raise _CostQueryFailure("Cost Management returned invalid columns")
+    if not raw_rows:
+        return []
+    columns = [column["name"] for column in raw_columns]
+    cost_name = "PreTaxCost" if "PreTaxCost" in columns else "Cost"
+    if len(set(columns)) != len(columns) or not {cost_name, "UsageDate"} <= set(columns):
+        raise _CostQueryFailure("Cost Management returned invalid columns")
+    rows: list[dict[str, Any]] = []
+    for raw in raw_rows:
+        if len(raw) != len(columns):
+            raise _CostQueryFailure("Cost Management returned a row of the wrong length")
+        row = _cost_row(subscription_id, columns, raw)
+        cost = row["properties"][cost_name]
+        if type(cost) not in (int, float) or not math.isfinite(cost):
+            raise _CostQueryFailure("Cost Management returned an invalid cost")
+        try:
+            date.fromisoformat(row["usageDate"])
+        except ValueError:
+            raise _CostQueryFailure("Cost Management returned an invalid usage date") from None
+        rows.append(row)
+    return rows
+
+
+def _combine_cost_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Add up rows that differ only in ID casing, which would share one CostActual ID."""
+    seen: set[tuple[str, str, str, str]] = set()
+    combined: dict[tuple[str, str, str, str], dict[str, Any]] = {}
+    for row in rows:
+        exact = (row["usageDate"], row["resourceId"], row["resourceGroup"], row["serviceName"])
+        # Each group is returned once, so adding an exact repeat would double-count it.
+        if exact in seen:
+            raise _CostQueryFailure("Cost Management repeated a cost row")
+        seen.add(exact)
+        key = (exact[0], exact[1].lower(), exact[2].lower(), exact[3])
+        kept = combined.setdefault(key, row)
+        if kept is row:
+            continue
+        if kept["currency"] != row["currency"]:
+            raise _CostQueryFailure("Cost Management returned mixed currencies for one cost row")
+        kept["cost"] += row["cost"]
+        kept["properties"]["PreTaxCost" if "PreTaxCost" in kept["properties"] else "Cost"] = kept[
+            "cost"
+        ]
+    return list(combined.values())
 
 
 def _cost_row(subscription_id: str, columns: list[str], raw: list[Any]) -> dict[str, Any]:

@@ -895,7 +895,12 @@ class _CostCredential:
         return SimpleNamespace(token="connection-token")
 
 
-def _cost_body(*amounts: float, next_link: str | None = None, subscription: str = "sub-1") -> dict:
+def _cost_body(
+    *amounts: float,
+    next_link: str | None = None,
+    subscription: str = "sub-1",
+    usage_date: int = 20260816,
+) -> dict:
     """A Cost Management 2023-11-01 query response, shaped on the official schema."""
     resource_id = (
         f"/subscriptions/{subscription}/resourceGroups/rg-prod/providers/"
@@ -913,7 +918,7 @@ def _cost_body(*amounts: float, next_link: str | None = None, subscription: str 
                 {"name": "Currency", "type": "String"},
             ],
             "rows": [
-                [amount, 20260816, resource_id, "rg-prod", "Virtual Machines", "AUD"]
+                [amount, usage_date, resource_id, "rg-prod", "Virtual Machines", "AUD"]
                 for amount in amounts
             ],
         }
@@ -972,7 +977,11 @@ def test_cost_query_follows_next_link_with_the_same_body() -> None:
 
     def requester(method: str, url: str, **kwargs):
         calls.append((method, url, kwargs))
-        body = _cost_body(1.0, next_link=_NEXT_LINK) if len(calls) == 1 else _cost_body(2.0)
+        body = (
+            _cost_body(1.0, next_link=_NEXT_LINK)
+            if len(calls) == 1
+            else _cost_body(2.0, usage_date=20260817)
+        )
         return httpx.Response(200, json=body)
 
     result = _cost_client(requester).query_actual_costs_with_status(["sub-1"])
@@ -1059,6 +1068,124 @@ def test_cost_query_discards_a_scope_with_any_bad_page(second_page, caplog) -> N
     assert result.completed_subscriptions == result.verified_subscriptions == ("sub-2",)
     assert [row["cost"] for row in result.rows] == [3.0]
     assert "skiptoken" not in caplog.text
+
+
+def _with_cell(column: str, value) -> dict:
+    body = _cost_body(42.5)
+    names = [item["name"] for item in body["properties"]["columns"]]
+    body["properties"]["rows"][0][names.index(column)] = value
+    return body
+
+
+def _with_columns(change) -> dict:
+    body = _cost_body(42.5)
+    change(body["properties"]["columns"])
+    return body
+
+
+def _truncated_row() -> dict:
+    body = _cost_body(42.5)
+    del body["properties"]["rows"][0][2:]
+    return body
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param(
+            _with_columns(lambda columns: columns[0].update(name="Other")), id="no-cost-column"
+        ),
+        pytest.param(
+            _with_columns(lambda columns: columns[1].update(name="Other")), id="no-date-column"
+        ),
+        pytest.param(
+            _with_columns(lambda columns: columns[2].update(name="PreTaxCost")),
+            id="repeated-column",
+        ),
+        pytest.param(
+            _with_columns(lambda columns: columns.insert(0, "PreTaxCost")), id="non-object-column"
+        ),
+        pytest.param(_with_columns(lambda columns: columns.clear()), id="empty-columns"),
+        pytest.param({"properties": {"rows": []}}, id="missing-columns"),
+        pytest.param(_truncated_row(), id="short-row"),
+        pytest.param(_with_cell("PreTaxCost", "n/a"), id="text-cost"),
+        pytest.param(_with_cell("PreTaxCost", None), id="null-cost"),
+        pytest.param(_with_cell("PreTaxCost", float("nan")), id="nan-cost"),
+        pytest.param(_with_cell("UsageDate", 20261341), id="impossible-date"),
+    ],
+)
+def test_cost_query_fails_a_scope_with_unusable_values(body: dict) -> None:
+    client = _cost_client(
+        # json.dumps, unlike httpx's encoder, can express the NaN a decoder accepts.
+        lambda method, url, **kwargs: httpx.Response(200, content=json.dumps(body))
+    )
+
+    result = client.query_actual_costs_with_status(["sub-1"])
+
+    assert result.failed_subscriptions == ("sub-1",)
+    assert result.completed_subscriptions == result.verified_subscriptions == ()
+    assert result.rows == ()
+
+
+def _two_rows(column: str, change) -> dict:
+    body = _cost_body(42.5, 1.0)
+    names = [item["name"] for item in body["properties"]["columns"]]
+    second = body["properties"]["rows"][1]
+    second[names.index(column)] = change(second[names.index(column)])
+    return body
+
+
+def test_ingestion_adds_rows_that_differ_only_in_resource_casing(tmp_path) -> None:
+    body = _two_rows("ResourceId", str.upper)
+    cost_source = discovery_source.CostActualsSource(
+        _cost_client(lambda method, url, **kwargs: httpx.Response(200, json=body))
+    )
+
+    manifest = IngestionService(
+        ConnectorConfig(
+            output_dir=tmp_path,
+            subscriptions=("sub-1",),
+            cost_management_lookback_days=7,
+        ),
+        source=FakeSource(json.loads(FIXTURE.read_text())),
+        cost_source=cost_source,
+        clock=lambda: datetime(2026, 8, 17, 1, tzinfo=UTC),
+    ).run()
+
+    rows = [
+        json.loads(line)
+        for line in (tmp_path / "current/entities/CostActual.jsonl").read_text().splitlines()
+    ]
+    assert [row["cost"] for row in rows] == [43.5]
+    assert rows[0]["properties"]["PreTaxCost"] == 43.5
+    assert manifest["ontologyInventory"]["cost"]["row_count"] == len(rows)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param(_cost_body(42.5, 1.0), id="repeated-row"),
+        pytest.param(
+            {
+                "properties": {
+                    **_cost_body()["properties"],
+                    "rows": [
+                        _cost_body(42.5)["properties"]["rows"][0],
+                        [*_two_rows("ResourceId", str.upper)["properties"]["rows"][1][:-1], "USD"],
+                    ],
+                }
+            },
+            id="mixed-currency",
+        ),
+    ],
+)
+def test_cost_query_fails_a_scope_with_rows_it_cannot_combine(body: dict) -> None:
+    client = _cost_client(lambda method, url, **kwargs: httpx.Response(200, json=body))
+
+    result = client.query_actual_costs_with_status(["sub-1"])
+
+    assert result.failed_subscriptions == ("sub-1",)
+    assert result.rows == ()
 
 
 def test_cost_query_bounds_the_number_of_pages() -> None:
