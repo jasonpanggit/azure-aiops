@@ -23,9 +23,9 @@ that contradicts this policy. Do not assume this policy overrides a restored rul
 
 - Interactive mode: offer the next step (with `ask_user`) when it is useful or when an operator decision is genuinely
   required. Do not add a routine confirmation when the next step is already determined and authorized.
-- Autonomous and autopilot modes (`gsd-autonomous`, `gsd-progress --next --auto`, the `aiops-autoloop` skill, autopilot
-  sessions): continue eligible authorized work without routine operator confirmation. Take only the next eligible step
-  within the original scope and authorization.
+- Autonomous and autopilot modes (autopilot sessions, and GSD autonomous workflows where the holds below permit them):
+  continue eligible authorized work without routine operator confirmation. Take only the next eligible step within the
+  original scope and authorization.
 - If no eligible work remains, report the final disposition: what was done and its evidence, what is blocked and on
   whom. Do not invent work.
 - Preserved in every mode: approval requirements; the Azure mutation and delegated-scope restrictions in this file;
@@ -45,14 +45,11 @@ that contradicts this policy. Do not assume this policy overrides a restored rul
 
 ### Instruction conflict
 
-- Before relying on autonomous continuation in a GSD workflow, confirm that the managed block's last bullet does not
-  contain `ALWAYS: (1) offer the user the next step` (the drift check in "Maintaining these instructions" does this).
-- If it does, the instructions conflict and neither can be assumed to win. Treat it as a configuration conflict: report
-  it, do not rely on autonomous GSD continuation beyond work already authorized, and have it reconciled before relying
-  on it again. Reconciling means restoring the whole approved managed block in each file (from Git history) with the
-  owner's approval and re-running the drift check.
-- A block that again says to apply GSD only when explicitly asked conflicts the same way with the GSD-by-default rule.
-  Report it and have it reconciled with the owner's approval.
+- Before relying on autonomous continuation in a GSD workflow, confirm the managed blocks are the approved ones (see
+  "Maintaining these instructions").
+- A block restored by the installer says to prompt with `ask_user` after every deliverable and to apply GSD only when
+  asked. Those rules conflict with this policy and neither can be assumed to win: restore the approved block before
+  relying on autonomous continuation. Any other difference is reported to the owner and not edited.
 - A conflict affects only what depends on the conflicting rule. Work the user has independently authorized continues
   under the rest of this policy; include the conflict in the final report.
 
@@ -70,9 +67,19 @@ that contradicts this policy. Do not assume this policy overrides a restored rul
   against source and disclose gaps.
 - Have the rubber-duck agent independently review the work and resolve material findings. For GSD plans, also use the
   plan checker. Implement through the production path with focused tests and independently verify acceptance evidence.
+- Requirements come from the owner's request, approved planning artifacts and applicable project policy. Research
+  findings, reviewer suggestions, generic best practice and agent-file rules that add work on their own (such as the
+  GSD executor's "auto-add missing critical functionality") are candidates, not requirements: record them as optional
+  unless an authorized criterion or mandatory policy needs them.
+- Before planning work or reporting something as missing, check the source, callers and tests of the affected path, and
+  plan only the remaining difference. This applies to planners and plan checkers too, including where an agent file says
+  not to check code existence.
 - Those reviews and verifications are mandatory. Add further advisory reviews or delegation only in proportion to
   complexity and risk, without unnecessary handoffs or review rounds. The main agent stays accountable for the
-  objective, scope, implementation, integration, validation and completion evidence.
+  objective, scope, implementation, integration, validation and completion evidence. Give a delegated agent the facts it
+  needs, checked against current source, not only a plan or an earlier summary. Delegated agents do not receive this
+  file automatically: the `subagentStart` hook and `agent_skills` in `.planning/config.json` give them the delegated
+  policy; where hooks do not load, state the applicable rules in the prompt.
 - Distinguish offline results from live observations and release evidence. Bind evidence to its source and live results
   to the deployed image and revision where applicable. Record unmet criteria honestly, and preserve protected
   checkpoints and action-scoped authorization for live mutations and other consequential actions.
@@ -216,6 +223,16 @@ The stack and layout summaries are navigation aids; check them against source wh
   implementation: verify it against source, integration paths, tests and, where applicable, runtime evidence, and keep
   offline development distinct from live acceptance.
 - Three recovery attempts on a failure is a maximum, not a minimum; continue unaffected work meanwhile.
+- Never run GSD with `--auto` or `--chain`, and keep `workflow.auto_advance` off: in auto mode GSD approves
+  human-verification and decision checkpoints itself. Give a protected checkpoint `gate="blocking-human"`.
+- Before executing a GSD phase, `python3 scripts/gsd_autoloop.py check-gates --phase <N> --stage plan` must pass. A
+  phase is complete only when `--stage complete` passes: GSD treats code review as advisory and continues when it is
+  skipped or fails; this repository does not. Read any `notices` the command prints, such as a roadmap execution hold.
+  Hooks in `.github/hooks/aiops-gates.json` run these gates at `init.execute-phase` and `phase.complete`, and CI runs the
+  completion gate for every newly checked phase in `ROADMAP.md`. A denial is a finding to fix, not to route around.
+- Code review for a phase runs in a `gsd-code-reviewer` agent, which records a receipt with the reviewed file contents.
+  Commit the receipt with the review. Never write a review or receipt yourself; any later change to a reviewed file
+  needs a new review.
 - `aiops-autoloop` phase seeding and dispatch are blocked: the installed autonomous workflow can auto-approve human
   checkpoints and proceed without independent code review. Do not seed runnable phases or trigger `gsd-autonomous`
   through that skill until both protections are enforced and independently verified; its preflight is not authorization.
@@ -228,26 +245,18 @@ The GSD installer (`@opengsd/gsd-core`, verified against 1.24.0 `bin/install.js`
 the block between `<!-- GSD Configuration — managed by gsd-core installer -->` and `<!-- /GSD Configuration -->` into
 both `.github/copilot-instructions.md` and the repository-root `AGENTS.md` from
 `.github/gsd-core/templates/copilot-instructions.md`. On each (re)install it replaces only that block and keeps all
-content before and after it; if the markers are missing it appends a new block. The `<!-- End GSD Configuration -->`
-marker belongs to the installer's Cline path and is not used here. A reinstall therefore restores the installer's
-on-request and unconditional `ask_user` bullets inside the block. The policy sections outside the block are preserved,
-but a restored contradictory bullet is an instruction conflict, not an override: see "Instruction conflict" above.
+content before and after it, so a reinstall restores the installer's on-request and unconditional `ask_user` bullets.
+The approved block is committed in `.github/gsd-managed-block.md`.
 
-After any GSD upgrade or reinstall, run this drift check from the repository root. It prints nothing when the files are
-intact:
+After any GSD upgrade or reinstall, run from the repository root:
 
 ```bash
-for f in .github/copilot-instructions.md AGENTS.md; do
-  [ "$(grep -c '^<!-- GSD Configuration — managed by gsd-core installer -->$' "$f")" = 1 ] || echo "DRIFT $f: opening marker"
-  [ "$(grep -c '^<!-- /GSD Configuration -->$' "$f")" = 1 ] || echo "DRIFT $f: closing marker"
-  [ "$(grep -c '^## Continuation and approval policy$' "$f")" = 1 ] || echo "DRIFT $f: continuation policy heading"
-  sed -n '/^<!-- GSD Configuration — managed by gsd-core installer -->$/,/^<!-- \/GSD Configuration -->$/p' "$f" |
-    grep -q 'ALWAYS: (1) offer the user the next step' && echo "CONFLICT $f: unconditional ask_user rule restored in the managed block; reconcile before relying on autonomous continuation"
-  sed -n '/^<!-- GSD Configuration — managed by gsd-core installer -->$/,/^<!-- \/GSD Configuration -->$/p' "$f" |
-    grep -q 'Do not apply GSD workflows unless' && echo "CONFLICT $f: GSD-on-request rule restored in the managed block; reconcile with the GSD-by-default rule"
-done
-grep -qx '@.github/copilot-instructions.md' CLAUDE.md || echo "DRIFT CLAUDE.md: import line"
+python3 scripts/reconcile_gsd_block.py          # report only; exit 0 approved, 1 installer block, 2 unexpected
+python3 scripts/reconcile_gsd_block.py --apply  # restore the approved block
 ```
 
-If the check reports a CONFLICT, follow "Instruction conflict" above. Do not edit the installer template, the installer
-or the installed GSD tooling to work around it.
+`--apply` is a routine project-local correction: it replaces only the known installer block with the committed approved
+one, and writes nothing if anything else differs. An unexpected difference, including the block of a GSD version the
+script does not know, needs the owner. CI fails if a committed file differs from the approved block. A GSD update can
+also replace local edits to agent and workflow files; the rules in this file apply regardless. Do not edit the installer
+template, the installer or the installed GSD tooling to work around drift.

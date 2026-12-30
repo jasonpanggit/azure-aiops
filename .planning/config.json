@@ -22,7 +22,7 @@
     "plan_check": true,
     "verifier": true,
     "nyquist_validation": true,
-    "auto_advance": true,
+    "auto_advance": false,
     "node_repair": true,
     "node_repair_budget": 2,
     "ui_phase": true,
@@ -56,7 +56,15 @@
   },
   "project_code": null,
   "phase_naming": "sequential",
-  "agent_skills": {},
+  "agent_skills": {
+    "gsd-planner": ".github/skills/aiops-delegated-policy",
+    "gsd-plan-checker": ".github/skills/aiops-delegated-policy",
+    "gsd-executor": ".github/skills/aiops-delegated-policy",
+    "gsd-verifier": ".github/skills/aiops-delegated-policy",
+    "gsd-code-reviewer": ".github/skills/aiops-delegated-policy",
+    "gsd-code-fixer": ".github/skills/aiops-delegated-policy",
+    "gsd-debugger": ".github/skills/aiops-delegated-policy"
+  },
   "claude_md_path": "./.github/copilot-instructions.md",
   "plan_review": {
     "source_grounding": true,

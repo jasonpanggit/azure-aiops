@@ -25,10 +25,12 @@ Summary of the policy in `.github/copilot-instructions.md`, which governs if the
 - In every mode keep approval requirements, the Azure mutation and delegated-scope restrictions, independent
   verification (never self-approve), protected checkpoints and explicit operator holds.
 - Autonomous execution is never authorization for an Azure, Fabric, Foundry or Entra mutation.
-- If the GSD block above again contains the unconditional rule `ALWAYS: (1) offer the user the next step`, or says to
-  apply GSD only when explicitly asked, the instructions conflict and neither can be assumed to win. Report it and have
-  it reconciled with the owner's approval. It affects only what depends on that rule; independently authorized work
-  continues.
+- After a GSD install or update, run `python3 scripts/reconcile_gsd_block.py`. An installer-restored block conflicts
+  with this policy and neither can be assumed to win: restore the approved block with `--apply`. It affects only what
+  depends on the conflicting rule; independently authorized work continues.
+- Never run GSD with `--auto` or `--chain`, and check a phase with `check-gates` before executing it and before
+  declaring it complete (see the GSD workflow section of the policy). Hooks deny a phase start or completion whose
+  gate fails.
 
 ## Rules to apply even if you cannot follow the reference
 

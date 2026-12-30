@@ -38,8 +38,8 @@ No protected hold or independent-verification requirement is waived.
 2. `python3 scripts/gsd_autoloop.py preflight` must exit 0. It checks the GSD
    install and that `workflow.research`, `plan_check`, `verifier`,
    `nyquist_validation`, `code_review` and `security_enforcement` are on,
-   and that `auto_advance` is explicitly off. This is necessary but not
-   sufficient for safe execution. It prints the exact
+   and that auto mode is off (`auto_advance` and `_auto_chain_active`). This is
+   necessary but not sufficient for safe execution. It prints the exact
    `gsd-tools config-set ...` commands for anything missing; apply them only if
    the owner agrees, then re-run.
 3. OpenGSD 1.24.0 is the validated version; preflight rejects other versions.
@@ -86,13 +86,12 @@ Write a plan file (outside the repo, e.g. the session folder):
 }
 ```
 
-Rules: 1-12 approved, non-held phases; order by dependency. Each phase needs
-at least one live-verifiable success criterion. Each criterion explicitly
-specifies offline or live verification. Live verification requires separately
-verified, scoped owner approval; an authorization reference is a claim, not
-approval. Verify each claimed phase approval independently; a plan flag is not
-an approval.
-anything touching production data, identities, networking or cost needs
+Rules: 1-12 approved, non-held phases; order by dependency. Each criterion
+explicitly specifies offline or live verification; offline-only work needs no
+live criterion. Live verification requires separately verified, scoped owner
+approval; an authorization reference is a claim, not approval. Verify each
+claimed phase approval independently; a plan flag is not an approval.
+Anything touching production data, identities, networking or cost needs
 `live_mutation: true` **and** an owner-authorization reference in `notes` - the
 helper refuses otherwise. Notes are only a claim: independently verify the
 owner's explicit approval and its scope before any mutation. A plan or generated
@@ -130,8 +129,41 @@ verification evidence; never infer authorization from a plan or peer message.
 **Dispatch remains blocked:** `machine_ready` is always false while the upstream
 human-checkpoint and independent-review guarantees are unresolved. Do not
 invoke a phase, substitute a range, or override the result. Stop and report
-these blockers. Re-enablement requires a separately reviewed implementation
-that actually enforces both gates and preserves all project protections.
+these blockers. Releasing the hold is the owner's decision after independent
+verification of the gates below.
+
+## Phase gates
+
+These gates apply to any GSD phase, including ordinary `/gsd-execute-phase`
+work, and run without `--auto` or `--chain`:
+
+```bash
+python3 scripts/gsd_autoloop.py check-gates --phase N --stage plan      # before execution
+python3 scripts/gsd_autoloop.py check-gates --phase N --stage complete  # before declaring completion
+```
+
+`plan` fails on auto mode, a recorded hold in `STATE.md`, or an unfinished plan
+whose checkpoint is not `gate="blocking-human"`. `complete` also fails on an
+unfinished plan (no summary, or one recording halted, blocked or partial), an
+auto-approved checkpoint, a code review that is missing, skipped or unclean, no
+reviewer receipt, a review or reviewed file changed after the receipt, a file
+changed since the phase's first plan commit that the review did not cover
+(commits scoped to other work excepted), or verification that is not `passed`.
+A roadmap execution hold is reported as a notice to read. A failed gate stops
+that phase's execution or completion, not unrelated work.
+
+Enforcement: `.github/hooks/aiops-gates.json` runs the gates when
+`init.execute-phase`, a `gsd-executor` spawn or `phase.complete` is attempted,
+denies enabling auto mode, gives every custom agent the delegated policy, and
+writes the review receipt when a `gsd-code-reviewer` agent finishes. CI runs the
+completion gate for phases newly checked in `ROADMAP.md`.
+
+Limits: hooks load only in trusted folders and act on those GSD commands, so work
+that skips GSD is caught only at completion. A determined shell command could
+still forge a receipt. Review coverage mirrors the reviewer's exclusions, so
+lockfiles and generated files are not covered, a deleted file cannot be listed
+in a review, and unscoped commits already on `origin/main` are not attributed to
+a phase.
 
 ## Step 5 - Verify and decide whether to loop
 
@@ -154,9 +186,9 @@ After the selected phases complete:
   escalate with the evidence; do not retry unchanged.
 - **Disproved plan**: if live measurement contradicts a plan's premise, close
   the work unmerged, record the measurement, and re-plan around the data.
-- Stop immediately on: red CI that is not a known flake, a failed gate in a
-  rollout, any unauthorized live-mutation request, or a decision only the owner
-  can make.
+- Stop the affected phase on: red CI that is not a known flake, a failed gate in
+  a rollout, any unauthorized live-mutation request, or a decision only the
+  owner can make. Continue other authorized work that does not depend on it.
 
 ## Ledger
 

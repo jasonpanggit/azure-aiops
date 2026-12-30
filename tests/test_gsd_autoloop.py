@@ -92,8 +92,8 @@ def test_plan_validation_rejects_incomplete_unsafe_or_unapproved_phases():
 def test_offline_and_live_verification_requirements():
     offline = _phase()
     autoloop.validate_plan({"phases": [offline]})
-    with pytest.raises(autoloop.LoopError, match="live-verifiable"):
-        autoloop.validate_plan({"phases": [_phase(success_criteria=[offline["success_criteria"][0]])]})
+    # Offline-only work must not be forced to invent a live criterion that needs cloud authorization.
+    autoloop.validate_plan({"phases": [_phase(success_criteria=[offline["success_criteria"][0]])]})
     assert "[offline] alpha works offline" in autoloop.context_markdown("04", offline, "test")
     live = _phase(success_criteria=[{"description": "live evidence", "verification": "live"}])
     with pytest.raises(autoloop.LoopError, match="authorization reference"):
@@ -531,6 +531,146 @@ def test_check_phase_rejects_changes_to_seeded_plan_artifacts(tmp_path, monkeypa
         roadmap.write_text(content.replace(original, "changed", 1))
     with pytest.raises(autoloop.LoopError, match="seed incomplete or changed"):
         autoloop.check_phase(tmp_path, plan, "unit test", entry["phase"])
+
+
+def _commit(root: Path, message: str, *paths: str) -> None:
+    subprocess.run(["git", "-C", str(root), "add", *paths], check=True)
+    subprocess.run(
+        ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", message],
+        check=True,
+    )
+
+
+def _gate_phase(root: Path, *, gate: str = "blocking-human", review: str = "clean") -> Path:
+    _setup(root)
+    subprocess.run(["git", "init", "--quiet", str(root)], check=True)
+    directory = root / ".planning" / "phases" / "02.1-slice"
+    directory.mkdir()
+    (directory / "02.1-01-PLAN.md").write_text(f'<task type="checkpoint:human-verify" gate="{gate}">\n')
+    _commit(root, "chore: initial", "plan.json")
+    _commit(root, "docs(02.1): plan", ".planning")
+    (root / "code.py").write_text("x = 1\n")
+    _commit(root, "feat(02.1-01): code", "code.py")
+    (directory / "02.1-01-SUMMARY.md").write_text(
+        "---\nphase: 02.1\nstatus: complete\nkey-files:\n  modified:\n    - code.py\n---\nDone.\n"
+    )
+    (directory / "02.1-REVIEW.md").write_text(
+        "---\nfiles_reviewed_list:\n  - code.py\n"
+        f"findings:\n  critical: 0\n  warning: 0\n  info: 1\nstatus: {review}\n---\n"
+    )
+    if shutil.which("node"):
+        autoloop.record_review(root, directory / "02.1-REVIEW.md", "agent-1")
+    (directory / "02.1-VERIFICATION.md").write_text("---\nstatus: passed\n---\n")
+    _commit(root, "docs(02.1): review", ".planning")
+    return directory
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is required for gsd-tools")
+def test_gates_pass_only_with_protected_checkpoints_review_and_verification(tmp_path):
+    directory = _gate_phase(tmp_path)
+    (directory / "02.1-01-SUMMARY.md").unlink()
+    assert autoloop.check_gates(tmp_path, "2.1", "plan")["passed"]
+    (directory / "02.1-01-SUMMARY.md").write_text("Done.\n")
+    # GSD reports a verification older than the summaries as stale.
+    assert autoloop.check_gates(tmp_path, "2.1", "complete")["problems"] == ["phase verification status is stale"]
+    (directory / "02.1-VERIFICATION.md").write_text("---\nstatus: passed\nchecked: again\n---\n")
+    _commit(tmp_path, "docs(02.1): verify", ".planning")
+    # Commits scoped to other work are not part of this phase.
+    (tmp_path / "other.py").write_text("z = 1\n")
+    _commit(tmp_path, "fix(260920-abc): quick task", "other.py")
+    assert autoloop.check_gates(tmp_path, "2.1", "complete")["problems"] == []
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is required for gsd-tools")
+@pytest.mark.parametrize(
+    ("damage", "expected"),
+    [
+        ("auto-mode", "workflow.auto_advance must be false"),
+        ("auto-chain", "workflow._auto_chain_active must be false"),
+        ("hold", "recorded hold"),
+        ("auto-approved", "records an auto-approved checkpoint"),
+        ("no-summary", "has no summary"),
+        ("halted", "summary status is halted"),
+        ("unreviewed-file", "code review skips 1 changed file"),
+        ("blocker", "open critical or warning findings"),
+        ("no-findings", "records no critical and warning counts"),
+        ("partial-counts", "records no critical and warning counts"),
+        ("nested-status", "summary records a blocked result"),
+        ("review-fix-commit", "code review skips 1 changed file"),
+        ("uncommitted-receipt", "commit the review receipt"),
+        ("deletion-only", "mandatory code review is missing"),
+        ("no-receipt", "no record that a gsd-code-reviewer agent produced"),
+        ("edited-review", "code review was edited after the reviewer finished"),
+        ("no-review", "mandatory code review is missing"),
+        ("skipped-review", "code review status is skipped"),
+        ("stale-review", "code review is stale"),
+        ("unverified", "verification status is human_needed"),
+    ],
+)
+def test_completion_gate_fails_closed(tmp_path, damage, expected):
+    directory = _gate_phase(tmp_path, review="skipped" if damage == "skipped-review" else "clean")
+    if damage in {"auto-mode", "auto-chain"}:
+        flags = dict(autoloop.REQUIRED_WORKFLOW_FLAGS)
+        flags["auto_advance" if damage == "auto-mode" else "_auto_chain_active"] = True
+        (tmp_path / ".planning" / "config.json").write_text(json.dumps({"workflow": flags}))
+    elif damage == "hold":
+        with (tmp_path / ".planning" / "STATE.md").open("a") as state:
+            state.write("\n## Explicit Holds\n| 02.1 | owner hold |\n")
+    elif damage == "auto-approved":
+        (directory / "02.1-01-SUMMARY.md").write_text("⚡ Auto-approved checkpoint\n")
+    elif damage == "no-summary":
+        (directory / "02.1-01-SUMMARY.md").unlink()
+    elif damage == "halted":
+        (directory / "02.1-01-SUMMARY.md").write_text("---\nstatus: halted\n---\n")
+    elif damage == "nested-status":
+        (directory / "02.1-01-SUMMARY.md").write_text(
+            "---\ncoverage:\n  - id: live\n    verification:\n      - kind: live\n        status: blocked\n---\n"
+        )
+    elif damage == "review-fix-commit":
+        (tmp_path / "fix.py").write_text("y = 1\n")
+        _commit(tmp_path, "fix: review fix without a phase number", "fix.py")
+    elif damage == "deletion-only":
+        (directory / "02.1-REVIEW.md").unlink()
+        (tmp_path / "code.py").unlink()
+    elif damage == "uncommitted-receipt":
+        autoloop.record_review(tmp_path, directory / "02.1-REVIEW.md", "agent-2")
+    elif damage == "no-receipt":
+        (directory / "02.1-REVIEW-RECEIPT.json").unlink()
+    elif damage == "edited-review":
+        with (directory / "02.1-REVIEW.md").open("a") as review:
+            review.write("All resolved.\n")
+    elif damage == "unreviewed-file":
+        (tmp_path / "new.py").write_text("n = 1\n")
+    elif damage in {"blocker", "no-findings", "partial-counts"}:
+        review = directory / "02.1-REVIEW.md"
+        old, new = {
+            "blocker": ("  info: 1\n", "  info: 1\n  blocker: 1\n"),
+            "no-findings": ("findings:\n  critical: 0\n  warning: 0\n  info: 1\n", ""),
+            "partial-counts": ("  critical: 0\n  warning: 0\n", ""),
+        }[damage]
+        review.write_text(review.read_text().replace(old, new))
+    elif damage == "no-review":
+        (directory / "02.1-REVIEW.md").unlink()
+    elif damage == "stale-review":
+        (tmp_path / "code.py").write_text("x = 2\n")
+    elif damage == "unverified":
+        (directory / "02.1-VERIFICATION.md").write_text("---\nstatus: human_needed\n---\n")
+    result = autoloop.check_gates(tmp_path, "2.1", "complete")
+    assert not result["passed"]
+    assert any(expected in problem for problem in result["problems"]), result["problems"]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is required for gsd-tools")
+def test_plan_gate_rejects_an_auto_approvable_checkpoint(tmp_path):
+    directory = _gate_phase(tmp_path, gate="blocking")
+    # A halted plan still has checkpoints to run, so its summary must not exempt it.
+    (directory / "02.1-01-SUMMARY.md").write_text("---\nstatus: halted\n---\n")
+    with (tmp_path / ".planning" / "ROADMAP.md").open("a") as roadmap:
+        roadmap.write("\n### Phase 02.1: Slice\n\n**Execution hold:** interactive only.\n")
+    result = autoloop.check_gates(tmp_path, "2.1", "plan")
+    assert not result["passed"]
+    assert any("can be auto-approved" in problem for problem in result["problems"])
+    assert any("execution hold" in notice for notice in result["notices"])
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node is required for gsd-tools")
