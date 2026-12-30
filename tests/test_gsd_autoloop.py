@@ -542,7 +542,8 @@ def _commit(root: Path, message: str, *paths: str) -> None:
 
 
 def _git_run(root: Path, *args: str) -> None:
-    subprocess.run(["git", "-C", str(root), *args], check=True)
+    identity = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+    subprocess.run(["git", "-C", str(root), *identity, *args], check=True)
 
 
 def _gate_phase(root: Path, *, gate: str = "blocking-human", review: str = "clean") -> Path:
