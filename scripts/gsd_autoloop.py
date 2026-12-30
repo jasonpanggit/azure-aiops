@@ -886,8 +886,8 @@ def check_quick(root: Path, quick_id: str) -> dict[str, Any]:
             revisions = "HEAD"
         changed |= _reviewable(_changes(root, revisions, lambda scope: "-" not in scope, QUICK_WORK_SCOPE)) - {""}
     problems: list[str] = []
-    # Markdown under .github, src or infra steers agents or the product, so it is not just documentation.
-    if not all(name.endswith(".md") and not name.startswith((".github/", "src/", "infra/")) for name in changed):
+    # Other Markdown can steer agents or the product, so only these count as documentation.
+    if not all(name.endswith(".md") and (name.startswith("docs/") or Path(name).name == "README.md") for name in changed):
         present = {name for name in changed if (root / name).is_file()}
         review = directories[0] / f"{quick_id}-REVIEW.md"
         problems = _review_problems(root, review, present)

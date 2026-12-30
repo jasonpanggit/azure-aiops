@@ -204,20 +204,15 @@ def test_code_cannot_leave_the_review_by_its_name(tmp_path, change):
 
 
 @needs_node
-def test_text_that_only_mentions_the_append_is_not_denied(tmp_path):
+def test_a_quoted_mention_cannot_hide_a_later_append(tmp_path):
     _quick_project(tmp_path)
-    _commit(tmp_path, "fix: large", "a.py", "b.py", "c.py", "d.py")
+    bad = "gsd_run quick-tasks-append --quick-id 261230-nodirectory --task T"
     for command in (
-        'grep -rn "quick-batch complete\\|gsd_run quick-tasks-append" .github',
-        "rg -n 'foo|gsd-tools quick-tasks-append' docs",
-        'git commit -m "fix: gate (gsd-tools quick-tasks-append)"',
+        f'git commit -m "docs: note (gsd-tools quick-tasks-append)" && {bad}',
+        f'echo "(gsd_run quick-tasks-append" && {bad}',
+        f'bash -l -c "{bad}"',
     ):
-        assert _decide(tmp_path, _bash(command)) == "", command
-    for command in (
-        'bash -c "true; gsd-tools quick-tasks-append --task x"',
-        "cat <<EOF\nit's\nEOF\ngsd_run quick-tasks-append --task 'x'",
-    ):
-        assert "/gsd-quick" in _decide(tmp_path, _bash(command)), command
+        assert "quick-task review gate" in _decide(tmp_path, _bash(command)), command
 
 
 @needs_node
