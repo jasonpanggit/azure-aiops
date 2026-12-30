@@ -100,6 +100,8 @@ def test_silver_patch_queries_keep_only_the_latest_attempt_of_each_update() -> N
         ("KB3", "installation_failed", "2026-09-13T02:00:00Z"),
         ("KB4", "installation_failed", "2026-09-13T01:00:00Z"),
         ("KB4", "installed", "2026-09-13T01:00:00Z"),
+        ("KB5", "installation_failed", "2026-09-13T01:00:00Z"),
+        ("KB5", "installation_failed", "2026-09-13T01:00:00Z"),
     ]
     database = sqlite3.connect(":memory:")
     database.execute("ATTACH ':memory:' AS dbo")
@@ -107,21 +109,24 @@ def test_silver_patch_queries_keep_only_the_latest_attempt_of_each_update() -> N
     for index, (kb, status, modified) in enumerate(attempts):
         database.execute(
             f"INSERT INTO dbo.silver_patch_snapshot_findings VALUES ({', '.join('?' * len(columns))})",
-            ("tenant-1", "sub-1", "connection-1", "run-1", f"row-{index}", "/vm-1", kb, status, modified,
+            ("tenant-1", "sub-1", "connection-1", "run-1", f"row-{9 - index}", "/vm-1", kb, status, modified,
              "critical", f"Update {kb}", "2026-09-14T00:00:00Z"),
         )
 
     rows = database.execute(
-        f"{scoped} SELECT [weakness_id], [source_state], [active] FROM [scoped] ORDER BY [weakness_id]",
+        f"{scoped} SELECT [weakness_id], [source_state], [active], [fact_id] FROM [scoped] ORDER BY [weakness_id]",
         compiled.parameters,
     ).fetchall()
 
-    assert rows == [
+    assert [row[:3] for row in rows] == [
         ("KB1", "missing", 1),
         ("KB2", "installed", 0),
         ("KB3", "installation_failed", 1),
         ("KB4", "installed", 0),
+        ("KB5", "installation_failed", 1),
     ]
+    # Tied rows resolve the same way every time, so counts, facets and pages agree.
+    assert rows[-1][3] == "row-1"
 
 
 def test_silver_patch_projection_derives_finding_title_from_update_name() -> None:

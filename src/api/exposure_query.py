@@ -2325,6 +2325,7 @@ def _latest_silver_patch_sql(table: str, where_sql: str) -> str:
     """A source holding one row per update: a scan can hold a failed attempt and a later success.
 
     Same order as the publication rule: an unknown time first, then the newest, then ``installed``.
+    ``resource_id`` settles exact ties, so separate queries pick the same row.
     """
     return (
         "(SELECT [resource_id], [connection_id], [target_resource_id], [kb_id], [status], [severity], "
@@ -2332,7 +2333,7 @@ def _latest_silver_patch_sql(table: str, where_sql: str) -> str:
         "PARTITION BY [subscription_id], [connection_id], LOWER([target_resource_id]), UPPER([kb_id]) "
         "ORDER BY CASE WHEN NULLIF([last_modified], '') IS NULL THEN 0 ELSE 1 END, "
         "TRY_CONVERT(datetimeoffset, NULLIF([last_modified], '')) DESC, "
-        "CASE WHEN LOWER([status]) = 'installed' THEN 0 ELSE 1 END) AS [update_rank] "
+        "CASE WHEN LOWER([status]) = 'installed' THEN 0 ELSE 1 END, [resource_id]) AS [update_rank] "
         f"FROM {table} WHERE {where_sql}) AS [updates]"
     )
 
