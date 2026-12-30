@@ -169,8 +169,12 @@ Ontology and Foundry agents. Architectural principles are in `ARCHITECTURE.md`.
   fi
   ```
 
-  If `AZMCP` is unset, stop and report. Do not substitute `npx @azure/mcp@latest`, a different version, identity or
-  authentication mechanism, and do not install or upgrade it, without authorization.
+- If the approved Azure MCP CLI is unavailable or fails validation (`AZMCP` unset), stop the affected Azure MCP
+  operation and report the specific limitation. Do not substitute `npx @azure/mcp@latest` or an unauthorized version,
+  identity or authentication mechanism, and do not install or upgrade it without authorization. Use an
+  already-authorized alternative only where this tooling policy permits it.
+- Continue unaffected repository discovery, local implementation, testing and other authorized work. Azure MCP
+  unavailability blocks a task only when objective evidence shows the affected operation is necessary to complete it.
 - Prefer Azure MCP (through that CLI) for Azure best-practice guidance, documentation lookup, resource inspection,
   diagnostics and other supported read-only operations.
 - The CLI mirrors the MCP tool's `command`/`parameters` shape as flags. Run `"$AZMCP" <namespace> <command> --help` to
