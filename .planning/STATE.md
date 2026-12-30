@@ -4,10 +4,10 @@ milestone: v1.0
 current_plan: Phase 4 milestone target; Phase 03.7 dev work closed, release gates open
 status: in_progress
 stopped_at: Phase 4 context captured; offline implementation authorized after verified Git integration. Phase 3 remains human_needed for live UAT.
-last_updated: "2026-12-30T09:41:14.270Z"
+last_updated: "2026-12-30T14:05:40.062Z"
 last_activity: 2026-12-30
 last_activity_desc: "Completed quick task 260920-f9f: required-first provider startup ordering with fail-closed readiness"
-state_head: 2e51c8bbeaa9fc23c18e8a6d237106ecff6d5969
+state_head: 2054760bb7e094847b71679fc6c625a348f4397c
 progress:
   total_phases: 24
   completed_phases: 11
@@ -58,10 +58,11 @@ checkpoint; one single-phase trial does not show that a blocker stops only the a
 work. The `aiops-autoloop` dispatch hold stays.
 
 **Closure (owner, 2026-12-30):** this work is not closed on offline results. The patch
-closure fix (261230-kbu) and the cost figure fix (quick task 261230-szu, on branch
-`jasonpanggit-fix-dropped-cost-figures-f9d`) still need to be built, deployed and tested
-in Azure, with the results bound to the deployed image and revision. This records the
-requirement only; it authorizes no live action.
+closure fix (261230-kbu) and the cost figure fix (quick task 261230-szu) still need to be
+built, deployed and tested in Azure, with the results bound to the deployed image and
+revision. This records the requirement only; it authorizes no live action. Before that
+run, note that the cost query groups by three fields where the Query API documents two
+(see the 261230-szu summary).
 
 **Publication refresh (2026-12-30, closed):** inventory is current (151 of 151
 resources served) and the Exposure history is current (14 reported image findings
@@ -260,8 +261,9 @@ No native Fabric definition, schedule, active pointer or gate was changed.
 | 261223-lh8 | Implemented preview-bound single-operator remediation with durable rationale and an offline evidence-review package; visual review and live verification remain pending. | 2026-12-23 | 353c458fa | Needs Review | [261223-lh8-implement-single-operator-remediation-wi](./quick/261223-lh8-implement-single-operator-remediation-wi/) |
 | 261230-kbu | Close patch findings that left the latest complete patch scan in the Exposure projection (offline; live publication pending owner authorization) | 2026-12-30 | 53e235fa7 | Needs Review | [261230-kbu-close-patch-findings-that-left-the-lates](./quick/261230-kbu-close-patch-findings-that-left-the-lates/) |
 | 261230-mom | Require a receipted independent review before a quick task is listed (offline) | 2026-12-30 | 2e51c8bbe | Verified | [261230-mom-enforce-independent-review-receipts-for-](./quick/261230-mom-enforce-independent-review-receipts-for-/) |
+| 261230-szu | Stop dropping cost figures on inventory publication (offline; not run live) | 2026-12-30 | 2054760bb | Needs Review | [261230-szu-fix-cost-figures-dropped-on-inventory-pu](./quick/261230-szu-fix-cost-figures-dropped-on-inventory-pu/) |
 
-Last activity: 2026-12-30 - Completed quick tasks 261230-kbu (Exposure patch closure; live publication pending) and 261230-mom (receipted review before a quick task is listed); both offline
+Last activity: 2026-12-30 - Completed quick task 261230-szu: stop dropping cost figures on inventory publication (offline; not run live)
 
 ## Performance Metrics
 
