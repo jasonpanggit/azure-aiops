@@ -13,6 +13,7 @@ from intelligence.vulnerability.exposure_projection import (
     ExposureTemporalProjection,
     aum_legacy_retirement_coverage,
     build_temporal_projection,
+    pending_patch_findings,
     project_exposure_gold,
 )
 from intelligence.vulnerability.exposure_provenance import ExposureProvenanceIndex
@@ -2592,14 +2593,11 @@ def _authoritative_aum_snapshot_contract(
         return frozenset(), frozenset(), frozenset()
 
     active_keys: set[tuple[str, str, str, str]] = set()
-    for row in datasets.get("silver_patch_snapshot_findings", ()):
+    for row in pending_patch_findings(datasets.get("silver_patch_snapshot_findings", ())):
         scope = _patch_snapshot_scope(row)
         if scope not in authoritative_scopes:
             continue
         if str(row.get("ingestion_run_id") or "") != generation_by_scope[scope]:
-            continue
-        status = str(row.get("status") or "").strip().casefold()
-        if status not in {"missing", "installation_failed", "failed"}:
             continue
         target_id = str(row.get("target_resource_id") or "").strip()
         weakness_id = str(row.get("kb_id") or "").strip()

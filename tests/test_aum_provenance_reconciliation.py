@@ -178,6 +178,38 @@ def _gold_datasets(
     }
 
 
+def test_a_later_successful_install_is_not_counted_as_pending() -> None:
+    generation = "generation-current"
+    attempts = [
+        ("KB1", "missing", "2026-09-13T01:00:00Z"),
+        ("KB2", "installation_failed", "2026-09-13T01:00:00Z"),
+        ("KB2", "installation_failed", "2026-09-13T02:00:00Z"),
+        ("KB2", "installed", "2026-09-13T03:00:00Z"),
+        ("KB3", "installed", "2026-09-13T01:00:00Z"),
+        ("KB3", "installation_failed", "2026-09-13T02:00:00Z"),
+        ("KB4", "missing", "2026-09-13T01:00:00Z"),
+        ("KB4", "installed", "2026-09-13T02:00:00Z"),
+    ]
+    findings = [
+        {
+            **_finding(kb, "demo", generation=generation, observed_at=at),
+            "resource_id": f"finding://demo/{kb}/{index}",
+            "status": status,
+        }
+        for index, (kb, status, at) in enumerate(attempts)
+    ]
+    datasets = _snapshot("demo", generation=generation, findings=findings)
+    materialized = materialize_temporal_exposure_tables(
+        temporal_products_from_legacy(datasets, generation_id=generation, ingested_at=PROJECTED_AT)
+    )
+    gold_datasets = _gold_datasets(datasets, materialized)
+
+    projection = project_exposure_gold(gold_datasets, generation_id="gold-current", projected_at=PROJECTED_AT)
+
+    reconcile_exposure_gold(gold_datasets, projection)  # raises when the check and the view disagree
+    assert {fact["weakness_id"] for fact in projection.facts if fact["active"]} == {"KB1", "KB3"}
+
+
 def test_complete_snapshot_reconciles_five_to_one_and_keeps_history() -> None:
     historical = _historical_five()
     historical_by_id = {
