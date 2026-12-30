@@ -146,6 +146,20 @@ def _append(arguments: str = f'--quick-id "{QUICK}" --slug "slice" --task "Title
     return _bash(f"gsd_run quick-tasks-append {arguments}")
 
 
+def _reviewed(root: Path, task: Path, *files: str, depth: str = "standard") -> None:
+    """A reviewer run over ``files``, receipted by the hooks and committed."""
+    run = {"cwd": str(root), "sessionId": "s1", "agentName": "gsd-code-reviewer", "agentId": "a1"}
+    hooks.handle("subagentStart", run)
+    listed = "".join(f"  - {name}\n" for name in files)
+    (task / f"{QUICK}-REVIEW.md").write_text(
+        f"---\ndepth: {depth}\nfiles_reviewed_list:\n{listed}"
+        "status: clean\nfindings:\n  critical: 0\n  warning: 0\n---\n"
+    )
+    hooks.handle("subagentStop", {**run, "response": f"Wrote {QUICK}-REVIEW.md"})
+    _git(root, "add", ".planning/quick")
+    _git(root, "commit", "-qm", f"docs({QUICK}): review")
+
+
 @needs_node
 def test_a_quick_task_is_listed_only_after_a_receipted_review(tmp_path):
     task = _quick_project(tmp_path)
@@ -153,17 +167,57 @@ def test_a_quick_task_is_listed_only_after_a_receipted_review(tmp_path):
     _commit(tmp_path, "fix(261230-zzz): another task", "other.py")
     _commit(tmp_path, "docs(quick-261230-zzz): another task", "another.py")
     assert f"mandatory code review is missing ({QUICK}-REVIEW.md)" in _decide(tmp_path, _append())
-    run = {"cwd": str(tmp_path), "sessionId": "s1", "agentName": "gsd-code-reviewer", "agentId": "a1"}
-    hooks.handle("subagentStart", run)
-    (task / f"{QUICK}-REVIEW.md").write_text(
-        "---\nfiles_reviewed_list:\n  - code.py\nstatus: clean\nfindings:\n  critical: 0\n  warning: 0\n---\n"
-    )
-    hooks.handle("subagentStop", {**run, "response": f"Wrote {QUICK}-REVIEW.md"})
-    _git(tmp_path, "add", ".planning/quick")
-    _git(tmp_path, "commit", "-qm", f"docs({QUICK}): review")
+    _reviewed(tmp_path, task, "code.py", depth="quick")
+    assert "depth standard or deep" in _decide(tmp_path, _append())
+    _reviewed(tmp_path, task, "code.py")
     assert _decide(tmp_path, _append()) == ""
     assigned = f'quick_id={QUICK}\ngsd_run quick-tasks-append --quick-id "${{quick_id}}" --task "Title"'
     assert _decide(tmp_path, _bash(assigned)) == ""
+    reassigned = f"q={QUICK}; q=261230-zzz; gsd_run quick-tasks-append --quick-id $q"
+    assert "no literal --quick-id" in _decide(tmp_path, _bash(reassigned))
+
+
+@needs_node
+def test_a_stray_file_cannot_hide_unmerged_phase_code(tmp_path):
+    _quick_project(tmp_path)
+    _commit(tmp_path, "fix(03.7): code", "code.py")
+    (tmp_path / "stray.md").write_text("note\n")
+    assert "mandatory code review is missing" in _decide(tmp_path, _append())
+
+
+@needs_node
+@pytest.mark.parametrize("change", ["renamed-to-markdown", "non-ascii-name", "runtime-prompt"])
+def test_code_cannot_leave_the_review_by_its_name(tmp_path, change):
+    task = _quick_project(tmp_path)
+    if change == "renamed-to-markdown":
+        _commit(tmp_path, "feat(261230-zzz): earlier", "code.py")
+        _git(tmp_path, "mv", "code.py", "notes.md")
+        _git(tmp_path, "commit", "-qm", f"refactor({QUICK}): move")
+        assert "mandatory code review is missing" in _decide(tmp_path, _append())
+    elif change == "runtime-prompt":
+        _commit(tmp_path, f"fix({QUICK}): prompt", "src/agents/prompts/curator.md")
+        assert "mandatory code review is missing" in _decide(tmp_path, _append())
+    else:
+        _commit(tmp_path, f"fix({QUICK}): code", "café.py")
+        _reviewed(tmp_path, task)
+        assert "skips 1 changed file(s): café.py" in _decide(tmp_path, _append())
+
+
+@needs_node
+def test_text_that_only_mentions_the_append_is_not_denied(tmp_path):
+    _quick_project(tmp_path)
+    _commit(tmp_path, "fix: large", "a.py", "b.py", "c.py", "d.py")
+    for command in (
+        'grep -rn "quick-batch complete\\|gsd_run quick-tasks-append" .github',
+        "rg -n 'foo|gsd-tools quick-tasks-append' docs",
+        'git commit -m "fix: gate (gsd-tools quick-tasks-append)"',
+    ):
+        assert _decide(tmp_path, _bash(command)) == "", command
+    for command in (
+        'bash -c "true; gsd-tools quick-tasks-append --task x"',
+        "cat <<EOF\nit's\nEOF\ngsd_run quick-tasks-append --task 'x'",
+    ):
+        assert "/gsd-quick" in _decide(tmp_path, _bash(command)), command
 
 
 @needs_node

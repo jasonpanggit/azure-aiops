@@ -66,6 +66,14 @@ def newly_completed(before: str, after: str) -> list[str]:
     return sorted(set(COMPLETED.findall(after)) - set(COMPLETED.findall(before)))
 
 
+def test_only_listed_quick_ids_are_read_from_state():
+    state = (
+        "| 261230-out | before the section |\n### Quick Tasks Completed\n\n"
+        "| # | Description |\n|---|---|\n| 261230-abc | task |\n| 7 | fast task |\n\n## Next\n| 261230-zzz | x |\n"
+    )
+    assert listed_quick_tasks(state) == {"261230-abc"}
+
+
 def test_only_new_completion_marks_are_checked():
     before = "- [x] **Phase 1: A**\n- [ ] **Phase 2: B**\n- [ ] **Phase 3.7: C**\n"
     after = "- [x] **Phase 1: A**\n  * [X] __Phase 2: B__\n- [ ] **Phase 3.7: C**\n"

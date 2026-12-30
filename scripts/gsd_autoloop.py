@@ -161,7 +161,10 @@ def preflight(root: Path) -> dict[str, Any]:
 
 def _git(root: Path, *args: str) -> str:
     try:
-        completed = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, check=False)
+        # quotePath off: a quoted non-ASCII name matches no file and would escape review.
+        completed = subprocess.run(
+            ["git", "-C", str(root), "-c", "core.quotePath=false", *args], capture_output=True, text=True, check=False
+        )
     except OSError as error:
         raise LoopError(f"git {' '.join(args)} failed: {error}") from error
     if completed.returncode:
@@ -660,9 +663,14 @@ QUICK_ID = re.compile(r"\d{6}-[a-z0-9]+")
 
 
 def _changes(
-    root: Path, revisions: str | None, counts: Callable[[str], bool], pattern: re.Pattern[str] = WORK_SCOPE
+    root: Path,
+    revisions: str | None,
+    counts: Callable[[str], bool],
+    pattern: re.Pattern[str] = WORK_SCOPE,
+    *,
+    worktree: bool = True,
 ) -> set[str]:
-    """Files changed by the commits in ``revisions``, plus uncommitted and untracked files.
+    """Files changed by the commits in ``revisions``, plus uncommitted and untracked files when ``worktree``.
 
     A scoped commit counts when ``counts`` accepts its scope. An unscoped commit counts while it is
     not yet on ``origin/main``.
@@ -674,7 +682,7 @@ def _changes(
             unmerged: set[str] | None = set(_git(root, "rev-list", "origin/main..HEAD").split())
         except LoopError:
             unmerged = None
-        history = _git(root, "log", "--no-merges", "--format=%x01%H %s", "--name-only", revisions)
+        history = _git(root, "log", "--no-merges", "--no-renames", "--format=%x01%H %s", "--name-only", revisions)
         for commit in history.split("\x01")[1:]:
             header, *files = commit.splitlines()
             sha, _, subject = header.partition(" ")
@@ -685,8 +693,9 @@ def _changes(
             elif unmerged is not None and sha not in unmerged:
                 continue
             names.update(files)
-    names.update(_git(root, "diff", "--name-only", "HEAD").splitlines())
-    names.update(_git(root, "ls-files", "--others", "--exclude-standard").splitlines())
+    if worktree:
+        names.update(_git(root, "diff", "--no-renames", "--name-only", "HEAD").splitlines())
+        names.update(_git(root, "ls-files", "--others", "--exclude-standard").splitlines())
     return names
 
 
@@ -864,19 +873,28 @@ def check_quick(root: Path, quick_id: str) -> dict[str, Any]:
     if len(directories) != 1:
         raise LoopError(f"quick task {quick_id} does not have exactly one task directory")
     # git log puts a blank line between each subject and its files, hence the empty name to drop.
-    changed = _reviewable(_changes(root, "HEAD", lambda scope: scope == quick_id, QUICK_WORK_SCOPE)) - {""}
-    if not changed:
-        # Nothing is attributed to this task: unmerged phase commits must not pass unreviewed under its name.
+    def own(scope: str) -> bool:
+        return scope == quick_id
+
+    changed = _reviewable(_changes(root, "HEAD", own, QUICK_WORK_SCOPE)) - {""}
+    if not _reviewable(_changes(root, "HEAD", own, QUICK_WORK_SCOPE, worktree=False)) - {""}:
+        # No commit is attributed to this task: unmerged phase commits must not pass unreviewed under its name.
         try:
             _git(root, "rev-parse", "--verify", "--quiet", "origin/main")
             revisions = "origin/main..HEAD"
         except LoopError:
             revisions = "HEAD"
-        changed = _reviewable(_changes(root, revisions, lambda scope: "-" not in scope, QUICK_WORK_SCOPE)) - {""}
+        changed |= _reviewable(_changes(root, revisions, lambda scope: "-" not in scope, QUICK_WORK_SCOPE)) - {""}
     problems: list[str] = []
-    if not all(name.endswith(".md") and not name.startswith(".github/") for name in changed):
+    # Markdown under .github, src or infra steers agents or the product, so it is not just documentation.
+    if not all(name.endswith(".md") and not name.startswith((".github/", "src/", "infra/")) for name in changed):
         present = {name for name in changed if (root / name).is_file()}
-        problems = _review_problems(root, directories[0] / f"{quick_id}-REVIEW.md", present)
+        review = directories[0] / f"{quick_id}-REVIEW.md"
+        problems = _review_problems(root, review, present)
+        if review.is_file():
+            depth = _query(root, "frontmatter", "get", str(review.relative_to(root))).get("depth")
+            if depth not in {"standard", "deep"}:
+                problems.append("quick-task code review must be depth standard or deep")
     return {"quick": quick_id, "passed": not problems, "problems": problems}
 
 

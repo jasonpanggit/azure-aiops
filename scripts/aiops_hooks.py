@@ -38,6 +38,7 @@ EXECUTE = re.compile(GSD_CALL + r"init[ .]execute-phase\b([^\n;|&]*)")
 COMPLETE = re.compile(GSD_CALL + r"phase[ .]complete\b([^\n;|&]*)")
 # Quoted strings and escapes are skipped whole, so a separator inside --task cannot hide a later --quick-id.
 APPEND = re.compile(GSD_CALL + r"quick-tasks-append\b((?:\"(?:\\[\s\S]|[^\"\\])*\"|'[^']*'|\\[\s\S]|[^\n;|&\"'\\])*)")
+QUOTED = re.compile(r"'[^']*'|\"(?:\\[\s\S]|[^\"\\])*\"|\\[\s\S]")
 AUTO_MODE = re.compile(GSD_CALL + r"config-set\s+workflow\.(?:auto_advance|_auto_chain_active)\s+[\"']?true\b")
 
 
@@ -81,10 +82,18 @@ def _quick_ids(arguments: str, command: str) -> list[str]:
         value = value.rstrip(")")
         variable = re.fullmatch(r"\$\{?([A-Za-z_]\w*)\}?", value)
         if variable:
-            assigned = re.search(rf"\b{variable.group(1)}=[\"']?(\d{{6}}-[a-z0-9]+)(?![\w-])", command)
-            value = assigned.group(1) if assigned else ""
+            # Every assignment must agree, or the hook could check a different task than the shell appends.
+            assigned = set(re.findall(rf"\b{variable.group(1)}=[\"']?([^\s\"';&|)]*)", command))
+            value = assigned.pop() if len(assigned) == 1 else ""
         ids.append(value if gsd_autoloop.QUICK_ID.fullmatch(value) else "")
     return ids
+
+
+def _quoted_mention(command: str, match: re.Match[str]) -> bool:
+    """Whether the match is only text inside a quoted argument. When unsure, it is not."""
+    if re.search(r"<<|#|`|\$\(|\$'|\b(?:eval|xargs|sh\s+-\w*c|bash\s+-\w*c|zsh\s+-\w*c)\b", command):
+        return False
+    return any(span.start() < match.start() < span.end() for span in QUOTED.finditer(command))
 
 
 def _quick_gate(root: Path, arguments: str, command: str) -> str | None:
@@ -125,6 +134,8 @@ def deny_reason(root: Path, tool: str, args: dict[str, Any]) -> str | None:
                 if reason:
                     return reason
         for match in APPEND.finditer(command):
+            if _quoted_mention(command, match):
+                continue
             reason = _quick_gate(root, match.group(1), command)
             if reason:
                 return reason
