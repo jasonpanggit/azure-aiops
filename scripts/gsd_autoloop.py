@@ -163,7 +163,8 @@ def _git(root: Path, *args: str) -> str:
     try:
         # quotePath off: a quoted non-ASCII name matches no file and would escape review.
         # showSignature off: signature text on stdout would be read as file names.
-        options = ("-c", "core.quotePath=false", "-c", "log.showSignature=false")
+        # follow off: with one plan file it can lose the commit that added the plan.
+        options = ("-c", "core.quotePath=false", "-c", "log.showSignature=false", "-c", "log.follow=false")
         completed = subprocess.run(
             ["git", "-C", str(root), *options, *args], capture_output=True, text=True, check=False
         )
@@ -790,7 +791,13 @@ def _receipt_problems(root: Path, review: Path, changed_sources: set[str]) -> li
     receipt = json.loads(path.read_text(encoding="utf-8"))
     reviewed = receipt.get("files") or {}
     problems = []
-    if _git(root, "status", "--porcelain", "--", str(path.relative_to(root))):
+    # Compare with HEAD: `git status` stays silent about an untracked receipt under some settings.
+    name = path.relative_to(root).as_posix()
+    try:
+        committed = _git(root, "rev-parse", f"HEAD:{name}")
+    except LoopError:
+        committed = None
+    if committed != _blobs(root, [name])[0]:
         problems.append("commit the review receipt with the review, so CI can check it")
     if receipt.get("review") != _blobs(root, [str(review.relative_to(root))])[0]:
         problems.append("code review was edited after the reviewer finished")

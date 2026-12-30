@@ -117,8 +117,9 @@ def _quick_gate(root: Path, arguments: str, command: str) -> str | None:
     try:
         if "--quick-id" not in command:
             # fast.md's rule: without a quick task, and so without a review, only a trivial change.
+            # Name the merge format: with -m, the log.diffMerges setting decides it and can empty the list.
             names = gsd_autoloop._git(
-                root, "log", "-1", "-m", "--first-parent", "--format=", "--name-only", "HEAD"
+                root, "log", "-1", "--first-parent", "--diff-merges=first-parent", "--format=", "--name-only", "HEAD"
             ).splitlines()
             if len(gsd_autoloop._reviewable(filter(None, names))) <= 3:
                 return None

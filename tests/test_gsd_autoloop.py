@@ -541,6 +541,10 @@ def _commit(root: Path, message: str, *paths: str) -> None:
     )
 
 
+def _git_run(root: Path, *args: str) -> None:
+    subprocess.run(["git", "-C", str(root), *args], check=True)
+
+
 def _gate_phase(root: Path, *, gate: str = "blocking-human", review: str = "clean") -> Path:
     _setup(root)
     subprocess.run(["git", "init", "--quiet", str(root)], check=True)
@@ -598,6 +602,8 @@ def test_gates_pass_only_with_protected_checkpoints_review_and_verification(tmp_
         ("nested-status", "summary records a blocked result"),
         ("review-fix-commit", "code review skips 1 changed file"),
         ("uncommitted-receipt", "commit the review receipt"),
+        ("hidden-receipt", "commit the review receipt"),
+        ("followed-plan", "code review skips"),
         ("deletion-only", "mandatory code review is missing"),
         ("no-receipt", "no record that a gsd-code-reviewer agent produced"),
         ("edited-review", "code review was edited after the reviewer finished"),
@@ -634,6 +640,17 @@ def test_completion_gate_fails_closed(tmp_path, damage, expected):
         (tmp_path / "code.py").unlink()
     elif damage == "uncommitted-receipt":
         autoloop.record_review(tmp_path, directory / "02.1-REVIEW.md", "agent-2")
+    elif damage == "hidden-receipt":  # never committed, with a setting that keeps status quiet about it
+        _git_run(tmp_path, "rm", "--quiet", "--cached", ".planning/phases/02.1-slice/02.1-REVIEW-RECEIPT.json")
+        _git_run(tmp_path, "commit", "--quiet", "-m", "chore: drop receipt")
+        _git_run(tmp_path, "config", "status.showUntrackedFiles", "no")
+    elif damage == "followed-plan":  # a renumbered single plan, which log.follow reports as never added
+        _git_run(tmp_path, "config", "log.follow", "true")
+        for kind in ("PLAN", "SUMMARY"):
+            (directory / f"02.1-01-{kind}.md").rename(directory / f"02.1-02-{kind}.md")
+        _commit(tmp_path, "docs(02.1): renumber", ".planning")
+        (tmp_path / "fix.py").write_text("y = 1\n")
+        _commit(tmp_path, "fix(02.1): review fix", "fix.py")
     elif damage == "no-receipt":
         (directory / "02.1-REVIEW-RECEIPT.json").unlink()
     elif damage == "edited-review":

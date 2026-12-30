@@ -491,6 +491,17 @@ def test_signature_output_is_not_read_as_a_file(tmp_path):
 
 
 @needs_node
+def test_a_merge_setting_does_not_empty_the_trivial_change_limit(tmp_path):
+    _quick_project(tmp_path)
+    _git(tmp_path, "checkout", "-qb", "side")
+    _commit(tmp_path, "fix: four", "a.py", "b.py", "c.py", "d.py")
+    _git(tmp_path, "checkout", "-qb", "work", "origin/main")
+    _git(tmp_path, "merge", "-q", "--no-ff", "side")
+    _git(tmp_path, "config", "log.diffMerges", "off")
+    assert "/gsd-quick" in _decide(tmp_path, _append('--task "Title"'))
+
+
+@needs_node
 def test_the_quick_id_must_be_read_literally_from_the_append(tmp_path):
     _quick_project(tmp_path)  # nothing changed, so the task itself passes: only the arguments decide
     for arguments in (
