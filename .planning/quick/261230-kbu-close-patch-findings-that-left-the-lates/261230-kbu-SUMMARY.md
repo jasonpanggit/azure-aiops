@@ -186,6 +186,8 @@ The owner authorized building `da23dc0a9`, deploying it to the dev publication j
   list of pending keys, counted any failed attempt as pending.
 - Follow-up: one shared rule, `pending_patch_findings`, now decides it in all three places. A read-only replay of the
   whole reconciliation on the live tables passed with this code. It has not been deployed or run.
+- The review found the same mistake in the API's Patch priorities and provenance queries over the scan rows. Both now
+  keep only the latest attempt of each update. That part needs an API deployment, which is not authorized yet.
 
 ## Self-Check: PASSED
 

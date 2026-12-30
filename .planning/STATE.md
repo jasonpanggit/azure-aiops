@@ -65,7 +65,9 @@ revision. This records the requirement only; it authorizes no live action.
 **First live run (2026-12-31):** cost figures are confirmed in dev (5,195 rows including
 30 December, no duplicates). The Exposure view was **not** rebuilt: the stale findings are
 closed, but the check counted a failed-then-installed update as pending. A follow-up to
-261230-kbu fixes that and passed a read-only replay; it is not yet deployed.
+261230-kbu fixes that and passed a read-only replay; it is not yet deployed. Still to do,
+each needing owner authorization: merge it, rebuild, redeploy the publication job and run
+it once; and deploy the API for the matching Patch priorities fix.
 
 **Publication refresh (2026-12-30, closed):** inventory is current (151 of 151
 resources served) and the Exposure history is current (14 reported image findings
