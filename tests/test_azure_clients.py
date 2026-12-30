@@ -14,6 +14,7 @@ import requests
 from azure.core.exceptions import ClientAuthenticationError
 from azure.core.pipeline.transport import RequestsTransport
 from azure.identity import ClientSecretCredential
+from test_service import FIXTURE, FakeSource
 from urllib3.response import HTTPResponse
 
 from intelligence.vulnerability.acquisition import (
@@ -32,6 +33,7 @@ from onboarding.azure_clients import (
     CommandResult,
 )
 from onboarding.config import ConnectorConfig
+from onboarding.ingestion_service import IngestionService
 from onboarding.paths import connection_dataset_root
 from onboarding.query_catalog import QuerySpec
 from ontology.subscription_connection import SubscriptionConnection
@@ -885,6 +887,66 @@ def test_cost_management_retry_honours_vendor_ratelimit_header() -> None:
     ).query_actual_costs(["sub-1"])
 
     assert sleeps == [7.0]
+
+
+class _CostCredential:
+    def get_token(self, scope: str):
+        return SimpleNamespace(token="connection-token")
+
+
+def _cost_body(*amounts: float, next_link: str | None = None, subscription: str = "sub-1") -> dict:
+    """A Cost Management 2023-11-01 query response, shaped on the official schema."""
+    resource_id = (
+        f"/subscriptions/{subscription}/resourceGroups/rg-prod/providers/"
+        "Microsoft.Compute/virtualMachines/vm-prod"
+    )
+    return {
+        "properties": {
+            "nextLink": next_link,
+            "columns": [
+                {"name": "PreTaxCost", "type": "Number"},
+                {"name": "UsageDate", "type": "Number"},
+                {"name": "ResourceId", "type": "String"},
+                {"name": "ResourceGroupName", "type": "String"},
+                {"name": "ServiceName", "type": "String"},
+                {"name": "Currency", "type": "String"},
+            ],
+            "rows": [
+                [amount, 20260816, resource_id, "rg-prod", "Virtual Machines", "AUD"]
+                for amount in amounts
+            ],
+        }
+    }
+
+
+def test_ingestion_publishes_rows_from_the_real_cost_source(tmp_path) -> None:
+    cost_source = discovery_source.CostActualsSource(
+        AzureCostManagementClient(
+            _CostCredential(),
+            requester=lambda method, url, **kwargs: httpx.Response(200, json=_cost_body(42.5)),
+        )
+    )
+
+    manifest = IngestionService(
+        ConnectorConfig(
+            output_dir=tmp_path,
+            subscriptions=("sub-1",),
+            cost_management_lookback_days=7,
+        ),
+        source=FakeSource(json.loads(FIXTURE.read_text())),
+        cost_source=cost_source,
+        clock=lambda: datetime(2026, 8, 17, 1, tzinfo=UTC),
+    ).run()
+
+    proof = manifest["ontologyInventory"]["cost"]
+    assert proof["status"] == "complete"
+    assert proof["verified_scope"] == ["sub-1"]
+    assert proof["failed_scope"] == []
+    rows = [
+        json.loads(line)
+        for line in (tmp_path / "current/entities/CostActual.jsonl").read_text().splitlines()
+    ]
+    assert [(row["cost"], row["usageDate"]) for row in rows] == [(42.5, "2026-08-16")]
 
 
 def test_monitor_metrics_client_returns_latest_average_per_metric() -> None:

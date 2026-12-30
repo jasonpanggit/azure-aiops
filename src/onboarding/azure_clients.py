@@ -934,6 +934,24 @@ class AzureCostManagementClient:
         end: datetime | None = None,
         lookback: timedelta = timedelta(days=30),
     ) -> list[dict[str, Any]]:
+        result = self.query_actual_costs_with_status(
+            subscription_ids, end=end, lookback=lookback
+        )
+        if result.failed_subscriptions and not result.completed_subscriptions:
+            raise RuntimeError(
+                "Cost Management query failed for every subscription in scope: "
+                + ", ".join(result.failed_subscriptions)
+            )
+        return list(result.rows)
+
+    def query_actual_costs_with_status(
+        self,
+        subscription_ids: list[str],
+        *,
+        end: datetime | None = None,
+        lookback: timedelta = timedelta(days=30),
+    ) -> CostQueryResult:
+        """Return rows with per-subscription completion, even when every scope fails."""
         if not subscription_ids:
             raise ValueError("Cost Management query requires at least one subscription scope")
         if lookback.days < 1:
@@ -947,6 +965,7 @@ class AzureCostManagementClient:
         end_date = (end or datetime.now(UTC)).astimezone(UTC).date()
         start_date = end_date - lookback + timedelta(days=1)
         rows: list[dict[str, Any]] = []
+        completed: list[str] = []
         failures: list[str] = []
         workers = max(1, min(self.max_workers, len(subscription_ids)))
 
@@ -971,6 +990,7 @@ class AzureCostManagementClient:
                 subscription_id = futures[future]
                 try:
                     rows.extend(future.result())
+                    completed.append(subscription_id)
                 except (RuntimeError, TypeError) as exc:
                     failures.append(subscription_id)
                     logger.warning(
@@ -979,12 +999,12 @@ class AzureCostManagementClient:
                         subscription_id,
                         exc,
                     )
-        if failures and len(failures) == len(subscription_ids):
-            raise RuntimeError(
-                "Cost Management query failed for every subscription in scope: "
-                + ", ".join(sorted(failures))
-            )
-        return rows
+        return CostQueryResult(
+            rows=tuple(rows),
+            completed_subscriptions=tuple(sorted(completed)),
+            failed_subscriptions=tuple(sorted(failures)),
+            verified_subscriptions=tuple(sorted(completed)),
+        )
 
     def _query_subscription(
         self,
