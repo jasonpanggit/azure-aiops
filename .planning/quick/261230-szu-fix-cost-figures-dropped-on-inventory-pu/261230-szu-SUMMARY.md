@@ -122,6 +122,18 @@ planning documents were not committed by the executor.
   predates this task). The owner chose to fix it before merging: the request now groups by `ResourceId` and
   `ServiceName`, and the resource group is read from the resource ID. A charge with no resource ID has no resource
   group. Column names and the `nextLink` request are still unconfirmed until a live run.
+- Review of that change found two more problems, also fixed: the group is lowercased so a change of ID casing cannot
+  double-count a charge, and a charge billed to a resource group gets no `incurs_cost` edge, which the ontology does
+  not declare and which would have failed the whole publication.
+
+## Accepted limitations (owner, 2026-12-31)
+
+The re-review found two downstream limits, in files this task did not change, that apply now that cost rows reach
+publication. The owner accepted both for now; they need fixing before a larger estate is onboarded.
+
+- The ontology builder accepts at most 50,000 source rows, cost rows included, and a larger run fails the whole
+  publication. The reviewer measured 45,000 cost rows publishing and 51,000 failing.
+- A past charge for a resource group that is no longer in inventory publishes it as an active `ResourceGroup`.
 
 ## Self-Check: PASSED
 

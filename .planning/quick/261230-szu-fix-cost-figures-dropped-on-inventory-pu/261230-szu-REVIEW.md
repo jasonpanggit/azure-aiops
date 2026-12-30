@@ -1,91 +1,79 @@
 ---
 phase: quick-261230-szu
-reviewed: 2026-12-30T14:05:05Z
+reviewed: 2026-12-30T17:05:11Z
 depth: standard
-files_reviewed: 3
+files_reviewed: 4
 files_reviewed_list:
   - src/onboarding/azure_clients.py
+  - src/ontology/relationship_builder.py
   - tests/test_azure_clients.py
-  - .planning/phases/03.7-fabric-publication-decoupling-and-query-scale/03.7-PUBLICATION-REFRESH-2026-12-30.md
+  - tests/test_relationship_builder.py
 findings:
   critical: 0
   warning: 0
-  info: 2
-  total: 2
+  info: 0
+  total: 0
   necessity: 0
 status: clean
 ---
 
 # Quick Task 261230-szu: Code Review Report
 
-**Reviewed:** 2026-12-30T14:05:05Z
+**Reviewed:** 2026-12-30T17:05:11Z
 **Depth:** standard
-**Files Reviewed:** 3
-**Status:** clean (no critical or warning finding open; two info items)
+**Files Reviewed:** 4
+**Status:** clean
 
 ## Summary
 
-This is a re-review of `HEAD` (`2054760bb`) on diff base `d249f3a05`.
+This re-review covers `HEAD` (`bf2717550`). I reviewed the Cost Management code in `azure_clients.py`, the `CostActual`
+edge in `relationship_builder.py`, and their tests.
 
-| Previous finding | Result |
-|------------------|--------|
-| WR-02, missing attribution or currency columns still verified | Closed. With `ResourceId`, `ResourceGroupName`, `ServiceName` or `Currency` renamed or removed, `IngestionService` gives `partial` and no verified scope. |
-| IN-02, oversized integer cost escapes per-subscription handling | Closed. With `10**400` or `-10**400` in one of two subscriptions, only that one fails and the other stays verified with its row. |
-| IN-01, three grouping clauses | Still open, unchanged (below). |
+I found no defect beyond the two limitations the owner has accepted. This is an offline result. It does not show that
+the live Cost Management API behaves as the code assumes.
 
-**No new defect found in the fix:**
+## Owner-accepted limitations (not findings)
 
-- The column check applies only to pages with rows. An empty page is still `healthy-empty`, and a `Cost` column in
-  place of `PreTaxCost` is still accepted.
-- Empty and null values in the four columns are still accepted, so unattributed costs do not fail a subscription.
-- `OverflowError` is caught per subscription, and only its class name is logged.
-- The three updated test bodies now use the full six-column shape and keep their assertions.
-- The five new test cases fail against the previous commit's client (loaded in memory) and pass on `HEAD`.
+The previous report raised these as warnings. The owner chose "A. Accept for now and record" on 2026-12-31, and the
+task SUMMARY records them under "Accepted limitations". They are in files this task did not change.
 
-**Live assumption:** all six column names are now required, so they must match what Cost Management returns. This
-cannot be confirmed offline. A mismatch fails the subscription, and the coverage gate then rejects the generation
-(`inventory_coverage.py:575-599`) instead of accepting blank figures. Check the names at the first authorized live run.
+- The ontology builder accepts at most 50,000 source rows, cost rows included. A larger run fails the whole
+  publication.
+- A past charge for a resource group that is no longer in inventory publishes it as an active `ResourceGroup`.
 
-**Seen, not raised:** two rows near `1e308` that differ only in ID casing add up to `inf`, because the finite check
-runs before rows are combined. This predates `HEAD` and needs amounts no real bill can reach.
+I did not re-measure either one. The SUMMARY says both need fixing before a larger estate is onboarded.
 
-**Rest of the diff:** `HEAD` does not change paging, the `nextLink` check, row combining, the retry boundary or the
-03.7 record. The record still says fixed offline, not run live.
+## Notes (not findings)
 
-**Run:** `python3 -m pytest tests/test_azure_clients.py tests/test_service.py tests/test_arg_transient_retry.py
-tests/test_identifying_values_guard.py` passed (189 tests) and `python3 -m ruff check src tests` passed. The full suite
-and web checks were not run. No Azure or Fabric call was made.
+- **Live assumptions:** these are unconfirmed until an authorized live run: the returned column names, the POST to
+  `nextLink`, the retry header names, and returned resource IDs belonging to the queried subscription.
+- **Undeclared cost targets:** the builder skips only resource groups. The other entity types without a declared
+  `incurs_cost` triple appear to be management groups, assessments, recommendations and network child objects. I know
+  of no charge billed to those IDs, but I could not verify this offline.
+- **Silver history:** `silver_cost_actuals` is merged, so rows that age out of the 30-day window stay there.
+  `bronze_cost_actuals` is overwritten with the current window.
+- **Outside this task:** a second local `sync()` over the service test fixture failed with `Append row mutation` on an
+  `audit://` key. It failed the same way with cost disabled. I did not investigate it.
 
-## Info
+## What was run
 
-### IN-01: The request has three grouping clauses; the cited documentation allows two
+- `.venv/bin/python -m pytest tests/test_azure_clients.py tests/test_relationship_builder.py tests/test_service.py
+  tests/test_arg_transient_retry.py tests/test_identifying_values_guard.py -q` reached 100% with no failures.
+- `.venv/bin/python -m ruff check src tests` passed.
+- Two successive ingestions and local publications, using the real cost client with a fake HTTP response. I emptied the
+  fixture's `audit_events.jsonl` to get past the failure above.
+  - A restated amount replaced the old one in bronze and silver.
+  - A sliding date window and an empty second result both published.
+  - A mixed set published twice. It included negative and zero amounts, a charge with no resource ID, a reservation
+    order ID, a subscription ID, a resource group ID, a child ID and a resource group not in inventory.
+- Random inputs to the `Retry-After` parsing raised no exception.
+- Random links that `_check_next_link` accepted never resolved in `httpx` to another host.
 
-**File:** `src/onboarding/azure_clients.py:1061-1065`
-
-**Issue:** An earlier review quoted the 2023-11-01 Query Usage page on `grouping`: "Query can have up to 2 group by
-clauses". I did not re-fetch that page. The body sends `ResourceId`, `ResourceGroupName` and `ServiceName`. This task
-moved the body without changing it. I cannot verify offline whether the service enforces the limit. If it does, every
-subscription fails and no cost figures appear despite this fix.
-
-**Fix:** Confirm it at the first authorized live run and record the result. No change is justified by the documentation
-alone.
-
-### IN-02: The parser docstring says blank values are refused, but they are accepted
-
-**File:** `src/onboarding/azure_clients.py:1349`
-
-**Issue:** `_cost_page_rows` says it refuses "any value that would be published as zero or blank". `HEAD` requires the
-columns, not their values. An empty or null resource ID, resource group, service or currency is published blank with
-status `complete`. Accepting them is reasonable for unattributed costs; the wording overstates the guarantee.
-
-**Fix:**
-
-```python
-"""Parse one query page, refusing missing columns and unusable costs or dates."""
-```
+The probes used temporary directories that were removed. The full test suite and web checks were not run. No Azure or
+Fabric operation was performed.
 
 ---
 
-_Reviewed: 2026-12-30T14:05:05Z_
+_Reviewed: 2026-12-30T17:05:11Z_
 _Reviewer: the agent (gsd-code-reviewer)_
 _Depth: standard_
