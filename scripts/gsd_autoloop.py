@@ -865,7 +865,86 @@ def check_gates(root: Path, number: str, stage: str) -> dict[str, Any]:
     }
 
 
-def check_quick(root: Path, quick_id: str) -> dict[str, Any]:
+COMPLETED_PHASE = re.compile(r"^\s*[-*+]\s*\[[xX]\]\s*(?:\*\*|__)?\s*Phase\s+(\d+(?:\.\d+)*)\b", re.MULTILINE)
+# Fast-path rows carry an ordinal instead of a quick id and are not matched.
+QUICK_ROW = re.compile(r"^\|\s*(\d{6}-[a-z0-9]+)\s*\|")
+# Documents that instruct agents or govern security, access or delivery are reviewed like code.
+SENSITIVE_DOCUMENT = re.compile(
+    r"secur|threat|rbac|auth|identity|permission|secret|access|polic|govern|approv|instruction|workflow"
+    r"|agents\.md|claude\.md|skill\.md",
+    re.IGNORECASE,
+)
+
+
+def listed_quick_tasks(state: str) -> set[str]:
+    """Quick ids in the rows of STATE.md's "Quick Tasks Completed" sections."""
+    listed: set[str] = set()
+    section = False
+    for line in state.splitlines():
+        if line.startswith("#"):
+            section = line.lstrip("#").strip().lower().startswith("quick tasks completed")
+        elif section and (row := QUICK_ROW.match(line)):
+            listed.add(row.group(1))
+    return listed
+
+
+def newly_completed(before: str, after: str) -> list[str]:
+    """Phase numbers checked off in ``after`` but not in ``before``."""
+    return sorted(set(COMPLETED_PHASE.findall(after)) - set(COMPLETED_PHASE.findall(before)))
+
+
+def _documentation(name: str) -> bool:
+    """Whether a change to this file is plain documentation, which needs no independent review."""
+    path = Path(name)
+    if not name.endswith(".md") or SENSITIVE_DOCUMENT.search(name):
+        return False
+    if any(part.startswith(".") or part.casefold() in {"agents", "skills"} for part in path.parts[:-1]):
+        return False
+    return path.parts[0] == "docs" or path.name == "README.md"
+
+
+def check_listed(root: Path, start: str) -> list[str]:
+    """Gate problems for each quick task and phase recorded as complete since ``start``.
+
+    It reads the files, so it holds however they were written.
+    """
+
+    def recorded(path: str) -> tuple[str, str]:
+        try:
+            before = _git(root, "show", f"{start}:{path}")
+        except LoopError:
+            before = ""  # not there yet, so everything in it is new
+        file = root / path
+        return before, file.read_text(encoding="utf-8") if file.is_file() else ""
+
+    state_before, state = recorded(".planning/STATE.md")
+    try:
+        committed = listed_quick_tasks(_git(root, "show", "HEAD:.planning/STATE.md"))
+    except LoopError:
+        committed = set()
+    # A task whose row is already committed is judged on committed work, so later uncommitted edits are not its own.
+    checks = [
+        (
+            f"quick task {quick_id}",
+            lambda quick_id=quick_id: check_quick(root, quick_id, worktree=quick_id not in committed),
+        )
+        for quick_id in sorted(listed_quick_tasks(state) - listed_quick_tasks(state_before))
+    ]
+    checks += [
+        (f"phase {phase}", lambda phase=phase: check_gates(root, phase, "complete"))
+        for phase in newly_completed(*recorded(".planning/ROADMAP.md"))
+    ]
+    problems = []
+    for label, check in checks:
+        try:
+            found = check()["problems"]
+        except (LoopError, OSError, ValueError) as error:
+            found = [str(error)]
+        problems.extend(f"{label}: {problem}" for problem in found)
+    return problems
+
+
+def check_quick(root: Path, quick_id: str, *, worktree: bool = True) -> dict[str, Any]:
     """The independent-review gate for one quick task."""
     if not QUICK_ID.fullmatch(quick_id):
         raise LoopError(f"unsupported quick task identity: {quick_id}")
@@ -876,7 +955,7 @@ def check_quick(root: Path, quick_id: str) -> dict[str, Any]:
     def own(scope: str) -> bool:
         return scope == quick_id
 
-    changed = _reviewable(_changes(root, "HEAD", own, QUICK_WORK_SCOPE)) - {""}
+    changed = _reviewable(_changes(root, "HEAD", own, QUICK_WORK_SCOPE, worktree=worktree)) - {""}
     if not _reviewable(_changes(root, "HEAD", own, QUICK_WORK_SCOPE, worktree=False)) - {""}:
         # No commit is attributed to this task: unmerged phase commits must not pass unreviewed under its name.
         try:
@@ -884,10 +963,10 @@ def check_quick(root: Path, quick_id: str) -> dict[str, Any]:
             revisions = "origin/main..HEAD"
         except LoopError:
             revisions = "HEAD"
-        changed |= _reviewable(_changes(root, revisions, lambda scope: "-" not in scope, QUICK_WORK_SCOPE)) - {""}
+        fallback = _changes(root, revisions, lambda scope: "-" not in scope, QUICK_WORK_SCOPE, worktree=worktree)
+        changed |= _reviewable(fallback) - {""}
     problems: list[str] = []
-    # Other Markdown can steer agents or the product, so only these count as documentation.
-    if not all(name.endswith(".md") and (name.startswith("docs/") or Path(name).name == "README.md") for name in changed):
+    if not all(_documentation(name) for name in changed):
         present = {name for name in changed if (root / name).is_file()}
         review = directories[0] / f"{quick_id}-REVIEW.md"
         problems = _review_problems(root, review, present)

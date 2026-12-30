@@ -227,6 +227,137 @@ def test_a_quick_task_that_changes_only_documentation_needs_no_review(tmp_path):
     assert "mandatory code review is missing" in _decide(tmp_path, _append())
 
 
+@pytest.mark.parametrize(
+    ("name", "exempt"),
+    [
+        ("docs/notes.md", True),
+        ("README.md", True),
+        ("infra/README.md", True),
+        (".github/README.md", False),
+        (".agents/skills/x/README.md", False),
+        ("skills/operational-context-graph/SKILL.md", False),
+        ("docs/pilot/SECURITY.md", False),
+        ("docs/runbooks/publication-authority.md", False),
+        ("CLAUDE.md", False),
+        ("src/agents/prompts/curator.md", False),
+    ],
+)
+def test_only_plain_documentation_is_exempt_from_review(name, exempt):
+    assert autoloop._documentation(name) is exempt
+
+
+def _record_in_state(root: Path, quick_id: str) -> None:
+    """A completion row written directly, not through any gsd-tools command."""
+    with (root / ".planning" / "STATE.md").open("a") as state:
+        state.write(f"\n### Quick Tasks Completed\n\n| {quick_id} | task |\n")
+
+
+BOUNDARIES = [
+    _bash("git push origin HEAD"),
+    _bash("git -C . --no-pager push"),
+    _bash("if true; then gh pr create --fill; fi"),
+    {"toolName": "task_complete", "toolArgs": {"summary": "done"}},
+    {"toolName": "create_pull_request", "toolArgs": {"title": "t"}},
+]
+
+
+@needs_node
+def test_recorded_completion_is_checked_however_it_was_written(tmp_path):
+    task = _quick_project(tmp_path)
+    _commit(tmp_path, f"fix({QUICK}): code", "code.py")
+    state = tmp_path / ".planning" / "STATE.md"
+    before = state.read_text()
+    _record_in_state(tmp_path, QUICK)
+    for payload in BOUNDARIES:
+        assert f"quick task {QUICK}: mandatory code review is missing" in _decide(tmp_path, payload), payload
+    state.write_text(before)  # withdrawing the claim always unblocks, so a blocked run can still end
+    for payload in BOUNDARIES:
+        assert _decide(tmp_path, payload) == "", payload
+    _record_in_state(tmp_path, QUICK)
+    _git(tmp_path, "add", ".planning/STATE.md")
+    _git(tmp_path, "commit", "-qm", f"docs({QUICK}): state")
+    _reviewed(tmp_path, task, "code.py")
+    (tmp_path / "unrelated.py").write_text("someone else's edit\n")
+    for payload in BOUNDARIES:
+        assert _decide(tmp_path, payload) == "", payload
+    (tmp_path / "code.py").write_text("changed after review\n")
+    assert "code review is stale" in _decide(tmp_path, BOUNDARIES[0])
+
+
+@needs_node
+def test_a_phase_mark_edited_by_hand_is_checked_at_the_boundary(tmp_path):
+    _quick_project(tmp_path)
+    (tmp_path / ".planning" / "ROADMAP.md").write_text("- [x] **Phase 2: Slice**\n")
+    assert "phase 2:" in _decide(tmp_path, {"toolName": "task_complete", "toolArgs": {}})
+
+
+@needs_node
+def test_a_gate_that_cannot_run_allows_only_its_own_repair(tmp_path):
+    scripts = tmp_path / "scripts"
+    shutil.copytree(ROOT / "scripts", scripts, ignore=shutil.ignore_patterns("__pycache__"))
+    (scripts / "gsd_autoloop.py").write_text("def broken(:\n")
+
+    def decide(tool: str, **args: str) -> str:
+        payload = {"cwd": str(tmp_path), "toolName": tool, "toolArgs": args}
+        return subprocess.run(
+            [sys.executable, str(scripts / "aiops_hooks.py"), "preToolUse"],
+            input=json.dumps(payload), capture_output=True, text=True, check=True,
+        ).stdout
+
+    assert decide("edit", path=str(scripts / "gsd_autoloop.py")) == ""
+    for tool, args in (
+        ("bash", {"command": "git status"}),
+        ("task", {"agent_type": "gsd-executor"}),
+        ("edit", {"path": str(tmp_path / "other.py")}),
+        ("create", {"path": str(scripts / "new.py")}),
+        ("task_complete", {}),
+    ):
+        assert '"deny"' in decide(tool, **args), tool
+
+
+@needs_node
+def test_overlapping_reviewer_runs_each_get_their_receipt(tmp_path):
+    task = _quick_project(tmp_path)
+    other = tmp_path / ".planning" / "quick" / "261230-zzz-other"
+    other.mkdir()
+    _commit(tmp_path, f"fix({QUICK}): code", "code.py")
+    runs = [
+        {"cwd": str(tmp_path), "sessionId": "s1", "agentName": "gsd-code-reviewer", "agentId": agent}
+        for agent in ("a1", "a2")
+    ]
+    reviews = [task / f"{QUICK}-REVIEW.md", other / "261230-zzz-REVIEW.md"]
+    for run in runs:
+        hooks.handle("subagentStart", run)
+    for run, review in zip(runs, reviews, strict=True):
+        review.write_text("---\nfiles_reviewed_list:\n  - code.py\nstatus: clean\n---\n")
+        hooks.handle("subagentStop", {**run, "response": f"Wrote {review.name}"})
+    for run, review in zip(runs, reviews, strict=True):
+        receipt = review.with_name(review.name.replace("-REVIEW.md", "-REVIEW-RECEIPT.json"))
+        assert json.loads(receipt.read_text())["agent_id"] == run["agentId"]
+
+
+@needs_node
+def test_quoted_text_in_a_search_or_commit_message_is_not_a_call(tmp_path):
+    _quick_project(tmp_path)
+    _commit(tmp_path, "fix: large", "a.py", "b.py", "c.py", "d.py")
+    for command in (
+        'grep -rn "quick-batch complete\\|gsd_run quick-tasks-append" .github',
+        "rg -n 'foo|gsd-tools quick-tasks-append' docs",
+        'git commit -m "fix: gate (gsd-tools quick-tasks-append)"',
+    ):
+        assert _decide(tmp_path, _bash(command)) == "", command
+    call = "gsd_run quick-tasks-append --task x"
+    for command in (
+        f'grep "x" . ; {call}',
+        f'echo a && {call}',
+        f'echo "\'$x" ; {call} "\'"',
+        f"rg x # it's\n{call} # '",
+        f'echo "$({call})"',
+        f"echo x | sh -c 'true; {call}'",
+    ):
+        assert "/gsd-quick" in _decide(tmp_path, _bash(command)), command
+
+
 @needs_node
 def test_a_quick_task_without_files_of_its_own_cannot_pass_over_unmerged_phase_code(tmp_path):
     _quick_project(tmp_path)

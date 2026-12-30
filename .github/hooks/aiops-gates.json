@@ -4,7 +4,7 @@
     "preToolUse": [
       {
         "type": "command",
-        "matcher": "bash|edit|create|str_replace_editor|task",
+        "matcher": "bash|edit|create|str_replace_editor|task|task_complete|create_pull_request",
         "bash": "python3 \"$(git rev-parse --show-toplevel)/scripts/aiops_hooks.py\" preToolUse",
         "timeoutSec": 120
       }

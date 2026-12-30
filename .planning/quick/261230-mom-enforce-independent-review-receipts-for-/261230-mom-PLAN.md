@@ -20,11 +20,13 @@ estimate:
 must_haves:
   truths:
     - "`quick-tasks-append --quick-id <id>` is denied unless that task's review is clean or fixed, has no open critical or warning finding, has a committed receipt and covers the current changed files"
-    - "A task whose reviewable changes are only Markdown outside .github/, or nothing, needs no review; a task with no reviewable files of its own is checked against unmerged phase-scoped files"
+    - "Only plain documentation needs no review: docs/**.md or README.md, never under a dot-directory, skills or agents, and never a security, permission, policy, instruction or workflow document (owner-approved 2026-12-30); a task with no commit of its own is also checked against unmerged phase-scoped files"
     - "`quick-tasks-append` without `--quick-id` is denied when HEAD has more than 3 reviewable files"
-    - "A gsd-code-reviewer run gets a receipt for a quick-task review it wrote and named"
+    - "A gsd-code-reviewer run gets a receipt for a quick-task review it wrote and named, also when reviewer runs overlap"
     - "Pull-request CI fails for a newly listed quick task that does not pass the same check"
-    - "Phase gate behaviour and unrelated tool calls are unchanged"
+    - "Phase gates are no weaker than before (the stricter matching and path reading are owner-approved 2026-12-30), and unrelated tool calls are unchanged"
+    - "A push, pull request creation or task_complete is denied while the files record a quick task or phase as newly complete without passing its gate, however they were written; removing the record always unblocks"
+    - "A single grep, rg, echo or git commit that only quotes a gated command is not denied"
   artifacts:
     - "scripts/gsd_autoloop.py: check_quick and `check-gates --quick`"
     - "scripts/aiops_hooks.py: quick review receipts and the append gate"

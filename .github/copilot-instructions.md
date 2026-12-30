@@ -111,6 +111,8 @@ Ontology and Foundry agents. Architectural principles are in `ARCHITECTURE.md`.
 - Frontend tests: `cd web && npm test -- --run`; end to end: `cd web && npm run test:e2e` (`web/e2e/*.spec.ts`).
 - Run the lint and tests for the areas you touched before proposing a change. CI checks out full history
   (`fetch-depth: 0`): phase contract tests diff against a pinned historical commit.
+- Make whatever depends on a check conditional on it (`set -o pipefail` and `&&`, never `;` or an unchecked pipe), so
+  a failed check cannot pass as validation.
 - `uv run` can rewrite `uv.lock`; do not commit lockfile changes you did not intend.
 - Test fixtures must not use generic Key Vault names: `tests/test_global_namespace_placeholders.py` requires names that
   contain `example`.
@@ -233,9 +235,10 @@ The stack and layout summaries are navigation aids; check them against source wh
 - Code review for a phase runs in a `gsd-code-reviewer` agent, which records a receipt with the reviewed file contents.
   Commit the receipt with the review. Never write a review or receipt yourself; any later change to a reviewed file
   needs a new review.
-- For a gsd-quick task that changes code, the independent review is a `gsd-code-reviewer` run that writes
-  `<quick_id>-REVIEW.md` at depth `standard` or `deep`; it replaces, not adds to, the rubber-duck review, because only
-  its receipt can be checked.
+- For a gsd-quick task that changes anything but plain documentation (`docs/**.md` or a `README.md`, never under a
+  dot-directory, `skills` or `agents`, and never a security, access, policy, instruction or workflow document), the
+  independent review is a `gsd-code-reviewer` run that writes `<quick_id>-REVIEW.md` at depth `standard` or `deep`; it
+  replaces, not adds to, the rubber-duck review, because only its receipt can be checked.
 - `aiops-autoloop` phase seeding and dispatch are blocked: the installed autonomous workflow can auto-approve human
   checkpoints and proceed without independent code review. Do not seed runnable phases or trigger `gsd-autonomous`
   through that skill until both protections are enforced and independently verified; its preflight is not authorization.

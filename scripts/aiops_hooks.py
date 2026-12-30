@@ -3,12 +3,15 @@
 
 ``preToolUse`` denies starting a GSD phase execution or completing a phase unless
 the matching gate in ``gsd_autoloop.py`` passes, denies listing a quick task as
-completed unless its independent review passes, denies switching GSD auto mode on
+completed unless its independent review passes, denies pushing, opening a pull
+request or ``task_complete`` while the files record unpassed work as complete,
+denies switching GSD auto mode on
 and denies writing review receipts. ``subagentStart`` gives every custom agent the
 project rules. ``subagentStop`` records that a ``gsd-code-reviewer`` agent ran and
 what it reviewed.
 
-Unrelated tool calls produce no output. A gate that cannot be evaluated denies.
+Unrelated tool calls produce no output. A gate that cannot be evaluated denies; if
+the gate itself fails to run, only an edit that repairs its two scripts is allowed.
 """
 
 from __future__ import annotations
@@ -22,7 +25,10 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import gsd_autoloop
+try:
+    import gsd_autoloop
+except Exception:  # noqa: BLE001 - every gate then fails, which leaves only the repair edit (see _repair_only)
+    gsd_autoloop = None
 
 AUTO_CONFIG = re.compile(r"\"(?:auto_advance|_auto_chain_active)\"\s*:\s*true\b")
 RECEIPT = "REVIEW-RECEIPT"
@@ -40,6 +46,13 @@ COMPLETE = re.compile(GSD_CALL + r"phase[ .]complete\b([^\n;|&]*)")
 # skipped whole, so a separator inside --task cannot hide a later --quick-id.
 APPEND = re.compile(GSD_CALL + r"quick-tasks-append\b(?=((?:\"(?:\\[\s\S]|[^\"\\])*\"|'[^']*'|\\[\s\S]|[^\n;|&\"'\\])*))")
 AUTO_MODE = re.compile(GSD_CALL + r"config-set\s+workflow\.(?:auto_advance|_auto_chain_active)\s+[\"']?true\b")
+# Where completed work is claimed or published. The files are checked there, however they were written.
+BOUNDARY_TOOLS = {"task_complete", "create_pull_request"}
+PUBLISH = re.compile(r"\bgit(?:\s+-{1,2}[\w-]+(?:[= ]\S+)?)*\s+push\b|\bgh\s+pr\s+(?:create|merge)\b")
+INERT = re.compile(r"\s*(?:grep|rg|echo|git\s+commit)\s")
+# Quoted spans that expand nothing, and escaped characters.
+QUOTED = re.compile(r"'[^']*'|\"(?:\\.|[^\"\\$`])*\"|\\.")
+RERUN_REVIEW = "If a reviewer ran and left no receipt, run a new one (at most three attempts); never write the receipt."
 
 
 def _phase_argument(rest: str, command: str) -> str | None:
@@ -93,7 +106,7 @@ def _quick_gate(root: Path, arguments: str, command: str) -> str | None:
     """Deny listing a quick task as completed unless its independent review passes."""
     advice = (
         "Run a gsd-code-reviewer agent that writes <quick_id>-REVIEW.md in the task directory, "
-        "commit it with its receipt, then append."
+        f"commit it with its receipt, then append. {RERUN_REVIEW}"
     )
     try:
         if "--quick-id" not in command:
@@ -114,13 +127,43 @@ def _quick_gate(root: Path, arguments: str, command: str) -> str | None:
     return f"The quick-task review gate fails: {'; '.join(problems[:8])}. {advice}" if problems else None
 
 
+def _listed_gate(root: Path) -> str | None:
+    """Deny publishing or completing while the files claim unfinished work as complete."""
+    try:
+        start = gsd_autoloop._git(root, "merge-base", "origin/main", "HEAD")
+        problems = gsd_autoloop.check_listed(root, start)
+    except Exception as error:  # noqa: BLE001 - an unevaluated gate must deny
+        return f"The completion boundary gate could not be evaluated: {error}"
+    if not problems:
+        return None
+    return (
+        f"Work recorded as complete has not passed its gate: {'; '.join(problems[:8])}. Obtain the missing review or "
+        f"verification. {RERUN_REVIEW} If that is not possible, remove the row or phase mark and report the blocker."
+    )
+
+
+def _inert(command: str) -> bool:
+    """A single search, echo or commit whose quoted text cannot run. Anything less clear is not inert."""
+    if "\n" in command or "--pre" in command or not INERT.match(command):
+        return False
+    return not re.search(r"[;&|<>()`$'\"{}]", QUOTED.sub(" ", command))
+
+
 def deny_reason(root: Path, tool: str, args: dict[str, Any]) -> str | None:
+    if tool in BOUNDARY_TOOLS:
+        return _listed_gate(root)
     if tool in {"bash", "powershell"}:
         command = str(args.get("command", ""))
-        if AUTO_MODE.search(command):
-            return "GSD auto mode approves human checkpoints itself and stays off in this repository."
         if RECEIPT_WRITE.search(command):
             return "Review receipts are written only by the runtime when a gsd-code-reviewer agent finishes."
+        if tool == "bash" and _inert(command):
+            return None
+        if AUTO_MODE.search(command):
+            return "GSD auto mode approves human checkpoints itself and stays off in this repository."
+        if PUBLISH.search(command):
+            reason = _listed_gate(root)
+            if reason:
+                return reason
         for pattern, stage in ((EXECUTE, "plan"), (COMPLETE, "complete")):
             for match in pattern.finditer(command):
                 reason = _gate(root, _phase_argument(match.group(1), command), stage)
@@ -163,8 +206,9 @@ def _reviews(root: Path) -> dict[str, str]:
     return dict(zip(names, gsd_autoloop._blobs(root, names), strict=True))
 
 
-def _snapshot(root: Path, session_id: str) -> Path:
-    name = f"aiops-reviews-{re.sub(r'[^A-Za-z0-9-]', '', session_id)}.json"
+def _snapshot(root: Path, session_id: str, agent_id: str) -> Path:
+    # One per reviewer run, so overlapping reviewers cannot erase each other's start.
+    name = f"aiops-reviews-{re.sub(r'[^A-Za-z0-9-]', '', f'{session_id}-{agent_id}')}.json"
     return root / gsd_autoloop._git(root, "rev-parse", "--git-path", name)
 
 
@@ -192,7 +236,7 @@ def _unchanged(root: Path, start: dict[str, Any]) -> set[str]:
 
 def _record_reviews(root: Path, session_id: str, agent_id: str, response: str) -> None:
     """Receipt only reviews this reviewer run wrote: changed since it started and named in its reply."""
-    snapshot = _snapshot(root, session_id)
+    snapshot = _snapshot(root, session_id, agent_id)
     if not snapshot.is_file():
         return
     start = json.loads(snapshot.read_text(encoding="utf-8"))
@@ -213,7 +257,8 @@ def handle(event: str, payload: dict[str, Any]) -> dict[str, Any] | None:
         return {"permissionDecision": "deny", "permissionDecisionReason": reason} if reason else None
     if event == "subagentStart":
         if reviewer:
-            _snapshot(root, str(payload.get("sessionId", ""))).write_text(json.dumps(_state(root)), encoding="utf-8")
+            snapshot = _snapshot(root, str(payload.get("sessionId", "")), str(payload.get("agentId", "")))
+            snapshot.write_text(json.dumps(_state(root)), encoding="utf-8")
         return {"additionalContext": _policy(root)}
     if event == "subagentStop" and reviewer:
         _record_reviews(
@@ -222,8 +267,32 @@ def handle(event: str, payload: dict[str, Any]) -> dict[str, Any] | None:
     return None
 
 
+def _repair_only(payload: dict[str, Any], error: Exception) -> dict[str, Any] | None:
+    """The gate cannot run: allow only an edit of a gate script, so it can be repaired, and deny everything else."""
+    args = payload.get("toolArgs")
+    try:
+        args = json.loads(args) if isinstance(args, str) else args
+    except ValueError:
+        args = None
+    path = str(args.get("path", "")) if isinstance(args, dict) else ""
+    repairable = {Path(__file__).resolve().with_name(name) for name in ("aiops_hooks.py", "gsd_autoloop.py")}
+    if payload.get("toolName") in {"edit", "str_replace_editor"} and path and Path(path).resolve() in repairable:
+        return None
+    reason = (
+        f"The gate hook failed ({type(error).__name__}: {error}). Until it runs again, only an edit that repairs "
+        "scripts/aiops_hooks.py or scripts/gsd_autoloop.py is allowed."
+    )
+    return {"permissionDecision": "deny", "permissionDecisionReason": reason}
+
+
 def main(argv: list[str]) -> int:
-    output = handle(argv[0], json.load(sys.stdin))
+    payload = json.load(sys.stdin)
+    try:
+        output = handle(argv[0], payload)
+    except Exception as error:  # a broken gate denies, except the edit that repairs it
+        if argv[0] != "preToolUse":
+            raise
+        output = _repair_only(payload, error)
     if output:
         print(json.dumps(output))
     return 0
