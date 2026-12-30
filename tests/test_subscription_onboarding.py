@@ -200,6 +200,23 @@ def test_add_rejects_duplicate_subscription(tmp_path: Path) -> None:
         onboard(service, connection_id="prod-core-2")
 
 
+def test_add_rejects_a_padded_duplicate_before_storing_its_secret(tmp_path: Path) -> None:
+    writer = FakeSecretWriter()
+    service = build_service(tmp_path, secret_writer=writer)
+    onboard(service)
+
+    with pytest.raises(DuplicateConnectionError):
+        onboard(
+            service,
+            connection_id="prod-core-2",
+            subscription_id=f" {SUBSCRIPTION} ",
+            secret_ref=None,
+            client_secret="synthetic-secret",
+        )
+
+    assert writer.stored == []
+
+
 def test_enable_rejects_a_second_active_connection_for_a_subscription(
     tmp_path: Path,
 ) -> None:

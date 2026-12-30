@@ -776,6 +776,35 @@ def test_preserved_key_is_attributed_to_the_evidence_that_keeps_it_open() -> Non
     reconcile_exposure_gold(gold_datasets, projection)
 
 
+def test_unscanned_connection_findings_close_on_the_publication_path() -> None:
+    historical = _scan_step(11, _reported("conn-old", ("KB1", "KB2"), day=11))
+    datasets = _reported("demo", ("KB1",), day=13)
+    slim = materialize_temporal_exposure_tables_slim(
+        temporal_products_from_legacy(
+            datasets,
+            generation_id="generation-day-13",
+            ingested_at=_day(13, 5),
+        ),
+        history=load_slim_exposure_history(
+            [list(historical.all_observation_rows)],
+            generation_id="generation-day-13",
+        ),
+    )
+    gold_datasets = {**datasets, "gold_exposure_current": list(slim.current_rows)}
+    projection = project_exposure_gold(
+        gold_datasets,
+        generation_id="gold-current",
+        projected_at=_day(13, 5),
+        provenance_index=slim.provenance,
+    )
+
+    reconcile_exposure_gold(gold_datasets, projection, slim.provenance)
+    assert [row["weakness_id"] for row in slim.current_rows] == ["KB1"]
+    assert [
+        (fact["weakness_id"], fact["connection_id"]) for fact in projection.facts
+    ] == [("KB1", "demo")]
+
+
 def test_preserved_key_attribution_matches_on_the_slim_path() -> None:
     historical = _partial_sibling_history()
     datasets = _partial_sibling_datasets()
