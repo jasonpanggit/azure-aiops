@@ -605,3 +605,93 @@ def test_unscanned_connection_findings_close_once_no_scope_reports_them(
     assert [
         (fact["weakness_id"], fact["connection_id"]) for fact in projection.facts
     ] == [("KB1", "demo")]
+
+
+def _healthy_empty(connection_id: str, *, day: int) -> dict[str, list[dict]]:
+    return _snapshot(
+        connection_id,
+        generation=f"generation-day-{day}",
+        completeness="healthy-empty",
+    )
+
+
+def _partial(connection_id: str, *, day: int) -> dict[str, list[dict]]:
+    return _snapshot(
+        connection_id,
+        generation=f"generation-day-{day}",
+        completeness="partial",
+        status="partial",
+    )
+
+
+def test_reconciliation_rejects_finding_left_on_unscanned_connection() -> None:
+    unfiltered = _scan_step(11, _reported("conn-old", ("KB1", "KB2"), day=11))
+    gold_datasets = _gold_datasets(_healthy_empty("demo", day=13), unfiltered)
+    projection = project_exposure_gold(
+        gold_datasets,
+        generation_id="gold-current",
+        projected_at=_day(13, 5),
+    )
+
+    with pytest.raises(ValueError, match="authoritative_patch_snapshot"):
+        reconcile_exposure_gold(gold_datasets, projection)
+
+
+def test_non_authoritative_sibling_preserves_unscanned_connection_findings() -> None:
+    historical = _scan_step(11, _reported("conn-old", ("KB1", "KB2"), day=11))
+    datasets = _merge_snapshots(
+        _healthy_empty("demo", day=13),
+        _partial("connection-b", day=13),
+    )
+    materialized = _scan_step(13, datasets, previous=historical)
+
+    assert [row["weakness_id"] for row in materialized.current_rows] == [
+        "KB1",
+        "KB2",
+    ]
+    assert all(row["active"] for row in materialized.current_rows)
+    gold_datasets = _gold_datasets(datasets, materialized)
+    projection = project_exposure_gold(
+        gold_datasets,
+        generation_id="gold-current",
+        projected_at=_day(13, 5),
+    )
+    reconcile_exposure_gold(gold_datasets, projection)
+
+
+def test_unscanned_subscription_keeps_its_findings() -> None:
+    history_datasets = _reported("conn-old", ("KB1", "KB2"), day=11)
+    other_subscription_finding = {
+        **_finding(
+            "KB3",
+            "conn-old",
+            generation="generation-day-11",
+            observed_at=_day(11),
+        ),
+        "subscription_id": "sub-b",
+        "target_resource_id": TARGET.replace(SUBSCRIPTION, "sub-b"),
+    }
+    history_datasets["silver_patch_findings"] = [
+        *history_datasets["silver_patch_findings"],
+        other_subscription_finding,
+    ]
+    historical = _scan_step(11, history_datasets)
+    assert len(historical.current_rows) == 3
+
+    datasets = _healthy_empty("demo", day=13)
+    materialized = _scan_step(13, datasets, previous=historical)
+
+    assert [
+        (row["subscription_id"], row["weakness_id"], row["active"])
+        for row in materialized.current_rows
+    ] == [("sub-b", "KB3", True)]
+    gold_datasets = _gold_datasets(datasets, materialized)
+    projection = project_exposure_gold(
+        gold_datasets,
+        generation_id="gold-current",
+        projected_at=_day(13, 5),
+    )
+    assert [fact["weakness_id"] for fact in projection.facts if fact["active"]] == [
+        "KB3"
+    ]
+    reconcile_exposure_gold(gold_datasets, projection)
