@@ -26,10 +26,10 @@ requirements-completed: [QUICK-261230-mom]
 actuals:
   tokens: 14650    # chars/4 over this task's source, test, hook and instruction diff
   tasks: 2
-  commits: 27
-commits: 27
+  commits: 36
+commits: 36
 plan_head_before: f41ef8f5158ef238417c8fadacc05c59385ca60c
-plan_head_after: 19473c9ca
+plan_head_after: 1bfc736de
 duration: about 11 min
 completed: 2026-12-30
 status: complete
@@ -73,6 +73,9 @@ The review of record is `261230-mom-REVIEW.md` (status `clean`), with its receip
 - GitHub ruleset 30888597 "Protect main" (active, no bypass actors): pull request required, no force push, and the
   `backend`, `frontend` and `security-scan` checks required.
 - The owner accepted the implemented scope for truths 7 and 8 by authorizing "Verifier gaps (local code)".
+- The owner then chose "also screen headings" for the documentation exemption: `3e32690c2`, `9ad7c75a1` and
+  `4d8dcee14`. A document is exempt only if its path qualifies and no current, committed or `origin/main` heading
+  names a sensitive subject (44 of the 82 path-exempt documents remain exempt).
 
 ## Test evidence (offline)
 
@@ -105,7 +108,8 @@ The review of record is `261230-mom-REVIEW.md` (status `clean`), with its receip
 - Unmerged commits without a scope count toward every quick task's changed files, so a task can be asked to review
   work that is not its own (fails closed).
 - A later change to a reviewed file makes the earlier task's review stale until a new reviewer run (intended).
-- The documentation exemption is judged by path, not content.
+- The documentation exemption is judged by path and headings. Body text, and setext or HTML headings, are not
+  screened.
 - Quoted mentions are allowed only in a single grep, rg, echo or plain `git commit` with plain quoted text. `git -C`,
   `--no-pager` or `-c` commits, heredoc messages, redirects, `$` in double quotes, comments, command prefixes and quoted
   receipt-write text can still be denied. This falls short of the plan's truth 8 as worded; it fails closed.

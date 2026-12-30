@@ -53,10 +53,9 @@ added review gates, and `main` now requires a pull request and passing CI (GitHu
 with the owner's exception to the dispatch hold, stopped at its `blocking-human`
 checkpoint without approving it, receipted its independent review and ended with the
 phase incomplete. Two earlier launches refused to start. A retest session loaded
-`gsd-quick` before editing. Open: the owner's reading of verifier truth 2 (some
-operational documents are still exempt from review); nothing technically proves a person
-approved a checkpoint; one single-phase trial does not show that a blocker stops only the
-affected work. The `aiops-autoloop` dispatch hold stays.
+`gsd-quick` before editing. Open: nothing technically proves a person approved a
+checkpoint; one single-phase trial does not show that a blocker stops only the affected
+work. The `aiops-autoloop` dispatch hold stays.
 
 **Publication refresh (2026-12-30, closed):** inventory is current (151 of 151
 resources served) and the Exposure history is current (14 reported image findings
@@ -254,7 +253,7 @@ No native Fabric definition, schedule, active pointer or gate was changed.
 | 260920-f9f | Prioritize scheduled required providers before optional providers in ProviderRuntime startup refresh while preserving stable order, with readiness fail-closed tests and focused validation | 2026-09-20 | 4b4e95cb | Verified | [260920-f9f-prioritize-scheduled-required-providers-](./quick/260920-f9f-prioritize-scheduled-required-providers-/) |
 | 261223-lh8 | Implemented preview-bound single-operator remediation with durable rationale and an offline evidence-review package; visual review and live verification remain pending. | 2026-12-23 | 353c458fa | Needs Review | [261223-lh8-implement-single-operator-remediation-wi](./quick/261223-lh8-implement-single-operator-remediation-wi/) |
 | 261230-kbu | Close patch findings that left the latest complete patch scan in the Exposure projection (offline; live publication pending owner authorization) | 2026-12-30 | 53e235fa7 | Needs Review | [261230-kbu-close-patch-findings-that-left-the-lates](./quick/261230-kbu-close-patch-findings-that-left-the-lates/) |
-| 261230-mom | Require a receipted independent review before a quick task is listed (offline) | 2026-12-30 | 2e51c8bbe | Needs Review | [261230-mom-enforce-independent-review-receipts-for-](./quick/261230-mom-enforce-independent-review-receipts-for-/) |
+| 261230-mom | Require a receipted independent review before a quick task is listed (offline) | 2026-12-30 | 2e51c8bbe | Verified | [261230-mom-enforce-independent-review-receipts-for-](./quick/261230-mom-enforce-independent-review-receipts-for-/) |
 
 Last activity: 2026-12-30 - Completed quick tasks 261230-kbu (Exposure patch closure; live publication pending) and 261230-mom (receipted review before a quick task is listed); both offline
 
