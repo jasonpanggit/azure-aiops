@@ -424,6 +424,9 @@ def test_a_quick_task_without_files_of_its_own_cannot_pass_over_unmerged_phase_c
     _quick_project(tmp_path)
     _commit(tmp_path, "fix(03.7): code", "code.py")
     assert "mandatory code review is missing" in _decide(tmp_path, _append())
+    # A commit without a scope is not the task's own, so it must not end the check of the phase's code.
+    _commit(tmp_path, "chore: note", "docs/notes.md")
+    assert "mandatory code review is missing" in _decide(tmp_path, _append())
 
 
 @needs_node

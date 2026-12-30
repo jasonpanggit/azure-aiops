@@ -669,11 +669,12 @@ def _changes(
     pattern: re.Pattern[str] = WORK_SCOPE,
     *,
     worktree: bool = True,
+    unscoped: bool = True,
 ) -> set[str]:
     """Files changed by the commits in ``revisions``, plus uncommitted and untracked files when ``worktree``.
 
     A scoped commit counts when ``counts`` accepts its scope. An unscoped commit counts while it is
-    not yet on ``origin/main``.
+    not yet on ``origin/main``, unless ``unscoped`` is off.
     """
     names: set[str] = set()
     if revisions:
@@ -690,7 +691,7 @@ def _changes(
             if scope:
                 if not counts(scope.group(1)):
                     continue
-            elif unmerged is not None and sha not in unmerged:
+            elif not unscoped or (unmerged is not None and sha not in unmerged):
                 continue
             names.update(files)
     if worktree:
@@ -976,8 +977,9 @@ def check_quick(root: Path, quick_id: str, *, committed: bool = False) -> dict[s
     reviewed = (directories[0] / f"{quick_id}-REVIEW-RECEIPT.json").is_file()
     worktree = not (committed and reviewed and any(not _documentation(name) for name in work))
     changed = _reviewable(_changes(root, "HEAD", own, QUICK_WORK_SCOPE, worktree=worktree)) - {""}
-    if not work:
-        # No commit is attributed to this task: unmerged phase commits must not pass unreviewed under its name.
+    named = _changes(root, "HEAD", own, QUICK_WORK_SCOPE, worktree=False, unscoped=False)
+    if not _reviewable(named) - {""}:
+        # No commit names this task: unmerged phase commits must not pass unreviewed under its name.
         try:
             _git(root, "rev-parse", "--verify", "--quiet", "origin/main")
             revisions = "origin/main..HEAD"

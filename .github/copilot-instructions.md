@@ -221,6 +221,8 @@ The stack and layout summaries are navigation aids; check them against source wh
 
 - The GSD block at the top governs when GSD applies; the Continuation and approval policy governs what follows a
   `gsd-*` command.
+- A change is simple only if it fits `gsd-fast` (at most 3 file edits and about a minute of work, no research, no new
+  dependency or architecture change). Load `gsd-quick` or the phase workflow before editing anything larger.
 - `.planning/` holds roadmap and phase artifacts. `.planning/STATE.md` records declared progress and is not proof of
   implementation: verify it against source, integration paths, tests and, where applicable, runtime evidence, and keep
   offline development distinct from live acceptance.
