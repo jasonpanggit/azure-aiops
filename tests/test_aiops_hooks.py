@@ -270,6 +270,7 @@ BOUNDARIES = [
     _bash('bash -c "git -c user.name=\\"a b\\" push"'),
     _bash("git --no-pager \\\n  push origin HEAD"),
     _bash("gh -R owner/repo pr create"),
+    _bash("gh pr new --fill"),
     _bash("gh pr --repo owner/repo merge 1"),
     {"toolName": "task_complete", "toolArgs": {"summary": "done"}},
     {"toolName": "create_pull_request", "toolArgs": {"title": "t"}},

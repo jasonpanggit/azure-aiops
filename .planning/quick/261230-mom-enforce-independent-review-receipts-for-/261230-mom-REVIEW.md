@@ -1,6 +1,6 @@
 ---
 phase: quick-261230-mom
-reviewed: 2026-12-30T11:26:56Z
+reviewed: 2026-12-30T11:35:23Z
 depth: standard
 files_reviewed: 8
 files_reviewed_list:
@@ -21,57 +21,47 @@ findings:
 status: clean
 ---
 
-# Quick Task 261230-mom: Code Review Report (narrow re-review, c4660eecf)
+# Quick Task 261230-mom: Code Review Report (narrow re-review, `gh pr new`)
 
-**Reviewed:** 2026-12-30T11:26:56Z
+**Reviewed:** 2026-12-30T11:35:23Z
 **Depth:** standard
 **Files Reviewed:** 8
 **Status:** clean
 
 ## Summary
 
-**Previous WR-01 (nested quoted push): closed.** The hook now searches the command both as written and with `\"` read
-as `"`. Both commands in the previous report are recognised as pushes again. No new finding.
+`PUBLISH` now matches `gh pr new` as well as `create` and `merge`. No finding.
 
-- The second search is added with `or`, so it cannot lose a match the first search makes.
-- A sweep of 7,056 generated spellings found none that the hook at `45d810d7c` or `1d266b9cb` treated as a push and the
-  current hook misses.
-- The escaped-space cases closed earlier still match. `git -C My\ push`, where `push` is part of the path, does not.
-- The two new `BOUNDARIES` cases are commands the `1d266b9cb` hook missed, so they cover the fix.
+The change is in the working tree and is not committed. HEAD is `95d823419`, a docs commit. This review covers the
+working-tree contents.
 
-The fix was uncommitted when this review started and was committed as `c4660eecf` while it ran. The commit holds the
-same diff I reviewed, in `scripts/aiops_hooks.py` and `tests/test_aiops_hooks.py`. The other six listed files are
-unchanged since the clean review at `45d810d7c`; this narrow pass relies on that review for them and did not reread
-them all.
+- Source changes against HEAD are one word in the pattern in `scripts/aiops_hooks.py` and one `BOUNDARIES` case in
+  `tests/test_aiops_hooks.py`.
+- The other six listed files have the same blob hashes as in the previous review's receipt. This narrow pass relies on
+  that review for them and did not reread them all.
+- `gh pr new`, including with `-R`/`--repo` and inside `bash -c "..."`, is now treated as publishing. The HEAD pattern
+  missed it, so the new test case covers the change.
+- A sweep of 3,500 generated spellings lost no match the HEAD pattern made. The 45 new matches are all `gh ... pr new`.
+- `gh pr view`, `gh pr list`, `gh issue new` and `gh pr newer` are not matched. A plain `grep`, `echo` or `git commit`
+  that only quotes `gh pr new` is still not denied.
 
-## Spellings not matched (not findings)
-
-Bash runs these as pushes, but the hook does not recognise them. Neither was recognised at `45d810d7c` or `1d266b9cb`,
-so this commit did not change them.
-
-- `git -C $(git rev-parse --show-toplevel) push`: an unquoted command substitution containing spaces. It is not
-  deliberate obfuscation, but I judge it uncommon; the quoted form `git -C "$(...)" push` is recognised.
-- `bash -c "git -C /path\\ with\\ space push"`: escaped spaces inside a nested shell.
-
-The task SUMMARY records that the append gate "matches common command spellings" and lists the boundary triggers. It
-does not record shell obfuscation of a push as an accepted limitation. It also says `main` has no branch protection or
-ruleset, so branch protection is not currently a backstop for a missed push. I did not check GitHub.
+That `gh pr new` is an alias of `gh pr create` comes from the task's verification report. I did not run `gh`.
 
 ## Offline evidence
 
 - `test_aiops_hooks.py`, `test_gsd_autoloop.py`, `test_phase_completion_gate.py`, `test_gsd_instruction_block.py`,
-  `test_identifying_values_guard.py`, `test_global_namespace_placeholders.py`: 143 passed, 1 failed. The failure is
-  `test_newly_listed_quick_tasks_pass_the_review_gate`: it reports the previous review of `261230-mom` as
-  `issues_found`, uncommitted and stale. It ran before this report was rewritten and was not rerun; it needs this
-  report and its receipt committed.
+  `test_identifying_values_guard.py`, `test_global_namespace_placeholders.py`: 143 passed, 1 failed.
+- The failure is `test_newly_listed_quick_tasks_pass_the_review_gate`, run before this report was rewritten:
+  - `261230-mom`: the previous review was stale. It needs this report and its receipt committed.
+  - `261230-kbu`: the two uncommitted files are counted as its own. `check_quick` with `committed=True` passes for it,
+    so this should clear once they are committed under the `261230-mom` scope. The test was not rerun.
 - `ruff check src tests` and the three hook scripts: clean.
-- The probe replaced the gates with markers, so it measured command matching only. A stub `git` and `gh` showed what
-  bash runs. A few probe commands bypassed the stubs (`ssh host`, `/usr/bin/git push`, a login shell): the real tools
-  ran from the temporary directory with placeholder targets, and `ssh` may have tried to resolve the name `host`.
-- The probe files were in a temporary directory outside the repository. I edited no source file and made no commit.
+- The probe passed command strings to `deny_reason` with the publish gate replaced by a marker, so it measured matching
+  only and executed none of them. Its file was in a temporary directory outside the repository, since removed.
+- I edited no source file and made no commit.
 
 ---
 
-_Reviewed: 2026-12-30T11:26:56Z_
+_Reviewed: 2026-12-30T11:35:23Z_
 _Reviewer: the agent (gsd-code-reviewer)_
 _Depth: standard_

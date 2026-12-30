@@ -1,7 +1,7 @@
 {
   "reviewer": "gsd-code-reviewer",
-  "agent_id": "572f6572-2ed5-4ceb-be1a-bb35700860f6",
-  "review": "ad8108fa428178409e476db6d04729d1e8293cae",
+  "agent_id": "6fdabac0-8e02-404a-b3cf-c14d5566e5dd",
+  "review": "8cda660efa37ec4bb8537d09a6aab0db8070811f",
   "files": {
     "tests/test_phase_completion_gate.py": "da97ecc818616f6bcb7fd0064b76652964810a42",
     ".github/copilot-instructions.md": "2ace7d71d928804b75332fe0f12b28c0a7549d49",
@@ -9,7 +9,7 @@
     "tests/test_gsd_autoloop.py": "7498c9a8ed64b482d93421ad51e333f2d4bf26de",
     ".github/hooks/aiops-gates.json": "dfbe8e0f05a532ecc736a80678169cdc87266918",
     "scripts/gsd_autoloop.py": "b97298cdf2729bee084c3e035b073da865f3cfbe",
-    "scripts/aiops_hooks.py": "344cf7a40cd949cd229a0eed8c5ca8f466cb9ccc",
-    "tests/test_aiops_hooks.py": "ae5175beebfc9d0804c414e797a00dddd5e3e897"
+    "scripts/aiops_hooks.py": "4c36859916eb2aecb1801784e0b0f1ec7fc7805a",
+    "tests/test_aiops_hooks.py": "c730049135bff911edb9a1963ad071890e699586"
   }
 }

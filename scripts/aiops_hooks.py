@@ -53,7 +53,7 @@ ARGUMENT = r"""(?:\\.|"(?:\\.|[^"\\])*"|'[^']*'|[^\s"';&|\\])+"""
 PUBLISH = re.compile(
     r"\bgit(?:\s+(?:(?:-[Cc]|--git-dir|--work-tree|--namespace)\s+" + ARGUMENT + r"|-{1,2}\w[\w-]*(?:=" + ARGUMENT
     + r")?))*\s+push\b|\bgh(?:\s+(?:-R|--repo)(?:\s+|=)" + ARGUMENT + r")?\s+pr(?:\s+(?:-R|--repo)(?:\s+|=)" + ARGUMENT
-    + r")?\s+(?:create|merge)\b"
+    + r")?\s+(?:create|new|merge)\b"
 )
 INERT = re.compile(r"\s*(?:grep|rg|echo|git[ \t]+commit)[ \t]")
 # Quoted spans that expand nothing, and escaped characters.
