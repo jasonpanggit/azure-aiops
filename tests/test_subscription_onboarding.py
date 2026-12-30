@@ -213,6 +213,10 @@ def test_enable_rejects_a_second_active_connection_for_a_subscription(
 
     assert service.detail("prod-core")["is_active"] is False
     assert service.enable("prod-core-2")["is_active"] is True
+    # Every activating write goes through the registry, not only ``enable``.
+    disabled = service.registry.get("prod-core")
+    with pytest.raises(DuplicateConnectionError):
+        service.registry.save(dataclasses.replace(disabled, is_active=True))
     service.disable("prod-core-2")
     assert service.enable("prod-core")["is_active"] is True
 

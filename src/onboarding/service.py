@@ -1227,14 +1227,6 @@ class SubscriptionOnboardingService:
 
     def _set_active(self, connection_id: str, active: bool) -> dict[str, Any]:
         connection, revision, snapshot = self.registry.get_with_snapshot(connection_id)
-        if active:
-            # A registry change after the read above fails the revision check in save.
-            _ensure_subscription_free(
-                self.registry,
-                connection.connection_id,
-                connection.tenant_id,
-                connection.subscription_id,
-            )
         updated = _replace(
             connection,
             is_active=active,
@@ -1358,23 +1350,9 @@ def _ensure_addable(
         raise DuplicateConnectionError(
             f"Subscription connection '{connection_id}' already exists"
         )
-    _ensure_subscription_free(registry, connection_id, tenant_id, subscription_id)
-
-
-def _ensure_subscription_free(
-    registry: ConnectionRegistry,
-    connection_id: str,
-    tenant_id: str,
-    subscription_id: str,
-) -> None:
-    """Reject a second active connection for one subscription.
-
-    Exposure closes patch findings from other connections on this guarantee.
-    """
     for existing in registry.list():
         if (
-            existing.connection_id != connection_id
-            and existing.subscription_id.casefold() == subscription_id.casefold()
+            existing.subscription_id.casefold() == subscription_id.casefold()
             and existing.tenant_id.casefold() == tenant_id.casefold()
             and existing.is_active
         ):
