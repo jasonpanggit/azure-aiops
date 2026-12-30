@@ -4,6 +4,7 @@ import json
 import logging
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
+from email.utils import format_datetime
 from io import BytesIO
 from time import monotonic
 from types import SimpleNamespace
@@ -14,6 +15,7 @@ import requests
 from azure.core.exceptions import ClientAuthenticationError
 from azure.core.pipeline.transport import RequestsTransport
 from azure.identity import ClientSecretCredential
+from test_service import FIXTURE, FakeSource
 from urllib3.response import HTTPResponse
 
 from intelligence.vulnerability.acquisition import (
@@ -32,6 +34,7 @@ from onboarding.azure_clients import (
     CommandResult,
 )
 from onboarding.config import ConnectorConfig
+from onboarding.ingestion_service import IngestionService
 from onboarding.paths import connection_dataset_root
 from onboarding.query_catalog import QuerySpec
 from ontology.subscription_connection import SubscriptionConnection
@@ -719,7 +722,6 @@ def test_cost_management_client_queries_daily_actual_costs() -> None:
                         {"name": "UsageDate"},
                         {"name": "Currency"},
                         {"name": "ResourceId"},
-                        {"name": "ResourceGroupName"},
                         {"name": "ServiceName"},
                     ],
                     "rows": [
@@ -728,7 +730,6 @@ def test_cost_management_client_queries_daily_actual_costs() -> None:
                             "20260823",
                             "AUD",
                             "/subscriptions/sub-1/resourceGroups/rg/providers/x/y",
-                            "rg",
                             "Virtual Machines",
                         ]
                     ],
@@ -762,15 +763,7 @@ def test_cost_management_client_retries_throttled_requests() -> None:
 
     responses = [
         httpx.Response(429, json={"error": {"code": "429"}}, headers={"Retry-After": "0"}),
-        httpx.Response(
-            200,
-            json={
-                "properties": {
-                    "columns": [{"name": "PreTaxCost"}, {"name": "UsageDate"}],
-                    "rows": [[1.23, "20260824"]],
-                }
-            },
-        ),
+        httpx.Response(200, json=_cost_body(1.23, usage_date=20260824)),
     ]
     sleeps: list[float] = []
 
@@ -806,13 +799,7 @@ def test_cost_management_client_isolates_a_throttled_subscription() -> None:
                 headers={"Retry-After": "0"},
             )
         return httpx.Response(
-            200,
-            json={
-                "properties": {
-                    "columns": [{"name": "PreTaxCost"}, {"name": "UsageDate"}],
-                    "rows": [[4.56, "20260824"]],
-                }
-            },
+            200, json=_cost_body(4.56, subscription="sub-ok", usage_date=20260824)
         )
 
     rows = AzureCostManagementClient(
@@ -866,15 +853,7 @@ def test_cost_management_retry_honours_vendor_ratelimit_header() -> None:
                 "x-ms-ratelimit-microsoft.costmanagement-entity-retry-after": "7",
             },
         ),
-        httpx.Response(
-            200,
-            json={
-                "properties": {
-                    "columns": [{"name": "PreTaxCost"}, {"name": "UsageDate"}],
-                    "rows": [[1.0, "20260824"]],
-                }
-            },
-        ),
+        httpx.Response(200, json=_cost_body(1.0, usage_date=20260824)),
     ]
     sleeps: list[float] = []
 
@@ -885,6 +864,440 @@ def test_cost_management_retry_honours_vendor_ratelimit_header() -> None:
     ).query_actual_costs(["sub-1"])
 
     assert sleeps == [7.0]
+
+
+class _CostCredential:
+    def get_token(self, scope: str):
+        return SimpleNamespace(token="connection-token")
+
+
+def _cost_body(
+    *amounts: float,
+    next_link: str | None = None,
+    subscription: str = "sub-1",
+    usage_date: int = 20260816,
+) -> dict:
+    """A Cost Management 2023-11-01 query response, shaped on the official schema."""
+    resource_id = (
+        f"/subscriptions/{subscription}/resourceGroups/rg-prod/providers/"
+        "Microsoft.Compute/virtualMachines/vm-prod"
+    )
+    return {
+        "properties": {
+            "nextLink": next_link,
+            "columns": [
+                {"name": "PreTaxCost", "type": "Number"},
+                {"name": "UsageDate", "type": "Number"},
+                {"name": "ResourceId", "type": "String"},
+                {"name": "ServiceName", "type": "String"},
+                {"name": "Currency", "type": "String"},
+            ],
+            "rows": [
+                [amount, usage_date, resource_id, "Virtual Machines", "AUD"]
+                for amount in amounts
+            ],
+        }
+    }
+
+
+def test_ingestion_publishes_rows_from_the_real_cost_source(tmp_path) -> None:
+    cost_source = discovery_source.CostActualsSource(
+        AzureCostManagementClient(
+            _CostCredential(),
+            requester=lambda method, url, **kwargs: httpx.Response(200, json=_cost_body(42.5)),
+        )
+    )
+
+    manifest = IngestionService(
+        ConnectorConfig(
+            output_dir=tmp_path,
+            subscriptions=("sub-1",),
+            cost_management_lookback_days=7,
+        ),
+        source=FakeSource(json.loads(FIXTURE.read_text())),
+        cost_source=cost_source,
+        clock=lambda: datetime(2026, 8, 17, 1, tzinfo=UTC),
+    ).run()
+
+    proof = manifest["ontologyInventory"]["cost"]
+    assert proof["status"] == "complete"
+    assert proof["verified_scope"] == ["sub-1"]
+    assert proof["failed_scope"] == []
+    rows = [
+        json.loads(line)
+        for line in (tmp_path / "current/entities/CostActual.jsonl").read_text().splitlines()
+    ]
+    assert [(row["cost"], row["usageDate"]) for row in rows] == [(42.5, "2026-08-16")]
+
+
+# The documented sample nextLink differs from the request in path casing and api-version.
+_NEXT_LINK = (
+    "https://management.azure.com/subscriptions/sub-1/providers/Microsoft.CostManagement/Query"
+    "?api-version=2021-10-01&$skiptoken=AQAAAA%3D%3D"
+)
+
+
+def _cost_client(requester, **kwargs) -> AzureCostManagementClient:
+    return AzureCostManagementClient(
+        _CostCredential(), requester=requester, retry_sleep=lambda _: None, **kwargs
+    )
+
+
+def _raise(error: Exception):
+    raise error
+
+
+def test_cost_query_groups_by_two_fields_and_reads_the_group_from_the_resource_id() -> None:
+    bodies: list[dict] = []
+    resource_ids = [
+        "/subscriptions/sub-1/resourceGroups/RG-Prod/providers/Microsoft.Compute/virtualMachines/vm-1",
+        "/subscriptions/sub-1/providers/Microsoft.Capacity/reservationOrders/resourceGroups",
+        "",
+    ]
+
+    def requester(method: str, url: str, **kwargs):
+        bodies.append(kwargs["json"])
+        names = ("PreTaxCost", "UsageDate", "ResourceId", "ServiceName", "Currency")
+        rows = [[1.0, 20260816, resource_id, "Virtual Machines", "AUD"] for resource_id in resource_ids]
+        properties = {"columns": [{"name": name} for name in names], "rows": rows}
+        return httpx.Response(200, json={"properties": properties})
+
+    result = _cost_client(requester).query_actual_costs_with_status(["sub-1"])
+
+    # The Query API documents at most two group by clauses.
+    assert [group["name"] for group in bodies[0]["dataset"]["grouping"]] == ["ResourceId", "ServiceName"]
+    assert result.completed_subscriptions == ("sub-1",)
+    assert {row["resourceId"]: row["resourceGroup"] for row in result.rows} == dict(
+        zip(resource_ids, ["rg-prod", "", ""], strict=True)
+    )
+
+
+def test_cost_query_follows_next_link_with_the_same_body() -> None:
+    calls: list[tuple[str, str, dict]] = []
+
+    def requester(method: str, url: str, **kwargs):
+        calls.append((method, url, kwargs))
+        body = (
+            _cost_body(1.0, next_link=_NEXT_LINK)
+            if len(calls) == 1
+            else _cost_body(2.0, usage_date=20260817)
+        )
+        return httpx.Response(200, json=body)
+
+    result = _cost_client(requester).query_actual_costs_with_status(["sub-1"])
+
+    assert [row["cost"] for row in result.rows] == [1.0, 2.0]
+    assert result.completed_subscriptions == result.verified_subscriptions == ("sub-1",)
+    assert result.failed_subscriptions == ()
+    assert [call[:2] for call in calls][1] == ("POST", _NEXT_LINK)
+    assert calls[1][2]["json"] == calls[0][2]["json"]
+    assert "params" not in calls[1][2]
+
+
+@pytest.mark.parametrize(
+    "link",
+    [
+        "https://evil.example.com/subscriptions/sub-1/providers/Microsoft.CostManagement/query",
+        "https://management.azure.com/subscriptions/sub-2/providers/Microsoft.CostManagement/query",
+        "http://management.azure.com/subscriptions/sub-1/providers/Microsoft.CostManagement/query",
+        "https://management.azure.com:8443/subscriptions/sub-1/providers/Microsoft.CostManagement/query",
+        "https://management.azure.com:99999/subscriptions/sub-1/providers/Microsoft.CostManagement/query",
+        "https://user@management.azure.com/subscriptions/sub-1/providers/Microsoft.CostManagement/query",
+        "https://management.azure.com/subscriptions/sub-1/providers/Microsoft.CostManagement/query;p",
+        "https://management.azure.com/subscriptions/sub-1/providers/Microsoft.CostManagement/query#f",
+        7,
+    ],
+)
+def test_cost_query_never_requests_an_unsafe_next_link(link, caplog) -> None:
+    if isinstance(link, str):
+        base, mark, fragment = link.partition("#")
+        link = f"{base}?$skiptoken=cursor{mark}{fragment}"
+    urls: list[str] = []
+
+    def requester(method: str, url: str, **kwargs):
+        urls.append(url)
+        if "/subscriptions/sub-1/" in url:
+            return httpx.Response(200, json=_cost_body(1.0, next_link=link))
+        return httpx.Response(200, json=_cost_body(2.0, subscription="sub-2"))
+
+    result = _cost_client(requester).query_actual_costs_with_status(["sub-1", "sub-2"])
+
+    assert result.failed_subscriptions == ("sub-1",)
+    assert result.completed_subscriptions == result.verified_subscriptions == ("sub-2",)
+    assert [row["cost"] for row in result.rows] == [2.0]
+    assert len(urls) == 2
+    assert link not in urls
+    assert "skiptoken" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "second_page",
+    [
+        pytest.param(
+            lambda url: httpx.Response(200, json=_cost_body(2.0, next_link=url)), id="repeated-link"
+        ),
+        pytest.param(lambda url: httpx.Response(204), id="no-content"),
+        pytest.param(lambda url: httpx.Response(500, text=url), id="server-error"),
+        pytest.param(lambda url: httpx.Response(200, content=b"not json"), id="invalid-json"),
+        pytest.param(lambda url: httpx.Response(200, json=[]), id="non-object-payload"),
+        pytest.param(lambda url: httpx.Response(200, json={}), id="missing-properties"),
+        pytest.param(
+            lambda url: httpx.Response(200, json={"properties": {"columns": []}}), id="missing-rows"
+        ),
+        pytest.param(
+            lambda url: httpx.Response(200, json={"properties": {"rows": {}}}), id="non-list-rows"
+        ),
+        pytest.param(
+            lambda url: httpx.Response(200, json={"properties": {"rows": [{}]}}), id="non-list-row"
+        ),
+        pytest.param(lambda url: _raise(httpx.ConnectError(url)), id="transport-error"),
+        pytest.param(lambda url: _raise(httpx.InvalidURL(url)), id="invalid-url"),
+    ],
+)
+def test_cost_query_discards_a_scope_with_any_bad_page(second_page, caplog) -> None:
+    def requester(method: str, url: str, **kwargs):
+        if url == _NEXT_LINK:
+            return second_page(url)
+        if "/subscriptions/sub-1/" in url:
+            return httpx.Response(200, json=_cost_body(1.0, next_link=_NEXT_LINK))
+        return httpx.Response(200, json=_cost_body(3.0, subscription="sub-2"))
+
+    result = _cost_client(requester).query_actual_costs_with_status(["sub-1", "sub-2"])
+
+    assert result.failed_subscriptions == ("sub-1",)
+    assert result.completed_subscriptions == result.verified_subscriptions == ("sub-2",)
+    assert [row["cost"] for row in result.rows] == [3.0]
+    assert "skiptoken" not in caplog.text
+
+
+def _with_cell(column: str, value) -> dict:
+    body = _cost_body(42.5)
+    names = [item["name"] for item in body["properties"]["columns"]]
+    body["properties"]["rows"][0][names.index(column)] = value
+    return body
+
+
+def _with_columns(change) -> dict:
+    body = _cost_body(42.5)
+    change(body["properties"]["columns"])
+    return body
+
+
+def _truncated_row() -> dict:
+    body = _cost_body(42.5)
+    del body["properties"]["rows"][0][2:]
+    return body
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param(
+            _with_columns(lambda columns: columns[0].update(name="Other")), id="no-cost-column"
+        ),
+        pytest.param(
+            _with_columns(lambda columns: columns[1].update(name="Other")), id="no-date-column"
+        ),
+        pytest.param(
+            _with_columns(lambda columns: columns[2].update(name="PreTaxCost")),
+            id="repeated-column",
+        ),
+        pytest.param(
+            _with_columns(lambda columns: columns.insert(0, "PreTaxCost")), id="non-object-column"
+        ),
+        pytest.param(_with_columns(lambda columns: columns.clear()), id="empty-columns"),
+        pytest.param({"properties": {"rows": []}}, id="missing-columns"),
+        pytest.param(_truncated_row(), id="short-row"),
+        pytest.param(_with_cell("PreTaxCost", "n/a"), id="text-cost"),
+        pytest.param(_with_cell("PreTaxCost", None), id="null-cost"),
+        pytest.param(_with_cell("PreTaxCost", float("nan")), id="nan-cost"),
+        pytest.param(_with_cell("UsageDate", 20261341), id="impossible-date"),
+        pytest.param(_with_cell("PreTaxCost", 10**400), id="oversized-cost"),
+        *(
+            pytest.param(
+                _with_columns(lambda columns, at=at: columns[at].update(name="Other")),
+                id=f"no-{name}-column",
+            )
+            for at, name in ((2, "resource"), (3, "service"), (4, "currency"))
+        ),
+    ],
+)
+def test_cost_query_fails_a_scope_with_unusable_values(body: dict) -> None:
+    client = _cost_client(
+        # json.dumps, unlike httpx's encoder, can express the NaN a decoder accepts.
+        lambda method, url, **kwargs: httpx.Response(200, content=json.dumps(body))
+    )
+
+    result = client.query_actual_costs_with_status(["sub-1"])
+
+    assert result.failed_subscriptions == ("sub-1",)
+    assert result.completed_subscriptions == result.verified_subscriptions == ()
+    assert result.rows == ()
+
+
+def _two_rows(column: str, change) -> dict:
+    body = _cost_body(42.5, 1.0)
+    names = [item["name"] for item in body["properties"]["columns"]]
+    second = body["properties"]["rows"][1]
+    second[names.index(column)] = change(second[names.index(column)])
+    return body
+
+
+def test_ingestion_adds_rows_that_differ_only_in_resource_casing(tmp_path) -> None:
+    body = _two_rows("ResourceId", str.upper)
+    cost_source = discovery_source.CostActualsSource(
+        _cost_client(lambda method, url, **kwargs: httpx.Response(200, json=body))
+    )
+
+    manifest = IngestionService(
+        ConnectorConfig(
+            output_dir=tmp_path,
+            subscriptions=("sub-1",),
+            cost_management_lookback_days=7,
+        ),
+        source=FakeSource(json.loads(FIXTURE.read_text())),
+        cost_source=cost_source,
+        clock=lambda: datetime(2026, 8, 17, 1, tzinfo=UTC),
+    ).run()
+
+    rows = [
+        json.loads(line)
+        for line in (tmp_path / "current/entities/CostActual.jsonl").read_text().splitlines()
+    ]
+    assert [row["cost"] for row in rows] == [43.5]
+    assert rows[0]["properties"]["PreTaxCost"] == 43.5
+    assert manifest["ontologyInventory"]["cost"]["row_count"] == len(rows)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param(_cost_body(42.5, 1.0), id="repeated-row"),
+        pytest.param(
+            {
+                "properties": {
+                    **_cost_body()["properties"],
+                    "rows": [
+                        _cost_body(42.5)["properties"]["rows"][0],
+                        [*_two_rows("ResourceId", str.upper)["properties"]["rows"][1][:-1], "USD"],
+                    ],
+                }
+            },
+            id="mixed-currency",
+        ),
+    ],
+)
+def test_cost_query_fails_a_scope_with_rows_it_cannot_combine(body: dict) -> None:
+    client = _cost_client(lambda method, url, **kwargs: httpx.Response(200, json=body))
+
+    result = client.query_actual_costs_with_status(["sub-1"])
+
+    assert result.failed_subscriptions == ("sub-1",)
+    assert result.rows == ()
+
+
+def test_cost_query_bounds_the_number_of_pages() -> None:
+    urls: list[str] = []
+
+    def requester(method: str, url: str, **kwargs):
+        urls.append(url)
+        link = f"{_NEXT_LINK}&page={len(urls)}"
+        return httpx.Response(200, json=_cost_body(1.0, next_link=link))
+
+    client = _cost_client(requester)
+    assert client.max_pages == 1000
+    client.max_pages = 3
+
+    result = client.query_actual_costs_with_status(["sub-1"])
+
+    assert len(urls) == 3
+    assert result.failed_subscriptions == ("sub-1",)
+    assert result.rows == ()
+
+
+def test_cost_query_reports_retry_boundaries_when_every_scope_fails() -> None:
+    def requester(method: str, url: str, **kwargs):
+        if "/subscriptions/sub-1/" in url:
+            headers = {
+                "Retry-After": "5",
+                "x-ms-ratelimit-microsoft.costmanagement-tenant-retry-after": "600",
+            }
+            return httpx.Response(429, headers=headers)
+        return httpx.Response(503, headers={"Retry-After": "soon"})
+
+    client = _cost_client(requester, max_retries=0)
+    before = datetime.now(UTC)
+    result = client.query_actual_costs_with_status(["sub-2", "sub-1"])
+    after = datetime.now(UTC)
+
+    assert result.failed_subscriptions == ("sub-1", "sub-2")
+    assert result.completed_subscriptions == result.verified_subscriptions == ()
+    assert result.rows == ()
+    assert result.retry_not_before.utcoffset() == timedelta(0)
+    assert before + timedelta(seconds=600) <= result.retry_not_before
+    assert result.retry_not_before <= after + timedelta(seconds=600)
+    assert result.retry_delay_invalid is True
+    with pytest.raises(RuntimeError, match="every subscription"):
+        client.query_actual_costs(["sub-1", "sub-2"])
+
+
+def test_cost_query_keeps_other_scopes_and_the_boundary_of_the_throttled_one() -> None:
+    def requester(method: str, url: str, **kwargs):
+        if "/subscriptions/sub-2/" in url:
+            return httpx.Response(429, headers={"Retry-After": "600"})
+        return httpx.Response(200, json=_cost_body(1.0))
+
+    before = datetime.now(UTC)
+    result = _cost_client(requester, max_retries=0).query_actual_costs_with_status(
+        ["sub-1", "sub-2"]
+    )
+    after = datetime.now(UTC)
+
+    assert result.completed_subscriptions == ("sub-1",)
+    assert result.failed_subscriptions == ("sub-2",)
+    assert len(result.rows) == 1
+    assert before + timedelta(seconds=600) <= result.retry_not_before
+    assert result.retry_not_before <= after + timedelta(seconds=600)
+    assert result.retry_delay_invalid is False
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["soon", "", "-1", "nan", "inf", "1e300", "1e12", "Wed, 21 Oct 2015 07:28:00"],
+)
+def test_cost_query_flags_an_unusable_retry_header(value: str) -> None:
+    client = _cost_client(
+        lambda method, url, **kwargs: httpx.Response(429, headers={"Retry-After": value}),
+        max_retries=0,
+    )
+
+    result = client.query_actual_costs_with_status(["sub-1"])
+
+    assert result.failed_subscriptions == ("sub-1",)
+    assert result.retry_not_before is None
+    assert result.retry_delay_invalid is True
+
+
+def test_cost_query_reads_http_date_retry_after() -> None:
+    later = (datetime.now(UTC) + timedelta(hours=1)).replace(microsecond=0)
+    headers = [format_datetime(later, usegmt=True), "Wed, 21 Oct 2015 07:28:00 GMT", None]
+
+    def requester(method: str, url: str, **kwargs):
+        value = headers.pop(0)
+        return httpx.Response(429, headers={} if value is None else {"Retry-After": value})
+
+    client = _cost_client(requester, max_retries=0)
+
+    future = client.query_actual_costs_with_status(["sub-1"])
+    before = datetime.now(UTC)
+    past = client.query_actual_costs_with_status(["sub-1"])
+    after = datetime.now(UTC)
+    absent = client.query_actual_costs_with_status(["sub-1"])
+
+    assert (future.retry_not_before, future.retry_delay_invalid) == (later, False)
+    assert before <= past.retry_not_before <= after
+    assert past.retry_delay_invalid is False
+    assert (absent.retry_not_before, absent.retry_delay_invalid) == (None, False)
 
 
 def test_monitor_metrics_client_returns_latest_average_per_metric() -> None:

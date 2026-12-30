@@ -98,6 +98,31 @@ def test_relationship_builder_discovers_structural_and_tag_relationships():
     assert ("BusinessService", "contains", "Application") in triples
 
 
+def test_a_charge_billed_to_a_resource_group_gets_no_undeclared_cost_edge():
+    group_id = "/subscriptions/sub-1/resourcegroups/rg"
+    entities = EntityBuilder().build(
+        [
+            resource(
+                resource_id=group_id,
+                entity_type="ResourceGroup",
+                resource_type="microsoft.resources/subscriptions/resourcegroups",
+                payload_json="{}",
+            ),
+            resource(
+                resource_id="costactual://sub-1/2026-08-16/abc",
+                entity_type="CostActual",
+                resource_type="microsoft.costmanagement/actuals",
+                payload_json=json.dumps({"targetResourceId": group_id}),
+            ),
+        ],
+        "run-1",
+    )
+
+    relationships = RelationshipBuilder().build(entities, "run-1")
+
+    assert not [row for row in relationships if row["predicate"] == "incurs_cost"]
+
+
 def test_relationships_are_stable_and_deduplicated():
     entities = EntityBuilder().build([resource(), resource()], "run-2")
     relationships = RelationshipBuilder().build(entities, "run-2")

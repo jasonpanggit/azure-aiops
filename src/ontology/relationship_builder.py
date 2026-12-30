@@ -558,8 +558,10 @@ class RelationshipBuilder:
                     "defender",
                 )
         for actual in by_type["CostActual"]:
-            target = _target(actual)
-            connect(by_id.get(target), "incurs_cost", actual, "cost_management")
+            target = by_id.get(_target(actual))
+            # No incurs_cost triple is declared for resource groups; the amount stays on the row.
+            if target and target["entity_type"] != "ResourceGroup":
+                connect(target, "incurs_cost", actual, "cost_management")
         for assessment in by_type["PatchAssessment"]:
             target = _target(assessment)
             connect(assessment, "evaluates", by_id.get(target), "patch_assessment")

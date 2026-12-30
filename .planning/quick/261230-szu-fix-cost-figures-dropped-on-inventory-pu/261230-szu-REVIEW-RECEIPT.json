@@ -1,0 +1,12 @@
+{
+  "reviewer": "gsd-code-reviewer",
+  "agent_id": "ee5aa018-317d-4fd1-ab94-e9cfd280e1cf",
+  "review": "258fdd8e1f89d0ae694f17f13cf38b14c36d8ecc",
+  "files": {
+    ".planning/phases/03.7-fabric-publication-decoupling-and-query-scale/03.7-PUBLICATION-REFRESH-2026-12-30.md": "55aaf91e905e27faf2e9513098a4673f73d11be1",
+    "src/onboarding/azure_clients.py": "23e8567bd2232e585c009004f3390a27b9700309",
+    "src/ontology/relationship_builder.py": "b458e3cea8303396c31468deccdc88e1336807b0",
+    "tests/test_azure_clients.py": "b0c57bf3fec4b6bb3868119a911af041bae67201",
+    "tests/test_relationship_builder.py": "222d6ab909b3896f2c3d5e6baab4038d47b3ae50"
+  }
+}
