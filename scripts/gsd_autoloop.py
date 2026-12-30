@@ -649,25 +649,117 @@ def _summary_problem(meta: dict[str, Any] | None, text: str) -> str | None:
     return f"summary records a {nested.group(1)} result" if nested else None
 
 
-def _changed_sources(root: Path, phase_id: str, summaries: list[dict[str, Any]]) -> set[str]:
-    """Files code review must cover: recorded by summaries or changed by commits scoped to the phase."""
+EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+# Commit scopes that name a phase ("03.7", "03.7-12") or a quick task ("260920-cvi").
+WORK_SCOPE = re.compile(r"^[a-z]+\((\d{6}-[a-z0-9]+|\d+(?:\.\d+)*)(?:-[^)]*)?\)")
+
+
+def _phase_changes(root: Path, plans: list[Path], phase_id: str) -> set[str]:
+    """Files the phase changed since its first plan commit, including unscoped branch work and uncommitted changes.
+
+    Commits scoped to the phase always count. Unscoped commits count while they are not yet on
+    ``origin/main``: merged unrelated work was reviewed with its own change and is not this phase's.
+    """
+    added = _git(
+        root, "log", "--diff-filter=A", "--format=%H", "--reverse", "--", *[str(p.relative_to(root)) for p in plans]
+    ).splitlines()
     names: set[str] = set()
+    if added:
+        parents = _git(root, "rev-list", "--parents", "-n", "1", added[0]).split()[1:]
+        try:
+            _git(root, "rev-parse", "--verify", "--quiet", "origin/main")
+            unmerged: set[str] | None = set(_git(root, "rev-list", "origin/main..HEAD").split())
+        except LoopError:
+            unmerged = None
+        history = _git(
+            root, "log", "--no-merges", "--format=%x01%H %s", "--name-only",
+            f"{parents[0]}..HEAD" if parents else "HEAD",
+        )
+        for commit in history.split("\x01")[1:]:
+            header, *files = commit.splitlines()
+            sha, _, subject = header.partition(" ")
+            scope = WORK_SCOPE.match(subject)
+            if scope:
+                if "-" in scope.group(1) or _phase_id(scope.group(1)) != phase_id:
+                    continue
+            elif unmerged is not None and sha not in unmerged:
+                continue
+            names.update(files)
+    names.update(_git(root, "diff", "--name-only", "HEAD").splitlines())
+    names.update(_git(root, "ls-files", "--others", "--exclude-standard").splitlines())
+    return names
+
+
+def _changed_sources(root: Path, phase_id: str, plans: list[Path], summaries: list[dict[str, Any]]) -> set[str]:
+    """Reviewable files changed or deleted by the phase: from summaries and from history."""
+    names = _phase_changes(root, plans, phase_id)
     for meta in summaries:
         key_files = meta.get("key-files") or meta.get("key_files")
         if isinstance(key_files, dict):
             for values in key_files.values():
                 names.update(str(value) for value in (values if isinstance(values, list) else []))
-    # Summaries are not exhaustive (review fixes add files), so include commits such as "fix(03.6-02): ...".
-    number = r"\.".join(f"0*{part}" for part in phase_id.split("."))
-    history = _git(root, "log", "-E", rf"--grep=^[a-z]+\({number}(-[^)]*)?\)", "--name-only", "--format=")
-    names.update(history.splitlines())
+    # Mirror the exclusions of the gsd-code-reviewer agent, which cannot receipt what it never reviews.
     return {
         name for name in names
-        if not name.startswith(".planning/")
+        if not name.startswith((".planning/", "dist/", "build/"))
         and name not in {"ROADMAP.md", "STATE.md"}
-        and not name.endswith((".lock", "-lock.json"))
-        and (root / name).is_file()
+        and not name.endswith(("-SUMMARY.md", "-VERIFICATION.md", "-PLAN.md", ".min.js", ".bundle.js", ".DS_Store"))
+        and Path(name).name not in {"package-lock.json", "yarn.lock", "Gemfile.lock", "poetry.lock", "uv.lock"}
     }
+
+
+def _receipt_path(review: Path) -> Path:
+    return review.with_name(review.name.replace("-REVIEW.md", "-REVIEW-RECEIPT.json"))
+
+
+def _blobs(root: Path, names: list[str]) -> list[str]:
+    return _git(root, "hash-object", "--", *names).splitlines() if names else []
+
+
+def record_review(root: Path, review: Path, agent_id: str, unchanged: set[str] | None = None) -> Path:
+    """Bind a finished reviewer invocation to the exact review and file contents. Called by the runtime hook.
+
+    ``unchanged`` limits coverage to files that were not edited while the reviewer ran.
+    """
+    meta = _query(root, "frontmatter", "get", str(review.relative_to(root)))
+    listed = meta.get("files_reviewed_list")
+    files = [str(name) for name in listed if (root / str(name)).is_file()] if isinstance(listed, list) else []
+    if unchanged is not None:
+        files = [name for name in files if name in unchanged]
+    path = _receipt_path(review)
+    # A re-review may cover only what changed; keep earlier coverage of files that are still identical.
+    previous = json.loads(path.read_text(encoding="utf-8")).get("files", {}) if path.is_file() else {}
+    present = [name for name in previous if (root / name).is_file()]
+    kept = {name: blob for name, blob in zip(present, _blobs(root, present), strict=True) if previous[name] == blob}
+    receipt = {
+        "reviewer": "gsd-code-reviewer",
+        "agent_id": agent_id,
+        "review": _blobs(root, [str(review.relative_to(root))])[0],
+        "files": {**kept, **dict(zip(files, _blobs(root, files), strict=True))},
+    }
+    path.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+    return path
+
+
+def _receipt_problems(root: Path, review: Path, changed_sources: set[str]) -> list[str]:
+    path = _receipt_path(review)
+    if not path.is_file():
+        return ["no record that a gsd-code-reviewer agent produced this review"]
+    receipt = json.loads(path.read_text(encoding="utf-8"))
+    reviewed = receipt.get("files") or {}
+    problems = []
+    if _git(root, "status", "--porcelain", "--", str(path.relative_to(root))):
+        problems.append("commit the review receipt with the review, so CI can check it")
+    if receipt.get("review") != _blobs(root, [str(review.relative_to(root))])[0]:
+        problems.append("code review was edited after the reviewer finished")
+    unreviewed = sorted(changed_sources - set(reviewed))
+    if unreviewed:
+        problems.append(f"code review skips {len(unreviewed)} changed file(s): {', '.join(unreviewed[:5])}")
+    present = [name for name in reviewed if (root / name).is_file()]
+    stale = [name for name, blob in zip(present, _blobs(root, present), strict=True) if reviewed[name] != blob]
+    if stale or len(present) != len(reviewed):
+        problems.append("code review is stale: reviewed files changed after it")
+    return problems
 
 
 def _review_problems(root: Path, review: Path, changed_sources: set[str]) -> list[str]:
@@ -682,20 +774,7 @@ def _review_problems(root: Path, review: Path, changed_sources: set[str]) -> lis
         problems.append("code review records no critical and warning counts")
     elif any(str(count) != "0" for key, count in findings.items() if key not in {"info", "total"}):
         problems.append("code review has open critical or warning findings")
-    files = meta.get("files_reviewed_list")
-    try:
-        reviewed = datetime.fromisoformat(str(meta.get("reviewed"))).timestamp()
-    except ValueError:
-        return [*problems, "code review has no readable 'reviewed' timestamp"]
-    if not isinstance(files, list) or not files:
-        return [*problems, "code review lists no reviewed files"]
-    unreviewed = sorted(changed_sources - {str(name) for name in files})
-    if unreviewed:
-        problems.append(f"code review skips {len(unreviewed)} changed file(s): {', '.join(unreviewed[:5])}")
-    changed = _git(root, "log", "-1", "--format=%ct", "--", *files)
-    if (changed and int(changed) > reviewed) or _git(root, "status", "--porcelain", "--", *files):
-        problems.append("code review is stale: reviewed files changed after it")
-    return problems
+    return [*problems, *_receipt_problems(root, review, changed_sources)]
 
 
 def _roadmap_notices(root: Path, wanted: str) -> list[str]:
@@ -740,8 +819,14 @@ def check_gates(root: Path, number: str, stage: str) -> dict[str, Any]:
                 problems.append(f"{plan.name}: {problem}")
             if "Auto-approved checkpoint" in text or "Auto-selected:" in text:
                 problems.append(f"{plan.name}: summary records an auto-approved checkpoint")
-        changed = _changed_sources(root, wanted, [meta for meta, _ in summaries.values() if meta is not None])
-        problems.extend(_review_problems(root, directory / f"{prefix}-REVIEW.md", changed))
+        changed = _changed_sources(
+            root, wanted, plans, [meta for meta, _ in summaries.values() if meta is not None]
+        )
+        # GSD runs no reviewer when nothing reviewable changed. A deletion still needs a review, though a deleted
+        # file cannot be listed in it.
+        if changed:
+            present = {name for name in changed if (root / name).is_file()}
+            problems.extend(_review_problems(root, directory / f"{prefix}-REVIEW.md", present))
         status = _query(root, "query", "verification.status", str(directory.relative_to(root))).get("status")
         if status != "passed":
             problems.append(f"phase verification status is {status or 'unreadable'}")

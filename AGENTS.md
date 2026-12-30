@@ -29,7 +29,8 @@ Summary of the policy in `.github/copilot-instructions.md`, which governs if the
   with this policy and neither can be assumed to win: restore the approved block with `--apply`. It affects only what
   depends on the conflicting rule; independently authorized work continues.
 - Never run GSD with `--auto` or `--chain`, and check a phase with `check-gates` before executing it and before
-  declaring it complete (see the GSD workflow section of the policy).
+  declaring it complete (see the GSD workflow section of the policy). Hooks deny a phase start or completion whose
+  gate fails.
 
 ## Rules to apply even if you cannot follow the reference
 

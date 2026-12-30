@@ -145,18 +145,25 @@ python3 scripts/gsd_autoloop.py check-gates --phase N --stage complete  # before
 `plan` fails on auto mode, a recorded hold in `STATE.md`, or an unfinished plan
 whose checkpoint is not `gate="blocking-human"`. `complete` also fails on an
 unfinished plan (no summary, or one recording halted, blocked or partial), an
-auto-approved checkpoint, a code review that is missing, skipped, stale,
-unclean or does not cover the changed files (from summaries and phase-scoped
-commits), or verification that is not
-`passed`. A roadmap execution hold is reported as a notice to read. A failed
-gate stops that phase's execution or completion, not unrelated work.
+auto-approved checkpoint, a code review that is missing, skipped or unclean, no
+reviewer receipt, a review or reviewed file changed after the receipt, a file
+changed since the phase's first plan commit that the review did not cover
+(commits scoped to other work excepted), or verification that is not `passed`.
+A roadmap execution hold is reported as a notice to read. A failed gate stops
+that phase's execution or completion, not unrelated work.
 
-Limits: the gates run because the policy requires them, not because the runtime
-forces them. Auto-approval is prevented by keeping auto mode off; the summary
-text check is only a backstop. Review coverage sees files named in summaries and
-in phase-scoped commits, so a change committed without the phase number is not
-detected. A file cannot prove who wrote a review, so dispatch the reviewer as a
-separate agent (`gsd-code-reviewer`) and never write its report yourself.
+Enforcement: `.github/hooks/aiops-gates.json` runs the gates when
+`init.execute-phase`, a `gsd-executor` spawn or `phase.complete` is attempted,
+denies enabling auto mode, gives every custom agent the delegated policy, and
+writes the review receipt when a `gsd-code-reviewer` agent finishes. CI runs the
+completion gate for phases newly checked in `ROADMAP.md`.
+
+Limits: hooks load only in trusted folders and act on those GSD commands, so work
+that skips GSD is caught only at completion. A determined shell command could
+still forge a receipt. Review coverage mirrors the reviewer's exclusions, so
+lockfiles and generated files are not covered, a deleted file cannot be listed
+in a review, and unscoped commits already on `origin/main` are not attributed to
+a phase.
 
 ## Step 5 - Verify and decide whether to loop
 

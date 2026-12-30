@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "hooks": {
+    "preToolUse": [
+      {
+        "type": "command",
+        "matcher": "bash|edit|create|str_replace_editor|task",
+        "bash": "python3 \"$(git rev-parse --show-toplevel)/scripts/aiops_hooks.py\" preToolUse",
+        "timeoutSec": 120
+      }
+    ],
+    "subagentStart": [
+      {
+        "type": "command",
+        "bash": "python3 \"$(git rev-parse --show-toplevel)/scripts/aiops_hooks.py\" subagentStart",
+        "timeoutSec": 30
+      }
+    ],
+    "subagentStop": [
+      {
+        "type": "command",
+        "bash": "python3 \"$(git rev-parse --show-toplevel)/scripts/aiops_hooks.py\" subagentStop",
+        "timeoutSec": 120
+      }
+    ]
+  }
+}

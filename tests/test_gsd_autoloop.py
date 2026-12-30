@@ -533,26 +533,35 @@ def test_check_phase_rejects_changes_to_seeded_plan_artifacts(tmp_path, monkeypa
         autoloop.check_phase(tmp_path, plan, "unit test", entry["phase"])
 
 
+def _commit(root: Path, message: str, *paths: str) -> None:
+    subprocess.run(["git", "-C", str(root), "add", *paths], check=True)
+    subprocess.run(
+        ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", message],
+        check=True,
+    )
+
+
 def _gate_phase(root: Path, *, gate: str = "blocking-human", review: str = "clean") -> Path:
     _setup(root)
     subprocess.run(["git", "init", "--quiet", str(root)], check=True)
     directory = root / ".planning" / "phases" / "02.1-slice"
     directory.mkdir()
     (directory / "02.1-01-PLAN.md").write_text(f'<task type="checkpoint:human-verify" gate="{gate}">\n')
+    _commit(root, "chore: initial", "plan.json")
+    _commit(root, "docs(02.1): plan", ".planning")
+    (root / "code.py").write_text("x = 1\n")
+    _commit(root, "feat(02.1-01): code", "code.py")
     (directory / "02.1-01-SUMMARY.md").write_text(
         "---\nphase: 02.1\nstatus: complete\nkey-files:\n  modified:\n    - code.py\n---\nDone.\n"
     )
     (directory / "02.1-REVIEW.md").write_text(
-        "---\nreviewed: 2999-01-01T00:00:00Z\nfiles_reviewed_list:\n  - code.py\n"
+        "---\nfiles_reviewed_list:\n  - code.py\n"
         f"findings:\n  critical: 0\n  warning: 0\n  info: 1\nstatus: {review}\n---\n"
     )
+    if shutil.which("node"):
+        autoloop.record_review(root, directory / "02.1-REVIEW.md", "agent-1")
     (directory / "02.1-VERIFICATION.md").write_text("---\nstatus: passed\n---\n")
-    (root / "code.py").write_text("x = 1\n")
-    subprocess.run(["git", "-C", str(root), "add", "code.py"], check=True)
-    subprocess.run(
-        ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "c"],
-        check=True,
-    )
+    _commit(root, "docs(02.1): review", ".planning")
     return directory
 
 
@@ -564,7 +573,11 @@ def test_gates_pass_only_with_protected_checkpoints_review_and_verification(tmp_
     (directory / "02.1-01-SUMMARY.md").write_text("Done.\n")
     # GSD reports a verification older than the summaries as stale.
     assert autoloop.check_gates(tmp_path, "2.1", "complete")["problems"] == ["phase verification status is stale"]
-    (directory / "02.1-VERIFICATION.md").write_text("---\nstatus: passed\n---\n")
+    (directory / "02.1-VERIFICATION.md").write_text("---\nstatus: passed\nchecked: again\n---\n")
+    _commit(tmp_path, "docs(02.1): verify", ".planning")
+    # Commits scoped to other work are not part of this phase.
+    (tmp_path / "other.py").write_text("z = 1\n")
+    _commit(tmp_path, "fix(260920-abc): quick task", "other.py")
     assert autoloop.check_gates(tmp_path, "2.1", "complete")["problems"] == []
 
 
@@ -584,6 +597,10 @@ def test_gates_pass_only_with_protected_checkpoints_review_and_verification(tmp_
         ("partial-counts", "records no critical and warning counts"),
         ("nested-status", "summary records a blocked result"),
         ("review-fix-commit", "code review skips 1 changed file"),
+        ("uncommitted-receipt", "commit the review receipt"),
+        ("deletion-only", "mandatory code review is missing"),
+        ("no-receipt", "no record that a gsd-code-reviewer agent produced"),
+        ("edited-review", "code review was edited after the reviewer finished"),
         ("no-review", "mandatory code review is missing"),
         ("skipped-review", "code review status is skipped"),
         ("stale-review", "code review is stale"),
@@ -611,16 +628,22 @@ def test_completion_gate_fails_closed(tmp_path, damage, expected):
         )
     elif damage == "review-fix-commit":
         (tmp_path / "fix.py").write_text("y = 1\n")
-        subprocess.run(["git", "-C", str(tmp_path), "add", "fix.py"], check=True)
-        subprocess.run(
-            ["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
-             "commit", "-qm", "fix(02.1-01): review fix"],
-            check=True,
-        )
-    elif damage in {"unreviewed-file", "blocker", "no-findings", "partial-counts"}:
+        _commit(tmp_path, "fix: review fix without a phase number", "fix.py")
+    elif damage == "deletion-only":
+        (directory / "02.1-REVIEW.md").unlink()
+        (tmp_path / "code.py").unlink()
+    elif damage == "uncommitted-receipt":
+        autoloop.record_review(tmp_path, directory / "02.1-REVIEW.md", "agent-2")
+    elif damage == "no-receipt":
+        (directory / "02.1-REVIEW-RECEIPT.json").unlink()
+    elif damage == "edited-review":
+        with (directory / "02.1-REVIEW.md").open("a") as review:
+            review.write("All resolved.\n")
+    elif damage == "unreviewed-file":
+        (tmp_path / "new.py").write_text("n = 1\n")
+    elif damage in {"blocker", "no-findings", "partial-counts"}:
         review = directory / "02.1-REVIEW.md"
         old, new = {
-            "unreviewed-file": ("  - code.py\n", "  - other.py\n"),
             "blocker": ("  info: 1\n", "  info: 1\n  blocker: 1\n"),
             "no-findings": ("findings:\n  critical: 0\n  warning: 0\n  info: 1\n", ""),
             "partial-counts": ("  critical: 0\n  warning: 0\n", ""),

@@ -78,8 +78,8 @@ that contradicts this policy. Do not assume this policy overrides a restored rul
   complexity and risk, without unnecessary handoffs or review rounds. The main agent stays accountable for the
   objective, scope, implementation, integration, validation and completion evidence. Give a delegated agent the facts it
   needs, checked against current source, not only a plan or an earlier summary. Delegated agents do not receive this
-  file automatically: `agent_skills` in `.planning/config.json` makes the core GSD agents load it; for any other agent,
-  state the applicable rules in the prompt.
+  file automatically: the `subagentStart` hook and `agent_skills` in `.planning/config.json` give them the delegated
+  policy; where hooks do not load, state the applicable rules in the prompt.
 - Distinguish offline results from live observations and release evidence. Bind evidence to its source and live results
   to the deployed image and revision where applicable. Record unmet criteria honestly, and preserve protected
   checkpoints and action-scoped authorization for live mutations and other consequential actions.
@@ -228,8 +228,11 @@ The stack and layout summaries are navigation aids; check them against source wh
 - Before executing a GSD phase, `python3 scripts/gsd_autoloop.py check-gates --phase <N> --stage plan` must pass. A
   phase is complete only when `--stage complete` passes: GSD treats code review as advisory and continues when it is
   skipped or fails; this repository does not. Read any `notices` the command prints, such as a roadmap execution hold.
-  Scope every commit of a phase, including review fixes, with its number (`fix(03.7-12): ...`): the gate uses it to
-  check review coverage and cannot see unscoped changes.
+  Hooks in `.github/hooks/aiops-gates.json` run these gates at `init.execute-phase` and `phase.complete`, and CI runs the
+  completion gate for every newly checked phase in `ROADMAP.md`. A denial is a finding to fix, not to route around.
+- Code review for a phase runs in a `gsd-code-reviewer` agent, which records a receipt with the reviewed file contents.
+  Commit the receipt with the review. Never write a review or receipt yourself; any later change to a reviewed file
+  needs a new review.
 - `aiops-autoloop` phase seeding and dispatch are blocked: the installed autonomous workflow can auto-approve human
   checkpoints and proceed without independent code review. Do not seed runnable phases or trigger `gsd-autonomous`
   through that skill until both protections are enforced and independently verified; its preflight is not authorization.
