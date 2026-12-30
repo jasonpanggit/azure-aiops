@@ -9,7 +9,7 @@ points at Fabric -- same code path either way.
 from __future__ import annotations
 
 import copy
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -334,16 +334,12 @@ class ConnectionRegistry:
             raise DuplicateConnectionError(
                 f"Subscription connection '{connection.connection_id}' already exists"
             )
-        for existing in connections.values():
-            if (
-                existing.subscription_id.casefold() == connection.subscription_id.casefold()
-                and existing.tenant_id.casefold() == connection.tenant_id.casefold()
-                and existing.is_active
-            ):
-                raise DuplicateConnectionError(
-                    f"Subscription {connection.subscription_id} is already onboarded as "
-                    f"'{existing.connection_id}'"
-                )
+        check_subscription_free(
+            connections.values(),
+            connection.connection_id,
+            connection.tenant_id,
+            connection.subscription_id,
+        )
         connections[connection.connection_id] = connection
 
     def save(
@@ -361,9 +357,19 @@ class ConnectionRegistry:
                 "reload the connection and retry"
             )
         self._check_snapshot(expected_snapshot, revision, snapshot)
-        if connection.connection_id not in connections:
+        previous = connections.get(connection.connection_id)
+        if previous is None:
             raise ConnectionNotFoundError(
                 f"Subscription connection '{connection.connection_id}' is not registered"
+            )
+        # Only activation is checked, so records already in a duplicate state can
+        # still be updated or disabled.
+        if connection.is_active and not previous.is_active:
+            check_subscription_free(
+                connections.values(),
+                connection.connection_id,
+                connection.tenant_id,
+                connection.subscription_id,
             )
         connections[connection.connection_id] = connection
         self._write(connections, expected_revision=revision, snapshot=snapshot)
@@ -450,6 +456,29 @@ class ConnectionRegistry:
             raise RegistryConflictError(str(exc)) from exc
 
 
+def check_subscription_free(
+    connections: Iterable[SubscriptionConnection],
+    connection_id: str,
+    tenant_id: str,
+    subscription_id: str,
+) -> None:
+    """Reject a second active connection for one subscription.
+
+    Exposure closes patch findings from other connections on this guarantee.
+    """
+    wanted = (tenant_id.casefold(), subscription_id.casefold())
+    for existing in connections:
+        if (
+            existing.connection_id != connection_id
+            and existing.is_active
+            and (existing.tenant_id.casefold(), existing.subscription_id.casefold()) == wanted
+        ):
+            raise DuplicateConnectionError(
+                f"Subscription {subscription_id} is already onboarded as "
+                f"'{existing.connection_id}'"
+            )
+
+
 def serialize_registry_connection(connection: SubscriptionConnection) -> dict[str, Any]:
     """Return the secret-safe representation used for registry writes."""
     row = connection.to_dict()
@@ -468,5 +497,6 @@ __all__ = [
     "DuplicateConnectionError",
     "RegistryConflictError",
     "RegistrySnapshot",
+    "check_subscription_free",
     "serialize_registry_connection",
 ]

@@ -57,6 +57,7 @@ from .registry import (
     ConnectionRegistry,
     DuplicateConnectionError,
     RegistryConflictError,
+    check_subscription_free,
 )
 from .sync import ConnectionSyncCoordinator, SyncResult
 from .validation import ConnectionValidator, ValidationReport
@@ -302,8 +303,8 @@ class SubscriptionOnboardingService:
         metadata: BusinessMetadata | dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         identifier = _validate_connection_id(connection_id)
-        _validate_guid(tenant_id, "tenant_id")
-        _validate_guid(subscription_id, "subscription_id")
+        tenant_id = _validate_guid(tenant_id, "tenant_id")
+        subscription_id = _validate_guid(subscription_id, "subscription_id")
         _validate_guid(client_id, "client_id")
         _ensure_addable(self.registry, identifier, tenant_id, subscription_id)
         stored_secret_ref = self._credential_secret_ref(
@@ -1350,16 +1351,7 @@ def _ensure_addable(
         raise DuplicateConnectionError(
             f"Subscription connection '{connection_id}' already exists"
         )
-    for existing in registry.list():
-        if (
-            existing.subscription_id.casefold() == subscription_id.casefold()
-            and existing.tenant_id.casefold() == tenant_id.casefold()
-            and existing.is_active
-        ):
-            raise DuplicateConnectionError(
-                f"Subscription {subscription_id} is already onboarded as "
-                f"'{existing.connection_id}'"
-            )
+    check_subscription_free(registry.list(), connection_id, tenant_id, subscription_id)
 
 
 def _iso(value: datetime) -> str:

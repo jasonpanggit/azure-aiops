@@ -200,6 +200,44 @@ def test_add_rejects_duplicate_subscription(tmp_path: Path) -> None:
         onboard(service, connection_id="prod-core-2")
 
 
+def test_add_rejects_a_padded_duplicate_before_storing_its_secret(tmp_path: Path) -> None:
+    writer = FakeSecretWriter()
+    service = build_service(tmp_path, secret_writer=writer)
+    onboard(service)
+
+    with pytest.raises(DuplicateConnectionError):
+        onboard(
+            service,
+            connection_id="prod-core-2",
+            subscription_id=f" {SUBSCRIPTION} ",
+            secret_ref=None,
+            client_secret="synthetic-secret",
+        )
+
+    assert writer.stored == []
+
+
+def test_enable_rejects_a_second_active_connection_for_a_subscription(
+    tmp_path: Path,
+) -> None:
+    service = build_service(tmp_path)
+    onboard(service)
+    service.disable("prod-core")
+    onboard(service, connection_id="prod-core-2")
+
+    with pytest.raises(DuplicateConnectionError, match="prod-core-2"):
+        service.enable("prod-core")
+
+    assert service.detail("prod-core")["is_active"] is False
+    assert service.enable("prod-core-2")["is_active"] is True
+    # Every activating write goes through the registry, not only ``enable``.
+    disabled = service.registry.get("prod-core")
+    with pytest.raises(DuplicateConnectionError):
+        service.registry.save(dataclasses.replace(disabled, is_active=True))
+    service.disable("prod-core-2")
+    assert service.enable("prod-core")["is_active"] is True
+
+
 def test_add_validates_identifiers(tmp_path: Path) -> None:
     service = build_service(tmp_path)
 
