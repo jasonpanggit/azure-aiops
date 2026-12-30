@@ -184,7 +184,9 @@ def deny_reason(root: Path, tool: str, args: dict[str, Any]) -> str | None:
             return None
         if AUTO_MODE.search(command):
             return "GSD auto mode approves human checkpoints itself and stays off in this repository."
-        if PUBLISH.search(command.replace("\\\n", " ")):
+        joined = command.replace("\\\n", " ")
+        # Read escaped quotes both ways: a push nested in a quoted shell command spells its quotes as \".
+        if PUBLISH.search(joined) or PUBLISH.search(joined.replace('\\"', '"')):
             reason = _listed_gate(root, publishing=True)
             if reason:
                 return reason

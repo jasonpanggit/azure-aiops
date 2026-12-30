@@ -266,6 +266,8 @@ BOUNDARIES = [
     _bash('git -C "/path with space" push'),
     _bash("git -C My\\ Repo push"),
     _bash('git -C "a\\" b" push'),
+    _bash('bash -c "git -C \\"/path with space\\" push"'),
+    _bash('bash -c "git -c user.name=\\"a b\\" push"'),
     _bash("git --no-pager \\\n  push origin HEAD"),
     _bash("gh -R owner/repo pr create"),
     _bash("gh pr --repo owner/repo merge 1"),
