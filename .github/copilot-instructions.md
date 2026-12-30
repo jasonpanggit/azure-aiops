@@ -1,10 +1,11 @@
 <!-- GSD Configuration — managed by gsd-core installer -->
 # Instructions for GSD
 
-- Use the gsd-core skill when the user asks for GSD or uses a `gsd-*` command.
+- Use applicable GSD workflows by default for Azure AIOps engineering work, selected proportionately; a `gsd-*` command is one trigger, not a prerequisite.
 - Treat `/gsd-...` or `gsd-...` as command invocations and load the matching file from `.github/skills/gsd-*`.
-- When a command says to spawn a subagent, prefer a matching custom agent from `.github/agents`.
-- Do not apply GSD workflows unless the user explicitly asks for them.
+- Select matching existing skills and custom agents (`.github/agents`); delegate only separable work that benefits from it.
+- Execute simple changes directly, and do not invoke GSD for ordinary informational conversations. An authorized implementation plan covers routine discovery, implementation, testing, review and bounded remediation without repeated approval.
+- GSD is a methodology. It does not authorize protected seeding or dispatch, live cloud operations, deployments or permission changes, and does not waive human checkpoints or independent review.
 - After completing any `gsd-*` command (or any deliverable it triggers: feature, bug fix, tests, docs, etc.), follow the Continuation and approval policy below instead of always prompting via `ask_user`.
 <!-- /GSD Configuration -->
 
@@ -44,13 +45,16 @@ that contradicts this policy. Do not assume this policy overrides a restored rul
   contain `ALWAYS: (1) offer the user the next step` (the drift check in "Maintaining these instructions" does this).
 - If it does, the instructions conflict and neither can be assumed to win. Treat it as a configuration conflict: report
   it, do not rely on autonomous continuation beyond work already authorized, and have it reconciled before continuing
-  autonomously. Reconciling means re-applying the one-bullet replacement in each file's block with the owner's approval
-  and re-running the drift check. When `ask_user` is unavailable, report the conflict as the final disposition.
+  autonomously. Reconciling means restoring the whole approved managed block in each file (from Git history) with the
+  owner's approval and re-running the drift check. When `ask_user` is unavailable, report the conflict as the final
+  disposition.
+- A block that again says to apply GSD only when explicitly asked conflicts the same way with the GSD-by-default rule.
+  Report it and have it reconciled with the owner's approval.
 
 ## Development lifecycle
 
-- When GSD is requested, use its applicable design, planning, execution and verification skills, preserving their
-  checkpoints. Present a recommendation for approval before implementation; do not re-request approval for the same
+- For substantive engineering work, use the applicable GSD design, planning, execution and verification skills,
+  preserving their checkpoints. Present a recommendation for approval before implementation; do not re-request approval for the same
   scope when already given.
 - Ground designs in current source and tests. Cite official references for relevant external claims and flag unsupported
   assumptions. When using Graphify for affected code, check index freshness and refresh it as needed; verify claims
@@ -190,7 +194,10 @@ Ontology and Foundry agents. Architectural principles are in `ARCHITECTURE.md`.
 
 - The GSD block at the top governs when GSD applies; the Continuation and approval policy governs what follows a
   `gsd-*` command.
-- `.planning/` holds roadmap and phase artifacts; `.planning/STATE.md` is the progress source of truth.
+- `.planning/` holds roadmap and phase artifacts; `.planning/STATE.md` is the progress source of truth. Planning state
+  records progress and is not proof: verify it against source and actual evidence, and keep offline development
+  distinct from live acceptance.
+- Three recovery attempts on a failure is a maximum, not a minimum; continue unaffected work meanwhile.
 - `aiops-autoloop` phase seeding and dispatch are blocked: the installed autonomous workflow can auto-approve human
   checkpoints and proceed without independent code review. Do not seed runnable phases or trigger `gsd-autonomous`
   through that skill until both protections are enforced and independently verified; its preflight is not authorization.
@@ -204,8 +211,8 @@ both `.github/copilot-instructions.md` and the repository-root `AGENTS.md` from
 `.github/gsd-core/templates/copilot-instructions.md`. On each (re)install it replaces only that block and keeps all
 content before and after it; if the markers are missing it appends a new block. The `<!-- End GSD Configuration -->`
 marker belongs to the installer's Cline path and is not used here. A reinstall therefore restores the installer's
-unconditional `ask_user` bullet inside the block. The policy sections outside the block are preserved, but a restored
-contradictory bullet is an instruction conflict, not an override: see "Instruction conflict" above.
+on-request and unconditional `ask_user` bullets inside the block. The policy sections outside the block are preserved,
+but a restored contradictory bullet is an instruction conflict, not an override: see "Instruction conflict" above.
 
 After any GSD upgrade or reinstall, run this drift check from the repository root. It prints nothing when the files are
 intact:
@@ -217,6 +224,8 @@ for f in .github/copilot-instructions.md AGENTS.md; do
   [ "$(grep -c '^## Continuation and approval policy$' "$f")" = 1 ] || echo "DRIFT $f: continuation policy heading"
   sed -n '/^<!-- GSD Configuration — managed by gsd-core installer -->$/,/^<!-- \/GSD Configuration -->$/p' "$f" |
     grep -q 'ALWAYS: (1) offer the user the next step' && echo "CONFLICT $f: unconditional ask_user rule restored in the managed block; reconcile before relying on autonomous continuation"
+  sed -n '/^<!-- GSD Configuration — managed by gsd-core installer -->$/,/^<!-- \/GSD Configuration -->$/p' "$f" |
+    grep -q 'Do not apply GSD workflows unless' && echo "CONFLICT $f: GSD-on-request rule restored in the managed block; reconcile with the GSD-by-default rule"
 done
 grep -qx '@.github/copilot-instructions.md' CLAUDE.md || echo "DRIFT CLAUDE.md: import line"
 ```
