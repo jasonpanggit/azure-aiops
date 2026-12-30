@@ -931,6 +931,8 @@ def _plain(root: Path, name: str) -> bool:
             texts.append(_git(root, "show", f"{revision}:{name}"))
         except LoopError:
             pass  # not in that revision
+        except UnicodeDecodeError:
+            return False  # its headings cannot be read, so review it
     return not any(
         line.lstrip().startswith("#") and SENSITIVE_DOCUMENT.search(line) for text in texts for line in text.splitlines()
     )

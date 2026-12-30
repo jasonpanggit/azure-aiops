@@ -238,9 +238,11 @@ The stack and layout summaries are navigation aids; check them against source wh
   Commit the receipt with the review. Never write a review or receipt yourself; any later change to a reviewed file
   needs a new review.
 - For a gsd-quick task that changes anything but plain documentation (`docs/**.md` or a `README.md`, never under a
-  dot-directory, `skills` or `agents`, and never a security, access, policy, instruction or workflow document), the
-  independent review is a `gsd-code-reviewer` run that writes `<quick_id>-REVIEW.md` at depth `standard` or `deep`; it
-  replaces, not adds to, the rubber-duck review, because only its receipt can be checked.
+  dot-directory, `skills` or `agents`, never a security, access, policy, instruction or workflow document, and none
+  with a heading, in its current, committed or `origin/main` version, that names such a subject; see
+  `SENSITIVE_DOCUMENT` in `scripts/gsd_autoloop.py`), the independent review is a `gsd-code-reviewer` run that writes
+  `<quick_id>-REVIEW.md` at depth `standard` or `deep`; it replaces, not adds to, the rubber-duck review, because only
+  its receipt can be checked.
 - `aiops-autoloop` phase seeding and dispatch are blocked: the installed autonomous workflow can auto-approve human
   checkpoints and proceed without independent code review. Do not seed runnable phases or trigger `gsd-autonomous`
   through that skill until both protections are enforced and independently verified; its preflight is not authorization.

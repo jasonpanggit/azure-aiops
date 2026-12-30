@@ -248,6 +248,16 @@ def test_a_document_with_a_sensitive_heading_needs_review(tmp_path, change):
     assert "mandatory code review is missing" in _decide(tmp_path, _append())
 
 
+@needs_node
+def test_a_document_that_is_not_utf_8_is_reviewed_rather_than_stopping_the_gate(tmp_path):
+    _quick_project(tmp_path)
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "notes.md").write_bytes(b"# Notes\n\x92\n")
+    _git(tmp_path, "add", "docs")
+    _git(tmp_path, "commit", "-qm", f"docs({QUICK}): notes")
+    assert "mandatory code review is missing" in _decide(tmp_path, _append())
+
+
 @pytest.mark.parametrize(
     ("name", "exempt"),
     [
