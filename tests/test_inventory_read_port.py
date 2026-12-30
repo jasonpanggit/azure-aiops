@@ -567,3 +567,27 @@ def test_guard_aiops_has_no_inventory_lifecycle_ownership_symbols() -> None:
         if patterns.search(text):
             offenders.append(str(path))
     assert offenders == []
+
+
+def test_paas_detail_pages_in_the_listing_order_for_ids_that_differ_in_case() -> None:
+    """The publisher gate compares this with Fabric SQL, which orders ids by exact characters."""
+    base = _service()
+    row = base.snapshot.resource_observations[0]
+    prefix = "/subscriptions/sub-a/resourceGroups/rg/providers/Microsoft.Web/sites/"
+    service = InventoryService(replace(
+        base.snapshot,
+        resource_observations=tuple(
+            replace(row, resource_id=prefix + name, resource_name=name) for name in ("alpha", "Zeta")
+        ),
+    ))
+    scope = Scope.from_mapping({"subscription": ["sub-a"]})
+    key = service.paas_collection(scope)["data"]["groups"][0]["key"]
+
+    paged = [
+        service.paas_detail(key, scope, offset=offset, limit=1)["data"]["resources"][0]["resource_id"]
+        for offset in (0, 1)
+    ]
+
+    listing = service.resources(scope)["data"]["resources"]
+    assert paged == [item["resource_id"] for item in listing if item["family"] == "paas"]
+    assert paged == [prefix + "Zeta", prefix + "alpha"]
