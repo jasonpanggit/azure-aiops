@@ -1,6 +1,6 @@
 ---
 phase: quick-261230-mom
-reviewed: 2026-12-30T11:04:25Z
+reviewed: 2026-12-30T11:26:56Z
 depth: standard
 files_reviewed: 8
 files_reviewed_list:
@@ -21,48 +21,57 @@ findings:
 status: clean
 ---
 
-# Quick Task 261230-mom: Code Review Report (confirmation, 9367849b6)
+# Quick Task 261230-mom: Code Review Report (narrow re-review, c4660eecf)
 
-**Reviewed:** 2026-12-30T11:04:25Z
+**Reviewed:** 2026-12-30T11:26:56Z
 **Depth:** standard
 **Files Reviewed:** 8
 **Status:** clean
 
 ## Summary
 
-IN-01 is closed, and I found no new issue. `9367849b6` changes only `tests/test_aiops_hooks.py`: the push result is now
-asserted for both the missing-review and the `issues_found` cases. The other seven listed files are unchanged since
-`dea1ef7e7`. The eight files are the ones the quick-task gate requires for this task.
+**Previous WR-01 (nested quoted push): closed.** The hook now searches the command both as written and with `\"` read
+as `"`. Both commands in the previous report are recognised as pushes again. No new finding.
 
-| Earlier finding | State now |
-|---|---|
-| IN-01 push assertion skipped for the failing receipt | Fixed (`tests/test_aiops_hooks.py:315`) |
-| CR-01 failing receipt narrowed the check | Fixed in source (`scripts/gsd_autoloop.py:976-977`) |
-| WR-01 permission and rollout procedures exempt | Fixed for the three named paths (`SENSITIVE_DOCUMENT`, their tests pass) |
-| WR-03 later edit makes a review stale (earlier round) | Intended behaviour, not counted |
+- The second search is added with `or`, so it cannot lose a match the first search makes.
+- A sweep of 7,056 generated spellings found none that the hook at `45d810d7c` or `1d266b9cb` treated as a push and the
+  current hook misses.
+- The escaped-space cases closed earlier still match. `git -C My\ push`, where `push` is part of the path, does not.
+- The two new `BOUNDARIES` cases are commands the `1d266b9cb` hook missed, so they cover the fix.
 
-### Verification of IN-01
+The fix was uncommitted when this review started and was committed as `c4660eecf` while it ran. The commit holds the
+same diff I reviewed, in `scripts/aiops_hooks.py` and `tests/test_aiops_hooks.py`. The other six listed files are
+unchanged since the clean review at `45d810d7c`; this narrow pass relies on that review for them and did not reread
+them all.
 
-Both cases of `test_committing_only_the_row_does_not_pass_unreviewed_code` pass. With `claimed |= committed` removed
-from `check_listed` in memory, both fail, so the assertion guards the behaviour in both.
+## Spellings not matched (not findings)
 
-### Offline evidence
+Bash runs these as pushes, but the hook does not recognise them. Neither was recognised at `45d810d7c` or `1d266b9cb`,
+so this commit did not change them.
+
+- `git -C $(git rev-parse --show-toplevel) push`: an unquoted command substitution containing spaces. It is not
+  deliberate obfuscation, but I judge it uncommon; the quoted form `git -C "$(...)" push` is recognised.
+- `bash -c "git -C /path\\ with\\ space push"`: escaped spaces inside a nested shell.
+
+The task SUMMARY records that the append gate "matches common command spellings" and lists the boundary triggers. It
+does not record shell obfuscation of a push as an accepted limitation. It also says `main` has no branch protection or
+ruleset, so branch protection is not currently a backstop for a missed push. I did not check GitHub.
+
+## Offline evidence
 
 - `test_aiops_hooks.py`, `test_gsd_autoloop.py`, `test_phase_completion_gate.py`, `test_gsd_instruction_block.py`,
   `test_identifying_values_guard.py`, `test_global_namespace_placeholders.py`: 143 passed, 1 failed. The failure is
-  `test_newly_listed_quick_tasks_pass_the_review_gate` for `261230-mom`. It ran before this report was rewritten, and
-  it reported the earlier `issues_found` review and its uncommitted, stale receipt. It has not been rerun against this
-  report. It needs this report's runtime receipt, committed with the report.
+  `test_newly_listed_quick_tasks_pass_the_review_gate`: it reports the previous review of `261230-mom` as
+  `issues_found`, uncommitted and stale. It ran before this report was rewritten and was not rerun; it needs this
+  report and its receipt committed.
 - `ruff check src tests` and the three hook scripts: clean.
-- The earlier round's temporary-project scenarios and its listing of exempt Markdown files were not repeated.
-
-### Noted, not counted
-
-- In the phase gate, `_phase_changes` keeps the empty name that `git log --name-only` output produces, so a review can
-  be required when nothing reviewable changed. `origin/main` parses the output the same way, and it fails closed.
+- The probe replaced the gates with markers, so it measured command matching only. A stub `git` and `gh` showed what
+  bash runs. A few probe commands bypassed the stubs (`ssh host`, `/usr/bin/git push`, a login shell): the real tools
+  ran from the temporary directory with placeholder targets, and `ssh` may have tried to resolve the name `host`.
+- The probe files were in a temporary directory outside the repository. I edited no source file and made no commit.
 
 ---
 
-_Reviewed: 2026-12-30T11:04:25Z_
+_Reviewed: 2026-12-30T11:26:56Z_
 _Reviewer: the agent (gsd-code-reviewer)_
 _Depth: standard_
