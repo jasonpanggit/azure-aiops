@@ -917,8 +917,27 @@ def newly_completed(before: str, after: str) -> list[str]:
     return sorted(set(COMPLETED_PHASE.findall(after)) - set(COMPLETED_PHASE.findall(before)))
 
 
+def _plain(root: Path, name: str) -> bool:
+    """Whether a change to this file needs no independent review: plain documentation by path and headings.
+
+    The committed and ``origin/main`` headings count too, so removing a section or the file does not exempt it.
+    """
+    if not _documentation(name):
+        return False
+    path = root / name
+    texts = [path.read_text(encoding="utf-8", errors="replace")] if path.is_file() else []
+    for revision in ("HEAD", "origin/main"):
+        try:
+            texts.append(_git(root, "show", f"{revision}:{name}"))
+        except LoopError:
+            pass  # not in that revision
+    return not any(
+        line.lstrip().startswith("#") and SENSITIVE_DOCUMENT.search(line) for text in texts for line in text.splitlines()
+    )
+
+
 def _documentation(name: str) -> bool:
-    """Whether a change to this file is plain documentation, which needs no independent review."""
+    """Whether the path is that of plain documentation."""
     path = Path(name)
     if not name.endswith(".md") or SENSITIVE_DOCUMENT.search(name):
         return False
@@ -1019,7 +1038,7 @@ def check_quick(root: Path, quick_id: str, *, committed: bool = False) -> dict[s
     # Only a receipted task with a commit scoped to it, with something to review, is judged on commits alone.
     work = _reviewable(_changes(root, "HEAD", own, QUICK_WORK_SCOPE, worktree=False, unscoped=False)) - {""}
     reviewed = (directories[0] / f"{quick_id}-REVIEW-RECEIPT.json").is_file()
-    worktree = not (committed and reviewed and any(not _documentation(name) for name in work))
+    worktree = not (committed and reviewed and any(not _plain(root, name) for name in work))
     changed = _reviewable(_changes(root, "HEAD", own, QUICK_WORK_SCOPE, worktree=worktree)) - {""}
     if not work:
         # No commit names this task: unmerged phase commits must not pass unreviewed under its name.
@@ -1031,7 +1050,7 @@ def check_quick(root: Path, quick_id: str, *, committed: bool = False) -> dict[s
         fallback = _changes(root, revisions, lambda scope: "-" not in scope, QUICK_WORK_SCOPE, worktree=worktree)
         changed |= _reviewable(fallback) - {""}
     problems: list[str] = []
-    if not all(_documentation(name) for name in changed):
+    if not all(_plain(root, name) for name in changed):
         present = {name for name in changed if (root / name).is_file()}
         review = directories[0] / f"{quick_id}-REVIEW.md"
         problems = _review_problems(root, review, present)

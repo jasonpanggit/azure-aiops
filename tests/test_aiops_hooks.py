@@ -227,6 +227,27 @@ def test_a_quick_task_that_changes_only_documentation_needs_no_review(tmp_path):
     assert "mandatory code review is missing" in _decide(tmp_path, _append())
 
 
+@needs_node
+@pytest.mark.parametrize("change", ["added", "edited", "section removed", "file deleted"])
+def test_a_document_with_a_sensitive_heading_needs_review(tmp_path, change):
+    _quick_project(tmp_path)
+    document = tmp_path / "docs" / "live-validation.md"
+    document.parent.mkdir()
+    sensitive = "# Live validation\n\n## Role assignments\n\ntext\n"
+    if change != "added":
+        document.write_text(sensitive)
+        _git(tmp_path, "add", "docs")
+        _git(tmp_path, "commit", "-qm", "docs: base")
+        _git(tmp_path, "update-ref", "refs/remotes/origin/main", "HEAD")
+    if change == "file deleted":
+        document.unlink()
+    else:
+        document.write_text("# Live validation\n\nnew text\n" if change == "section removed" else sensitive + "more\n")
+    _git(tmp_path, "add", "-A", "docs")
+    _git(tmp_path, "commit", "-qm", f"docs({QUICK}): change")
+    assert "mandatory code review is missing" in _decide(tmp_path, _append())
+
+
 @pytest.mark.parametrize(
     ("name", "exempt"),
     [
