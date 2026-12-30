@@ -722,7 +722,6 @@ def test_cost_management_client_queries_daily_actual_costs() -> None:
                         {"name": "UsageDate"},
                         {"name": "Currency"},
                         {"name": "ResourceId"},
-                        {"name": "ResourceGroupName"},
                         {"name": "ServiceName"},
                     ],
                     "rows": [
@@ -731,7 +730,6 @@ def test_cost_management_client_queries_daily_actual_costs() -> None:
                             "20260823",
                             "AUD",
                             "/subscriptions/sub-1/resourceGroups/rg/providers/x/y",
-                            "rg",
                             "Virtual Machines",
                         ]
                     ],
@@ -891,12 +889,11 @@ def _cost_body(
                 {"name": "PreTaxCost", "type": "Number"},
                 {"name": "UsageDate", "type": "Number"},
                 {"name": "ResourceId", "type": "String"},
-                {"name": "ResourceGroupName", "type": "String"},
                 {"name": "ServiceName", "type": "String"},
                 {"name": "Currency", "type": "String"},
             ],
             "rows": [
-                [amount, usage_date, resource_id, "rg-prod", "Virtual Machines", "AUD"]
+                [amount, usage_date, resource_id, "Virtual Machines", "AUD"]
                 for amount in amounts
             ],
         }
@@ -948,6 +945,31 @@ def _cost_client(requester, **kwargs) -> AzureCostManagementClient:
 
 def _raise(error: Exception):
     raise error
+
+
+def test_cost_query_groups_by_two_fields_and_reads_the_group_from_the_resource_id() -> None:
+    bodies: list[dict] = []
+    resource_ids = [
+        "/subscriptions/sub-1/resourceGroups/rg-prod/providers/Microsoft.Compute/virtualMachines/vm-1",
+        "/subscriptions/sub-1/providers/Microsoft.Capacity/reservationOrders/resourceGroups",
+        "",
+    ]
+
+    def requester(method: str, url: str, **kwargs):
+        bodies.append(kwargs["json"])
+        names = ("PreTaxCost", "UsageDate", "ResourceId", "ServiceName", "Currency")
+        rows = [[1.0, 20260816, resource_id, "Virtual Machines", "AUD"] for resource_id in resource_ids]
+        properties = {"columns": [{"name": name} for name in names], "rows": rows}
+        return httpx.Response(200, json={"properties": properties})
+
+    result = _cost_client(requester).query_actual_costs_with_status(["sub-1"])
+
+    # The Query API documents at most two group by clauses.
+    assert [group["name"] for group in bodies[0]["dataset"]["grouping"]] == ["ResourceId", "ServiceName"]
+    assert result.completed_subscriptions == ("sub-1",)
+    assert {row["resourceId"]: row["resourceGroup"] for row in result.rows} == dict(
+        zip(resource_ids, ["rg-prod", "", ""], strict=True)
+    )
 
 
 def test_cost_query_follows_next_link_with_the_same_body() -> None:
@@ -1096,7 +1118,7 @@ def _truncated_row() -> dict:
                 _with_columns(lambda columns, at=at: columns[at].update(name="Other")),
                 id=f"no-{name}-column",
             )
-            for at, name in ((2, "resource"), (3, "group"), (4, "service"), (5, "currency"))
+            for at, name in ((2, "resource"), (3, "service"), (4, "currency"))
         ),
     ],
 )

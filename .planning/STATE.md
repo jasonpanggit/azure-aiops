@@ -60,9 +60,7 @@ work. The `aiops-autoloop` dispatch hold stays.
 **Closure (owner, 2026-12-30):** this work is not closed on offline results. The patch
 closure fix (261230-kbu) and the cost figure fix (quick task 261230-szu) still need to be
 built, deployed and tested in Azure, with the results bound to the deployed image and
-revision. This records the requirement only; it authorizes no live action. Before that
-run, note that the cost query groups by three fields where the Query API documents two
-(see the 261230-szu summary).
+revision. This records the requirement only; it authorizes no live action.
 
 **Publication refresh (2026-12-30, closed):** inventory is current (151 of 151
 resources served) and the Exposure history is current (14 reported image findings

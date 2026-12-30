@@ -1058,9 +1058,9 @@ class AzureCostManagementClient:
                         "function": "Sum",
                     }
                 },
+                # The Query API documents at most two group by clauses; the resource ID carries the group.
                 "grouping": [
                     {"type": "Dimension", "name": "ResourceId"},
-                    {"type": "Dimension", "name": "ResourceGroupName"},
                     {"type": "Dimension", "name": "ServiceName"},
                 ],
             },
@@ -1360,9 +1360,7 @@ def _cost_page_rows(subscription_id: str, properties: dict[str, Any]) -> list[di
         return []
     columns = [column["name"] for column in raw_columns]
     cost_name = "PreTaxCost" if "PreTaxCost" in columns else "Cost"
-    required = {
-        cost_name, "UsageDate", "ResourceId", "ResourceGroupName", "ServiceName", "Currency"
-    }
+    required = {cost_name, "UsageDate", "ResourceId", "ServiceName", "Currency"}
     if len(set(columns)) != len(columns) or not required <= set(columns):
         raise _CostQueryFailure("Cost Management returned invalid columns")
     rows: list[dict[str, Any]] = []
@@ -1404,6 +1402,14 @@ def _combine_cost_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return list(combined.values())
 
 
+def _arm_resource_group(resource_id: str) -> str:
+    """The resource group in an ARM resource ID; charges outside a group have none."""
+    segments = resource_id.strip("/").split("/")
+    if len(segments) > 3 and segments[2].casefold() == "resourcegroups":
+        return segments[3]
+    return ""
+
+
 def _cost_row(subscription_id: str, columns: list[str], raw: list[Any]) -> dict[str, Any]:
     values = {name: raw[index] for index, name in enumerate(columns) if index < len(raw)}
     cost = values.get("PreTaxCost")
@@ -1415,7 +1421,7 @@ def _cost_row(subscription_id: str, columns: list[str], raw: list[Any]) -> dict[
         "cost": cost,
         "currency": str(values.get("Currency") or ""),
         "resourceId": str(values.get("ResourceId") or ""),
-        "resourceGroup": str(values.get("ResourceGroupName") or ""),
+        "resourceGroup": _arm_resource_group(str(values.get("ResourceId") or "")),
         "serviceName": str(values.get("ServiceName") or ""),
         "billingPeriodStart": values.get("BillingPeriodStartDate") or "",
         "billingPeriodEnd": values.get("BillingPeriodEndDate") or "",

@@ -118,8 +118,10 @@ planning documents were not committed by the executor.
   required when a page has rows; an oversized cost fails only its subscription.
 - Older retry fixtures that returned only cost and date columns now use the full response shape; their assertions are
   unchanged.
-- The published Cost Management documentation allows two grouping clauses and the request sends three (review IN-01,
-  predates this task). Confirm at the first authorized live run.
+- The published Cost Management documentation allows two grouping clauses and the request sent three (review IN-01,
+  predates this task). The owner chose to fix it before merging: the request now groups by `ResourceId` and
+  `ServiceName`, and the resource group is read from the resource ID. A charge with no resource ID has no resource
+  group. Column names and the `nextLink` request are still unconfirmed until a live run.
 
 ## Self-Check: PASSED
 
