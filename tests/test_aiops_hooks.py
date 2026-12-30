@@ -312,9 +312,7 @@ def test_committing_only_the_row_does_not_pass_unreviewed_code(tmp_path, earlier
     state = tmp_path / ".planning" / "STATE.md"
     state.write_text("# State\n")
     assert _decide(tmp_path, complete) == ""
-    pushed = _decide(tmp_path, _bash("git push"))
-    if earlier_review is None:
-        assert problem in pushed
+    assert problem in _decide(tmp_path, _bash("git push"))
 
 
 @needs_node
