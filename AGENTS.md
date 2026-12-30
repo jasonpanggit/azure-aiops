@@ -25,9 +25,10 @@ Summary of the policy in `.github/copilot-instructions.md`, which governs if the
 - In every mode keep approval requirements, the Azure mutation and delegated-scope restrictions, independent
   verification (never self-approve), protected checkpoints and explicit operator holds.
 - Autonomous execution is never authorization for an Azure, Fabric, Foundry or Entra mutation.
-- If the GSD block above still contains the unconditional rule `ALWAYS: (1) offer the user the next step`, the
-  instructions conflict and neither can be assumed to win. Report it and do not rely on autonomous continuation until
-  it is reconciled with the owner's approval.
+- If the GSD block above again contains the unconditional rule `ALWAYS: (1) offer the user the next step`, or says to
+  apply GSD only when explicitly asked, the instructions conflict and neither can be assumed to win. Report it and have
+  it reconciled with the owner's approval. It affects only what depends on that rule; independently authorized work
+  continues.
 
 ## Rules to apply even if you cannot follow the reference
 

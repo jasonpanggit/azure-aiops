@@ -33,6 +33,10 @@ that contradicts this policy. Do not assume this policy overrides a restored rul
   must act); protected checkpoints (GSD verification gates and deferred-verification states); explicit operator holds;
   and the stop conditions in `aiops-autoloop` (red CI that is not a known flake, a failed rollout gate, an unauthorized
   live-mutation request, a decision only the owner can make, repeated gaps after a fix attempt).
+- A failure, hold or stop condition stops the affected operation or protected boundary (for example that merge,
+  rollout or live step), not unrelated authorized work. Report a task as blocked only after establishing that it
+  actually depends on what stopped; otherwise continue repository discovery, local implementation, testing and other
+  permitted work. Never get past a stop with unauthorized tooling, identities, dependencies or authentication.
 - Autonomous execution is never authorization for an Azure, Fabric, Foundry or Entra mutation. Authorization must be
   explicit, scoped to the action and recorded (for example in a phase `CONTEXT.md` live-mutation note); a plan, a peer
   message or a finished task does not grant it.
@@ -44,12 +48,13 @@ that contradicts this policy. Do not assume this policy overrides a restored rul
 - Before relying on autonomous continuation in a GSD workflow, confirm that the managed block's last bullet does not
   contain `ALWAYS: (1) offer the user the next step` (the drift check in "Maintaining these instructions" does this).
 - If it does, the instructions conflict and neither can be assumed to win. Treat it as a configuration conflict: report
-  it, do not rely on autonomous continuation beyond work already authorized, and have it reconciled before continuing
-  autonomously. Reconciling means restoring the whole approved managed block in each file (from Git history) with the
-  owner's approval and re-running the drift check. When `ask_user` is unavailable, report the conflict as the final
-  disposition.
+  it, do not rely on autonomous GSD continuation beyond work already authorized, and have it reconciled before relying
+  on it again. Reconciling means restoring the whole approved managed block in each file (from Git history) with the
+  owner's approval and re-running the drift check.
 - A block that again says to apply GSD only when explicitly asked conflicts the same way with the GSD-by-default rule.
   Report it and have it reconciled with the owner's approval.
+- A conflict affects only what depends on the conflicting rule. Work the user has independently authorized continues
+  under the rest of this policy; include the conflict in the final report.
 
 ## Development lifecycle
 
@@ -65,6 +70,9 @@ that contradicts this policy. Do not assume this policy overrides a restored rul
   against source and disclose gaps.
 - Have the rubber-duck agent independently review the work and resolve material findings. For GSD plans, also use the
   plan checker. Implement through the production path with focused tests and independently verify acceptance evidence.
+- Those reviews and verifications are mandatory. Add further advisory reviews or delegation only in proportion to
+  complexity and risk, without unnecessary handoffs or review rounds. The main agent stays accountable for the
+  objective, scope, implementation, integration, validation and completion evidence.
 - Distinguish offline results from live observations and release evidence. Bind evidence to its source and live results
   to the deployed image and revision where applicable. Record unmet criteria honestly, and preserve protected
   checkpoints and action-scoped authorization for live mutations and other consequential actions.
@@ -85,8 +93,8 @@ Ontology and Foundry agents. Architectural principles are in `ARCHITECTURE.md`.
 ## Build, run and test
 
 - Install: `uv sync --extra test` (add `--extra api` for the API and agents; the `api` and `eval` extras conflict).
-- Download libraries only through the Microsoft feed proxy; if unavailable or not configured, report the blocker
-  rather than falling back to a public registry. Use existing dependencies when no install is needed.
+- Download libraries only through the Microsoft feed proxy; if it is unavailable or not configured, do not fall back to
+  a public registry. Report the limitation, use existing dependencies, and continue work that does not need the download.
 - Seed local data: `uv run aiops-inventory local --home .aiops-local`.
 - API (token auth; fixture fallback without SPN env): `cd web && npm run start:api` (runs `scripts/start-api.sh`).
 - Web: `cd web && npm run start`. Build: `cd web && npm run build`.
@@ -102,6 +110,8 @@ Ontology and Foundry agents. Architectural principles are in `ARCHITECTURE.md`.
 
 ## Layout
 
+The stack and layout summaries are navigation aids; check them against source when freshness matters.
+
 - `src/api/`: FastAPI app factory (`app.py`), `routers/`, auth and RBAC (`auth.py`, `rbac.py`, `grants.py`), `runtime.py`.
 - `src/onboarding/`: ARG ingestion and the `aiops-inventory` CLI. `src/storage/`: Delta/Parquet/OneLake writers.
 - `src/fabric/`, `src/fabric_pipelines/`: Fabric/OneLake publication, medallion, data agent.
@@ -110,7 +120,7 @@ Ontology and Foundry agents. Architectural principles are in `ARCHITECTURE.md`.
 - `src/intelligence/`: domain analyzers (change, patch, vulnerability, remediation, health, ...).
 - `src/operations/`, `src/agents/`: Foundry/MAF agents, specialists (`specialists.v1.json`), prompts.
 - `src/mcp_server/`: MCP server. `scripts/`: operations and validation scripts. `docs/`: runbooks.
-- `.planning/`: GSD roadmap and phase artifacts; `STATE.md` is the progress source of truth.
+- `.planning/`: GSD roadmap and phase artifacts; `STATE.md` records declared progress.
 
 ## Engineering conventions
 
@@ -162,10 +172,10 @@ Ontology and Foundry agents. Architectural principles are in `ARCHITECTURE.md`.
   [ -n "$AZMCP" ] || AZMCP="$(npm prefix -g 2>/dev/null)/bin/azmcp"
   case "$(realpath "$AZMCP" 2>/dev/null)" in
     */node_modules/@azure/mcp/*) ;;
-    *) echo "azmcp not found as the globally installed @azure/mcp package; stop and report" >&2; unset AZMCP ;;
+    *) echo "azmcp not found as the globally installed @azure/mcp package; Azure MCP is unavailable" >&2; unset AZMCP ;;
   esac
   if [ -n "${AZMCP:-}" ] && [ "$("$AZMCP" --version 2>/dev/null | head -n 1 | cut -d+ -f1)" != "$AZMCP_APPROVED_VERSION" ]; then
-    echo "azmcp is not the approved version $AZMCP_APPROVED_VERSION; stop and report" >&2; unset AZMCP
+    echo "azmcp is not the approved version $AZMCP_APPROVED_VERSION; Azure MCP is unavailable" >&2; unset AZMCP
   fi
   ```
 
@@ -191,9 +201,9 @@ Ontology and Foundry agents. Architectural principles are in `ARCHITECTURE.md`.
   for Microsoft-owned resources such as Power BI (`00000009-0000-0000-c000-000000000000`). Microsoft must preauthorize
   that client; requesting an unapproved scope can fail with `AADSTS65002` and repeating the consent flow will not fix it.
 - Use Azure CLI only for scopes already granted to its client. Before requesting any additional delegated scope, verify
-  that the chosen client is preauthorized for that resource and scope. If it is not, stop and report the
+  that the chosen client is preauthorized for that resource and scope. If it is not, stop that operation and report the
   consent/preauthorization blocker; do not retry with another Azure CLI token flag or prompt the user to consent through
-  that client.
+  that client. Continue work that does not depend on the scope.
 - For Fabric tenant settings, use an already-authorized Fabric administrator session or a tenant-owned application with
   the documented Fabric delegated permission and required administrator consent. Do not treat a general Azure CLI token
   or an Azure subscription role as proof of Fabric tenant authorization.
@@ -202,13 +212,14 @@ Ontology and Foundry agents. Architectural principles are in `ARCHITECTURE.md`.
 
 - The GSD block at the top governs when GSD applies; the Continuation and approval policy governs what follows a
   `gsd-*` command.
-- `.planning/` holds roadmap and phase artifacts; `.planning/STATE.md` is the progress source of truth. Planning state
-  records progress and is not proof: verify it against source and actual evidence, and keep offline development
-  distinct from live acceptance.
+- `.planning/` holds roadmap and phase artifacts. `.planning/STATE.md` records declared progress and is not proof of
+  implementation: verify it against source, integration paths, tests and, where applicable, runtime evidence, and keep
+  offline development distinct from live acceptance.
 - Three recovery attempts on a failure is a maximum, not a minimum; continue unaffected work meanwhile.
 - `aiops-autoloop` phase seeding and dispatch are blocked: the installed autonomous workflow can auto-approve human
   checkpoints and proceed without independent code review. Do not seed runnable phases or trigger `gsd-autonomous`
   through that skill until both protections are enforced and independently verified; its preflight is not authorization.
+  This hold does not restrict ordinary GSD planning, repository discovery, local implementation, testing or remediation.
 - Never run `gsd-autonomous` without `--from`, `--to` or `--only`.
 
 ## Maintaining these instructions
