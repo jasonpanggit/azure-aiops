@@ -162,8 +162,10 @@ def preflight(root: Path) -> dict[str, Any]:
 def _git(root: Path, *args: str) -> str:
     try:
         # quotePath off: a quoted non-ASCII name matches no file and would escape review.
+        # showSignature off: signature text on stdout would be read as file names.
+        options = ("-c", "core.quotePath=false", "-c", "log.showSignature=false")
         completed = subprocess.run(
-            ["git", "-C", str(root), "-c", "core.quotePath=false", *args], capture_output=True, text=True, check=False
+            ["git", "-C", str(root), *options, *args], capture_output=True, text=True, check=False
         )
     except OSError as error:
         raise LoopError(f"git {' '.join(args)} failed: {error}") from error

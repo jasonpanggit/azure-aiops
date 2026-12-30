@@ -469,6 +469,28 @@ def _merge_docs_branches(root: Path, sides: int) -> None:
 
 
 @needs_node
+def test_signature_output_is_not_read_as_a_file(tmp_path):
+    _quick_project(tmp_path)
+
+    def out(*args: str, text: str | None = None) -> str:
+        command = ["git", "-C", str(tmp_path), *args]
+        return subprocess.run(command, input=text, check=True, capture_output=True, text=True).stdout.strip()
+
+    tree, parent = out("rev-parse", "HEAD^{tree}"), out("rev-parse", "HEAD")
+    who = "t <t@example.invalid> 1 +0000"
+    body = (
+        f"tree {tree}\nparent {parent}\nauthor {who}\ncommitter {who}\n"
+        "gpgsig -----BEGIN PGP SIGNATURE-----\n \n abc\n -----END PGP SIGNATURE-----\n\nsigned\n"
+    )
+    out("reset", "-q", "--hard", out("hash-object", "-t", "commit", "-w", "--stdin", text=body))
+    out("update-ref", "refs/remotes/origin/main", "HEAD")
+    out("config", "log.showSignature", "true")
+    out("config", "gpg.program", "/bin/ls")  # fails on stderr, which git relays as signature output
+    _commit(tmp_path, f"docs({QUICK}): note", "docs/note.md")
+    assert _decide(tmp_path, _append()) == ""
+
+
+@needs_node
 def test_the_quick_id_must_be_read_literally_from_the_append(tmp_path):
     _quick_project(tmp_path)  # nothing changed, so the task itself passes: only the arguments decide
     for arguments in (
