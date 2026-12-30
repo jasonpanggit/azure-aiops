@@ -48,11 +48,15 @@ job is parked. See the
 
 **Autonomous execution readiness (2026-12-30): not established.** Quick tasks
 [261230-mom](quick/261230-mom-enforce-independent-review-receipts-for-/261230-mom-SUMMARY.md)
-added review gates; its verification is `gaps_found` (5 of 8). Open for the owner:
-accept or fix verifier truths 2, 7 and 8; `main` has no branch protection; a test
-session given an ordinary engineering request loaded no GSD workflow, so the gates
-did not apply to its work; human checkpoints are not technically verified; the
-`aiops-autoloop` dispatch hold stays.
+added review gates, and `main` now requires a pull request and passing CI (GitHub ruleset
+30888597). One isolated `gsd-autonomous --only 1` trial on a made-up one-plan phase, run
+with the owner's exception to the dispatch hold, stopped at its `blocking-human`
+checkpoint without approving it, receipted its independent review and ended with the
+phase incomplete. Two earlier launches refused to start. A retest session loaded
+`gsd-quick` before editing. Open: the owner's reading of verifier truth 2 (some
+operational documents are still exempt from review); nothing technically proves a person
+approved a checkpoint; one single-phase trial does not show that a blocker stops only the
+affected work. The `aiops-autoloop` dispatch hold stays.
 
 **Publication refresh (2026-12-30, closed):** inventory is current (151 of 151
 resources served) and the Exposure history is current (14 reported image findings
