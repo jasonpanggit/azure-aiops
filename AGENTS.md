@@ -1,10 +1,11 @@
 <!-- GSD Configuration — managed by gsd-core installer -->
 # Instructions for GSD
 
-- Use the gsd-core skill when the user asks for GSD or uses a `gsd-*` command.
+- Use applicable GSD workflows by default for Azure AIOps engineering work, selected proportionately; a `gsd-*` command is one trigger, not a prerequisite.
 - Treat `/gsd-...` or `gsd-...` as command invocations and load the matching file from `.github/skills/gsd-*`.
-- When a command says to spawn a subagent, prefer a matching custom agent from `.github/agents`.
-- Do not apply GSD workflows unless the user explicitly asks for them.
+- Select matching existing skills and custom agents (`.github/agents`); delegate only separable work that benefits from it.
+- Execute simple changes directly, and do not invoke GSD for ordinary informational conversations. An authorized implementation plan covers routine discovery, implementation, testing, review and bounded remediation without repeated approval.
+- GSD is a methodology. It does not authorize protected seeding or dispatch, live cloud operations, deployments or permission changes, and does not waive human checkpoints or independent review.
 - After completing any `gsd-*` command (or any deliverable it triggers: feature, bug fix, tests, docs, etc.), follow the Continuation and approval policy below instead of always prompting via `ask_user`.
 <!-- /GSD Configuration -->
 
@@ -24,9 +25,10 @@ Summary of the policy in `.github/copilot-instructions.md`, which governs if the
 - In every mode keep approval requirements, the Azure mutation and delegated-scope restrictions, independent
   verification (never self-approve), protected checkpoints and explicit operator holds.
 - Autonomous execution is never authorization for an Azure, Fabric, Foundry or Entra mutation.
-- If the GSD block above still contains the unconditional rule `ALWAYS: (1) offer the user the next step`, the
-  instructions conflict and neither can be assumed to win. Report it and do not rely on autonomous continuation until
-  it is reconciled with the owner's approval.
+- If the GSD block above again contains the unconditional rule `ALWAYS: (1) offer the user the next step`, or says to
+  apply GSD only when explicitly asked, the instructions conflict and neither can be assumed to win. Report it and have
+  it reconciled with the owner's approval. It affects only what depends on that rule; independently authorized work
+  continues.
 
 ## Rules to apply even if you cannot follow the reference
 

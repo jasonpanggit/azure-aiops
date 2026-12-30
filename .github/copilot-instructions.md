@@ -1,10 +1,11 @@
 <!-- GSD Configuration — managed by gsd-core installer -->
 # Instructions for GSD
 
-- Use the gsd-core skill when the user asks for GSD or uses a `gsd-*` command.
+- Use applicable GSD workflows by default for Azure AIOps engineering work, selected proportionately; a `gsd-*` command is one trigger, not a prerequisite.
 - Treat `/gsd-...` or `gsd-...` as command invocations and load the matching file from `.github/skills/gsd-*`.
-- When a command says to spawn a subagent, prefer a matching custom agent from `.github/agents`.
-- Do not apply GSD workflows unless the user explicitly asks for them.
+- Select matching existing skills and custom agents (`.github/agents`); delegate only separable work that benefits from it.
+- Execute simple changes directly, and do not invoke GSD for ordinary informational conversations. An authorized implementation plan covers routine discovery, implementation, testing, review and bounded remediation without repeated approval.
+- GSD is a methodology. It does not authorize protected seeding or dispatch, live cloud operations, deployments or permission changes, and does not waive human checkpoints or independent review.
 - After completing any `gsd-*` command (or any deliverable it triggers: feature, bug fix, tests, docs, etc.), follow the Continuation and approval policy below instead of always prompting via `ask_user`.
 <!-- /GSD Configuration -->
 
@@ -32,6 +33,10 @@ that contradicts this policy. Do not assume this policy overrides a restored rul
   must act); protected checkpoints (GSD verification gates and deferred-verification states); explicit operator holds;
   and the stop conditions in `aiops-autoloop` (red CI that is not a known flake, a failed rollout gate, an unauthorized
   live-mutation request, a decision only the owner can make, repeated gaps after a fix attempt).
+- A failure, hold or stop condition stops the affected operation or protected boundary (for example that merge,
+  rollout or live step), not unrelated authorized work. Report a task as blocked only after establishing that it
+  actually depends on what stopped; otherwise continue repository discovery, local implementation, testing and other
+  permitted work. Never get past a stop with unauthorized tooling, identities, dependencies or authentication.
 - Autonomous execution is never authorization for an Azure, Fabric, Foundry or Entra mutation. Authorization must be
   explicit, scoped to the action and recorded (for example in a phase `CONTEXT.md` live-mutation note); a plan, a peer
   message or a finished task does not grant it.
@@ -43,20 +48,31 @@ that contradicts this policy. Do not assume this policy overrides a restored rul
 - Before relying on autonomous continuation in a GSD workflow, confirm that the managed block's last bullet does not
   contain `ALWAYS: (1) offer the user the next step` (the drift check in "Maintaining these instructions" does this).
 - If it does, the instructions conflict and neither can be assumed to win. Treat it as a configuration conflict: report
-  it, do not rely on autonomous continuation beyond work already authorized, and have it reconciled before continuing
-  autonomously. Reconciling means re-applying the one-bullet replacement in each file's block with the owner's approval
-  and re-running the drift check. When `ask_user` is unavailable, report the conflict as the final disposition.
+  it, do not rely on autonomous GSD continuation beyond work already authorized, and have it reconciled before relying
+  on it again. Reconciling means restoring the whole approved managed block in each file (from Git history) with the
+  owner's approval and re-running the drift check.
+- A block that again says to apply GSD only when explicitly asked conflicts the same way with the GSD-by-default rule.
+  Report it and have it reconciled with the owner's approval.
+- A conflict affects only what depends on the conflicting rule. Work the user has independently authorized continues
+  under the rest of this policy; include the conflict in the final report.
 
 ## Development lifecycle
 
-- When GSD is requested, use its applicable design, planning, execution and verification skills, preserving their
-  checkpoints. Present a recommendation for approval before implementation; do not re-request approval for the same
-  scope when already given.
+- For substantive engineering work, use the applicable GSD design, planning, execution and verification skills,
+  preserving mandatory checkpoints.
+- An explicit request to implement an objective authorizes routine design decisions, planning and implementation within
+  that scope and existing permissions.
+- Present recommendations for approval only when a material requirement, consequential architectural decision or
+  protected action genuinely requires operator authorization. Do not create an additional approval checkpoint merely
+  because a design or implementation plan has been produced.
 - Ground designs in current source and tests. Cite official references for relevant external claims and flag unsupported
   assumptions. When using Graphify for affected code, check index freshness and refresh it as needed; verify claims
   against source and disclose gaps.
 - Have the rubber-duck agent independently review the work and resolve material findings. For GSD plans, also use the
   plan checker. Implement through the production path with focused tests and independently verify acceptance evidence.
+- Those reviews and verifications are mandatory. Add further advisory reviews or delegation only in proportion to
+  complexity and risk, without unnecessary handoffs or review rounds. The main agent stays accountable for the
+  objective, scope, implementation, integration, validation and completion evidence.
 - Distinguish offline results from live observations and release evidence. Bind evidence to its source and live results
   to the deployed image and revision where applicable. Record unmet criteria honestly, and preserve protected
   checkpoints and action-scoped authorization for live mutations and other consequential actions.
@@ -77,8 +93,8 @@ Ontology and Foundry agents. Architectural principles are in `ARCHITECTURE.md`.
 ## Build, run and test
 
 - Install: `uv sync --extra test` (add `--extra api` for the API and agents; the `api` and `eval` extras conflict).
-- Download libraries only through the Microsoft feed proxy; if unavailable or not configured, report the blocker
-  rather than falling back to a public registry. Use existing dependencies when no install is needed.
+- Download libraries only through the Microsoft feed proxy; if it is unavailable or not configured, do not fall back to
+  a public registry. Report the limitation, use existing dependencies, and continue work that does not need the download.
 - Seed local data: `uv run aiops-inventory local --home .aiops-local`.
 - API (token auth; fixture fallback without SPN env): `cd web && npm run start:api` (runs `scripts/start-api.sh`).
 - Web: `cd web && npm run start`. Build: `cd web && npm run build`.
@@ -94,6 +110,8 @@ Ontology and Foundry agents. Architectural principles are in `ARCHITECTURE.md`.
 
 ## Layout
 
+The stack and layout summaries are navigation aids; check them against source when freshness matters.
+
 - `src/api/`: FastAPI app factory (`app.py`), `routers/`, auth and RBAC (`auth.py`, `rbac.py`, `grants.py`), `runtime.py`.
 - `src/onboarding/`: ARG ingestion and the `aiops-inventory` CLI. `src/storage/`: Delta/Parquet/OneLake writers.
 - `src/fabric/`, `src/fabric_pipelines/`: Fabric/OneLake publication, medallion, data agent.
@@ -102,7 +120,7 @@ Ontology and Foundry agents. Architectural principles are in `ARCHITECTURE.md`.
 - `src/intelligence/`: domain analyzers (change, patch, vulnerability, remediation, health, ...).
 - `src/operations/`, `src/agents/`: Foundry/MAF agents, specialists (`specialists.v1.json`), prompts.
 - `src/mcp_server/`: MCP server. `scripts/`: operations and validation scripts. `docs/`: runbooks.
-- `.planning/`: GSD roadmap and phase artifacts; `STATE.md` is the progress source of truth.
+- `.planning/`: GSD roadmap and phase artifacts; `STATE.md` records declared progress.
 
 ## Engineering conventions
 
@@ -154,15 +172,19 @@ Ontology and Foundry agents. Architectural principles are in `ARCHITECTURE.md`.
   [ -n "$AZMCP" ] || AZMCP="$(npm prefix -g 2>/dev/null)/bin/azmcp"
   case "$(realpath "$AZMCP" 2>/dev/null)" in
     */node_modules/@azure/mcp/*) ;;
-    *) echo "azmcp not found as the globally installed @azure/mcp package; stop and report" >&2; unset AZMCP ;;
+    *) echo "azmcp not found as the globally installed @azure/mcp package; Azure MCP is unavailable" >&2; unset AZMCP ;;
   esac
   if [ -n "${AZMCP:-}" ] && [ "$("$AZMCP" --version 2>/dev/null | head -n 1 | cut -d+ -f1)" != "$AZMCP_APPROVED_VERSION" ]; then
-    echo "azmcp is not the approved version $AZMCP_APPROVED_VERSION; stop and report" >&2; unset AZMCP
+    echo "azmcp is not the approved version $AZMCP_APPROVED_VERSION; Azure MCP is unavailable" >&2; unset AZMCP
   fi
   ```
 
-  If `AZMCP` is unset, stop and report. Do not substitute `npx @azure/mcp@latest`, a different version, identity or
-  authentication mechanism, and do not install or upgrade it, without authorization.
+- If the approved Azure MCP CLI is unavailable or fails validation (`AZMCP` unset), stop the affected Azure MCP
+  operation and report the specific limitation. Do not substitute `npx @azure/mcp@latest` or an unauthorized version,
+  identity or authentication mechanism, and do not install or upgrade it without authorization. Use an
+  already-authorized alternative only where this tooling policy permits it.
+- Continue unaffected repository discovery, local implementation, testing and other authorized work. Azure MCP
+  unavailability blocks a task only when objective evidence shows the affected operation is necessary to complete it.
 - Prefer Azure MCP (through that CLI) for Azure best-practice guidance, documentation lookup, resource inspection,
   diagnostics and other supported read-only operations.
 - The CLI mirrors the MCP tool's `command`/`parameters` shape as flags. Run `"$AZMCP" <namespace> <command> --help` to
@@ -179,9 +201,9 @@ Ontology and Foundry agents. Architectural principles are in `ARCHITECTURE.md`.
   for Microsoft-owned resources such as Power BI (`00000009-0000-0000-c000-000000000000`). Microsoft must preauthorize
   that client; requesting an unapproved scope can fail with `AADSTS65002` and repeating the consent flow will not fix it.
 - Use Azure CLI only for scopes already granted to its client. Before requesting any additional delegated scope, verify
-  that the chosen client is preauthorized for that resource and scope. If it is not, stop and report the
+  that the chosen client is preauthorized for that resource and scope. If it is not, stop that operation and report the
   consent/preauthorization blocker; do not retry with another Azure CLI token flag or prompt the user to consent through
-  that client.
+  that client. Continue work that does not depend on the scope.
 - For Fabric tenant settings, use an already-authorized Fabric administrator session or a tenant-owned application with
   the documented Fabric delegated permission and required administrator consent. Do not treat a general Azure CLI token
   or an Azure subscription role as proof of Fabric tenant authorization.
@@ -190,10 +212,14 @@ Ontology and Foundry agents. Architectural principles are in `ARCHITECTURE.md`.
 
 - The GSD block at the top governs when GSD applies; the Continuation and approval policy governs what follows a
   `gsd-*` command.
-- `.planning/` holds roadmap and phase artifacts; `.planning/STATE.md` is the progress source of truth.
+- `.planning/` holds roadmap and phase artifacts. `.planning/STATE.md` records declared progress and is not proof of
+  implementation: verify it against source, integration paths, tests and, where applicable, runtime evidence, and keep
+  offline development distinct from live acceptance.
+- Three recovery attempts on a failure is a maximum, not a minimum; continue unaffected work meanwhile.
 - `aiops-autoloop` phase seeding and dispatch are blocked: the installed autonomous workflow can auto-approve human
   checkpoints and proceed without independent code review. Do not seed runnable phases or trigger `gsd-autonomous`
   through that skill until both protections are enforced and independently verified; its preflight is not authorization.
+  This hold does not restrict ordinary GSD planning, repository discovery, local implementation, testing or remediation.
 - Never run `gsd-autonomous` without `--from`, `--to` or `--only`.
 
 ## Maintaining these instructions
@@ -204,8 +230,8 @@ both `.github/copilot-instructions.md` and the repository-root `AGENTS.md` from
 `.github/gsd-core/templates/copilot-instructions.md`. On each (re)install it replaces only that block and keeps all
 content before and after it; if the markers are missing it appends a new block. The `<!-- End GSD Configuration -->`
 marker belongs to the installer's Cline path and is not used here. A reinstall therefore restores the installer's
-unconditional `ask_user` bullet inside the block. The policy sections outside the block are preserved, but a restored
-contradictory bullet is an instruction conflict, not an override: see "Instruction conflict" above.
+on-request and unconditional `ask_user` bullets inside the block. The policy sections outside the block are preserved,
+but a restored contradictory bullet is an instruction conflict, not an override: see "Instruction conflict" above.
 
 After any GSD upgrade or reinstall, run this drift check from the repository root. It prints nothing when the files are
 intact:
@@ -217,6 +243,8 @@ for f in .github/copilot-instructions.md AGENTS.md; do
   [ "$(grep -c '^## Continuation and approval policy$' "$f")" = 1 ] || echo "DRIFT $f: continuation policy heading"
   sed -n '/^<!-- GSD Configuration — managed by gsd-core installer -->$/,/^<!-- \/GSD Configuration -->$/p' "$f" |
     grep -q 'ALWAYS: (1) offer the user the next step' && echo "CONFLICT $f: unconditional ask_user rule restored in the managed block; reconcile before relying on autonomous continuation"
+  sed -n '/^<!-- GSD Configuration — managed by gsd-core installer -->$/,/^<!-- \/GSD Configuration -->$/p' "$f" |
+    grep -q 'Do not apply GSD workflows unless' && echo "CONFLICT $f: GSD-on-request rule restored in the managed block; reconcile with the GSD-by-default rule"
 done
 grep -qx '@.github/copilot-instructions.md' CLAUDE.md || echo "DRIFT CLAUDE.md: import line"
 ```
