@@ -48,7 +48,13 @@ APPEND = re.compile(GSD_CALL + r"quick-tasks-append\b(?=((?:\"(?:\\[\s\S]|[^\"\\
 AUTO_MODE = re.compile(GSD_CALL + r"config-set\s+workflow\.(?:auto_advance|_auto_chain_active)\s+[\"']?true\b")
 # Where completed work is claimed or published. The files are checked there, however they were written.
 BOUNDARY_TOOLS = {"task_complete", "create_pull_request"}
-PUBLISH = re.compile(r"\bgit(?:\s+-{1,2}[\w-]+(?:[= ]\S+)?)*\s+push\b|\bgh\s+pr\s+(?:create|merge)\b")
+# One shell argument, possibly quoted.
+ARGUMENT = r"""(?:"[^"]*"|'[^']*'|[^\s"';&|])+"""
+PUBLISH = re.compile(
+    r"\bgit(?:\s+(?:(?:-[Cc]|--git-dir|--work-tree|--namespace)\s+" + ARGUMENT + r"|-{1,2}\w[\w-]*(?:=" + ARGUMENT
+    + r")?))*\s+push\b|\bgh(?:\s+(?:-R|--repo)(?:\s+|=)" + ARGUMENT + r")?\s+pr(?:\s+(?:-R|--repo)(?:\s+|=)" + ARGUMENT
+    + r")?\s+(?:create|merge)\b"
+)
 INERT = re.compile(r"\s*(?:grep|rg|echo|git\s+commit)\s")
 # Quoted spans that expand nothing, and escaped characters.
 QUOTED = re.compile(r"'[^']*'|\"(?:\\.|[^\"\\$`])*\"|\\.")
@@ -127,31 +133,49 @@ def _quick_gate(root: Path, arguments: str, command: str) -> str | None:
     return f"The quick-task review gate fails: {'; '.join(problems[:8])}. {advice}" if problems else None
 
 
-def _listed_gate(root: Path) -> str | None:
+def _listed_gate(root: Path, *, publishing: bool) -> str | None:
     """Deny publishing or completing while the files claim unfinished work as complete."""
     try:
-        start = gsd_autoloop._git(root, "merge-base", "origin/main", "HEAD")
-        problems = gsd_autoloop.check_listed(root, start)
+        try:
+            start = gsd_autoloop._git(root, "merge-base", "origin/main", "HEAD")
+        except gsd_autoloop.LoopError:
+            if publishing:
+                return (
+                    "Publishing needs origin/main to compare completion records: run `git fetch origin main` "
+                    "(add --unshallow for a shallow clone)."
+                )
+            start = "HEAD"  # no baseline: judge uncommitted records, so a run can still end; CI judges the rest
+        problems = gsd_autoloop.check_listed(root, start, publishing=publishing)
     except Exception as error:  # noqa: BLE001 - an unevaluated gate must deny
         return f"The completion boundary gate could not be evaluated: {error}"
     if not problems:
         return None
+    commit_hint = " Commit the removal before pushing." if publishing else ""
     return (
         f"Work recorded as complete has not passed its gate: {'; '.join(problems[:8])}. Obtain the missing review or "
         f"verification. {RERUN_REVIEW} If that is not possible, remove the row or phase mark and report the blocker."
+        f"{commit_hint}"
     )
 
 
 def _inert(command: str) -> bool:
     """A single search, echo or commit whose quoted text cannot run. Anything less clear is not inert."""
-    if "\n" in command or "--pre" in command or not INERT.match(command):
+    if not INERT.match(command):
         return False
-    return not re.search(r"[;&|<>()`$'\"{}]", QUOTED.sub(" ", command))
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return False
+    # rg runs the program these options name.
+    if any(word.startswith(("--pre", "--hostname-bin")) for word in words):
+        return False
+    # Newlines and comments count only outside quotes, where they could start or hide another command.
+    return not re.search(r"[\n#;&|<>()`$'\"{}]", QUOTED.sub(" ", command))
 
 
 def deny_reason(root: Path, tool: str, args: dict[str, Any]) -> str | None:
     if tool in BOUNDARY_TOOLS:
-        return _listed_gate(root)
+        return _listed_gate(root, publishing=tool == "create_pull_request")
     if tool in {"bash", "powershell"}:
         command = str(args.get("command", ""))
         if RECEIPT_WRITE.search(command):
@@ -160,8 +184,8 @@ def deny_reason(root: Path, tool: str, args: dict[str, Any]) -> str | None:
             return None
         if AUTO_MODE.search(command):
             return "GSD auto mode approves human checkpoints itself and stays off in this repository."
-        if PUBLISH.search(command):
-            reason = _listed_gate(root)
+        if PUBLISH.search(command.replace("\\\n", " ")):
+            reason = _listed_gate(root, publishing=True)
             if reason:
                 return reason
         for pattern, stage in ((EXECUTE, "plan"), (COMPLETE, "complete")):
@@ -267,35 +291,10 @@ def handle(event: str, payload: dict[str, Any]) -> dict[str, Any] | None:
     return None
 
 
-def _repair_only(payload: dict[str, Any], error: Exception) -> dict[str, Any] | None:
-    """The gate cannot run: allow only an edit of a gate script, so it can be repaired, and deny everything else."""
-    args = payload.get("toolArgs")
-    try:
-        args = json.loads(args) if isinstance(args, str) else args
-    except ValueError:
-        args = None
-    path = str(args.get("path", "")) if isinstance(args, dict) else ""
-    repairable = {Path(__file__).resolve().with_name(name) for name in ("aiops_hooks.py", "gsd_autoloop.py")}
-    if payload.get("toolName") in {"edit", "str_replace_editor"} and path and Path(path).resolve() in repairable:
-        return None
-    reason = (
-        f"The gate hook failed ({type(error).__name__}: {error}). Until it runs again, only an edit that repairs "
-        "scripts/aiops_hooks.py or scripts/gsd_autoloop.py is allowed."
-    )
-    return {"permissionDecision": "deny", "permissionDecisionReason": reason}
-
-
 def main(argv: list[str]) -> int:
-    payload = json.load(sys.stdin)
-    try:
-        output = handle(argv[0], payload)
-    except Exception as error:  # a broken gate denies, except the edit that repairs it
-        if argv[0] != "preToolUse":
-            raise
-        output = _repair_only(payload, error)
-    if output:
-        print(json.dumps(output))
-    return 0
+    import aiops_hook_launcher  # the launcher owns the repair-only rule, so it also covers this entry point
+
+    return aiops_hook_launcher.run(argv, lambda: handle)
 
 
 if __name__ == "__main__":

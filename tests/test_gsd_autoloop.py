@@ -661,6 +661,19 @@ def test_completion_gate_fails_closed(tmp_path, damage, expected):
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node is required for gsd-tools")
+def test_an_unrelated_file_does_not_block_a_committed_completion_mark(tmp_path):
+    _gate_phase(tmp_path)
+    start = subprocess.run(
+        ["git", "-C", str(tmp_path), "rev-parse", "HEAD"], check=True, capture_output=True, text=True
+    ).stdout.strip()
+    with (tmp_path / ".planning" / "ROADMAP.md").open("a") as roadmap:
+        roadmap.write("\n- [x] **Phase 2.1: Slice**\n")
+    _commit(tmp_path, "docs(02.1): complete", ".planning")
+    (tmp_path / "operator-notes.txt").write_text("not this phase's work\n")
+    assert autoloop.check_listed(tmp_path, start) == []
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is required for gsd-tools")
 def test_plan_gate_rejects_an_auto_approvable_checkpoint(tmp_path):
     directory = _gate_phase(tmp_path, gate="blocking")
     # A halted plan still has checkpoints to run, so its summary must not exempt it.

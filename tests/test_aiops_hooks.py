@@ -240,6 +240,9 @@ def test_a_quick_task_that_changes_only_documentation_needs_no_review(tmp_path):
         ("docs/runbooks/publication-authority.md", False),
         ("CLAUDE.md", False),
         ("src/agents/prompts/curator.md", False),
+        ("docs/decisions/0008-development-environment-operating-rules.md", False),
+        ("docs/runbooks/publication-backend-verifier-roles.md", False),
+        ("docs/SUBSCRIPTION_ONBOARDING.md", False),
     ],
 )
 def test_only_plain_documentation_is_exempt_from_review(name, exempt):
@@ -256,6 +259,11 @@ BOUNDARIES = [
     _bash("git push origin HEAD"),
     _bash("git -C . --no-pager push"),
     _bash("if true; then gh pr create --fill; fi"),
+    _bash('git -c user.name="a b" push'),
+    _bash('git -C "/path with space" push'),
+    _bash("git --no-pager \\\n  push origin HEAD"),
+    _bash("gh -R owner/repo pr create"),
+    _bash("gh pr --repo owner/repo merge 1"),
     {"toolName": "task_complete", "toolArgs": {"summary": "done"}},
     {"toolName": "create_pull_request", "toolArgs": {"title": "t"}},
 ]
@@ -285,26 +293,61 @@ def test_recorded_completion_is_checked_however_it_was_written(tmp_path):
 
 
 @needs_node
+def test_committing_only_the_row_does_not_pass_unreviewed_code(tmp_path):
+    _quick_project(tmp_path)
+    (tmp_path / "code.py").write_text("x = 1\n")
+    _record_in_state(tmp_path, QUICK)
+    _git(tmp_path, "add", ".planning/STATE.md")
+    _git(tmp_path, "commit", "-qm", f"docs({QUICK}): state")
+    complete = {"toolName": "task_complete", "toolArgs": {}}
+    assert "mandatory code review is missing" in _decide(tmp_path, complete)
+    # An uncommitted removal does not take the committed claim out of a push.
+    state = tmp_path / ".planning" / "STATE.md"
+    state.write_text("# State\n")
+    assert _decide(tmp_path, complete) == ""
+    assert "mandatory code review is missing" in _decide(tmp_path, _bash("git push"))
+
+
+@needs_node
+def test_without_origin_main_a_run_can_still_end_but_not_publish(tmp_path):
+    _quick_project(tmp_path)
+    _git(tmp_path, "update-ref", "-d", "refs/remotes/origin/main")
+    assert _decide(tmp_path, {"toolName": "task_complete", "toolArgs": {}}) == ""
+    assert "git fetch origin main" in _decide(tmp_path, _bash("git push"))
+
+
+@needs_node
 def test_a_phase_mark_edited_by_hand_is_checked_at_the_boundary(tmp_path):
     _quick_project(tmp_path)
     (tmp_path / ".planning" / "ROADMAP.md").write_text("- [x] **Phase 2: Slice**\n")
     assert "phase 2:" in _decide(tmp_path, {"toolName": "task_complete", "toolArgs": {}})
 
 
-@needs_node
-def test_a_gate_that_cannot_run_allows_only_its_own_repair(tmp_path):
+@pytest.mark.parametrize(
+    ("entry", "broken"),
+    [
+        ("aiops_hook_launcher.py", "aiops_hooks.py"),
+        ("aiops_hook_launcher.py", "gsd_autoloop.py"),
+        ("aiops_hooks.py", "gsd_autoloop.py"),
+    ],
+)
+def test_a_gate_that_cannot_run_allows_only_its_own_repair(tmp_path, entry, broken):
     scripts = tmp_path / "scripts"
     shutil.copytree(ROOT / "scripts", scripts, ignore=shutil.ignore_patterns("__pycache__"))
-    (scripts / "gsd_autoloop.py").write_text("def broken(:\n")
+    (scripts / broken).write_text("def broken(:\n")
 
     def decide(tool: str, **args: str) -> str:
         payload = {"cwd": str(tmp_path), "toolName": tool, "toolArgs": args}
         return subprocess.run(
-            [sys.executable, str(scripts / "aiops_hooks.py"), "preToolUse"],
+            [sys.executable, str(scripts / entry), "preToolUse"],
             input=json.dumps(payload), capture_output=True, text=True, check=True,
         ).stdout
 
-    assert decide("edit", path=str(scripts / "gsd_autoloop.py")) == ""
+    assert decide("edit", path=str(scripts / broken)) == ""
+    assert '"deny"' in decide("create", path=str(scripts / broken))  # it exists
+    (scripts / broken).unlink()
+    assert decide("create", path=str(scripts / broken)) == ""
+    (scripts / broken).write_text("def broken(:\n")
     for tool, args in (
         ("bash", {"command": "git status"}),
         ("task", {"agent_type": "gsd-executor"}),
@@ -344,10 +387,13 @@ def test_quoted_text_in_a_search_or_commit_message_is_not_a_call(tmp_path):
         'grep -rn "quick-batch complete\\|gsd_run quick-tasks-append" .github',
         "rg -n 'foo|gsd-tools quick-tasks-append' docs",
         'git commit -m "fix: gate (gsd-tools quick-tasks-append)"',
+        "git commit -m 'fix: gate\n\ngsd-tools quick-tasks-append is checked # here'",
     ):
         assert _decide(tmp_path, _bash(command)) == "", command
     call = "gsd_run quick-tasks-append --task x"
     for command in (
+        f"rg --p''re ./x foo; {call}",
+        f"git commit -m 'a\nb'\n{call}",
         f'grep "x" . ; {call}',
         f'echo a && {call}',
         f'echo "\'$x" ; {call} "\'"',

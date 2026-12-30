@@ -699,7 +699,7 @@ def _changes(
     return names
 
 
-def _phase_changes(root: Path, plans: list[Path], phase_id: str) -> set[str]:
+def _phase_changes(root: Path, plans: list[Path], phase_id: str, *, worktree: bool = True) -> set[str]:
     """Files the phase changed since its first plan commit, including unscoped branch work and uncommitted changes.
 
     Commits scoped to the phase always count. Unscoped commits count while they are not yet on
@@ -712,7 +712,10 @@ def _phase_changes(root: Path, plans: list[Path], phase_id: str) -> set[str]:
     if added:
         parents = _git(root, "rev-list", "--parents", "-n", "1", added[0]).split()[1:]
         revisions = f"{parents[0]}..HEAD" if parents else "HEAD"
-    return _changes(root, revisions, lambda scope: "-" not in scope and _phase_id(scope) == phase_id)
+    def counts(scope: str) -> bool:
+        return "-" not in scope and _phase_id(scope) == phase_id
+
+    return _changes(root, revisions, counts, worktree=worktree)
 
 
 def _reviewable(names: Iterable[str]) -> set[str]:
@@ -726,9 +729,11 @@ def _reviewable(names: Iterable[str]) -> set[str]:
     }
 
 
-def _changed_sources(root: Path, phase_id: str, plans: list[Path], summaries: list[dict[str, Any]]) -> set[str]:
+def _changed_sources(
+    root: Path, phase_id: str, plans: list[Path], summaries: list[dict[str, Any]], *, worktree: bool = True
+) -> set[str]:
     """Reviewable files changed or deleted by the phase: from summaries and from history."""
-    names = _phase_changes(root, plans, phase_id)
+    names = _phase_changes(root, plans, phase_id, worktree=worktree)
     for meta in summaries:
         key_files = meta.get("key-files") or meta.get("key_files")
         if isinstance(key_files, dict):
@@ -815,7 +820,8 @@ def _roadmap_notices(root: Path, wanted: str) -> list[str]:
     return []
 
 
-def check_gates(root: Path, number: str, stage: str) -> dict[str, Any]:
+def check_gates(root: Path, number: str, stage: str, *, committed: bool = False) -> dict[str, Any]:
+    """``committed`` says the completion mark is already committed; a reviewed claim is then judged on commits."""
     wanted = _phase_id(number)
     directories = [
         path for path in (root / ".planning" / "phases").iterdir()
@@ -848,14 +854,16 @@ def check_gates(root: Path, number: str, stage: str) -> dict[str, Any]:
                 problems.append(f"{plan.name}: {problem}")
             if "Auto-approved checkpoint" in text or "Auto-selected:" in text:
                 problems.append(f"{plan.name}: summary records an auto-approved checkpoint")
+        review = directory / f"{prefix}-REVIEW.md"
         changed = _changed_sources(
-            root, wanted, plans, [meta for meta, _ in summaries.values() if meta is not None]
+            root, wanted, plans, [meta for meta, _ in summaries.values() if meta is not None],
+            worktree=not (committed and _receipt_path(review).is_file()),
         )
         # GSD runs no reviewer when nothing reviewable changed. A deletion still needs a review, though a deleted
         # file cannot be listed in it.
         if changed:
             present = {name for name in changed if (root / name).is_file()}
-            problems.extend(_review_problems(root, directory / f"{prefix}-REVIEW.md", present))
+            problems.extend(_review_problems(root, review, present))
         status = _query(root, "query", "verification.status", str(directory.relative_to(root))).get("status")
         if status != "passed":
             problems.append(f"phase verification status is {status or 'unreadable'}")
@@ -871,7 +879,7 @@ QUICK_ROW = re.compile(r"^\|\s*(\d{6}-[a-z0-9]+)\s*\|")
 # Documents that instruct agents or govern security, access or delivery are reviewed like code.
 SENSITIVE_DOCUMENT = re.compile(
     r"secur|threat|rbac|auth|identity|permission|secret|access|polic|govern|approv|instruction|workflow"
-    r"|agents\.md|claude\.md|skill\.md",
+    r"|role|grant|credential|consent|rule|onboarding|agents\.md|claude\.md|skill\.md",
     re.IGNORECASE,
 )
 
@@ -898,41 +906,44 @@ def _documentation(name: str) -> bool:
     path = Path(name)
     if not name.endswith(".md") or SENSITIVE_DOCUMENT.search(name):
         return False
-    if any(part.startswith(".") or part.casefold() in {"agents", "skills"} for part in path.parts[:-1]):
+    if any(part.startswith(".") or part.casefold() in {"agents", "skills", "decisions"} for part in path.parts[:-1]):
         return False
     return path.parts[0] == "docs" or path.name == "README.md"
 
 
-def check_listed(root: Path, start: str) -> list[str]:
+def check_listed(root: Path, start: str, *, publishing: bool = False) -> list[str]:
     """Gate problems for each quick task and phase recorded as complete since ``start``.
 
-    It reads the files, so it holds however they were written.
+    It reads the files, so it holds however they were written. A push publishes commits, so when
+    ``publishing`` a record still in ``HEAD`` counts even if the working tree no longer has it.
     """
 
-    def recorded(path: str) -> tuple[str, str]:
+    def show(revision: str, path: str) -> str:
         try:
-            before = _git(root, "show", f"{start}:{path}")
+            return _git(root, "show", f"{revision}:{path}")
         except LoopError:
-            before = ""  # not there yet, so everything in it is new
-        file = root / path
-        return before, file.read_text(encoding="utf-8") if file.is_file() else ""
+            return ""  # not there yet, so everything in it is new
 
-    state_before, state = recorded(".planning/STATE.md")
-    try:
-        committed = listed_quick_tasks(_git(root, "show", "HEAD:.planning/STATE.md"))
-    except LoopError:
-        committed = set()
-    # A task whose row is already committed is judged on committed work, so later uncommitted edits are not its own.
+    def claims(path: str, records: Callable[[str], Iterable[str]]) -> tuple[list[str], set[str]]:
+        file = root / path
+        claimed = set(records(file.read_text(encoding="utf-8") if file.is_file() else ""))
+        committed = set(records(show("HEAD", path)))
+        if publishing:
+            claimed |= committed
+        return sorted(claimed - set(records(show(start, path)))), committed
+
+    quick_ids, committed_ids = claims(".planning/STATE.md", listed_quick_tasks)
+    phases, committed_phases = claims(".planning/ROADMAP.md", COMPLETED_PHASE.findall)
     checks = [
-        (
-            f"quick task {quick_id}",
-            lambda quick_id=quick_id: check_quick(root, quick_id, worktree=quick_id not in committed),
-        )
-        for quick_id in sorted(listed_quick_tasks(state) - listed_quick_tasks(state_before))
+        (f"quick task {item}", lambda item=item: check_quick(root, item, committed=item in committed_ids))
+        for item in quick_ids
     ]
     checks += [
-        (f"phase {phase}", lambda phase=phase: check_gates(root, phase, "complete"))
-        for phase in newly_completed(*recorded(".planning/ROADMAP.md"))
+        (
+            f"phase {item}",
+            lambda item=item: check_gates(root, item, "complete", committed=item in committed_phases),
+        )
+        for item in phases
     ]
     problems = []
     for label, check in checks:
@@ -944,13 +955,18 @@ def check_listed(root: Path, start: str) -> list[str]:
     return problems
 
 
-def check_quick(root: Path, quick_id: str, *, worktree: bool = True) -> dict[str, Any]:
-    """The independent-review gate for one quick task."""
+def check_quick(root: Path, quick_id: str, *, committed: bool = False) -> dict[str, Any]:
+    """The independent-review gate for one quick task.
+
+    ``committed`` says its row is already committed. A receipted task is then judged on commits, so later
+    uncommitted files are not taken for its own; without a receipt the working tree always counts.
+    """
     if not QUICK_ID.fullmatch(quick_id):
         raise LoopError(f"unsupported quick task identity: {quick_id}")
     directories = [path for path in (root / ".planning" / "quick").glob(f"{quick_id}-*") if path.is_dir()]
     if len(directories) != 1:
         raise LoopError(f"quick task {quick_id} does not have exactly one task directory")
+    worktree = not (committed and (directories[0] / f"{quick_id}-REVIEW-RECEIPT.json").is_file())
     # git log puts a blank line between each subject and its files, hence the empty name to drop.
     def own(scope: str) -> bool:
         return scope == quick_id
