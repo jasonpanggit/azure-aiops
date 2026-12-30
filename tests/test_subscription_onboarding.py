@@ -200,6 +200,23 @@ def test_add_rejects_duplicate_subscription(tmp_path: Path) -> None:
         onboard(service, connection_id="prod-core-2")
 
 
+def test_enable_rejects_a_second_active_connection_for_a_subscription(
+    tmp_path: Path,
+) -> None:
+    service = build_service(tmp_path)
+    onboard(service)
+    service.disable("prod-core")
+    onboard(service, connection_id="prod-core-2")
+
+    with pytest.raises(DuplicateConnectionError, match="prod-core-2"):
+        service.enable("prod-core")
+
+    assert service.detail("prod-core")["is_active"] is False
+    assert service.enable("prod-core-2")["is_active"] is True
+    service.disable("prod-core-2")
+    assert service.enable("prod-core")["is_active"] is True
+
+
 def test_add_validates_identifiers(tmp_path: Path) -> None:
     service = build_service(tmp_path)
 
