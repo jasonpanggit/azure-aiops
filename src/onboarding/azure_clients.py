@@ -1403,10 +1403,13 @@ def _combine_cost_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def _arm_resource_group(resource_id: str) -> str:
-    """The resource group in an ARM resource ID; charges outside a group have none."""
+    """The resource group in an ARM resource ID; charges outside a group have none.
+
+    Lowercased because it is part of the CostActual ID, and ID casing can differ between runs.
+    """
     segments = resource_id.strip("/").split("/")
     if len(segments) > 3 and segments[2].casefold() == "resourcegroups":
-        return segments[3]
+        return segments[3].lower()
     return ""
 
 

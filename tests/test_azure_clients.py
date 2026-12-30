@@ -950,7 +950,7 @@ def _raise(error: Exception):
 def test_cost_query_groups_by_two_fields_and_reads_the_group_from_the_resource_id() -> None:
     bodies: list[dict] = []
     resource_ids = [
-        "/subscriptions/sub-1/resourceGroups/rg-prod/providers/Microsoft.Compute/virtualMachines/vm-1",
+        "/subscriptions/sub-1/resourceGroups/RG-Prod/providers/Microsoft.Compute/virtualMachines/vm-1",
         "/subscriptions/sub-1/providers/Microsoft.Capacity/reservationOrders/resourceGroups",
         "",
     ]
