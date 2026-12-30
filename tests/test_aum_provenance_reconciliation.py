@@ -525,3 +525,83 @@ def test_two_generation_publication_retains_legacy_and_activates_demo(
         row["active"] and row["connection_id"].startswith("legacy:")
         for row in new
     )
+
+
+def _day(day: int, minute: int = 0) -> str:
+    return f"2026-09-{day:02d}T00:{minute:02d}:00Z"
+
+
+def _reported(
+    connection_id: str,
+    kbs: tuple[str, ...],
+    *,
+    day: int,
+) -> dict[str, list[dict]]:
+    generation = f"generation-day-{day}"
+    return _snapshot(
+        connection_id,
+        generation=generation,
+        findings=[
+            _finding(
+                kb,
+                connection_id,
+                generation=generation,
+                observed_at=_day(day),
+            )
+            for kb in kbs
+        ],
+    )
+
+
+def _scan_step(day: int, datasets: dict[str, list[dict]], *, previous=None):
+    return materialize_temporal_exposure_tables(
+        temporal_products_from_legacy(
+            datasets,
+            generation_id=f"generation-day-{day}",
+            ingested_at=_day(day, 5),
+        ),
+        existing_rows=() if previous is None else previous.all_observation_rows,
+    )
+
+
+@pytest.mark.parametrize(
+    "seen_on_current_connection_first",
+    [True, False],
+    ids=["seen-on-both", "seen-only-on-old"],
+)
+def test_unscanned_connection_findings_close_once_no_scope_reports_them(
+    seen_on_current_connection_first: bool,
+) -> None:
+    materialized = _scan_step(11, _reported("conn-old", ("KB1", "KB2"), day=11))
+    if seen_on_current_connection_first:
+        materialized = _scan_step(
+            12,
+            _reported("demo", ("KB1", "KB2"), day=12),
+            previous=materialized,
+        )
+    earlier_rows = {
+        row["observation_id"]: row for row in materialized.all_observation_rows
+    }
+
+    datasets = _reported("demo", ("KB1",), day=13)
+    materialized = _scan_step(13, datasets, previous=materialized)
+    gold_datasets = _gold_datasets(datasets, materialized)
+    projection = project_exposure_gold(
+        gold_datasets,
+        generation_id="gold-current",
+        projected_at=_day(13, 5),
+    )
+    reconcile_exposure_gold(gold_datasets, projection)
+
+    assert [row["weakness_id"] for row in materialized.current_rows] == ["KB1"]
+    assert materialized.current_rows[0]["first_detected_at"] == _day(11)
+    refreshed_rows = {
+        row["observation_id"]: row for row in materialized.all_observation_rows
+    }
+    assert all(
+        refreshed_rows[observation_id] == row
+        for observation_id, row in earlier_rows.items()
+    )
+    assert [
+        (fact["weakness_id"], fact["connection_id"]) for fact in projection.facts
+    ] == [("KB1", "demo")]
