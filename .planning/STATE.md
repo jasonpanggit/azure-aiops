@@ -4,10 +4,10 @@ milestone: v1.0
 current_plan: Phase 4 milestone target; Phase 03.7 dev work closed, release gates open
 status: in_progress
 stopped_at: Phase 4 context captured; offline implementation authorized after verified Git integration. Phase 3 remains human_needed for live UAT.
-last_updated: "2026-12-23T08:23:46.026Z"
-last_activity: 2026-09-20
+last_updated: "2026-12-30T09:41:14.270Z"
+last_activity: 2026-12-30
 last_activity_desc: "Completed quick task 260920-f9f: required-first provider startup ordering with fail-closed readiness"
-state_head: 353c458faaca1936028856f012cbfe520a64b246
+state_head: 2e51c8bbeaa9fc23c18e8a6d237106ecff6d5969
 progress:
   total_phases: 24
   completed_phases: 11
@@ -48,10 +48,12 @@ job is parked. See the
 
 **Publication refresh (2026-12-30, closed):** inventory is current (151 of 151
 resources served) and the Exposure history is current (14 reported image findings
-unpublished). The Exposure view was **not** rebuilt. **Next plan:** make the
-Exposure projection close patch findings that have left the latest complete patch
-scan, then run publication once (needs owner authorization). Details and other
-open items:
+unpublished). The Exposure view was **not** rebuilt. The code fix that closes patch
+findings which left the latest complete patch scan is done and verified offline only
+([quick task 261230-kbu](quick/261230-kbu-close-patch-findings-that-left-the-lates/261230-kbu-SUMMARY.md)).
+**Next:** build and deploy a publication image with it, then run publication once;
+each needs owner authorization. That the two dev keys have the fixed cause is an
+inference until that run. Details and other open items:
 [03.7-PUBLICATION-REFRESH-2026-12-30.md](phases/03.7-fabric-publication-decoupling-and-query-scale/03.7-PUBLICATION-REFRESH-2026-12-30.md).
 
 **Dev deployment (2026-12-30):** dev runs API source revision `5d69dcd60` (revision
@@ -239,8 +241,10 @@ No native Fabric definition, schedule, active pointer or gate was changed.
 | 260920-cvi | Load the resource-health page before live metrics by fetching each resource card health asynchronously with bounded concurrency and isolated loading/error states | 2026-09-20 | 01860673 | Verified | [260920-cvi-load-the-resource-health-page-before-liv](./quick/260920-cvi-load-the-resource-health-page-before-liv/) |
 | 260920-f9f | Prioritize scheduled required providers before optional providers in ProviderRuntime startup refresh while preserving stable order, with readiness fail-closed tests and focused validation | 2026-09-20 | 4b4e95cb | Verified | [260920-f9f-prioritize-scheduled-required-providers-](./quick/260920-f9f-prioritize-scheduled-required-providers-/) |
 | 261223-lh8 | Implemented preview-bound single-operator remediation with durable rationale and an offline evidence-review package; visual review and live verification remain pending. | 2026-12-23 | 353c458fa | Needs Review | [261223-lh8-implement-single-operator-remediation-wi](./quick/261223-lh8-implement-single-operator-remediation-wi/) |
+| 261230-kbu | Close patch findings that left the latest complete patch scan in the Exposure projection (offline; live publication pending owner authorization) | 2026-12-30 | 53e235fa7 | Needs Review | [261230-kbu-close-patch-findings-that-left-the-lates](./quick/261230-kbu-close-patch-findings-that-left-the-lates/) |
+| 261230-mom | Require a receipted independent review before a quick task is listed (offline) | 2026-12-30 | 2e51c8bbe | Needs Review | [261230-mom-enforce-independent-review-receipts-for-](./quick/261230-mom-enforce-independent-review-receipts-for-/) |
 
-Last activity: 2026-12-23 - Completed quick task 261223-lh8: single-operator remediation and offline evidence review
+Last activity: 2026-12-30 - Completed quick tasks 261230-kbu (Exposure patch closure; live publication pending) and 261230-mom (receipted review before a quick task is listed); both offline
 
 ## Performance Metrics
 
