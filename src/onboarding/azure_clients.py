@@ -12,6 +12,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
+from email.utils import parsedate_to_datetime
 from typing import Any, Protocol
 from urllib.parse import parse_qs, quote, urlparse
 
@@ -116,7 +117,11 @@ class CostQueryResult:
 
 class _CostQueryFailure(RuntimeError):
     def __init__(
-        self, message: str, *, retry_not_before: datetime | None, retry_delay_invalid: bool
+        self,
+        message: str,
+        *,
+        retry_not_before: datetime | None = None,
+        retry_delay_invalid: bool = False,
     ) -> None:
         super().__init__(message)
         self.retry_not_before = retry_not_before
@@ -905,6 +910,7 @@ class AzureCostManagementClient:
         "Microsoft.CostManagement/query"
     )
     api_version = "2023-11-01"
+    max_pages = 1000
 
     def __init__(
         self,
@@ -967,6 +973,8 @@ class AzureCostManagementClient:
         rows: list[dict[str, Any]] = []
         completed: list[str] = []
         failures: list[str] = []
+        retry_not_before: datetime | None = None
+        retry_delay_invalid = False
         workers = max(1, min(self.max_workers, len(subscription_ids)))
 
         def query(subscription_id: str) -> list[dict[str, Any]]:
@@ -991,19 +999,36 @@ class AzureCostManagementClient:
                 try:
                     rows.extend(future.result())
                     completed.append(subscription_id)
-                except (RuntimeError, TypeError) as exc:
+                except (
+                    RuntimeError,
+                    TypeError,
+                    ValueError,
+                    httpx.HTTPError,
+                    httpx.InvalidURL,
+                ) as exc:
                     failures.append(subscription_id)
+                    # Other errors can quote the request URL, and with it a skiptoken.
+                    detail = type(exc).__name__
+                    if isinstance(exc, _CostQueryFailure):
+                        detail = str(exc)
+                        retry_delay_invalid |= exc.retry_delay_invalid
+                        if exc.retry_not_before is not None:
+                            retry_not_before = max(
+                                retry_not_before or exc.retry_not_before, exc.retry_not_before
+                            )
                     logger.warning(
                         "Cost Management query failed for subscription '%s'; "
                         "continuing with remaining subscriptions: %s",
                         subscription_id,
-                        exc,
+                        detail,
                     )
         return CostQueryResult(
             rows=tuple(rows),
             completed_subscriptions=tuple(sorted(completed)),
             failed_subscriptions=tuple(sorted(failures)),
             verified_subscriptions=tuple(sorted(completed)),
+            retry_not_before=retry_not_before,
+            retry_delay_invalid=retry_delay_invalid,
         )
 
     def _query_subscription(
@@ -1014,76 +1039,123 @@ class AzureCostManagementClient:
         start: date,
         end: date,
     ) -> list[dict[str, Any]]:
-        response = self._request_with_retry(
-            subscription_id,
-            access_token=access_token,
-            start=start,
-            end=end,
-        )
-        if response.is_error:
-            detail = response.text.strip() or f"HTTP {response.status_code}"
-            raise RuntimeError(
-                f"Cost Management query for subscription '{subscription_id}' failed: {detail}"
+        """Return rows only when every response page was read and valid."""
+        url = self.endpoint_template.format(subscription_id=subscription_id)
+        params: dict[str, str] | None = {"api-version": self.api_version}
+        body = {
+            "type": "ActualCost",
+            "timeframe": "Custom",
+            "timePeriod": {
+                "from": start.isoformat(),
+                "to": end.isoformat(),
+            },
+            "dataset": {
+                "granularity": "Daily",
+                "aggregation": {
+                    "cost": {
+                        "name": "PreTaxCost",
+                        "function": "Sum",
+                    }
+                },
+                "grouping": [
+                    {"type": "Dimension", "name": "ResourceId"},
+                    {"type": "Dimension", "name": "ResourceGroupName"},
+                    {"type": "Dimension", "name": "ServiceName"},
+                ],
+            },
+        }
+        rows: list[dict[str, Any]] = []
+        seen_links: set[str] = set()
+        for _ in range(self.max_pages):
+            response = self._request_with_retry(
+                url, access_token=access_token, body=body, params=params
             )
-        payload = response.json()
-        properties = payload.get("properties") if isinstance(payload, dict) else None
-        if not isinstance(properties, dict):
-            raise TypeError("Cost Management returned an invalid payload")
-        columns = [
-            str(column.get("name") or "")
-            for column in properties.get("columns") or []
-            if isinstance(column, dict)
-        ]
-        raw_rows = properties.get("rows") or []
-        if not isinstance(raw_rows, list):
-            raise TypeError("Cost Management returned an invalid rows payload")
-        return [
-            _cost_row(subscription_id, columns, raw)
-            for raw in raw_rows
-            if isinstance(raw, list)
-        ]
+            if response.status_code != 200:
+                raise self._response_failure(
+                    subscription_id, response, first_page=params is not None
+                )
+            payload = response.json()
+            properties = payload.get("properties") if isinstance(payload, dict) else None
+            if not isinstance(properties, dict):
+                raise _CostQueryFailure("Cost Management returned an invalid payload")
+            columns = [
+                str(column.get("name") or "")
+                for column in properties.get("columns") or []
+                if isinstance(column, dict)
+            ]
+            raw_rows = properties.get("rows")
+            if not isinstance(raw_rows, list) or any(
+                not isinstance(raw, list) for raw in raw_rows
+            ):
+                raise _CostQueryFailure("Cost Management returned an invalid rows payload")
+            rows.extend(_cost_row(subscription_id, columns, raw) for raw in raw_rows)
+
+            link = properties.get("nextLink")
+            if link is None or link == "":
+                return rows
+            self._check_next_link(subscription_id, link)
+            if link in seen_links:
+                raise _CostQueryFailure("Cost Management repeated a nextLink")
+            seen_links.add(link)
+            # Assumption, unverifiable offline: nextLink takes a POST with the original body.
+            # Sending no params keeps the link's own query string.
+            url, params = link, None
+        raise _CostQueryFailure("Cost Management exceeded the page limit")
+
+    def _check_next_link(self, subscription_id: str, link: Any) -> None:
+        """Keep the bearer token on this endpoint's host and this scope's query path."""
+        if isinstance(link, str):
+            expected = urlparse(self.endpoint_template.format(subscription_id=subscription_id))
+            actual = urlparse(link)
+            if (
+                actual.scheme == "https"
+                and actual.hostname == expected.hostname
+                and actual.port in (None, 443)
+                and actual.username is None
+                and actual.password is None
+                and not actual.fragment
+                and not actual.params
+                and actual.path.casefold() == expected.path.casefold()
+            ):
+                return
+        raise _CostQueryFailure("Cost Management returned a rejected nextLink")
+
+    def _response_failure(
+        self, subscription_id: str, response: httpx.Response, *, first_page: bool
+    ) -> _CostQueryFailure:
+        retry_not_before, retry_delay_invalid = (
+            _retry_boundary(response) if response.status_code in {429, 503} else (None, False)
+        )
+        # A later page's error body may echo the nextLink, so report only its status.
+        detail = response.text.strip() if first_page and response.is_error else ""
+        return _CostQueryFailure(
+            f"Cost Management query for subscription '{subscription_id}' failed: "
+            f"{detail or f'HTTP {response.status_code}'}",
+            retry_not_before=retry_not_before,
+            retry_delay_invalid=retry_delay_invalid,
+        )
 
     def _request_with_retry(
         self,
-        subscription_id: str,
+        url: str,
         *,
         access_token: str,
-        start: date,
-        end: date,
+        body: dict[str, Any],
+        params: dict[str, str] | None,
     ) -> httpx.Response:
+        query = {} if params is None else {"params": params}
         response: httpx.Response | None = None
         for attempt in range(self.max_retries + 1):
             response = self.requester(
                 "POST",
-                self.endpoint_template.format(subscription_id=subscription_id),
-                params={"api-version": self.api_version},
+                url,
                 headers={
                     "Authorization": f"Bearer {access_token}",
                     "Content-Type": "application/json",
                 },
-                json={
-                    "type": "ActualCost",
-                    "timeframe": "Custom",
-                    "timePeriod": {
-                        "from": start.isoformat(),
-                        "to": end.isoformat(),
-                    },
-                    "dataset": {
-                        "granularity": "Daily",
-                        "aggregation": {
-                            "cost": {
-                                "name": "PreTaxCost",
-                                "function": "Sum",
-                            }
-                        },
-                        "grouping": [
-                            {"type": "Dimension", "name": "ResourceId"},
-                            {"type": "Dimension", "name": "ResourceGroupName"},
-                            {"type": "Dimension", "name": "ServiceName"},
-                        ],
-                    },
-                },
+                json=body,
                 timeout=self.timeout,
+                **query,
             )
             if response.status_code not in {429, 503} or attempt >= self.max_retries:
                 return response
@@ -1404,6 +1476,41 @@ def _retry_delay(response: httpx.Response, attempt: int) -> float:
         if math.isfinite(delay):
             return min(max(delay, 0.0), 120.0)
     return min(2.0**attempt, 30.0)
+
+
+def _retry_boundary(response: httpx.Response) -> tuple[datetime | None, bool]:
+    """The uncapped time a throttled response allows a retry, and whether a header was unusable."""
+    now = datetime.now(UTC)
+    boundary: datetime | None = None
+    invalid = False
+    for header in (
+        "Retry-After",
+        "x-ms-ratelimit-microsoft.costmanagement-entity-retry-after",
+        "x-ms-ratelimit-microsoft.costmanagement-tenant-retry-after",
+        "x-ms-ratelimit-microsoft.costmanagement-client-retry-after",
+    ):
+        raw = response.headers.get(header)
+        if raw is None:
+            continue
+        try:
+            try:
+                seconds = float(raw)
+            except ValueError:
+                # Only Retry-After may be an HTTP-date (RFC 9110); a past date means no delay.
+                if header != "Retry-After":
+                    raise
+                moment = parsedate_to_datetime(raw)
+                if moment.tzinfo is None:
+                    raise ValueError("retry date has no timezone") from None
+                seconds = max((moment - now).total_seconds(), 0.0)
+            if not math.isfinite(seconds) or seconds < 0:
+                raise ValueError("retry delay is out of range")
+            candidate = now + timedelta(seconds=seconds)
+        except (ValueError, OverflowError):
+            invalid = True
+            continue
+        boundary = candidate if boundary is None else max(boundary, candidate)
+    return boundary, invalid
 
 
 def _load_json(text: str, source: str) -> dict:
