@@ -879,7 +879,8 @@ QUICK_ROW = re.compile(r"^\|\s*(\d{6}-[a-z0-9]+)\s*\|")
 # Documents that instruct agents or govern security, access or delivery are reviewed like code.
 SENSITIVE_DOCUMENT = re.compile(
     r"secur|threat|rbac|auth|identity|permission|secret|access|polic|govern|approv|instruction|workflow"
-    r"|role|grant|credential|consent|rule|onboarding|agents\.md|claude\.md|skill\.md",
+    r"|role|grant|credential|consent|rule|onboarding|runbook|rollout|activation|execution"
+    r"|agents\.md|claude\.md|skill\.md",
     re.IGNORECASE,
 )
 
@@ -966,13 +967,16 @@ def check_quick(root: Path, quick_id: str, *, committed: bool = False) -> dict[s
     directories = [path for path in (root / ".planning" / "quick").glob(f"{quick_id}-*") if path.is_dir()]
     if len(directories) != 1:
         raise LoopError(f"quick task {quick_id} does not have exactly one task directory")
-    worktree = not (committed and (directories[0] / f"{quick_id}-REVIEW-RECEIPT.json").is_file())
     # git log puts a blank line between each subject and its files, hence the empty name to drop.
     def own(scope: str) -> bool:
         return scope == quick_id
 
+    # Only a receipted task with committed work of its own to review is judged on commits alone.
+    work = _reviewable(_changes(root, "HEAD", own, QUICK_WORK_SCOPE, worktree=False)) - {""}
+    reviewed = (directories[0] / f"{quick_id}-REVIEW-RECEIPT.json").is_file()
+    worktree = not (committed and reviewed and any(not _documentation(name) for name in work))
     changed = _reviewable(_changes(root, "HEAD", own, QUICK_WORK_SCOPE, worktree=worktree)) - {""}
-    if not _reviewable(_changes(root, "HEAD", own, QUICK_WORK_SCOPE, worktree=False)) - {""}:
+    if not work:
         # No commit is attributed to this task: unmerged phase commits must not pass unreviewed under its name.
         try:
             _git(root, "rev-parse", "--verify", "--quiet", "origin/main")

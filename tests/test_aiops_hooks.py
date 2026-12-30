@@ -146,14 +146,14 @@ def _append(arguments: str = f'--quick-id "{QUICK}" --slug "slice" --task "Title
     return _bash(f"gsd_run quick-tasks-append {arguments}")
 
 
-def _reviewed(root: Path, task: Path, *files: str, depth: str = "standard") -> None:
+def _reviewed(root: Path, task: Path, *files: str, depth: str = "standard", status: str = "clean") -> None:
     """A reviewer run over ``files``, receipted by the hooks and committed."""
     run = {"cwd": str(root), "sessionId": "s1", "agentName": "gsd-code-reviewer", "agentId": "a1"}
     hooks.handle("subagentStart", run)
     listed = "".join(f"  - {name}\n" for name in files)
     (task / f"{QUICK}-REVIEW.md").write_text(
         f"---\ndepth: {depth}\nfiles_reviewed_list:\n{listed}"
-        "status: clean\nfindings:\n  critical: 0\n  warning: 0\n---\n"
+        f"status: {status}\nfindings:\n  critical: 0\n  warning: 0\n---\n"
     )
     hooks.handle("subagentStop", {**run, "response": f"Wrote {QUICK}-REVIEW.md"})
     _git(root, "add", ".planning/quick")
@@ -243,6 +243,9 @@ def test_a_quick_task_that_changes_only_documentation_needs_no_review(tmp_path):
         ("docs/decisions/0008-development-environment-operating-rules.md", False),
         ("docs/runbooks/publication-backend-verifier-roles.md", False),
         ("docs/SUBSCRIPTION_ONBOARDING.md", False),
+        ("docs/SRE_AGENT_PATCH_EXECUTION.md", False),
+        ("docs/PRODUCTION_RUNTIME_ACTIVATION.md", False),
+        ("docs/runbooks/publication-backend-preparation.md", False),
     ],
 )
 def test_only_plain_documentation_is_exempt_from_review(name, exempt):
@@ -293,19 +296,25 @@ def test_recorded_completion_is_checked_however_it_was_written(tmp_path):
 
 
 @needs_node
-def test_committing_only_the_row_does_not_pass_unreviewed_code(tmp_path):
-    _quick_project(tmp_path)
+@pytest.mark.parametrize("earlier_review", [None, "issues_found"])
+def test_committing_only_the_row_does_not_pass_unreviewed_code(tmp_path, earlier_review):
+    task = _quick_project(tmp_path)
+    if earlier_review:  # a receipt for a failing review must not narrow what is checked
+        _reviewed(tmp_path, task, status=earlier_review)
     (tmp_path / "code.py").write_text("x = 1\n")
     _record_in_state(tmp_path, QUICK)
     _git(tmp_path, "add", ".planning/STATE.md")
     _git(tmp_path, "commit", "-qm", f"docs({QUICK}): state")
     complete = {"toolName": "task_complete", "toolArgs": {}}
-    assert "mandatory code review is missing" in _decide(tmp_path, complete)
+    problem = "code review status is issues_found" if earlier_review else "mandatory code review is missing"
+    assert problem in _decide(tmp_path, complete)
     # An uncommitted removal does not take the committed claim out of a push.
     state = tmp_path / ".planning" / "STATE.md"
     state.write_text("# State\n")
     assert _decide(tmp_path, complete) == ""
-    assert "mandatory code review is missing" in _decide(tmp_path, _bash("git push"))
+    pushed = _decide(tmp_path, _bash("git push"))
+    if earlier_review is None:
+        assert problem in pushed
 
 
 @needs_node
