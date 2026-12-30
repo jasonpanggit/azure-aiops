@@ -1,6 +1,6 @@
 ---
 phase: quick-261230-mom
-reviewed: 2026-12-30T13:37:04Z
+reviewed: 2026-12-30T15:49:23Z
 depth: standard
 files_reviewed: 8
 files_reviewed_list:
@@ -23,23 +23,32 @@ status: clean
 
 # Quick Task 261230-mom: Code Review Report
 
-**Reviewed:** 2026-12-30T13:37:04Z
+**Reviewed:** 2026-12-30T15:49:23Z
 **Depth:** standard
 **Files Reviewed:** 8
 **Status:** clean
 
 ## Summary
 
-Reviewed at HEAD `4d8dcee14`, with no uncommitted changes to the eight files. No findings.
+Reviewed at HEAD `399a1b1fc`. No findings.
 
-**The previous warning is fixed.** The policy now says plain documentation is never under a dot-directory, `skills`,
-`agents` or `decisions`. That matches `_documentation`. With the heading rule and the pointer to `SENSITIVE_DOCUMENT`,
-the bullet states the criteria the gate applies. The latest commit changes only that bullet.
+**The CI fix is correct.** `_git_run` in `tests/test_gsd_autoloop.py` now passes `user.name` and `user.email`. I ran the
+tests with no global or system git config and with `user.useConfigOnly=true`, so git could not guess an identity:
 
-| Probe (read-only, on this repository) | Result |
+- With the helper as it was before `399a1b1fc`, `test_completion_gate_fails_closed[hidden-receipt]` fails on
+  `git commit` with "no email was given and auto-detection is disabled".
+- With the current helper, no test fails for lack of an identity.
+
+**No other clean-runner difference found in the three test files.**
+
+| Difference | Result |
 |---|---|
-| 9 tracked documents under `decisions` directories | none exempt |
-| `check_quick` for 261230-kbu | passes |
+| Git identity | Every test command that commits or merges passes one |
+| Default branch name | Run with `master` and with `trunk`: same result. Branches and `origin/main` are named explicitly |
+| Detached pull-request merge commit | Simulated in a temporary clone: same result. No untracked files afterwards |
+| Full history | The CI backend job uses `fetch-depth: 0` |
+| Tools | The job has no `setup-node` step and relies on the runner image's `node`. `/bin/ls` is used as a failing `gpg.program` |
+| File times | The stale-verification assertion compares a later file time with an earlier commit time (read, not run on Linux) |
 
 ## Narrative Findings (AI reviewer)
 
@@ -47,13 +56,14 @@ None.
 
 ## Recorded limitations, unusual cases and accepted behaviour (not findings)
 
-- **No test pins the `decisions` exclusion.** I removed it from the set in memory: every case of
-  `test_only_plain_documentation_is_exempt_from_review` still gave the expected result, while 8 tracked documents
-  (`docs/decisions/0001` to `0007` and its `README.md`) became exempt by path. The only `docs/decisions/` case also
-  contains `rules`, which the term list catches by itself. Adding `("docs/decisions/README.md", False)` would pin it.
-  Current behaviour is correct.
-- `261230-mom-SUMMARY.md:108` still says the exemption "is judged by path, not content". It is outside this file scope,
-  but it no longer matches the code.
+- **Linux was not run.** The Docker daemon was not running, so the clean runner was simulated on macOS with Python
+  3.13.18. I did not read the CI log.
+- `_quick_project` writes `.git/info/exclude` and assumes `git init` created `.git/info/`. A git with a missing or custom
+  template directory fails there. My first simulation removed `GIT_TEMPLATE_DIR`, which this machine's bundled git needs,
+  and 13 tests failed that way. Restoring it cleared them.
+- The hooks run `python3`. Read from the code, not run: an interpreter older than the project's `>=3.11` cannot import
+  `gsd_autoloop.py`, so guarded tool calls are denied. It fails closed.
+- No test pins the `decisions` exclusion by itself: the one `docs/decisions/` case also contains `rules`.
 - Carried from earlier reports and not rerun:
   - While a listed record is unpassed, a shell command that only quotes a publish command can be denied, unless it is a
     single search, `echo` or `git commit`. It fails closed.
@@ -68,18 +78,18 @@ None.
 
 ## Offline evidence
 
-- Ran `test_aiops_hooks.py`, `test_gsd_autoloop.py`, `test_phase_completion_gate.py`,
-  `test_identifying_values_guard.py`, `test_global_namespace_placeholders.py` and `test_gsd_instruction_block.py`:
-  158 passed, 1 failed.
-- The failure is `test_newly_listed_quick_tasks_pass_the_review_gate`, run while the previous, uncommitted
-  `issues_found` report was in place. It was not rerun after this report replaced it. The gate for 261230-mom needs this
-  report and its receipt committed.
-- `ruff check` on the six Python files: clean. `reconcile_gsd_block.py`: exit 0.
+- Ran `test_aiops_hooks.py`, `test_gsd_autoloop.py` and `test_phase_completion_gate.py` in a temporary clone, on a
+  simulated merge of `399a1b1fc` into `origin/main` (`22997645a`), once per default branch name: 126 passed, 1 failed
+  each time. The clone was deleted.
+- The failure is `test_newly_listed_quick_tasks_pass_the_review_gate`: "code review is stale: reviewed files changed
+  after it". The fix changed a reviewed file after the previous receipt. It clears only once this report and the
+  runtime's new receipt are committed. It was not rerun after this report was written.
+- `ruff check` on the six Python files: passed.
 - No reviewed file was modified and nothing was committed. No network command was run.
 - The full backend suite was not run.
 
 ---
 
-_Reviewed: 2026-12-30T13:37:04Z_
+_Reviewed: 2026-12-30T15:49:23Z_
 _Reviewer: the agent (gsd-code-reviewer)_
 _Depth: standard_
