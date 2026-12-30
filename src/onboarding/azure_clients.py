@@ -1003,6 +1003,7 @@ class AzureCostManagementClient:
                     RuntimeError,
                     TypeError,
                     ValueError,
+                    OverflowError,
                     httpx.HTTPError,
                     httpx.InvalidURL,
                 ) as exc:
@@ -1359,7 +1360,10 @@ def _cost_page_rows(subscription_id: str, properties: dict[str, Any]) -> list[di
         return []
     columns = [column["name"] for column in raw_columns]
     cost_name = "PreTaxCost" if "PreTaxCost" in columns else "Cost"
-    if len(set(columns)) != len(columns) or not {cost_name, "UsageDate"} <= set(columns):
+    required = {
+        cost_name, "UsageDate", "ResourceId", "ResourceGroupName", "ServiceName", "Currency"
+    }
+    if len(set(columns)) != len(columns) or not required <= set(columns):
         raise _CostQueryFailure("Cost Management returned invalid columns")
     rows: list[dict[str, Any]] = []
     for raw in raw_rows:

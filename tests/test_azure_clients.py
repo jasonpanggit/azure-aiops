@@ -765,15 +765,7 @@ def test_cost_management_client_retries_throttled_requests() -> None:
 
     responses = [
         httpx.Response(429, json={"error": {"code": "429"}}, headers={"Retry-After": "0"}),
-        httpx.Response(
-            200,
-            json={
-                "properties": {
-                    "columns": [{"name": "PreTaxCost"}, {"name": "UsageDate"}],
-                    "rows": [[1.23, "20260824"]],
-                }
-            },
-        ),
+        httpx.Response(200, json=_cost_body(1.23, usage_date=20260824)),
     ]
     sleeps: list[float] = []
 
@@ -809,13 +801,7 @@ def test_cost_management_client_isolates_a_throttled_subscription() -> None:
                 headers={"Retry-After": "0"},
             )
         return httpx.Response(
-            200,
-            json={
-                "properties": {
-                    "columns": [{"name": "PreTaxCost"}, {"name": "UsageDate"}],
-                    "rows": [[4.56, "20260824"]],
-                }
-            },
+            200, json=_cost_body(4.56, subscription="sub-ok", usage_date=20260824)
         )
 
     rows = AzureCostManagementClient(
@@ -869,15 +855,7 @@ def test_cost_management_retry_honours_vendor_ratelimit_header() -> None:
                 "x-ms-ratelimit-microsoft.costmanagement-entity-retry-after": "7",
             },
         ),
-        httpx.Response(
-            200,
-            json={
-                "properties": {
-                    "columns": [{"name": "PreTaxCost"}, {"name": "UsageDate"}],
-                    "rows": [[1.0, "20260824"]],
-                }
-            },
-        ),
+        httpx.Response(200, json=_cost_body(1.0, usage_date=20260824)),
     ]
     sleeps: list[float] = []
 
@@ -1112,6 +1090,14 @@ def _truncated_row() -> dict:
         pytest.param(_with_cell("PreTaxCost", None), id="null-cost"),
         pytest.param(_with_cell("PreTaxCost", float("nan")), id="nan-cost"),
         pytest.param(_with_cell("UsageDate", 20261341), id="impossible-date"),
+        pytest.param(_with_cell("PreTaxCost", 10**400), id="oversized-cost"),
+        *(
+            pytest.param(
+                _with_columns(lambda columns, at=at: columns[at].update(name="Other")),
+                id=f"no-{name}-column",
+            )
+            for at, name in ((2, "resource"), (3, "group"), (4, "service"), (5, "currency"))
+        ),
     ],
 )
 def test_cost_query_fails_a_scope_with_unusable_values(body: dict) -> None:
