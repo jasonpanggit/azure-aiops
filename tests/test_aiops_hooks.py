@@ -210,6 +210,8 @@ def test_a_quoted_mention_cannot_hide_a_later_append(tmp_path):
     for command in (
         f'git commit -m "docs: note (gsd-tools quick-tasks-append)" && {bad}',
         f'echo "(gsd_run quick-tasks-append" && {bad}',
+        # QUICK passes here, so only matching each call separately catches the second one.
+        f'echo "(gsd_run quick-tasks-append --quick-id {QUICK} " && {bad}',
         'bash -l -c "true; gsd-tools quick-tasks-append --quick-id 261230-nodirectory"',
     ):
         assert "quick-task review gate" in _decide(tmp_path, _bash(command)), command
