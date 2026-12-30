@@ -233,6 +233,8 @@ The stack and layout summaries are navigation aids; check them against source wh
 - Code review for a phase runs in a `gsd-code-reviewer` agent, which records a receipt with the reviewed file contents.
   Commit the receipt with the review. Never write a review or receipt yourself; any later change to a reviewed file
   needs a new review.
+- For a gsd-quick task that changes code, the independent review is a `gsd-code-reviewer` run that writes
+  `<quick_id>-REVIEW.md`; it replaces, not adds to, the rubber-duck review, because only its receipt can be checked.
 - `aiops-autoloop` phase seeding and dispatch are blocked: the installed autonomous workflow can auto-approve human
   checkpoints and proceed without independent code review. Do not seed runnable phases or trigger `gsd-autonomous`
   through that skill until both protections are enforced and independently verified; its preflight is not authorization.
