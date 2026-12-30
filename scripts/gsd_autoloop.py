@@ -683,7 +683,12 @@ def _changes(
             unmerged: set[str] | None = set(_git(root, "rev-list", "origin/main..HEAD").split())
         except LoopError:
             unmerged = None
-        history = _git(root, "log", "--no-merges", "--no-renames", "--format=%x01%H %s", "--name-only", revisions)
+        log = ("log", "--no-renames", "--format=%x01%H %s", "--name-only")
+        # A merge commit counts for what it changed beyond the automatic merge. Git cannot remerge an
+        # octopus, so those count everything they brought in.
+        history = _git(root, *log, "--diff-merges=remerge", revisions) + _git(
+            root, *log, "--min-parents=3", "--diff-merges=first-parent", revisions
+        )
         for commit in history.split("\x01")[1:]:
             header, *files = commit.splitlines()
             sha, _, subject = header.partition(" ")
@@ -972,13 +977,12 @@ def check_quick(root: Path, quick_id: str, *, committed: bool = False) -> dict[s
     def own(scope: str) -> bool:
         return scope == quick_id
 
-    # Only a receipted task with committed work of its own to review is judged on commits alone.
-    work = _reviewable(_changes(root, "HEAD", own, QUICK_WORK_SCOPE, worktree=False)) - {""}
+    # Only a receipted task with a commit scoped to it, with something to review, is judged on commits alone.
+    work = _reviewable(_changes(root, "HEAD", own, QUICK_WORK_SCOPE, worktree=False, unscoped=False)) - {""}
     reviewed = (directories[0] / f"{quick_id}-REVIEW-RECEIPT.json").is_file()
     worktree = not (committed and reviewed and any(not _documentation(name) for name in work))
     changed = _reviewable(_changes(root, "HEAD", own, QUICK_WORK_SCOPE, worktree=worktree)) - {""}
-    named = _changes(root, "HEAD", own, QUICK_WORK_SCOPE, worktree=False, unscoped=False)
-    if not _reviewable(named) - {""}:
+    if not work:
         # No commit names this task: unmerged phase commits must not pass unreviewed under its name.
         try:
             _git(root, "rev-parse", "--verify", "--quiet", "origin/main")

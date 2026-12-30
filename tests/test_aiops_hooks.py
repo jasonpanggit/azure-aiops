@@ -430,6 +430,32 @@ def test_a_quick_task_without_files_of_its_own_cannot_pass_over_unmerged_phase_c
 
 
 @needs_node
+def test_an_unscoped_commit_does_not_hide_the_task_s_uncommitted_code(tmp_path):
+    task = _quick_project(tmp_path)
+    _commit(tmp_path, "chore: unrelated", "tool.py")
+    _reviewed(tmp_path, task, "tool.py")
+    (tmp_path / "code.py").write_text("x = 1\n")
+    _record_in_state(tmp_path, QUICK)
+    _git(tmp_path, "add", ".planning/STATE.md")
+    _git(tmp_path, "commit", "-qm", f"docs({QUICK}): state")
+    assert f"quick task {QUICK}:" in _decide(tmp_path, {"toolName": "task_complete", "toolArgs": {}})
+
+
+@needs_node
+@pytest.mark.parametrize("sides", [1, 2])  # two sides make an octopus merge
+def test_code_added_by_a_merge_commit_needs_review(tmp_path, sides):
+    _quick_project(tmp_path)
+    for index in range(sides):
+        _git(tmp_path, "checkout", "-qb", f"side{index}", "origin/main")
+        _commit(tmp_path, "docs: side", f"docs/side{index}.md")
+    _git(tmp_path, "checkout", "-qb", "work", "origin/main")
+    _commit(tmp_path, "docs: work", "docs/work.md")
+    _git(tmp_path, "merge", "-q", "--no-ff", "--no-commit", *[f"side{index}" for index in range(sides)])
+    _commit(tmp_path, f"fix({QUICK}): merge", "code.py")
+    assert "mandatory code review is missing" in _decide(tmp_path, _append())
+
+
+@needs_node
 def test_the_quick_id_must_be_read_literally_from_the_append(tmp_path):
     _quick_project(tmp_path)  # nothing changed, so the task itself passes: only the arguments decide
     for arguments in (
