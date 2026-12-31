@@ -229,7 +229,7 @@ def _named_resource(question: str) -> str:
         if not digit and (plural or not re.search(r"[_-]", word)):
             continue
         located = re.search(
-            r"\b(in|within|inside|under|resource group)\s+(the\s+)?$",
+            r"\b(in|within|inside|under|resource group|subscription|region)\s+(the\s+)?$",
             question[: match.start()],
             flags=re.IGNORECASE,
         ) or re.match(

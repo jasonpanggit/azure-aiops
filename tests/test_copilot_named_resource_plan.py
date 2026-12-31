@@ -77,6 +77,8 @@ def test_hyphenated_names_are_kept_whole():
         ("what does web-api in rg-prod1 depend on?", "web-api"),
         ("in resource group rg-prod1, what does web-api depend on?", "web-api"),
         ("what depends on web-api in the rg-prod1 resource group?", "web-api"),
+        ("what does web-api depend on in subscription contoso-prod-001?", "web-api"),
+        ("what does web-api depend on in region eastus2?", "web-api"),
         ("what are the dependencies in rg-prod1?", "rg-prod1"),
     ],
 )
