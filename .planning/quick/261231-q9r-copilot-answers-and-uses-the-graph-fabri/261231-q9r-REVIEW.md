@@ -1,6 +1,6 @@
 ---
 phase: quick-261231-q9r
-reviewed: 2026-12-31T19:24:00+08:00
+reviewed: 2026-12-31T19:30:00+08:00
 depth: standard
 files_reviewed: 13
 files_reviewed_list:
@@ -20,51 +20,85 @@ files_reviewed_list:
 findings:
   critical: 1
   warning: 0
-  info: 0
-  total: 1
+  info: 1
+  total: 2
+  necessity: 0
 status: issues_found
 ---
 
-# Quick task 261231-q9r: Code Review Report (final)
+# Quick task 261231-q9r: Code Review Report (re-review of 7dce1f120)
 
 ## Summary
 
-Both findings from the previous report are fixed. Hyphenated names are kept whole, and restricted callers get no
-projection rows. One wrong-subject case remains.
+The previous CR-01 is fixed for resource groups. Both reported questions, and the other cases in the new test, now
+plan `web-api`. The same defect remains when a subscription is named before its value ("in subscription X").
 
-Five Copilot and Fabric IQ Python test files passed (exit 0; `test_api_runtime.py` was not run).
+No regression found:
 
-Limits: existing files were read as diffs and related code, not end to end. Web tests, lint, the impeccable detector and
-`graphify affected` were not run. No Azure or Fabric calls.
+- The three permitted test files passed (76 tests, no failures).
+- Old and new `_named_resource` were compared offline on string literals from `tests/` and `evals/`. Among strings with
+  a graph marker, only the four new resource-group cases changed.
+
+Limits: `investigation.py` (planner section and HEAD diff) and the two test files for named resources and projection
+fallback were read directly. The other files were read as diffs against `origin/main`. `test_copilot_evaluation.py`
+(listed by `graphify affected`), `test_api_runtime.py`, web tests and lint were not run. No Azure or Fabric calls.
 
 ## Narrative Findings (AI reviewer)
 
 ## Critical Issues
 
-### CR-01: A resource group named in the question replaces the resource as the graph subject
+### CR-01: "in subscription X" still replaces the resource as the graph subject
 
-**File:** `src/operations/investigation.py:214-231` (`_named_resource`), used at `246-248`
+**File:** `src/operations/investigation.py:229-235` (`_named_resource`)
 
-**Issue:** A word with a digit wins over an earlier hyphenated name. `what does web-api depend on in rg-prod1?` and
-`what does web-api in rg-prod1 depend on?` both plan `fabric_iq_topology` with `subject="rg-prod1"` (run offline).
-`web-api` is never looked up.
+**Issue:** The words accepted before a location include `resource group`, but not `subscription` or `region`. Those two
+are recognised only after the name. Run offline:
 
-With the native graph on, `_subject_filter` matches `a.name` on any node label (`src/fabric/graph_query_client.py:103-109`),
-and resource groups are nodes with `contains` edges (`src/fabric/dataset_mapper.py:512`). The group's neighbourhood is
-then returned as the answer to the question about `web-api`. This graph step is from reading source; it was not run. The
-projection path returned no rows for the group in the offline run.
+| Question | Subject |
+|---|---|
+| `what does web-api depend on in the contoso-prod-001 subscription?` | `web-api` |
+| `what does web-api depend on in subscription contoso-prod-001?` | `contoso-prod-001` |
+| `what depends on web-api in the subscription contoso-prod-001?` | `contoso-prod-001` |
+| `what does web-api depend on in region eastus2?` | `eastus2` |
 
-**Fix:** Treat a name that follows a location word as a fallback subject only:
+This happens when the location has a digit and the resource name does not. Subscriptions are graph nodes
+(`src/fabric/dataset_mapper.py:452-454`) with names (`:2198`), and the native query matches `a.name` on any label
+(`src/fabric/graph_query_client.py:103-109`). The subscription's neighbourhood would therefore answer a question about
+`web-api`. That graph step is from reading source; it was not run. It is not a regression: the old code did the same.
+
+**Fix:** Accept the same words before the name as after it:
 
 ```python
-located = re.search(r"\b(in|within|under|resource group)\s+$", question[:match.start()], re.IGNORECASE)
+located = re.search(
+    r"\b(in|within|inside|under|resource group|subscription|region)\s+(the\s+)?$",
+    question[: match.start()],
+    flags=re.IGNORECASE,
+) or ...
 ```
 
-Choose among the names that are not located first (digit, then hyphen or underscore), and use a located one only when
-there is no other. Add both questions above to `test_copilot_named_resource_plan.py`, expecting `web-api`.
+Add the "in subscription" and "in region" questions to `test_a_location_is_not_preferred_over_the_resource`, expecting
+`web-api`.
+
+## Info
+
+### IN-01: Rarer phrasings still pick the location (limits of the heuristic)
+
+**File:** `src/operations/investigation.py:217-237`
+
+**Issue:** Run offline, each of these plans a location as the `fabric_iq_topology` subject:
+
+- `... in resource group 'rg-prod1'?` or `in "rg-prod1"` (a quote sits between the location word and the name)
+- `... in RG rg-prod1?`
+- `... in the resource group named rg-prod1?`
+- `... depend on from rg-prod1?`
+- `rg-prod1: what does web-api depend on?`
+- `... in rg-prod1 and rg-prod2?` (picks `rg-prod2`, which is not marked as a location)
+- `what does payroll depend on in rg-prod1?` (`payroll` has no digit or hyphen, so it is not a candidate)
+
+**Fix:** None required. If wanted, allow an optional quote or backtick in the preceding-word pattern and add `rg` to it.
 
 ---
 
-_Reviewed: 2026-12-31T19:24:00+08:00_
+_Reviewed: 2026-12-31T19:30:00+08:00_
 _Reviewer: the agent (gsd-code-reviewer)_
 _Depth: standard_
