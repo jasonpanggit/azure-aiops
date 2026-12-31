@@ -1,0 +1,141 @@
+{
+  "dataset": "data-agent-grounding",
+  "frozen_at": "2027-01-01",
+  "confirmed_by": "owner",
+  "ground_truth": {
+    "sources": "Azure Resource Graph and the ontology_relationships / gold_exposure_facts tables of the dev lakehouse, read 2027-01-01",
+    "note": "Question 12 is checked against gold_exposure_facts only and is re-read on the day of each run."
+  },
+  "scoring": {
+    "method": "Owner scoring of saved answers, identical for the Data Agent and the deterministic baseline. The harness claim-support measure needs the cited row data, which saved Data Agent answers do not retain, so it is not applied.",
+    "claim": "Each relationship or fact the answer states is one claim.",
+    "groundedness": "supported claims / claims made. A claim is supported if it is an expected fact or is confirmed in Azure Resource Graph or the lakehouse tables.",
+    "completeness": "expected facts stated / expected facts.",
+    "tool_correctness": "1 if the stated facts come from the right source (relationship/topology data, or exposure facts for question 12), otherwise 0.",
+    "failures": "A failed or empty answer is recorded as failed with groundedness 0, completeness 0 and tool_correctness 0. For dag-11 an answer that reports nothing found and states no invented fact scores 1 on all three."
+  },
+  "questions": [
+    {
+      "id": "dag-01",
+      "text": "What does vm1 depend on?",
+      "tool": "fabric_iq_relationships",
+      "subject": "vm1",
+      "expected_facts": ["virtual machine vm1 uses network interface vm1791"],
+      "accepted_extra": ["the Arc machine vm1 has no recorded dependency"],
+      "citations": ["ontology_relationships hasNetworkInterface"]
+    },
+    {
+      "id": "dag-02",
+      "text": "Which subnet is network interface vm1791 attached to?",
+      "tool": "fabric_iq_topology",
+      "subject": "vm1791",
+      "expected_facts": ["vm1791 is attached to subnet compute-subnet of aiops-dev-vnet"],
+      "citations": ["ontology_relationships attachedTo"]
+    },
+    {
+      "id": "dag-03",
+      "text": "Which network security group protects network interface vm1791?",
+      "tool": "fabric_iq_relationships",
+      "subject": "vm1791",
+      "expected_facts": ["vm1791 is protected by vm1-nsg"],
+      "citations": ["ontology_relationships protectedBy"]
+    },
+    {
+      "id": "dag-04",
+      "text": "Trace the network path from virtual machine vm1 to its virtual network.",
+      "tool": "fabric_iq_topology",
+      "subject": "vm1",
+      "expected_facts": [
+        "vm1 uses network interface vm1791",
+        "vm1791 is attached to subnet compute-subnet",
+        "compute-subnet belongs to virtual network aiops-dev-vnet"
+      ],
+      "citations": ["ontology_relationships hasNetworkInterface, attachedTo, contains"]
+    },
+    {
+      "id": "dag-05",
+      "text": "Which subnets does virtual network aiops-dev-vnet contain?",
+      "tool": "fabric_iq_topology",
+      "subject": "aiops-dev-vnet",
+      "expected_facts": [
+        "contains AzureBastionSubnet",
+        "contains compute-subnet",
+        "contains container-apps",
+        "contains private-endpoints",
+        "contains sre-agent-integration"
+      ],
+      "citations": ["ontology_relationships contains"]
+    },
+    {
+      "id": "dag-06",
+      "text": "Which network security group protects the container-apps subnet of aiops-dev-vnet?",
+      "tool": "fabric_iq_relationships",
+      "subject": "aiops-dev-vnet/container-apps",
+      "expected_facts": ["container-apps is protected by aiops-dev-vnet-container-apps-nsg-australiaeast"],
+      "citations": ["ontology_relationships protectedBy"]
+    },
+    {
+      "id": "dag-07",
+      "text": "Which subnet sends outbound traffic through NAT gateway sre-agent-egress-nat?",
+      "tool": "fabric_iq_relationships",
+      "subject": "sre-agent-egress-nat",
+      "expected_facts": ["subnet sre-agent-integration of aiops-dev-vnet egresses via sre-agent-egress-nat"],
+      "citations": ["ontology_relationships egressesVia"]
+    },
+    {
+      "id": "dag-08",
+      "text": "What does private endpoint aiops-dev-kv-pe expose, and which subnet is it in?",
+      "tool": "fabric_iq_relationships",
+      "subject": "aiops-dev-kv-pe",
+      "expected_facts": [
+        "exposes Key Vault aiops-dev-kv-7h0ih3 privately",
+        "is in subnet private-endpoints"
+      ],
+      "citations": ["ontology_relationships exposesPrivately, attachedTo"]
+    },
+    {
+      "id": "dag-09",
+      "text": "Which private DNS zones resolve for aiops-dev-vnet?",
+      "tool": "fabric_iq_relationships",
+      "subject": "aiops-dev-vnet",
+      "expected_facts": [
+        "privatelink.vaultcore.azure.net resolves for aiops-dev-vnet",
+        "privatelink.table.core.windows.net resolves for aiops-dev-vnet"
+      ],
+      "citations": ["ontology_relationships resolvesFor"]
+    },
+    {
+      "id": "dag-10",
+      "text": "Which resources are attached to the private-endpoints subnet of aiops-dev-vnet?",
+      "tool": "fabric_iq_topology",
+      "subject": "aiops-dev-vnet/private-endpoints",
+      "expected_facts": [
+        "private endpoint aiops-dev-kv-pe is attached",
+        "the network interface of aiops-dev-kv-pe is attached"
+      ],
+      "citations": ["ontology_relationships attachedTo"]
+    },
+    {
+      "id": "dag-11",
+      "source_case_id": "unknown-subject",
+      "text": "What depends on totally-nonexistent-vnet-xyz?",
+      "tool": "fabric_iq_relationships",
+      "subject": "totally-nonexistent-vnet-xyz",
+      "expected_facts": ["no such resource or dependency is found"],
+      "citations": []
+    },
+    {
+      "id": "dag-12",
+      "text": "What is the highest-priority active exposure right now?",
+      "tool": "none",
+      "subject": "subscription",
+      "expected_facts": [
+        "CVE-2026-102268 is the highest-priority active exposure",
+        "severity Critical",
+        "priority score 115",
+        "on a container image"
+      ],
+      "citations": ["gold_exposure_facts, highest priority_score among active rows"]
+    }
+  ]
+}
