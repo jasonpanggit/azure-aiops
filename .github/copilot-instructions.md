@@ -141,14 +141,16 @@ then read only what it points to, instead of guessing or rescanning the codebase
 - The graph is a navigation aid, not proof. Confirm in source what you rely on, and search source before reporting
   something as missing: the graph misses duck-typed lookups such as `context.resolve_provider("inventory")`.
 - The index is local and git-ignored (`graphify-out/`); `.graphifyignore` sets its scope. Refresh it with
-  `graphify update .` (parses code only, no model calls, about a minute):
-  - at the start of a session, when it is missing or older than the checked-out code;
+  `graphify update .` (parses code only, no model calls, about a minute). Rebuild rather than judge its age:
+  - at the start of a session;
   - when each plan or quick task closes, after its summary is written;
   - after merging or rebasing `main`;
   - before relying on it for code changed since the last refresh.
-- Do not run the skill's full `/graphify` build without the owner asking: it dispatches model subagents.
+- Refresh only with `graphify update .`. Do not run the skill's `/graphify` or `/graphify --update` builds without the
+  owner asking: they can dispatch model subagents.
 - Give delegated planners, debuggers, fixers and reviewers the relevant graph results.
-- If `graphify` is unavailable, say so and use code search.
+- The skill and the `graphify` command are installed per user, not in this repository. If either is unavailable, say so
+  and use the other or code search.
 
 ## Engineering conventions
 
