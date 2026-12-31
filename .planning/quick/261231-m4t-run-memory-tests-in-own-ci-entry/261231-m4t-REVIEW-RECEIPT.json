@@ -1,0 +1,13 @@
+{
+  "reviewer": "gsd-code-reviewer",
+  "agent_id": "ea0fb370-d385-476c-befc-baa4d45bec46",
+  "review": "34761eecab569d2b1e21404d09ced7ee46deae5c",
+  "files": {
+    ".github/workflows/ci.yml": "e9016e7baf068da069e7bdeb26c96a1ce28b6806",
+    "pyproject.toml": "6f4e3064d467fba21c6b31aa7f2b1d25943ae220",
+    "tests/test_ci_backend_shards.py": "8465c56db1db7d9166e66f7a03f1136ebdf26c0e",
+    "tests/test_exposure_history_slim.py": "2a9f21e3fb093770c7012a5295285fb18edd416d",
+    "tests/test_exposure_history_streaming.py": "ce673c8a97c6c9572ecbc8c96bfd7a2967836c35",
+    "docs/pilot/CICD.md": "f54999315b2b8072f2e3125029bbbd452815321e"
+  }
+}
