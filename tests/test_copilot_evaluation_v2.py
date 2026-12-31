@@ -4975,6 +4975,8 @@ def test_groundedness_judge_negation_follows_real_hub_dependents_facts():
 
 @pytest.mark.parametrize("claim,values,expected", [
     ("peering count is not 0", {"0"}, "indeterminate"),
+    ("peering count is not zero", {"0"}, "indeterminate"),
+    ("peering count is never zero", {"0"}, "indeterminate"),
     ("there is no peering", {"0", "3"}, "unsupported"),
     ("there is no peering", {"0"}, "supported"),
 ])

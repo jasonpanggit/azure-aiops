@@ -1172,7 +1172,7 @@ _NON_ASSERTION_FACT_KEYS = frozenset(
     {"raw", "rows", "summary", "description", "message"}
 )
 _NEGATION_WORDS = frozenset({"no", "not", "never", "without"})
-_ABSENCE_FACT_VALUES = frozenset({"0", "none", "false", "empty", "null"})
+_ABSENCE_FACT_VALUES = frozenset({"0", "zero", "none", "false", "empty", "null"})
 _SENTENCE_OR_SEMICOLON_BOUNDARY = re.compile(r";+|[.!?]+(?=\s+|$)")
 _PARTICIPIAL_CLAUSE_BOUNDARY = re.compile(
     r",\s+(?=[a-z][a-z'-]*ing\b)",

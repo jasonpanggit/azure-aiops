@@ -250,10 +250,12 @@ def offline_scripts(tmp_path):
     web.mkdir()
     for name in (
         "deploy.sh", "build-and-push.sh", "build_source_context.py",
-        "deployment_plan_guard.py", "staging_journal.py",
+        "deployment_plan_guard.py",
         "import_api_live_environment.py", "setup-platform.py",
     ):
         (scripts / name).write_text((ROOT / "infra/scripts" / name).read_text())
+    # An empty helper keeps the real account's staging journal out of these tests.
+    (scripts / "staging_journal.py").write_text("")
     (web / "validate-entra-build.sh").write_text(
         (ROOT / "web/validate-entra-build.sh").read_text()
     )

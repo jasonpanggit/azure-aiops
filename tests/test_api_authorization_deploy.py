@@ -36,8 +36,9 @@ def _deploy_workspace(
         directory.mkdir(parents=True, exist_ok=True)
 
     state_environment = initialized_local_state(tmp_path, terraform_dir)
-    for name in ("deploy.sh", "staging_journal.py"):
-        shutil.copy2(REPO_ROOT / "infra" / "scripts" / name, scripts / name)
+    shutil.copy2(REPO_ROOT / "infra" / "scripts" / "deploy.sh", scripts / "deploy.sh")
+    # An empty helper keeps the real account's staging journal out of these tests.
+    (scripts / "staging_journal.py").write_text("", encoding="utf-8")
     for name in (
         "copilot_canary_authorization.v1.json",
         "copilot_default_authorization.v1.json",
