@@ -11,6 +11,7 @@ from api import runtime as api_runtime
 from api.scope import Scope
 from fabric import graph_query_client as graph
 from fabric.graph_query_client import (
+    MAX_NEIGHBOURS,
     GraphQueryUnavailable,
     execute_gql,
     neighbourhood_queries,
@@ -180,13 +181,12 @@ def _adapter(monkeypatch: pytest.MonkeyPatch, graph_flag: bool = True) -> tuple[
     )
     credential = SimpleNamespace(get_token=lambda *_s: SimpleNamespace(token="managed-token"))
     metrics = SimpleNamespace(record_call=lambda **kwargs: calls.append(kwargs))
-    monkeypatch.setenv("AIOPS_ENABLE_FABRIC_IQ", "true")
-    monkeypatch.delenv("AIOPS_ENABLE_FABRIC_DATA_AGENT_GROUNDING", raising=False)
+    monkeypatch.setattr(
+        api_runtime,
+        "_fabric_iq_switches",
+        lambda _store: api_runtime._FabricIqSwitches(enrichment=True, graph=graph_flag),
+    )
     monkeypatch.setenv("FABRIC_IQ_GRAPH_MODEL_ID", _GRAPH)
-    if graph_flag:
-        monkeypatch.setenv("AIOPS_ENABLE_FABRIC_IQ_GRAPH", "true")
-    else:
-        monkeypatch.delenv("AIOPS_ENABLE_FABRIC_IQ_GRAPH", raising=False)
     monkeypatch.setattr(api_runtime, "_fabric_runtime_from_environment", lambda: runtime)
     monkeypatch.setattr(api_runtime, "build_credential", lambda _auth: credential)
     monkeypatch.setattr(api_runtime, "_fabric_iq_metrics", lambda: metrics)
@@ -253,6 +253,88 @@ def test_anchor_outside_the_scope_is_denied(monkeypatch: pytest.MonkeyPatch) -> 
 
     assert result.status == STATUS_DENIED
     assert calls[-1]["outcome"] == "denied"
+
+
+@pytest.mark.parametrize("other_first", [False, True])
+def test_same_named_resource_outside_the_scope_contributes_nothing(
+    monkeypatch: pytest.MonkeyPatch, other_first: bool
+) -> None:
+    other_vm = _VM.replace(_SUB_A, _SUB_B)
+    rows = [
+        _row("ontology://application/mine", "app-allowed", "Application", "member_of"),
+        _row("ontology://application/theirs", "app-other", "Application", "member_of", a_id=other_vm),
+        _row(_NIC, "unattributed", "NetworkInterface", "r", a_id=""),
+    ]
+    adapter, _calls = _adapter(monkeypatch)
+    _stub_graph(monkeypatch, {"outgoing": rows[::-1] if other_first else rows})
+
+    result = adapter.run("topology", {"subject": "vm1"}, Scope.from_mapping({"subscription": [_SUB_A]}))
+
+    assert result.status == STATUS_OK
+    assert result.data["enrichment"]["anchor"]["resource_id"] == _VM
+    names = [r["neighbour"]["name"] for r in result.data["enrichment"]["relationships"]]
+    assert names == ["app-allowed"]
+    assert other_vm not in str(result.data)
+
+
+def test_a_name_matching_several_resources_returns_no_merged_relationships(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    other_vm = _VM.replace(_SUB_A, _SUB_B)
+    adapter, calls = _adapter(monkeypatch)
+    _stub_graph(
+        monkeypatch,
+        {
+            "outgoing": [_row(_NIC, "n", "NetworkInterface", "r")],
+            "incoming": [_row(_OTHER, "o", "NetworkInterface", "r", a_id=other_vm)],
+        },
+    )
+
+    result = adapter.run(
+        "topology", {"subject": "vm1"}, Scope.from_mapping({"subscription": [_SUB_A, _SUB_B]})
+    )
+
+    assert result.status == STATUS_OK
+    assert "relationships" not in result.data["enrichment"] or not result.data["enrichment"]["relationships"]
+    assert result.data["enrichment"]["ambiguous_resource_ids"] == sorted([_VM, other_vm])
+    assert calls[-1]["outcome"] == "empty"
+
+
+def test_a_full_page_is_disclosed_and_is_not_treated_as_a_denial(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    scope = Scope.from_mapping({"subscription": [_SUB_A]})
+    other_vm = _VM.replace(_SUB_A, _SUB_B)
+    adapter, _calls = _adapter(monkeypatch)
+    _stub_graph(
+        monkeypatch,
+        {"outgoing": [_row(_OTHER, "o", "NetworkInterface", "r", a_id=other_vm)] * MAX_NEIGHBOURS},
+    )
+    hidden = adapter.run("topology", {"subject": "vm1"}, scope)
+    assert hidden.status == STATUS_OK
+    assert "Ask again with one resource id" in hidden.data["enrichment"]["detail"]
+    assert other_vm not in str(hidden.data)
+
+    _stub_graph(monkeypatch, {"outgoing": [_row(_NIC, "n", "NetworkInterface", "r")] * MAX_NEIGHBOURS})
+    partial = adapter.run("topology", {"subject": "vm1"}, scope)
+    assert partial.data["enrichment"]["truncated"] is True
+
+    # An id names one resource, so a full page of another subscription's rows is still a denial.
+    _stub_graph(
+        monkeypatch,
+        {"outgoing": [_row(_OTHER, "o", "NetworkInterface", "r", a_id=other_vm)] * MAX_NEIGHBOURS},
+    )
+    assert adapter.run("topology", {"subject": other_vm}, scope).status == STATUS_DENIED
+
+    # The adapter cuts lists shorter than a graph page, and that is disclosed too.
+    _stub_graph(monkeypatch, {"outgoing": [_row(_NIC, "n", "NetworkInterface", "r")] * 30})
+    cut = adapter.run("topology", {"subject": "vm1"}, scope).data["enrichment"]
+    assert (len(cut["relationships"]), cut["truncated"]) == (25, True)
+
+
+def test_an_ambiguous_ontology_id_can_be_asked_for_again() -> None:
+    query = neighbourhood_queries("ontology://application/abc")["outgoing"]
+    assert "lower(a.resource_id) = 'ontology://application/abc'" in query
 
 
 def test_no_rows_is_empty_not_an_error(monkeypatch: pytest.MonkeyPatch) -> None:

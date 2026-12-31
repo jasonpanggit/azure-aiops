@@ -1,3 +1,4 @@
+import asyncio
 import json
 
 import pytest
@@ -7,6 +8,7 @@ from api.app import create_app
 from api.auth import StaticTokenAuthenticator
 from api.dependencies import ApiContext
 from api.rbac import Authorizer, Grant, Principal
+from api.routers import mcp as mcp_router
 from api.telemetry import ApiTelemetry
 from onboarding.service import SubscriptionOnboardingService
 from operations.specialist_manifest import load_specialist_manifest
@@ -304,3 +306,17 @@ def test_malformed_argument_types_are_still_an_error(tmp_path):
 
 def test_unauthenticated_request_is_rejected(tmp_path):
     assert client(tmp_path).post("/api/v1/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).status_code == 401
+
+
+def test_dispatcher_runs_off_the_event_loop(tmp_path, monkeypatch):
+    def handle(payload, **_kwargs):
+        with pytest.raises(RuntimeError):
+            asyncio.get_running_loop()
+        return {"jsonrpc": "2.0", "id": payload["id"], "result": {}}
+
+    monkeypatch.setattr(mcp_router._SERVER, "handle", handle)
+    response = client(tmp_path).post(
+        "/api/v1/mcp", json={"jsonrpc": "2.0", "id": 9, "method": "tools/list"}, headers=auth())
+
+    assert response.status_code == 200
+    assert response.json()["result"] == {}

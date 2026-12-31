@@ -20,6 +20,14 @@ class Context:
     pass
 
 
+def _switch_on_data_agent(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        api_runtime,
+        "_fabric_iq_switches",
+        lambda _store: api_runtime._FabricIqSwitches(enrichment=True, data_agent=True),
+    )
+
+
 def test_fabric_iq_is_bounded_scope_checked_and_not_identity_authority():
     context = Context()
     context.fabric_iq_provider = lambda: FabricIQToolAdapter(
@@ -51,6 +59,46 @@ def test_fabric_iq_allowlist_and_provider_outcomes_are_explicit():
         "topology", {"subject": "x"}, scope
     )
     assert empty.status == STATUS_EMPTY
+
+
+def test_settings_switches_apply_without_reloading_and_fail_closed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    runtime = SimpleNamespace(
+        config=SimpleNamespace(auth=object(), workspace_id="workspace-id"),
+        service=SimpleNamespace(ontology_query=lambda question, entity: {"items": [entity]}),
+    )
+    monkeypatch.setenv("AIOPS_HOME", str(tmp_path))
+    monkeypatch.setattr(api_runtime, "_fabric_runtime_from_environment", lambda: runtime)
+    adapter = api_runtime._load_fabric_iq_adapter()
+
+    def ask() -> object:
+        return adapter.run("topology", {"subject": "vm-a"}, Scope.unrestricted())
+
+    def switch(revision: int, **values: bool) -> None:
+        api_runtime._settings_store().update(
+            {"agent_policy": values}, expected_revision=revision, reason="test", actor="admin"
+        )
+
+    off = ask()
+    assert off.status == STATUS_UNAVAILABLE
+    assert "switched off" in off.warning
+
+    switch(0, fabric_iq_enrichment_enabled=True)
+    assert ask().status == STATUS_OK
+
+    switch(1, fabric_data_agent_grounding_enabled=True)
+    assert api_runtime._fabric_iq_switches(api_runtime._settings_store()) == (True, False, True)
+    monkeypatch.delenv("FABRIC_GOLD_GROUNDING_AGENT_ID", raising=False)
+    # The agent ID is read at load time, so this adapter has none.
+    assert "no agent is configured" in api_runtime._load_fabric_iq_adapter().run(
+        "topology", {"subject": "vm-a"}, Scope.unrestricted()
+    ).warning
+
+    (tmp_path / "state" / "enterprise_settings.json").write_text("not json", encoding="utf-8")
+    broken = ask()
+    assert broken.status == STATUS_UNAVAILABLE
+    assert "switched off" in broken.warning
 
 
 def test_data_agent_backs_fabric_iq_with_generation_and_scope(
@@ -90,8 +138,7 @@ def test_data_agent_backs_fabric_iq_with_generation_and_scope(
         }
         return {"content": [{"type": "text", "text": json.dumps(finding)}]}
 
-    monkeypatch.setenv("AIOPS_ENABLE_FABRIC_IQ", "true")
-    monkeypatch.setenv("AIOPS_ENABLE_FABRIC_DATA_AGENT_GROUNDING", "true")
+    _switch_on_data_agent(monkeypatch)
     monkeypatch.setenv("FABRIC_GOLD_GROUNDING_AGENT_ID", "agent-id")
     monkeypatch.setattr(
         api_runtime,
@@ -128,8 +175,7 @@ def test_data_agent_grounding_fails_closed_without_generation(
     credential = SimpleNamespace(
         get_token=lambda *_scopes: SimpleNamespace(token="managed-token")
     )
-    monkeypatch.setenv("AIOPS_ENABLE_FABRIC_IQ", "true")
-    monkeypatch.setenv("AIOPS_ENABLE_FABRIC_DATA_AGENT_GROUNDING", "true")
+    _switch_on_data_agent(monkeypatch)
     monkeypatch.setenv("FABRIC_GOLD_GROUNDING_AGENT_ID", "agent-id")
     monkeypatch.setattr(
         api_runtime,
@@ -178,8 +224,7 @@ def test_data_agent_grounding_rejects_out_of_scope_resources(
         "scope_ok": True,
         "summary": "Cross-scope result.",
     }
-    monkeypatch.setenv("AIOPS_ENABLE_FABRIC_IQ", "true")
-    monkeypatch.setenv("AIOPS_ENABLE_FABRIC_DATA_AGENT_GROUNDING", "true")
+    _switch_on_data_agent(monkeypatch)
     monkeypatch.setenv("FABRIC_GOLD_GROUNDING_AGENT_ID", "agent-id")
     monkeypatch.setattr(
         api_runtime,
@@ -220,8 +265,7 @@ def _enable_data_agent(monkeypatch: pytest.MonkeyPatch, service: object) -> _Rec
         service=service,
     )
     metrics = _RecordingMetrics()
-    monkeypatch.setenv("AIOPS_ENABLE_FABRIC_IQ", "true")
-    monkeypatch.setenv("AIOPS_ENABLE_FABRIC_DATA_AGENT_GROUNDING", "true")
+    _switch_on_data_agent(monkeypatch)
     monkeypatch.setenv("FABRIC_GOLD_GROUNDING_AGENT_ID", "agent-id")
     monkeypatch.setattr(api_runtime, "_fabric_runtime_from_environment", lambda: runtime)
     monkeypatch.setattr(api_runtime, "build_credential", lambda _auth: object())

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from typing import Any
 
 import httpx
@@ -95,12 +95,17 @@ def execute_gql(
     return result
 
 
+def _is_node_id(subject: str) -> bool:
+    """Whether the subject names one node, by ARM or ontology id."""
+    return subject.strip().casefold().startswith(("/subscriptions/", "ontology://"))
+
+
 def _subject_filter(subject: str) -> str:
     cleaned = subject.strip()
     if not _SUBJECT.fullmatch(cleaned):
         raise ValueError("Ontology subject contains unsupported characters")
     literal = cleaned.casefold()
-    field = "resource_id" if literal.startswith("/subscriptions/") else "name"
+    field = "resource_id" if _is_node_id(literal) else "name"
     return f"lower(a.{field}) = '{literal}'"
 
 
@@ -132,47 +137,87 @@ def _first_label(value: object) -> str:
 
 def parse_neighbourhood(
     results: Mapping[str, Mapping[str, Any]],
+    *,
+    subject: str = "",
+    allowed_subscriptions: Collection[str] = (),
 ) -> dict[str, Any]:
     """Turn the two directional results into bounded, cited relationship rows.
+
+    A name can match resources in several places, so every row is judged by its
+    own source. With ``allowed_subscriptions``, rows whose source is outside
+    them are dropped, and ``PermissionError`` is raised when none remain. Rows
+    from more than one source are never merged: the result then lists the
+    matching ids (``ambiguous_resource_ids``) and no relationships.
+
+    A full page means rows were cut off before these checks, so the result says
+    ``truncated``. For a name, an empty remainder is then not a denial, because
+    an in-scope match may be among the rows cut off.
 
     Each row carries the neighbour's subscription (when it is an ARM resource)
     so the caller's scope filter can drop neighbours outside the request scope.
     Logical ontology nodes such as applications have no ARM id and carry none.
     """
+    rows = [
+        (direction, row)
+        for direction, result in results.items()
+        for row in result.get("data") or []
+        if isinstance(row, Mapping)
+    ]
+    truncated = any(
+        len(result.get("data") or []) >= MAX_NEIGHBOURS for result in results.values()
+    )
+    if allowed_subscriptions and rows:
+        rows = [
+            (direction, row)
+            for direction, row in rows
+            if _subscription_of(row.get("a_id")) in allowed_subscriptions
+        ]
+        if not rows and (_is_node_id(subject) or not truncated):
+            raise PermissionError("Fabric IQ graph subject is outside the authorized scope")
+    sources = {
+        str(row.get("a_id") or "").casefold(): str(row.get("a_id") or "")
+        for _, row in rows
+    }
+    if len(sources) > 1:
+        return {
+            "anchor": {},
+            "ontology_versions": [],
+            "relationships": [],
+            "truncated": truncated,
+            "ambiguous_resource_ids": sorted(filter(None, sources.values())),
+        }
     anchor: dict[str, str] = {}
     versions: set[str] = set()
     relationships: list[dict[str, Any]] = []
-    for direction, result in results.items():
-        for row in result.get("data") or []:
-            if not isinstance(row, Mapping):
-                continue
-            a_id = str(row.get("a_id") or "")
-            if not anchor and a_id:
-                anchor = {
-                    "resource_id": a_id,
-                    "name": str(row.get("a_name") or ""),
-                    "type": _first_label(row.get("a_labels")),
-                    "subscription_id": _subscription_of(a_id),
-                }
-            version = str(row.get("ontology_version") or "")
-            if version:
-                versions.add(version)
-            b_id = str(row.get("b_id") or "")
-            entry: dict[str, Any] = {
-                "direction": direction,
-                "relationship": _first_label(row.get("edge_type")),
-                "neighbour": {
-                    "resource_id": b_id,
-                    "name": str(row.get("b_name") or ""),
-                    "type": _first_label(row.get("b_labels")),
-                },
+    for direction, row in rows:
+        a_id = str(row.get("a_id") or "")
+        if not anchor and a_id:
+            anchor = {
+                "resource_id": a_id,
+                "name": str(row.get("a_name") or ""),
+                "type": _first_label(row.get("a_labels")),
+                "subscription_id": _subscription_of(a_id),
             }
-            subscription = _subscription_of(b_id)
-            if subscription:
-                entry["subscription_id"] = subscription
-            relationships.append(entry)
+        version = str(row.get("ontology_version") or "")
+        if version:
+            versions.add(version)
+        b_id = str(row.get("b_id") or "")
+        entry: dict[str, Any] = {
+            "direction": direction,
+            "relationship": _first_label(row.get("edge_type")),
+            "neighbour": {
+                "resource_id": b_id,
+                "name": str(row.get("b_name") or ""),
+                "type": _first_label(row.get("b_labels")),
+            },
+        }
+        subscription = _subscription_of(b_id)
+        if subscription:
+            entry["subscription_id"] = subscription
+        relationships.append(entry)
     return {
         "anchor": anchor,
         "ontology_versions": sorted(versions),
         "relationships": relationships,
+        "truncated": truncated,
     }

@@ -33,6 +33,7 @@ DEFAULTS = {
     "api_identity": "api-one",
     "fabric_ontology_name": "TestOntology",
     "deployment_source_revision": "",
+    "fabric_iq_graph_model_id": "",
     "mediation_active": False,
     "attestation_active": False,
 }

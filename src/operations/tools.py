@@ -232,7 +232,10 @@ class FabricIQToolAdapter:
             "provenance": str(raw.get("provenance") or self.source),
             "identity_authority": False,
         }
-        return ToolResult(status=STATUS_OK, data={"enrichment": _bound(payload), "metadata": metadata})
+        bounded = _bound(payload)
+        if "truncated" in bounded and _bound_disclosure(payload):
+            bounded["truncated"] = True
+        return ToolResult(status=STATUS_OK, data={"enrichment": bounded, "metadata": metadata})
 
 
 def _fabric_iq_result(tool_context: ToolContext, kind: str, args: Mapping[str, Any]) -> ToolResult:

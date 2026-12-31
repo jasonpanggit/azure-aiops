@@ -264,14 +264,27 @@ read-only natural-language grounding provider over that governed semantic
 model; it does not replace Operations Copilot or the specialist agents.
 Specialists continue to use the shared `fabric_iq_relationships`,
 `fabric_iq_topology`, and `fabric_iq_policy_context` contracts. The provider
-binding can be enabled with:
+binding is turned on and off on the Settings page (**Fabric IQ**), by an
+administrator with an unrestricted grant. The switches are off by default, apply
+to the next tool call without a restart or new revision, and are treated as off
+when settings cannot be read:
+
+| Settings switch | Purpose |
+|---|---|
+| Fabric IQ enrichment | Enables the governed Fabric IQ tool adapter. The other two need it. |
+| Fabric IQ native graph | Answers topology and relationship reads from the GraphModel named by `FABRIC_IQ_GRAPH_MODEL_ID` (Terraform `fabric_iq_graph_model_id`). |
+| Fabric Data Agent grounding | Binds the remaining Fabric IQ tool reads to the Fabric Data Agent. |
 
 | Environment variable | Purpose |
 |---|---|
-| `AIOPS_ENABLE_FABRIC_IQ=true` | Enables the governed Fabric IQ tool adapter. |
-| `AIOPS_ENABLE_FABRIC_DATA_AGENT_GROUNDING=true` | Binds Fabric IQ tool reads to the Fabric Data Agent. |
 | `FABRIC_GOLD_GROUNDING_AGENT_ID` | Required Fabric Data Agent item ID. |
 | `FABRIC_GOLD_GROUNDING_TOOL_NAME` | Optional MCP tool name; defaults to `DataAgent_AI_Ops_Data_Agent`. |
+
+The `AIOPS_ENABLE_FABRIC_IQ`, `AIOPS_ENABLE_FABRIC_IQ_GRAPH` and
+`AIOPS_ENABLE_FABRIC_DATA_AGENT_GROUNDING` variables are no longer read, so an
+environment that set them must turn the switches on after deployment. A value
+left on the app has no effect. Terraform sets `FABRIC_IQ_GRAPH_MODEL_ID` only
+when `fabric_iq_graph_model_id` is set.
 
 Each request includes the server-resolved authorized scope and immutable
 ontology generation. Structured findings must cite governed Gold rows, pass
