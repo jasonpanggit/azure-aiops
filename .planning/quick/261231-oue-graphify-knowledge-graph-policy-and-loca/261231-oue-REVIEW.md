@@ -1,14 +1,14 @@
 ---
 phase: quick-261231-oue
-reviewed: 2026-12-31T18:06:40+08:00
+reviewed: 2026-12-31T18:34:22+08:00
 depth: standard
 files_reviewed: 7
 files_reviewed_list:
   - .github/copilot-instructions.md
-  - .gitignore
+  - .github/skills/aiops-delegated-policy/SKILL.md
   - .github/hooks/graphify.json
   - .planning/config.json
-  - .github/skills/aiops-delegated-policy/SKILL.md
+  - .gitignore
   - .graphifyignore
   - tests/test_identifying_values_guard.py
 findings:
@@ -28,27 +28,24 @@ status: clean
 
 ## Summary
 
-Re-review after `1315aec05`. I found no remaining or newly introduced defects.
+WR-01 is fixed. Commit `68043ad7c` removes `src/graphify-out/cache/stat-index.json`, and
+`git ls-files '*graphify-out*'` now returns nothing. The `graphify-out/` rule at `.gitignore:3` matches that path, the
+root index and `web/graphify-out/`. I found no defects in the seven listed files.
 
-The earlier findings are resolved:
+## Narrative Findings (AI reviewer)
 
-- **WR-01 (index shown as behind):** the policy no longer presents `graphify status` as the freshness check. It says the
-  status can stay behind after a refresh with no structural change, and to refresh instead.
-- **IN-01 (GSD build output):** the policy now says not to run GSD's `graphify build` without the owner asking, and
-  `.planning/graphs/` is git-ignored. `graphifyBuild` in `.github/gsd-core/bin/lib/graphify.cjs` confirms that directory
-  as the build destination whatever `graph_path` is. No tracked file is under it.
-- **IN-02 (SUMMARY wording):** the evidence line in the commit diff no longer states a finding count that the report
-  does not contain.
+No findings.
 
 ## Checks run
 
-- `tests/test_identifying_values_guard.py`, `tests/test_aiops_hooks.py`, `tests/test_gsd_instruction_block.py`: all
-  passed.
+- `git ls-files '*graphify-out*'`: no output.
+- `git show --stat 68043ad7c`: one file changed, the deletion of the cache file.
+- `git check-ignore -v`: matches `graphify-out/` (including under `src/` and `web/`) and `.planning/graphs/`.
+- `git grep` for `src/graphify-out` and `stat-index` outside `.planning/`: no references.
+- `git diff --stat 1315aec05 HEAD` on the seven files: changes only in the two policy files.
 - `python3 scripts/reconcile_gsd_block.py` (report only): exit 0.
-- `git check-ignore` matches both `graphify-out/` and `.planning/graphs/`.
-- `git diff --check 36ce1b0a2~1 HEAD`: no output, exit 0.
 
-Not run: `graphify update`, GSD `graphify build` or `status`, and the full test suite.
+Not run: any tests (including the identifying-values guard), any `graphify` command, and the Impeccable detector.
 
 ---
 
