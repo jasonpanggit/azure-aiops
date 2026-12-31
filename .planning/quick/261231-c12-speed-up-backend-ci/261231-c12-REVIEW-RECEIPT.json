@@ -1,0 +1,11 @@
+{
+  "reviewer": "gsd-code-reviewer",
+  "agent_id": "24fa5225-e99c-4463-b723-5988cfddbd2f",
+  "review": "dc02e2b006374ec3f9d74180d0f0c13cd3d2d522",
+  "files": {
+    ".github/workflows/ci.yml": "0b14ba4dce7d0a107a9fd866e715c7c15c023ba8",
+    "tests/test_ci_backend_shards.py": "5a7e356f20c3b47f3bdfe87622ff02e23e483805",
+    "web/src/app/compliance/page.test.tsx": "ac8461a3e0f4313ec6bb2f7d67162601058ad141",
+    "docs/pilot/CICD.md": "4741100969d6ed31ab2b4d34fdee4bb85d578d86"
+  }
+}

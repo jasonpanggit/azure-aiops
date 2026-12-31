@@ -174,6 +174,21 @@ connection per subscription on activation. Process notes:
 
 - Publication run and live confirmation: needs owner authorization.
 
+## Live run, 2026-12-31, and follow-up
+
+The owner authorized building `da23dc0a9`, deploying it to the dev publication job and one run
+(`aiops-dev-inventory-publication-k0t0t3x`, image `sha256:536efe0f…`).
+
+- The two stale findings this task targeted are closed: replaying the check on the tables that run wrote found no extra
+  finding.
+- The run still failed `authoritative_patch_snapshot`, the other way round. Two updates had failed and then installed
+  successfully within the same scan. The projection closes them because the latest event wins, but the check, and the
+  list of pending keys, counted any failed attempt as pending.
+- Follow-up: one shared rule, `pending_patch_findings`, now decides it in all three places. A read-only replay of the
+  whole reconciliation on the live tables passed with this code. It has not been deployed or run.
+- The review found the same mistake in the API's Patch priorities and provenance queries over the scan rows. Both now
+  keep only the latest attempt of each update. That part needs an API deployment, which is not authorized yet.
+
 ## Self-Check: PASSED
 
 Commits `eee75f2ad`, `ce985298b` and `5f2fbccd9` are listed by `git log 746181ad4..HEAD`. With the review follow-up,

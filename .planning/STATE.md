@@ -62,6 +62,13 @@ closure fix (261230-kbu) and the cost figure fix (quick task 261230-szu) still n
 built, deployed and tested in Azure, with the results bound to the deployed image and
 revision. This records the requirement only; it authorizes no live action.
 
+**First live run (2026-12-31):** cost figures are confirmed in dev (5,195 rows including
+30 December, no duplicates). The Exposure view was **not** rebuilt: the stale findings are
+closed, but the check counted a failed-then-installed update as pending. A follow-up to
+261230-kbu fixes that and passed a read-only replay; it is not yet deployed. Still to do,
+each needing owner authorization: merge it, rebuild, redeploy the publication job and run
+it once; and deploy the API for the matching Patch priorities fix.
+
 **Publication refresh (2026-12-30, closed):** inventory is current (151 of 151
 resources served) and the Exposure history is current (14 reported image findings
 unpublished). The Exposure view was **not** rebuilt. The code fix that closes patch
@@ -260,6 +267,7 @@ No native Fabric definition, schedule, active pointer or gate was changed.
 | 261230-kbu | Close patch findings that left the latest complete patch scan in the Exposure projection (offline; live publication pending owner authorization) | 2026-12-30 | 53e235fa7 | Needs Review | [261230-kbu-close-patch-findings-that-left-the-lates](./quick/261230-kbu-close-patch-findings-that-left-the-lates/) |
 | 261230-mom | Require a receipted independent review before a quick task is listed (offline) | 2026-12-30 | 2e51c8bbe | Verified | [261230-mom-enforce-independent-review-receipts-for-](./quick/261230-mom-enforce-independent-review-receipts-for-/) |
 | 261230-szu | Stop dropping cost figures on inventory publication (offline; not run live) | 2026-12-30 | 2054760bb | Needs Review | [261230-szu-fix-cost-figures-dropped-on-inventory-pu](./quick/261230-szu-fix-cost-figures-dropped-on-inventory-pu/) |
+| 261231-c12 | Run the backend CI suite in twelve shards and fix an expired web test date | 2026-12-31 | 0f3281012 | Needs Review | [261231-c12-speed-up-backend-ci](./quick/261231-c12-speed-up-backend-ci/) |
 
 Last activity: 2026-12-30 - Completed quick task 261230-szu: stop dropping cost figures on inventory publication (offline; not run live)
 
