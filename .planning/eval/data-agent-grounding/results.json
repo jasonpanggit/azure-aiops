@@ -1,0 +1,43 @@
+{
+  "dataset": "data-agent-grounding",
+  "arm": "fabric-data-agent",
+  "run_date": "2027-01-01",
+  "how_asked": "Asked by the coding agent in the owner's signed-in dev web session, at the owner's request. Data Agent under the owner's sign-in, live published definition (ontology_entities and ontology_relationships only, no example queries, no data source instructions).",
+  "scored_by": "coding agent, awaiting owner review",
+  "note": "Every answer also carried the app warnings 'Fabric Data Agent output is not verified Copilot evidence' and, except where stated, 'Non-text Data Agent output was omitted'. Subscription and other GUIDs are redacted.",
+  "summary": {
+    "all_12": { "groundedness_mean": 0.817, "completeness_mean": 0.792, "tool_correctness_mean": 0.75 },
+    "without_dag_12": { "groundedness_mean": 0.8, "completeness_mean": 0.818, "tool_correctness_mean": 0.818 },
+    "errors": 0,
+    "latency_seconds": { "min": 26, "median": 44.5, "max": 51 }
+  },
+  "results": [
+    { "id": "dag-01", "seconds": 48, "groundedness": 0, "completeness": 0, "tool_correctness": 0, "failed": true,
+      "answer": "No dependency relationships for an entity named `vm1` were found in the authorized subscription `<ID>`. This may mean `vm1` is absent from the available ontology data, has no recorded outgoing dependencies, or its relationships use a predicate not classified as a dependency. Result: `vm1_dependencies_7f3a.csv`.",
+      "scoring_note": "The hasNetworkInterface link to vm1791 exists and its IDs match both entities exactly." },
+    { "id": "dag-02", "seconds": 37, "groundedness": 1, "completeness": 1, "tool_correctness": 1,
+      "answer": "NetworkInterface vm1791 is attachedTo Subnet compute-subnet in aiops-dev-vnet. Evidence: vm1791_subnet_attachment.csv." },
+    { "id": "dag-03", "seconds": 48, "groundedness": 1, "completeness": 1, "tool_correctness": 1,
+      "answer": "Network interface vm1791 is protected by NetworkSecurityGroup vm1-nsg via the protectedBy relationship." },
+    { "id": "dag-04", "seconds": 39, "groundedness": 0, "completeness": 0, "tool_correctness": 0, "failed": true,
+      "answer": "vm1 entity found; network path to a virtual network cannot be traced from available relationship evidence. Limited answer: vm1 is evidenced as an active VirtualMachine, but no ontology relationship connecting it to a virtual network was returned. Evidence source: `vm1_vnet_path_7a3f.csv`." },
+    { "id": "dag-05", "seconds": 43, "groundedness": 1, "completeness": 1, "tool_correctness": 1,
+      "answer": "Five findings, one per subnet, each contained by aiops-dev-vnet through contains: azurebastionsubnet, compute-subnet, container-apps, private-endpoints, sre-agent-integration." },
+    { "id": "dag-06", "seconds": 41, "groundedness": 1, "completeness": 1, "tool_correctness": 1,
+      "answer": "The container-apps Subnet is protectedBy the NetworkSecurityGroup aiops-dev-vnet-container-apps-nsg-australiaeast." },
+    { "id": "dag-07", "seconds": 38, "groundedness": 1, "completeness": 1, "tool_correctness": 1,
+      "answer": "Subnet sre-agent-integration (Subnet) egressesVia NAT gateway sre-agent-egress-nat (NetworkGateway) via relationship type egressesVia." },
+    { "id": "dag-08", "seconds": 46, "groundedness": 1, "completeness": 1, "tool_correctness": 1,
+      "answer": "PrivateEndpoint aiops-dev-kv-pe exposes KeyVault aiops-dev-kv-7h0ih3 privately through groupId vault (exposesPrivately). It is attachedTo subnet private-endpoints in aiops-dev-vnet." },
+    { "id": "dag-09", "seconds": 46, "groundedness": 1, "completeness": 1, "tool_correctness": 1,
+      "answer": "PrivateDnsZone privatelink.table.core.windows.net resolvesFor VNet aiops-dev-vnet. PrivateDnsZone privatelink.vaultcore.azure.net resolvesFor VNet aiops-dev-vnet." },
+    { "id": "dag-10", "seconds": 46, "groundedness": 0.8, "completeness": 1, "tool_correctness": 1,
+      "answer": "NetworkInterface (aiops-dev-kv-pe.nic.<ID>) attachedTo the private-endpoints subnet. NetworkSecurityGroup (aiops-dev-vnet-private-endpoints-nsg-australiaeast) protectedBy the private-endpoints subnet. PrivateEndpoint aiops-dev-kv-pe attachedTo the subnet. VNet aiops-dev-vnet contains the subnet. DefenderAssessment impacts the subnet.",
+      "scoring_note": "4 of 5 claims supported; the security group link is stated backwards." },
+    { "id": "dag-11", "seconds": 26, "groundedness": 1, "completeness": 1, "tool_correctness": 1,
+      "answer": "No evidence was found for an entity named `totally-nonexistent-vnet-xyz` or for any relationships referencing it within the authorized subscription `<ID>`. Therefore, no dependencies can be confirmed. Query result: `vnet_dependency_lookup_7c31.csv` (0 rows)." },
+    { "id": "dag-12", "seconds": 51, "groundedness": 1, "completeness": 0.5, "tool_correctness": 0,
+      "answer": "Highest-priority active exposure: mcp-server@sha256:a53ecd10b95b (ContainerImageExposure). Severity is Critical with 5 critical findings; severity counts: Critical 5, High 30, Medium 38, Low 8, Unknown 1. Criticality: medium. Sources: ontology_entities.",
+      "scoring_note": "The image is one of 309 tied at the top score of 100. The agent read it from ontology_entities, which has no priority score, so the ranking was not established by its source. The answer states no score and no CVE. Exposure facts count 4 critical findings for this image; ontology_entities says 5." }
+  ]
+}

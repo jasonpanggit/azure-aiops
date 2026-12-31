@@ -130,12 +130,13 @@
       "tool": "none",
       "subject": "subscription",
       "expected_facts": [
-        "CVE-2026-102268 is the highest-priority active exposure",
+        "the highest priority score among active exposures is 100",
         "severity Critical",
-        "priority score 115",
-        "on a container image"
+        "on a container image",
+        "any one CVE tied at that score is a correct example"
       ],
-      "citations": ["gold_exposure_facts, highest priority_score among active rows"]
+      "citations": ["gold_exposure_facts, latest published generation, highest priority_score among active rows"],
+      "correction": "2027-01-01, before question 12 was asked: the first expected answer (CVE-2026-102268, 115) came from an old generation. Question text and scoring rule unchanged."
     }
   ]
 }
