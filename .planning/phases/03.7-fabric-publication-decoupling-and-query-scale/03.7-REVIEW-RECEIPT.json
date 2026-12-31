@@ -1,0 +1,24 @@
+{
+  "reviewer": "gsd-code-reviewer",
+  "agent_id": "7e9aca2b-0eb1-4f98-97d1-b3af2a1fbb1b",
+  "review": "4d6f619c7fcb8729701039efa5302f183ade9fc8",
+  "files": {
+    ".dockerignore": "daf060d82194c932e8da32efdfb389f6f7e2ee64",
+    "Dockerfile": "d748f743299172ebd2166f3327ad60f90a35b039",
+    "Dockerfile.mcp": "10bbf91ef145e5ca170ee9747e70421083be80fc",
+    "docs/pilot/OBSERVABILITY.md": "39942c3e4c9c57ebe25999d14d3fe721e3795955",
+    "docs/runbooks/copilot-orchestration-rollout.md": "5a525bf24533f9f2ffed5b5444967dc9c22bad35",
+    "infra/scripts/deploy.sh": "654535656c2caf6f9edd50d2b629ccafaa2e3ffd",
+    "infra/scripts/deployment_plan_guard.py": "aefdbfa260d5d16b85d86cb3b10b46cec0da342d",
+    "infra/scripts/isolated_api_staging.py": "255b1eccdce3aff4e1e15b549a52877d0a9d15a1",
+    "infra/scripts/isolated_api_staging_guard.py": "f000d59f1e05bf2822af26b14acfb304356e9029",
+    "infra/scripts/staging_journal.py": "69690695b1597d587063dcdfed7e993ba3230109",
+    "infra/terraform/container_apps.tf": "46ec4ae86e3bd274376736918d47597aca69646e",
+    "infra/terraform/inventory_attestation_signing.tf": "7c515db89a0a926081d11e948a9b56a9f120131b",
+    "infra/terraform/inventory_publication_job.tf": "55c3ebf959fd2964c86e00556710e98f34df355e",
+    "infra/terraform/outputs.tf": "6282614c8cb9bf172789e72229635e634f7187ea",
+    "infra/terraform/tests/isolated_mode.tftest.hcl": "8ca95e6d21239b8416b878ba8cae1e794803c3ad",
+    "infra/terraform/variables.tf": "376ebc5a01c287d041c1879bec3b9fde5c26f2be",
+    "pyproject.toml": "6f4e3064d467fba21c6b31aa7f2b1d25943ae220"
+  }
+}
