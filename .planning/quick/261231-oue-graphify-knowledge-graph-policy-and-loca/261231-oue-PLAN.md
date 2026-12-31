@@ -12,7 +12,10 @@ chose a local index covering the whole repository, not tracked in git.
 
 ## Task
 
-- `.github/copilot-instructions.md` and the delegated policy: require the graphify skill and state when to refresh.
+- `.github/copilot-instructions.md` and the delegated policy: require the graphify skill, say which commands to run for
+  each activity and when to refresh.
+- `.planning/config.json`: enable GSD's graphify support on the local index.
+- `.github/hooks/graphify.json`: refresh the index in the background at session start.
 - `.gitignore` and `.graphifyignore`: index is local; scope excludes agent tooling and planning history.
 - Remove the tracked `graphify-out/` and `web/graphify-out/`, and their two identifying-value allowlist entries.
 

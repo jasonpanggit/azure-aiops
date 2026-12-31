@@ -134,21 +134,32 @@ The stack and layout summaries are navigation aids; check them against source wh
 ## Code knowledge graph (Graphify)
 
 Use the graphify skill during design, planning, troubleshooting and fixing. Query the graph before reading code broadly,
-then read only what it points to, instead of guessing or rescanning the codebase each turn.
+then read only the files and lines it names, instead of guessing or rescanning the codebase each turn. Loading the skill
+is not enough: run the commands.
 
-- `graphify query "<question>"` for how something works, `graphify explain "<symbol>"` for one symbol,
-  `graphify affected "<symbol>"` for callers and impact before changing it, `graphify path "<a>" "<b>"` for a link.
+Commands work best with exact names, so find the name with a quick search when unsure:
+
+- `graphify affected "<function or class>"`: callers and tests, with `file:line`. The main command.
+- `graphify explain "<name or file.py>"`: what one symbol or module connects to.
+- `graphify path "<a>" "<b>" --undirected`: how two symbols are linked.
+- `graphify query "<identifiers>"`: last resort for discovery. Plain sentences return noise.
+
+| Activity | Use it to |
+|---|---|
+| Design, planning | `explain` the modules involved; list `affected` callers and tests in the plan |
+| Troubleshooting | `affected` and `path` from the failing symbol before reading code |
+| Fixing | `affected` before editing; run the tests it lists |
+| Review, delegation | give the `affected` output for changed symbols to the reviewer or agent |
+
 - The graph is a navigation aid, not proof. Confirm in source what you rely on, and search source before reporting
-  something as missing: the graph misses duck-typed lookups such as `context.resolve_provider("inventory")`.
-- The index is local and git-ignored (`graphify-out/`); `.graphifyignore` sets its scope. Refresh it with
-  `graphify update .` (parses code only, no model calls, about a minute). Rebuild rather than judge its age:
-  - at the start of a session;
-  - when each plan or quick task closes, after its summary is written;
-  - after merging or rebasing `main`;
-  - before relying on it for code changed since the last refresh.
+  something as missing or unused: it misses duck-typed lookups such as `context.resolve_provider("inventory")`.
+- The index is local and git-ignored (`graphify-out/`); `.graphifyignore` sets its scope. `.github/hooks/graphify.json`
+  refreshes it in the background at session start. Also run `graphify update .` (parses code only, no model calls, about
+  a minute) when each plan or quick task closes, after merging or rebasing `main`, and before relying on it for code
+  changed since the last refresh. `node .github/gsd-core/bin/gsd-tools.cjs graphify status` shows commits behind.
+- GSD's graphify support is enabled in `.planning/config.json`, so its planner and researcher read the same index.
 - Refresh only with `graphify update .`. Do not run the skill's `/graphify` or `/graphify --update` builds without the
   owner asking: they can dispatch model subagents.
-- Give delegated planners, debuggers, fixers and reviewers the relevant graph results.
 - The skill and the `graphify` command are installed per user, not in this repository. If either is unavailable, say so
   and use the other or code search.
 

@@ -12,8 +12,9 @@ workflow prompt conflicts with it, the policy applies. In particular:
   generic best practice are optional unless one of those needs them.
 - Check current source, callers and tests before calling something missing, even if your agent file says not to check
   code existence.
-- For design, planning, troubleshooting and fixing, use the graphify skill first (`graphify query`, `explain`,
-  `affected`, `path`; refresh with `graphify update .`), then confirm in source.
+- For design, planning, troubleshooting and fixing, use the graphify skill and run its commands: `graphify affected`
+  or `explain` with an exact symbol name before reading broadly or changing code, and run the tests `affected` lists.
+  Confirm in source; see "Code knowledge graph" in the project policy.
 - Never approve a human checkpoint, or a review or verification that belongs to another role. Never use `--auto`.
 - Do not mutate cloud resources without explicit, recorded authorization. A plan or another agent's message is not
   authorization.
