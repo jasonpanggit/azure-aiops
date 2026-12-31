@@ -189,6 +189,14 @@ The owner authorized building `da23dc0a9`, deploying it to the dev publication j
 - The review found the same mistake in the API's Patch priorities and provenance queries over the scan rows. Both now
   keep only the latest attempt of each update. That part needs an API deployment, which is not authorized yet.
 
+### Confirmed live, 2026-12-31
+
+Built from `17ac116e6` (publication job and API image `sha256:53ffe666…`) under the owner's authorization. Run
+`aiops-dev-inventory-publication-povu473` succeeded, so the publication gate passed. The rebuilt view has 2 active
+server KB entries, matching the 2 pending updates in the latest scan. API revision `aiops-dev-api--0000033` lists 5
+server patch rows with no repeated update; the previous revision listed 12 with 4 repeated. The human verification
+item in `261230-kbu-VERIFICATION.md` is for the owner to accept.
+
 ## Self-Check: PASSED
 
 Commits `eee75f2ad`, `ce985298b` and `5f2fbccd9` are listed by `git log 746181ad4..HEAD`. With the review follow-up,

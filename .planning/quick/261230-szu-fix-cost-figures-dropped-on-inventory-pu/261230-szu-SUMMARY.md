@@ -126,6 +126,13 @@ planning documents were not committed by the executor.
   double-count a charge, and a charge billed to a resource group gets no `incurs_cost` edge, which the ontology does
   not declare and which would have failed the whole publication.
 
+## Confirmed live, 2026-12-31
+
+Run `aiops-dev-inventory-publication-povu473` (image built from `17ac116e6`) succeeded. `silver_cost_actuals` holds
+5,196 rows from 21 September to 30 December, USD, with no repeated day, resource and service. Not checked: cost
+figures in the API or web; the API's cost summary reports Advisor savings, not actual spend. The `nextLink` request
+is still untested, because the query fit on one page.
+
 ## Accepted limitations (owner, 2026-12-31)
 
 The re-review found two downstream limits, in files this task did not change, that apply now that cost rows reach

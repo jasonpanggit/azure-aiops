@@ -62,12 +62,14 @@ closure fix (261230-kbu) and the cost figure fix (quick task 261230-szu) still n
 built, deployed and tested in Azure, with the results bound to the deployed image and
 revision. This records the requirement only; it authorizes no live action.
 
-**First live run (2026-12-31):** cost figures are confirmed in dev (5,195 rows including
-30 December, no duplicates). The Exposure view was **not** rebuilt: the stale findings are
-closed, but the check counted a failed-then-installed update as pending. A follow-up to
-261230-kbu fixes that and passed a read-only replay; it is not yet deployed. Still to do,
-each needing owner authorization: merge it, rebuild, redeploy the publication job and run
-it once; and deploy the API for the matching Patch priorities fix.
+**Live result (2026-12-31):** built from `main` at `17ac116e6` and deployed to dev: the
+publication job and API (`sha256:53ffe666…`, API revision `aiops-dev-api--0000033` at
+100%, `0000032` kept at 0% for rollback) and the web app (`sha256:cbe84534…`). Publication
+run `aiops-dev-inventory-publication-povu473` succeeded, the first since 22 December. The
+rebuilt Exposure view holds the 2 pending server updates, with none extra or missing; the
+cost table holds 5,196 rows to 30 December with no duplicates; the live API lists no
+repeated update. Not checked: any page in a signed-in browser, and cost figures in the API
+or web. Older API revisions `0000031`, `0000030` and `f-6d4aded` are deactivated.
 
 **Publication refresh (2026-12-30, closed):** inventory is current (151 of 151
 resources served) and the Exposure history is current (14 reported image findings
