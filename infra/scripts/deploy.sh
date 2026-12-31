@@ -1106,6 +1106,15 @@ active_revisions = [
     if revision.get("properties", {}).get("active")
     and revision.get("properties", {}).get("healthState") == "Healthy"
 ]
+if len(active_revisions) > 1:
+    # Retained rollback targets stay active and healthy at zero traffic.
+    serving = [
+        revision
+        for revision in active_revisions
+        if revision["properties"].get("trafficWeight") != 0
+    ]
+    if len(serving) == 1 and serving[0]["properties"].get("trafficWeight") == 100:
+        active_revisions = serving
 active = active_revisions[0] if len(active_revisions) == 1 else {}
 container = (
     active.get("properties", {})

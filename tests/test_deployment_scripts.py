@@ -729,6 +729,26 @@ def test_saved_plan_is_checked_before_apply(offline_scripts, bad_variable):
         assert commands.index("show") < commands.index("apply")
 
 
+@pytest.mark.parametrize(("weights", "selected"), [
+    ((100,), "r0"), ((100, 0, 0), "r0"), ((0, 100), "r1"),
+    ((50, 50), ""), ((99, 0), ""), ((0, 0), ""), ((100, None), ""),
+])
+def test_revision_admission_ignores_only_zero_traffic_rollback_targets(weights, selected):
+    script = (ROOT / "infra/scripts/deploy.sh").read_text()
+    function = script.split("validate_running_api_revision() {", 1)[1]
+    program = function.split("python3 -c '", 1)[1].split("' 2>/dev/null", 1)[0]
+    revisions = [{"name": f"r{index}", "properties": {
+        "active": True, "healthState": "Healthy",
+        **({} if weight is None else {"trafficWeight": weight}),
+        "template": {"containers": [{"image": "image"}]},
+    }} for index, weight in enumerate(weights)]
+    result = subprocess.run(
+        [sys.executable, "-c", program], input=json.dumps(revisions),
+        text=True, capture_output=True, check=True,
+    )
+    assert result.stdout.split("\t")[0] == selected
+
+
 @pytest.mark.parametrize(("mode", "allowed"), [
     ("compatibility", True), ("shadow", True), ("canary", False), ("default", False),
     (None, False),
