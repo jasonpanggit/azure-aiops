@@ -1,7 +1,7 @@
 {
   "reviewer": "gsd-code-reviewer",
-  "agent_id": "35966c8e-40bb-4fe9-820b-a695f6163775",
-  "review": "5acb2448397eee604f26fcd8de0dc56a5f523e3a",
+  "agent_id": "9238a483-f1cc-4b05-8eee-55ffbeb83561",
+  "review": "384e9e1e97f1be8b80115319077b90a9aa08b0e6",
   "files": {
     "src/fabric/data_agent_mcp_client.py": "04ae2f904464f55537cc7eb37b15a7b53da60f50",
     "src/fabric/graph_query_client.py": "7065e26388f3a75c7e5df7d74b062c8ecfe6e9cf",
@@ -10,19 +10,23 @@
     "tests/test_fabric_iq_graph_query.py": "0ea021a86c47aebf69581dc4fb8db6a5ea506b41",
     "src/api/app.py": "f996cf03b8905c9286eae2816fdde4771c3be021",
     "src/api/fabric_iq_auth.py": "dd4058b4e87bc91ff2f890a846e88c9629f7e2df",
-    "src/api/routers/fabric_data_agent.py": "5b2645dc39812c6ba664843535058bef966bfdaf",
     "src/api/routers/mcp.py": "510bfbac2cf048b4eb946db906ebb420e8fc439f",
     "src/api/runtime.py": "e6adcb54f6ba643ee45ed3c4a0507b3557af4552",
     "src/ontology/graph_queries.py": "8a5c4c6babb4fc60a8f2d8a08645a9fd2804d8a7",
     "src/operations/mcp_server.py": "0ac2edae3a25a0e50e4cf97fefd17a9c137c99a7",
     "src/operations/tools.py": "770032d4a68c24e8c59319dbdb9e9b6faac9cdc0",
-    "tests/test_fabric_data_agent_query.py": "597447e92586f076fe9a6faed1ab7c7e8dc29f6f",
     "tests/test_fabric_iq_governance.py": "bba9f0e00c20fa73007fccd3dee86f9e6fdf8ff4",
     "tests/test_fabric_iq_projection_fallback.py": "4d64c4887544a3dbaf21386d431031b3dc1fa143",
     "tests/test_mcp_data_agent_delegation.py": "089840f854fab619bb088f7b9cd59b6cfcc53051",
     "web/src/components/GovernanceSettingsEditor.tsx": "1f69066a3ee747ca4ab738bb2eb927cddabba0af",
-    "web/src/components/fabric/data-agent-delegation.test.tsx": "cbb2343e8bb4b580732095aceee65a8b5aa10648",
-    "web/src/components/fabric/data-agent-delegation.tsx": "ba1c0e4737d1477d9375a899fbbaf17eb601c78c",
-    "web/src/lib/data-agent-delegation.ts": "d6041f0eafdc7bf464cfb7a3482c1243eb25d131"
+    "web/src/lib/data-agent-delegation.ts": "d6041f0eafdc7bf464cfb7a3482c1243eb25d131",
+    "src/api/dependencies.py": "346989a87fbc902fe964fed732b5f3a252b2d967",
+    "src/api/rbac.py": "3fde4438ea956fcaabc248f8f087f1c925021c5c",
+    "src/api/routers/fabric_data_agent.py": "65947ff67d9a364b5f9c7fbf8a4b99ad15916cd8",
+    "src/api/scope.py": "ab67e203827cae256c1f500823b07eaf30866bec",
+    "src/fabric/gold_grounding_definition.py": "69c7882906e1cbcc61a630c5a74accbf3f994a69",
+    "tests/test_fabric_data_agent_query.py": "c361a3fee74ae1068d54b7b179e1c448a60b380f",
+    "web/src/components/fabric/data-agent-delegation.test.tsx": "1314cc1090601ad3f4ea16002ce70d925e65dce5",
+    "web/src/components/fabric/data-agent-delegation.tsx": "24bcac0133a19321d9fc77e47e3cd3f4de5647dc"
   }
 }
