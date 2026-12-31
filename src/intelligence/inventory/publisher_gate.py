@@ -648,6 +648,11 @@ class InventoryCandidateGate:
             document = sign_document(document, self._attestation_signer)
         try:
             self._publisher.create_generation_document(generation, ATTESTATION_DOCUMENT, document)
+            # ``required`` refuses a new marker the API would refuse, before anything is promoted.
+            if self._signature_mode is SignatureMode.REQUIRED and not (
+                self._admission_authority is not None and self._admitted(generation)
+            ):
+                raise ProductPublicationSafetyError("inventory gate attestation is not admissible")
             return
         except DocumentConflictError:
             pass  # an earlier run already wrote the immutable legacy marker

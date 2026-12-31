@@ -513,6 +513,15 @@ def test_combine_builds_the_gate_from_the_environment(monkeypatch, tmp_path) -> 
     assert _build_candidate_gate(**options) is None
     monkeypatch.setenv("AIOPS_INVENTORY_PUBLISHER_GATE_MODE", "enforce")
     assert _build_candidate_gate(**options).mode is GateMode.ENFORCE
+    # The API would refuse every unsigned generation, so the publisher refuses to start.
+    monkeypatch.setenv("AIOPS_INVENTORY_ATTESTATION_SIGNATURE_MODE", "required")
+    monkeypatch.setenv(
+        "AIOPS_INVENTORY_ATTESTATION_SIGNING_KEY_ID",
+        "https://example-attest.vault.azure.net/keys/inventory-attestation",
+    )
+    monkeypatch.delenv("AIOPS_INVENTORY_ATTESTATION_SIGNER_CLIENT_ID", raising=False)
+    with pytest.raises(ValueError, match="signer client id"):
+        _build_candidate_gate(**options)
 
 
 def _truncate_in_sql(staged: Any) -> None:

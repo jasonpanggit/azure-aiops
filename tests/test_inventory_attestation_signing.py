@@ -433,6 +433,15 @@ def test_required_publisher_fails_when_no_signer_is_available(product, verifier)
         gate._attest(product.generation, _result(product), 1)
 
 
+def test_required_publisher_checks_admission_after_the_first_write(product, verifier) -> None:
+    _clear(product)
+    authority = _authority(product, verifier, SignatureMode.REQUIRED)
+    publisher = _CapturingPublisher(product.root)
+    gate = _gate(product, publisher, admission_authority=authority, signature_mode=SignatureMode.REQUIRED)
+    with pytest.raises(ProductPublicationSafetyError, match="not admissible"):
+        gate._attest(product.generation, _result(product), 1)
+
+
 def test_observe_publisher_signs_both_documents(product, signer, verifier) -> None:
     _clear(product)
     publisher = _CapturingPublisher(product.root)
