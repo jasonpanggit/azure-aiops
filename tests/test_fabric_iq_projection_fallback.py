@@ -121,7 +121,7 @@ def test_projection_does_not_merge_resources_sharing_a_name(monkeypatch) -> None
 def test_scoped_answer_does_not_reveal_out_of_scope_data(monkeypatch, dimension) -> None:
     scope = Scope.from_mapping({dimension: ["elsewhere"]})
     outcomes = []
-    for rows in ([_vm("vm10")], [_vm("vm1")], [_vm("vm1", "a"), _vm("vm1", "b")]):
+    for rows in ([_vm("db7")], [_vm("vm1")], [_vm("vm1", "a"), _vm("vm1", "b")]):
         adapter, _ = _adapter(monkeypatch, service=_estate(*rows))
         result = adapter.run("topology", {"subject": "vm1"}, scope)
         outcomes.append((result.status, result.warning, result.data))
