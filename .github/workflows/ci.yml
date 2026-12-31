@@ -13,7 +13,25 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  changes:
+    # Narrows pull request runs to what the change can affect; see scripts/ci_scope.py.
+    runs-on: ubuntu-latest
+    outputs:
+      tests: ${{ steps.scope.outputs.tests }}
+      frontend: ${{ steps.scope.outputs.frontend }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The pull request merge commit and its first parent, the base.
+          fetch-depth: 2
+      - id: scope
+        if: github.event_name == 'pull_request'
+        run: |
+          set -o pipefail
+          git diff --name-only --no-renames HEAD^1 HEAD | python3 scripts/ci_scope.py | tee -a "$GITHUB_OUTPUT"
+
   backend-tests:
+    needs: changes
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -39,14 +57,18 @@ jobs:
       - run: python -m ruff check src tests
       - name: Run backend shard
         # The memory tests take minutes each, so they have their own entry instead of lengthening a shard.
+        env:
+          # Empty means the whole suite.
+          TESTS: ${{ needs.changes.outputs.tests }}
         run: |
           if [ "${{ matrix.shard }}" = dedicated ]; then
+            if [ -n "$TESTS" ]; then echo "No backend source changed."; exit 0; fi
             selection=(-m ci_dedicated)
           else
             selection=(-m "not ci_dedicated" --ci-shard-index=${{ matrix.shard }} --ci-shard-count=12)
           fi
           python -m pytest -v --durations=30 "${selection[@]}" \
-            --junitxml=backend-results/shard-${{ matrix.shard }}.xml
+            --junitxml=backend-results/shard-${{ matrix.shard }}.xml $TESTS
       - name: Upload backend test results
         if: always()
         uses: actions/upload-artifact@v4
@@ -67,6 +89,9 @@ jobs:
         run: test "$SHARD_RESULT" = success
 
   frontend:
+    needs: changes
+    # Runs unless the change provably leaves the web app alone.
+    if: ${{ !cancelled() && needs.changes.outputs.frontend != 'false' }}
     runs-on: ubuntu-latest
     defaults:
       run:
