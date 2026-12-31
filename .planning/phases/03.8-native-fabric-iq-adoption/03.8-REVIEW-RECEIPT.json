@@ -1,0 +1,15 @@
+{
+  "reviewer": "gsd-code-reviewer",
+  "agent_id": "97132d95-d98e-440f-895e-33ff829c3630",
+  "review": "c7661a55fd09af201d99355933f7a0c4b9f54e7a",
+  "files": {
+    "src/api/runtime.py": "d6c29fc0e0d947f285b42da1eb06cd8ac8a4142b",
+    "src/fabric/data_agent_mcp_client.py": "04ae2f904464f55537cc7eb37b15a7b53da60f50",
+    "src/fabric/graph_query_client.py": "7065e26388f3a75c7e5df7d74b062c8ecfe6e9cf",
+    "src/operations/fabric_iq_metrics.py": "506ea827e91a38fd37c03424b4003bf891e489ad",
+    "src/operations/tools.py": "43e2bc8d21ce7d6e7881eb00c27a501d429b0adb",
+    "tests/test_data_agent_mcp_client.py": "97917c149abf962841589ad0f309cc58eeb79782",
+    "tests/test_fabric_iq_governance.py": "95023c9ec048dbc0e25b3b5b84c0bcf2583ab7f4",
+    "tests/test_fabric_iq_graph_query.py": "8ceaf85bc73ffcdabbe8e57512e7807a1a311d94"
+  }
+}
