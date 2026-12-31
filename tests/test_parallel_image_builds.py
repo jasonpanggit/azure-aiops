@@ -135,7 +135,9 @@ else:
         "AIOPS_BUILD_PARALLELISM": "2",
     }
 
-    def run(extra_env=None, flags=()):
+    def run(extra_env=None, flags=(), seed=None):
+        if seed is not None:
+            tfvars.write_text(seed)
         result = subprocess.run(
             ["bash", str(scripts / "build-and-push.sh"), "release-test", *flags],
             cwd=repo,
@@ -208,6 +210,46 @@ def test_missing_manifest_does_not_record_release(release):
     assert result.returncode != 0
     assert tfvars == 'image_tag = "old"\n'
     assert "tag is incomplete" in result.stderr
+
+
+@pytest.mark.parametrize("flags", [("--only", "web"), ("--only=web",)])
+def test_only_builds_and_records_the_named_images(release, flags):
+    result, events, tfvars = release(flags=flags)
+    assert result.returncode == 0, result.stderr
+    assert {image for _, image in events} == {"aiops-web"}
+    assert tfvars == f'image_tag = "old"\nweb_image_digest = "{DIGEST}"\n'
+    assert "-target=azurerm_container_app.web" in result.stdout
+    assert "container_app.api" not in result.stdout
+
+
+def test_only_replaces_recorded_values_for_each_named_image(release):
+    result, events, tfvars = release(
+        flags=("--only", "web,api"),
+        seed='image_tag = "old"\n  api_image_digest   = "sha256:old"\n',
+    )
+    assert result.returncode == 0, result.stderr
+    assert {image for _, image in events} == {"aiops-api", "aiops-web"}
+    assert f'api_image_digest = "{DIGEST}"' in tfvars and "sha256:old" not in tfvars
+    assert f'web_image_digest = "{DIGEST}"' in tfvars
+    assert "deployment_source_revision = " in tfvars
+    assert 'image_tag = "old"' in tfvars
+
+
+@pytest.mark.parametrize("flags", [
+    ("--only",), ("--only", ""), ("--only", ","), ("--only", "web,db"),
+    ("--only", "web", "--deploy"), ("--only", "api", "--api-authorization-release"),
+])
+def test_only_rejects_bad_selections_before_building(release, flags):
+    result, events, tfvars = release(flags=flags)
+    assert result.returncode == 2, result.stderr
+    assert not events
+    assert tfvars == 'image_tag = "old"\n'
+
+
+def test_full_build_moves_a_recorded_web_digest_forward(release):
+    result, _, tfvars = release(seed='image_tag = "old"\nweb_image_digest = "sha256:old"\n')
+    assert result.returncode == 0, result.stderr
+    assert f'web_image_digest = "{DIGEST}"' in tfvars
 
 
 def test_authorization_release_stays_api_only(release):
