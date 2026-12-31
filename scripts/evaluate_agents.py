@@ -1172,7 +1172,7 @@ _NON_ASSERTION_FACT_KEYS = frozenset(
     {"raw", "rows", "summary", "description", "message"}
 )
 _NEGATION_WORDS = frozenset({"no", "not", "never", "without"})
-_ABSENCE_FACT_VALUES = frozenset({"0", "none", "false", "empty", "null"})
+_ABSENCE_FACT_VALUES = frozenset({"0", "zero", "none", "false", "empty", "null"})
 _SENTENCE_OR_SEMICOLON_BOUNDARY = re.compile(r";+|[.!?]+(?=\s+|$)")
 _PARTICIPIAL_CLAUSE_BOUNDARY = re.compile(
     r",\s+(?=[a-z][a-z'-]*ing\b)",
@@ -1404,13 +1404,16 @@ def _proposition_support_status(
         # An abstention ("the evidence does not identify ...") or an absence
         # claim about something no cited fact covers cannot be checked, so it
         # is unmeasured rather than unsupported. A negation about a cited fact
-        # holds only when that fact is itself an absence; otherwise it
-        # contradicts the evidence.
+        # holds only when every cited value of it is an absence; otherwise it
+        # contradicts the evidence. A proposition that negates the absence
+        # value itself ("is not 0") is never credited.
         if not mentioned_assertions:
             return "indeterminate"
         if all(
-            values & _ABSENCE_FACT_VALUES for values in mentioned_assertions
+            values <= _ABSENCE_FACT_VALUES for values in mentioned_assertions
         ):
+            if proposition_words & _ABSENCE_FACT_VALUES:
+                return "indeterminate"
             return "supported"
         return "unsupported"
     if not mentioned_assertions:

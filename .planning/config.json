@@ -73,5 +73,9 @@
   "quick_branch_template": null,
   "resolve_model_ids": "omit",
   "mode": "yolo",
-  "granularity": "standard"
+  "granularity": "standard",
+  "graphify": {
+    "enabled": true,
+    "graph_path": "graphify-out/graph.json"
+  }
 }

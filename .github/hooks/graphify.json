@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "hooks": {
+    "sessionStart": [
+      {
+        "type": "command",
+        "bash": "cd \"$(git rev-parse --show-toplevel)\" && command -v graphify >/dev/null 2>&1 && (nohup graphify update . >/dev/null 2>&1 &); true",
+        "timeoutSec": 15
+      }
+    ]
+  }
+}

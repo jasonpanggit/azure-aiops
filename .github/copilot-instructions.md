@@ -63,8 +63,8 @@ that contradicts this policy. Do not assume this policy overrides a restored rul
   protected action genuinely requires operator authorization. Do not create an additional approval checkpoint merely
   because a design or implementation plan has been produced.
 - Ground designs in current source and tests. Cite official references for relevant external claims and flag unsupported
-  assumptions. When using Graphify for affected code, check index freshness and refresh it as needed; verify claims
-  against source and disclose gaps.
+  assumptions. Navigate with Graphify as described in "Code knowledge graph"; verify claims against source and disclose
+  gaps.
 - Have the rubber-duck agent independently review the work and resolve material findings. For GSD plans, also use the
   plan checker. Implement through the production path with focused tests and independently verify acceptance evidence.
 - Requirements come from the owner's request, approved planning artifacts and applicable project policy. Research
@@ -130,6 +130,61 @@ The stack and layout summaries are navigation aids; check them against source wh
 - `src/operations/`, `src/agents/`: Foundry/MAF agents, specialists (`specialists.v1.json`), prompts.
 - `src/mcp_server/`: MCP server. `scripts/`: operations and validation scripts. `docs/`: runbooks.
 - `.planning/`: GSD roadmap and phase artifacts; `STATE.md` records declared progress.
+
+## Code knowledge graph (Graphify)
+
+Use the graphify skill during design, planning, troubleshooting and fixing. Query the graph before reading code broadly,
+then read only the files and lines it names, instead of guessing or rescanning the codebase each turn. Loading the skill
+is not enough: run the commands.
+
+Commands work best with exact names, so find the name with a quick search when unsure:
+
+- `graphify affected "<function or class>"`: callers and tests, with `file:line`. The main command.
+- `graphify explain "<name or file.py>"`: what one symbol or module connects to.
+- `graphify path "<a>" "<b>" --undirected`: how two symbols are linked.
+- `graphify query "<identifiers>"`: last resort for discovery. Plain sentences return noise.
+
+| Activity | Use it to |
+|---|---|
+| Design, planning | `explain` the modules involved; list `affected` callers and tests in the plan |
+| Troubleshooting | `affected` and `path` from the failing symbol before reading code |
+| Fixing | `affected` before editing; run the tests it lists |
+| Review, delegation | give the `affected` output for changed symbols to the reviewer or agent |
+
+- The graph is a navigation aid, not proof. Confirm in source what you rely on, and search source before reporting
+  something as missing or unused: it misses duck-typed lookups such as `context.resolve_provider("inventory")`.
+- The index is local and git-ignored (`graphify-out/`); `.graphifyignore` sets its scope. `.github/hooks/graphify.json`
+  refreshes it in the background at session start. Also run `graphify update .` (parses code only, no model calls, about
+  a minute) when each plan or quick task closes, after merging or rebasing `main`, and before relying on it for code
+  changed since the last refresh. GSD's `graphify status` can report the index as behind after a refresh that found no
+  structural change, so refresh rather than rely on it.
+- GSD's graphify support is enabled in `.planning/config.json`, so its planner and researcher read the same index.
+- Refresh only with `graphify update .`. Do not run GSD's `graphify build` (it writes a second copy under
+  `.planning/graphs/`), or the skill's `/graphify` or `/graphify --update` builds, without the owner asking: the skill
+  builds can dispatch model subagents.
+- The skill and the `graphify` command are installed per user, not in this repository. If either is unavailable, say so
+  and use the other or code search.
+
+## UI design (Impeccable)
+
+Use the impeccable skill for UI work under `web/`: design, planning, building, fixing and review. `PRODUCT.md` holds
+users and principles; `DESIGN.md` records the current visual system. Follow the skill's setup once per session.
+
+| Activity | Use |
+|---|---|
+| Designing or planning a new screen or flow | `shape`, before code; its result informs the phase `UI-SPEC.md` |
+| Building or fixing | keep the system in `DESIGN.md`; run the skill's detector (`scripts/detect.mjs --json`) on the changed files |
+| Before a UI change is done | `audit` for accessibility and responsiveness, `polish` for finish |
+| Reviewing an existing page | `critique` |
+
+- `shape`'s interview and confirmation are for decisions only the owner can make. For already authorized, autonomous or
+  delegated work, record the brief and its assumptions and continue.
+- Accessibility target is WCAG 2.2 AA; desktop first, smaller screens stay readable.
+- A scoped change preserves the existing design. Redesign, and fixing detector findings in code the change does not
+  touch, need the owner's request.
+- Do not update the skill or enable its hooks without asking. An update follows the download rule above: the Microsoft
+  feed proxy only, never a public registry.
+- The skill is provided by the Copilot app, not this repository. If it is unavailable, say so and follow `DESIGN.md`.
 
 ## Engineering conventions
 

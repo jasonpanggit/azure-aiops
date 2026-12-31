@@ -71,12 +71,13 @@ historical checkboxes are not a reconciled completion percentage.
 - [ ] **Phase 7: Unified Resource Inventory** - Establish Fabric/OneLake-backed inventory as the unified data platform for every resource family including PaaS, consumed by the semantic graph and other subsystems rather than owned by them.
 - [x] **Phase 8: Resource Identity Plane** - Extend inventory to own complete resource identity — all types, containment hierarchy, raw properties, and watermarks — so semantic consumers stop querying ARG for resource identity and consume inventory for graph construction, relationship modelling, and semantic traversal.
 - [x] **Phase 9: Consumer Pivot** - Repoint API providers, agent queries, and affected web pages at the inventory read port so the UI is powered by unified inventory.
-- [ ] **Phase 03.7: Fabric Publication Decoupling and Query Scale** - Dev work closed; formal release and production gates remain open.
+- [x] **Phase 03.7: Fabric Publication Decoupling and Query Scale** - Closed for dev only on 2026-12-31 with deferrals; formal release and production gates remain open and moved to Phase 5.
 - [ ] **Phase 03.8: Native Fabric IQ Adoption (INSERTED)** - Convert the Fabric IQ-ready ontology, Data Agent items and governed specialist tools into measured native Fabric IQ consumption, preserving inventory authority and deterministic fallback; 2 of 39 plans executed offline (01, 15), live and approval-consuming work held.
 - [ ] **Phase 13.1: Agent-led Ontology Maintenance (INSERTED; formerly numbered Phase 14)** - Agent-led, evidence-grounded ontology maintenance with measured admission and a fenced publisher; 5 of 6 plans executed offline, live acceptance blocked.
 - [ ] **Phase 14: Fabric-Native Read Model** - Compute silver/gold and inventory aggregates with Fabric materialized lake views and serve them only through SQL analytics endpoint views.
 - [ ] **Phase 15: Transactional State on Fabric SQL Database** - Move web-driven mutable state from OneLake JSON documents to a Fabric SQL database with real transactions, starting with inventory operator state.
 - [ ] **Phase 16: Legacy Inventory Retirement and Fabric Access Guard** - Remove the in-memory legacy inventory and compatibility code and guarantee the API reads Fabric only through the SQL endpoint.
+- [ ] **Phase 17: Persona-Based Workbench**
 
 ## Phase Details
 
@@ -300,6 +301,8 @@ Plans:
   - The release checks in the "Still open for release" table of the [07, 08 and 12 disposition](archive/unexecuted/03.7-07-08-12-DISPOSITION.md): deployed scale, rollback drill, publication output, probes, scope and telemetry, duplicate writers, independent sign-off, query timing.
   - The intent of [plans 14, 16 and 21](archive/unexecuted/03.7-14-16-21-DISPOSITION.md): release evaluation (the Copilot release stays **HOLD**) and attestation signing.
   - Phase 03.7 UAT 9 (unsigned attestation), UAT 11 (stale Defender findings, accepted for dev only) and UAT 12 (release evaluation).
+  - Phase 03.7 UAT 8 (scheduled publication; the job is parked) and UAT 10 (inventory behaviour while the Fabric capacity is paused; untested).
+  - A guard against a coverage drop before publication: on 2026-12-27 a permission change left 60 of 151 resources visible and the publisher gate passed ([record](phases/03.7-fabric-publication-decoupling-and-query-scale/03.7-PUBLICATION-REFRESH-2026-12-30.md)).
 
 **Plans:** TBD
 **UI hint:** yes
@@ -921,7 +924,7 @@ Targeted review artifact (not a numbered executable plan):
 
 **Goal:** Decouple Fabric publication from request-time serving and qualify scope-safe inventory reads, query scale, preservation and rollback.
 **Status:** Closing for dev (owner decision, 2026-12-31); formal release and production gates remain open. The Copilot release decision remains **HOLD**.
-**Plans:** 13 numbered plans, all with summaries. Superseded plans [07, 08 and 12](archive/unexecuted/03.7-07-08-12-DISPOSITION.md) and [17, 18, 22, 23 and 24](archive/unexecuted/03.7-17-18-22-23-24-DISPOSITION.md) were archived on 2026-12-29, and [14, 16 and 21](archive/unexecuted/03.7-14-16-21-DISPOSITION.md) were deferred to Phase 5 on 2026-12-31, all by owner decision; that narrows the scope and completes nothing. The stale Exposure findings (UAT 11) are accepted for dev, not fixed. The dev closure needs a phase code review, a `03.7-VERIFICATION.md` and the completion gate; the release gates move to Phase 5. It is not release acceptance and does not satisfy the Phase 03.7 prerequisite of Phase 03.8 or 13.1 live work. A summary records delivery and its limits, not formal release acceptance.
+**Plans:** 13 numbered plans, all with summaries. Superseded plans [07, 08 and 12](archive/unexecuted/03.7-07-08-12-DISPOSITION.md) and [17, 18, 22, 23 and 24](archive/unexecuted/03.7-17-18-22-23-24-DISPOSITION.md) were archived on 2026-12-29, and [14, 16 and 21](archive/unexecuted/03.7-14-16-21-DISPOSITION.md) were deferred to Phase 5 on 2026-12-31, all by owner decision; that narrows the scope and completes nothing. The stale Exposure findings (UAT 11) are accepted for dev, not fixed. The dev closure is complete: a phase code review, `03.7-VERIFICATION.md` (`passed`, verdict deferred) and the completion gate; the release gates move to Phase 5. It is not release acceptance and does not satisfy the Phase 03.7 prerequisite of Phase 03.8 or 13.1 live work. A summary records delivery and its limits, not formal release acceptance.
 
 The [delivery reconciliation](phases/03.7-fabric-publication-decoupling-and-query-scale/03.7-RECONCILIATION.md#dev-only-closeout-2026-12-27) and [UAT](phases/03.7-fabric-publication-decoupling-and-query-scale/03.7-UAT.md) retain the original plan dispositions and open gates. A drafted Plan 25 for the [single-connection candidate](phases/03.7-fabric-publication-decoupling-and-query-scale/03.7-SPEC.md) (UAT 12 and Phase 11 Plan 12 Task 3) was never executed and is archived with its [disposition](archive/unexecuted/03.7-25-DISPOSITION.md); the offline groundwork for that route merged in #644 and its live staging remains a hard HOLD. The single-connection route is not an adopted release criterion or a substitute for Phase 03.8's unqualified prerequisite, and live work remains outside it.
 
@@ -930,7 +933,9 @@ The [delivery reconciliation](phases/03.7-fabric-publication-decoupling-and-quer
 **Goal:** Convert the existing Fabric IQ-ready ontology, Data Agent items, and governed specialist tools into measured native Fabric IQ consumption for topology/blast-radius and policy context, while preserving inventory authority and deterministic fallback.
 **Requirements:** FIQ-01, FIQ-02, FIQ-03, FIQ-04
 **Depends on:** Phase 03.7, Phase 11, Phase 13
-**Plans:** 39 plans; 2 have summaries (03.8-01 and 03.8-15, offline only) and 37 do not. No VERIFICATION file exists; nothing in this phase is accepted.
+**Plans:** 03.8-01 and 03.8-15 are executed (offline only). The other 37 were replaced by slices S1-S5 and [archived](archive/unexecuted/03.8-02-39-DISPOSITION.md) on 2026-12-31. The remaining slices are planned and not executed: 03.8-40 (S2 finish), 03.8-41 (S4), 03.8-42 (S3) and 03.8-43 (S5), in that order. No VERIFICATION file exists; nothing in this phase is accepted.
+
+**Dev closure decision (owner, 2026-12-31):** close for dev with the native graph and the Data Agent under user sign-in, measured, with switches on the Settings page. The observation windows, two-reviewer adjudication and the final gate stay unmet. This supersedes the final-gate and per-plan approval wording below for dev slices that change no cloud infrastructure; every live step still needs the owner's explicit authorization.
 
 Status: the planning history was recovered from an earlier working branch (recovery batch R-01) and is imported under `.planning/phases/03.8-native-fabric-iq-adoption/`. On 2026-12-24 the owner amended Plan 01 to start 03.8 **offline only** while 03.7 is set aside for dev and Phases 11 and 13 are not closed (see `03.8-01-PLAN.md`, `owner_amendment`). That amendment authorizes tests, the validator and the schema registry; it creates no dependency receipt and authorizes no cloud, Azure, Fabric, Foundry or Entra mutation. The prerequisite verifier hashes the summary and verification files of this phase and, for live evidence, the plan file of each summarized plan, so these files must not be edited casually.
 
@@ -997,3 +1002,13 @@ Backlog candidates: evaluate Fabric-native ingestion (data pipelines, dataflows,
 3. `InventoryService`, `InventorySnapshot`, the runtime Delta loader, the SQL qualification layer, the staged selector, the compatibility gate and aliases are deleted, and the roughly six legacy-dependent test files are migrated, with API memory and cold-start improvement measured.
 4. A CI guard blocks direct imports of the Delta and OneLake modules in API code, with an explicit allow-list (publisher and CLI code and the documented Delta time-travel admin route), and the remaining direct-read providers (generation datasets, temporal exposure) are migrated or formally excepted.
 5. Rollback relies on retained revisions, and `STATE.md`, `ROADMAP.md` and the runbook are reconciled with the delivered behavior.
+
+### Phase 17: Persona-Based Workbench
+
+**Goal:** Support the Workbench's three primary personas, which the product does not do today: operations engineers/SREs who investigate and remediate, cloud architects who review estate, risk and posture, and service owners or managers who watch risk and accountability (owner, 2026-12-31). What each persona sees or can do is decided when the phase is discussed.
+**Requirements**: TBD
+**Depends on:** Nothing
+**Plans:** 0 plans
+
+Plans:
+- [ ] TBD (run /gsd-plan-phase 17 to break down)

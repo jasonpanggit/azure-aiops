@@ -327,6 +327,42 @@ def test_platform_observation_rejects_unsafe_or_ambiguous_state(change: str) -> 
         _check_observation(app, revisions, expected=expected)
 
 
+@pytest.mark.parametrize(("entry", "value"), [
+    ("image", "registry.example/old:tag"),
+    ("AIOPS_COPILOT_ROLLOUT_MODE", "default"),
+    ("AIOPS_COPILOT_CANARY_PERCENTAGE", "50"),
+    ("AIOPS_API_IMAGE_DIGEST", "sha256:" + "f" * 64),
+])
+def test_platform_observation_checks_candidate_even_when_templates_match(
+    entry: str, value: str
+) -> None:
+    app, revisions = _observations()
+    template = revisions[1]["properties"]["template"]
+    container = template["containers"][0]
+    target = container if entry == "image" else next(
+        item for item in container["env"] if item["name"] == entry
+    )
+    key = "image" if entry == "image" else "value"
+    assert target[key] != value
+    target[key] = value
+    # The same wrong template on both sides leaves only the named check to reject it.
+    with pytest.raises(StagingGuardError):
+        validate_platform_observation(
+            app,
+            revisions,
+            resource_id=RESOURCE_ID,
+            serving_revision=SERVING,
+            candidate_revision=CANDIDATE,
+            candidate_image=IMAGE,
+            revision_suffix=SUFFIX,
+            candidate_mode="compatibility",
+            candidate_percentage="0",
+            candidate_expected=True,
+            revisions_complete=True,
+            expected_candidate_template=deepcopy(template),
+        )
+
+
 def test_incomplete_revision_list_cannot_prove_candidate_absence() -> None:
     app, revisions = _observations()
     with pytest.raises(StagingGuardError):

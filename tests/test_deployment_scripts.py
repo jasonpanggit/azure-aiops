@@ -229,6 +229,7 @@ def _saved_plan(settings):
         }},
         "variables": {
             "enable_fabric": {"value": True},
+            "copilot_rollout_mode": {"value": "compatibility"},
             **{
                 variable: {"value": settings[setting]}
                 for variable, setting in PLAN_VARIABLES.items()
@@ -249,10 +250,12 @@ def offline_scripts(tmp_path):
     web.mkdir()
     for name in (
         "deploy.sh", "build-and-push.sh", "build_source_context.py",
-        "deployment_plan_guard.py", "staging_journal.py",
+        "deployment_plan_guard.py",
         "import_api_live_environment.py", "setup-platform.py",
     ):
         (scripts / name).write_text((ROOT / "infra/scripts" / name).read_text())
+    # An empty helper keeps the real account's staging journal out of these tests.
+    (scripts / "staging_journal.py").write_text("")
     (web / "validate-entra-build.sh").write_text(
         (ROOT / "web/validate-entra-build.sh").read_text()
     )
@@ -726,6 +729,58 @@ def test_saved_plan_is_checked_before_apply(offline_scripts, bad_variable):
     else:
         assert result.returncode == 0, result.stderr
         assert commands.index("show") < commands.index("apply")
+
+
+def test_mistyped_command_is_rejected_before_terraform(offline_scripts):
+    run, _, _ = offline_scripts
+    result, events = run("deploy.sh", "aply")
+    assert result.returncode != 0
+    assert "unknown command 'aply'" in result.stderr
+    assert events == []
+
+
+@pytest.mark.parametrize(("weights", "selected"), [
+    ((100,), "r0"), ((100, 0, 0), "r0"), ((0, 100), "r1"),
+    ((50, 50), ""), ((99, 0), ""), ((0, 0), ""), ((100, None), ""),
+])
+def test_revision_admission_ignores_only_zero_traffic_rollback_targets(weights, selected):
+    script = (ROOT / "infra/scripts/deploy.sh").read_text()
+    function = script.split("validate_running_api_revision() {", 1)[1]
+    program = function.split("python3 -c '", 1)[1].split("' 2>/dev/null", 1)[0]
+    revisions = [{"name": f"r{index}", "properties": {
+        "active": True, "healthState": "Healthy",
+        **({} if weight is None else {"trafficWeight": weight}),
+        "template": {"containers": [{"image": "image"}]},
+    }} for index, weight in enumerate(weights)]
+    result = subprocess.run(
+        [sys.executable, "-c", program], input=json.dumps(revisions),
+        text=True, capture_output=True, check=True,
+    )
+    assert result.stdout.split("\t")[0] == selected
+
+
+@pytest.mark.parametrize(("mode", "allowed"), [
+    ("compatibility", True), ("shadow", True), ("canary", False), ("default", False),
+    (None, False),
+])
+def test_saved_plan_cannot_carry_an_authorization_release(offline_scripts, mode, allowed):
+    # The console (checkout tfvars) still says compatibility; only the plan differs.
+    run, _, path = offline_scripts
+    plan_file = path / "saved.tfplan"
+    plan_file.write_bytes(SYNTHETIC_SAVED_PLAN)
+    plan = _saved_plan(SETTINGS)
+    if mode is None:
+        del plan["variables"]["copilot_rollout_mode"]
+    else:
+        plan["variables"]["copilot_rollout_mode"]["value"] = mode
+    result, events = run(
+        "deploy.sh", "apply", "-auto-approve", str(plan_file),
+        extra_env={"TEST_PLAN_JSON": json.dumps(plan)},
+    )
+    assert (result.returncode == 0) is allowed, result.stderr
+    assert ("apply" in [event["args"][0] for event in events]) is allowed
+    if not allowed:
+        assert "two-apply workflow" in result.stderr
 
 
 @pytest.mark.parametrize(("case", "allowed"), [

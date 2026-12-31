@@ -1,0 +1,12 @@
+{
+  "reviewer": "gsd-code-reviewer",
+  "agent_id": "526e6973-3c93-4867-9420-dd566dfef198",
+  "review": "80ffc567a7d73c6d93078c3e0e2c67e5e424d028",
+  "files": {
+    ".github/copilot-instructions.md": "0bdb9aa5fb6ce23e04609af54303dae375053876",
+    ".github/skills/aiops-delegated-policy/SKILL.md": "d67f426c1b8847659b581429086914381eb3fa28",
+    "PRODUCT.md": "f607629f5f3c7914382512885f4922d0a4b0633d",
+    "DESIGN.md": "889443d86af72ad7ca3bf83d133e950a6ba146e6",
+    ".impeccable/design.json": "230ec32006cc034ae9ec6440649801af355e5811"
+  }
+}
