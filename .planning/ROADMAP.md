@@ -295,6 +295,12 @@ Plans:
   1. Operators can distinguish and recover from ingestion, authorization, execution, verification, stale-source, and provider-outage failures without an unsupported success state.
   2. Pilot operators can exercise shadow/read-only and canary scope controls, a kill switch, rollback procedures, and visible handoff or failure outcomes before broader use.
 
+**Carried over from Phase 03.7** (deferred by the owner on 2026-12-31; none is met):
+
+  - The release checks in the "Still open for release" table of the [07, 08 and 12 disposition](archive/unexecuted/03.7-07-08-12-DISPOSITION.md): deployed scale, rollback drill, publication output, probes, scope and telemetry, duplicate writers, independent sign-off, query timing.
+  - The intent of [plans 14, 16 and 21](archive/unexecuted/03.7-14-16-21-DISPOSITION.md): release evaluation (the Copilot release stays **HOLD**) and attestation signing.
+  - Phase 03.7 UAT 9 (unsigned attestation), UAT 11 (stale Defender findings, accepted for dev only) and UAT 12 (release evaluation).
+
 **Plans:** TBD
 **UI hint:** yes
 
@@ -914,8 +920,8 @@ Targeted review artifact (not a numbered executable plan):
 ### Phase 03.7: Fabric Publication Decoupling and Query Scale
 
 **Goal:** Decouple Fabric publication from request-time serving and qualify scope-safe inventory reads, query scale, preservation and rollback.
-**Status:** Dev work closed on 2026-12-27; formal release and production gates remain open. The Copilot release decision remains **HOLD**.
-**Plans:** 16 numbered plans; 13 have summaries and 3 do not (14, 16 and 21 are held or deferred). Superseded plans [07, 08 and 12](archive/unexecuted/03.7-07-08-12-DISPOSITION.md) and [17, 18, 22, 23 and 24](archive/unexecuted/03.7-17-18-22-23-24-DISPOSITION.md) were archived on 2026-12-29 by owner decision; that narrows the scope and completes nothing. The release criteria of 07, 08 and 12 stay open, and the stale Exposure findings (UAT 11) are accepted for dev, not fixed. The phase closes only when every remaining plan is completed and has a summary, a `03.7-VERIFICATION.md` passes, and the open release gates are met. A summary records delivery and its limits, not formal release acceptance.
+**Status:** Closing for dev (owner decision, 2026-12-31); formal release and production gates remain open. The Copilot release decision remains **HOLD**.
+**Plans:** 13 numbered plans, all with summaries. Superseded plans [07, 08 and 12](archive/unexecuted/03.7-07-08-12-DISPOSITION.md) and [17, 18, 22, 23 and 24](archive/unexecuted/03.7-17-18-22-23-24-DISPOSITION.md) were archived on 2026-12-29, and [14, 16 and 21](archive/unexecuted/03.7-14-16-21-DISPOSITION.md) were deferred to Phase 5 on 2026-12-31, all by owner decision; that narrows the scope and completes nothing. The stale Exposure findings (UAT 11) are accepted for dev, not fixed. The dev closure needs a phase code review, a `03.7-VERIFICATION.md` and the completion gate; the release gates move to Phase 5. It is not release acceptance and does not satisfy the Phase 03.7 prerequisite of Phase 03.8 or 13.1 live work. A summary records delivery and its limits, not formal release acceptance.
 
 The [delivery reconciliation](phases/03.7-fabric-publication-decoupling-and-query-scale/03.7-RECONCILIATION.md#dev-only-closeout-2026-12-27) and [UAT](phases/03.7-fabric-publication-decoupling-and-query-scale/03.7-UAT.md) retain the original plan dispositions and open gates. A drafted Plan 25 for the [single-connection candidate](phases/03.7-fabric-publication-decoupling-and-query-scale/03.7-SPEC.md) (UAT 12 and Phase 11 Plan 12 Task 3) was never executed and is archived with its [disposition](archive/unexecuted/03.7-25-DISPOSITION.md); the offline groundwork for that route merged in #644 and its live staging remains a hard HOLD. The single-connection route is not an adopted release criterion or a substitute for Phase 03.8's unqualified prerequisite, and live work remains outside it.
 
