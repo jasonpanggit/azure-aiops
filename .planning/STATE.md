@@ -44,6 +44,10 @@ and the Data Agent under user sign-in. The 37 unexecuted plans were replaced by 
 S1-S5 and archived; this replaces the two paragraphs above for dev slices that change no
 cloud infrastructure. See [03.8 context](phases/03.8-native-fabric-iq-adoption/03.8-CONTEXT.md).
 
+**Phase 03.7 closed for dev (2026-12-31):** code review clean, verification `passed`
+with a deferred verdict, completion gate passed. It does not satisfy the 03.7
+prerequisite of 03.8 or 13.1 live work; release checks are carried over to Phase 5.
+
 **Stale Exposure findings (2026-12-29):** the owner accepted UAT 11 for dev and
 archived 03.7 plans 17, 18, 22, 23 and 24. 121 of 29,525 open image findings were
 stale, and 1,532 reported findings were not yet published because the publication
