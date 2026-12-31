@@ -1081,12 +1081,15 @@ def test_scq_execution_sdk_retry_unknown(scq_guarded_imports, monkeypatch):
 
 
 @pytest.mark.parametrize("sink_fails", [False, True])
-def test_scq_execution_uniform_404(scq_guarded_imports, sink_fails):
+def test_scq_execution_uniform_404(scq_guarded_imports, monkeypatch, sink_fails):
     import asyncio
     import threading
+    import uuid
 
     from operations import execution_evidence as ee
 
+    # A random request ID contains "404" about 1% of the time; pin one that always does.
+    monkeypatch.setattr(ee.uuid, "uuid4", lambda: uuid.UUID("404" + "0" * 29))
     outcomes = []
     events = []
     sink_called = threading.Event()
@@ -1120,7 +1123,9 @@ def test_scq_execution_uniform_404(scq_guarded_imports, sink_fails):
             "request_started", "request_finished", "observations_finished",
         ]
         assert events[-1]["decision"] == "HOLD"
-        assert "404" not in json.dumps(events) and "not found" not in json.dumps(events)
+        # The random request ID may itself contain "404"; only the other values are checked.
+        stable = [{k: v for k, v in event.items() if k != "request_id"} for event in events]
+        assert "404" not in json.dumps(stable) and "not found" not in json.dumps(stable)
 
 
 def test_scq_execution_slow_sink_does_not_block_request(scq_guarded_imports, monkeypatch):
