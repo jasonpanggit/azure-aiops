@@ -619,12 +619,12 @@ describe("Architecture Compliance and Security Posture Intelligence", () => {
 
     fireEvent.change(screen.getByLabelText("Exception owner"), { target: { value: "Network CAB" } });
     fireEvent.change(screen.getByLabelText("Risk acceptance reason"), { target: { value: "Temporary migration exception" } });
-    fireEvent.change(screen.getByLabelText("Expires at (00:00 UTC)"), { target: { value: "2026-12-31" } });
+    fireEvent.change(screen.getByLabelText("Expires at (00:00 UTC)"), { target: { value: "2099-12-31" } });
     fireEvent.click(screen.getByRole("button", { name: "Accept selected risk" }));
 
     await waitFor(() => expect(decideException).toHaveBeenCalledWith(expect.objectContaining({
       expected_revision: 1, action: "accept", violationId: "public-sql-1",
-      reason: "Temporary migration exception", expiresAt: "2026-12-31T00:00:00Z",
+      reason: "Temporary migration exception", expiresAt: "2099-12-31T00:00:00Z",
     }), {}));
     expect(await screen.findByText("Accepted risk")).toBeInTheDocument();
     expect(window.localStorage.getItem("aiops.architecture-exceptions.v1")).toBeNull();
