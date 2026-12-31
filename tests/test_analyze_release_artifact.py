@@ -116,7 +116,11 @@ def test_unmeasured_spend_and_groundedness_are_listed_per_case_with_cause() -> N
     ids = _single_domain_ids(3)
     rows = [
         _row(ids[0], spend_usd=None, provider_usage=None),
-        _row(ids[1], groundedness=None, material_claim_coverage=1.0),
+        _row(
+            ids[1], groundedness=None, material_claim_coverage=1.0, spend_usd=None,
+            provider_usage={"input_tokens": 3, "output_tokens": 2, "total_tokens": 5},
+            reported_spend_usd=0.02,
+        ),
         _row(
             ids[2],
             error="HTTP 503: x",
@@ -129,9 +133,13 @@ def test_unmeasured_spend_and_groundedness_are_listed_per_case_with_cause() -> N
     report = _analyze(rows)
 
     measurement = report["measurement_completeness"]
-    assert {m["case_id"]: m["cause"] for m in measurement["missing_spend_cases"]} == {
-        ids[0]: "provider_usage_absent",
-        ids[2]: "error",
+    assert {
+        m["case_id"]: (m["cause"], m["provider_usage_present"], m["reported_spend_usd"])
+        for m in measurement["missing_spend_cases"]
+    } == {
+        ids[0]: ("attempts_not_accounted", False, None),
+        ids[1]: ("attempts_not_accounted", True, 0.02),
+        ids[2]: ("error", False, None),
     }
     assert {m["case_id"]: m["cause"] for m in measurement["missing_groundedness_cases"]} == {
         ids[1]: "claim_support_absent",

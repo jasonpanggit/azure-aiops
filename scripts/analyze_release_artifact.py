@@ -138,7 +138,9 @@ def _cause_for_missing(row: dict[str, Any], measure: str) -> str:
     if row.get("timed_out"):
         return "timed_out"
     if measure == "spend":
-        return "provider_usage_absent" if row.get("provider_usage") is None else "usage_unpriced"
+        # The evaluator leaves case spend unmeasured by design: a response cannot
+        # account for every provider attempt, so neither usage nor pricing clears it.
+        return "attempts_not_accounted"
     if row.get("material_claim_coverage") is not None:
         return "claim_support_absent"
     return "no_claims"
@@ -295,7 +297,12 @@ def analyze(
         r for r in results if case_by_id[r.case_id].disposition not in {"redirect", "excluded"}
     ]
     missing_spend = [
-        {"case_id": r.case_id, "cause": _cause_for_missing(r.__dict__, "spend")}
+        {
+            "case_id": r.case_id,
+            "cause": _cause_for_missing(r.__dict__, "spend"),
+            "provider_usage_present": r.provider_usage is not None,
+            "reported_spend_usd": r.reported_spend_usd,
+        }
         for r in non_static
         if _spend_missing(r.spend_usd)
     ]
