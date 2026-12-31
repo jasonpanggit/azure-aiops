@@ -301,6 +301,8 @@ Plans:
   - The release checks in the "Still open for release" table of the [07, 08 and 12 disposition](archive/unexecuted/03.7-07-08-12-DISPOSITION.md): deployed scale, rollback drill, publication output, probes, scope and telemetry, duplicate writers, independent sign-off, query timing.
   - The intent of [plans 14, 16 and 21](archive/unexecuted/03.7-14-16-21-DISPOSITION.md): release evaluation (the Copilot release stays **HOLD**) and attestation signing.
   - Phase 03.7 UAT 9 (unsigned attestation), UAT 11 (stale Defender findings, accepted for dev only) and UAT 12 (release evaluation).
+  - Phase 03.7 UAT 8 (scheduled publication; the job is parked) and UAT 10 (inventory behaviour while the Fabric capacity is paused; untested).
+  - A guard against a coverage drop before publication: on 2026-12-27 a permission change left 60 of 151 resources visible and the publisher gate passed ([record](phases/03.7-fabric-publication-decoupling-and-query-scale/03.7-PUBLICATION-REFRESH-2026-12-30.md)).
 
 **Plans:** TBD
 **UI hint:** yes
