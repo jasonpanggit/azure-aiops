@@ -80,6 +80,21 @@ def test_the_graph_is_not_called_without_an_exact_resource(question, names):
     assert "fabric_iq_topology" not in {name for name, _ in _planned(question, names)}
 
 
+def test_the_lookup_stays_in_the_callers_scope_and_is_bounded():
+    scopes = []
+
+    class Recording(_Inventory):
+        def list_resources(self, scope, **kwargs):
+            scopes.append(scope)
+            return super().list_resources(scope, **kwargs)
+
+    scope = Scope.from_mapping({"subscription": ["s"]})
+    question = "which subscription providers depend on alpha beta gamma delta epsilon zeta eta theta?"
+
+    assert _inventory_resource(question, Recording(), scope) == ""
+    assert scopes == [scope] * 5
+
+
 def test_a_full_resource_id_needs_no_inventory_lookup():
     resource_id = "/subscriptions/s/resourceGroups/r/providers/a/b/vm1"
 

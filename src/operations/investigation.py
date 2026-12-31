@@ -209,8 +209,10 @@ _NOT_A_NAME = frozenset({
     "relationship", "relationships", "resource", "resources", "show", "tell", "that", "the",
     "their", "there", "this", "to", "topology", "us", "was", "what", "when", "where", "which",
     "who", "why", "with",
+    # These match the type or id of almost every resource.
+    "group", "microsoft", "providers", "region", "resourcegroups", "subscription", "subscriptions",
 })
-_MAX_NAME_LOOKUPS = 12
+_MAX_NAME_LOOKUPS = 5
 
 
 def _inventory_resource(question: str, context: Any, scope: Scope) -> str:
