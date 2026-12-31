@@ -41,6 +41,7 @@ interface ChatTurn {
   claims?: CanonicalSynthesisClaim[];
   threadId?: string;
   threadRevision?: number;
+  unsaved?: boolean;
 }
 
 interface SelectedThread { threadId: string; threadRevision: number }
@@ -147,7 +148,9 @@ function CopilotWorkspace({ scope, pinnedThreadId, pinnedRevision, bookmarkedReq
       });
       if (id !== requestId.current) return;
       const view = toCanonicalInvestigationView(envelope.data);
-      if (envelope.data.request_key !== key || !view.threadId || !/^thr-[a-f0-9]{32}$/.test(view.threadId) || !Number.isSafeInteger(view.threadRevision) || !view.threadRevision || view.threadRevision < 1) {
+      // The compatibility path answers without a receipt or thread, so nothing is retained to confirm.
+      const unsaved = view.fallbackReason === "compatibility_rollout" && !envelope.data.request_key && !view.threadId && !continuation;
+      if (!unsaved && (envelope.data.request_key !== key || !view.threadId || !/^thr-[a-f0-9]{32}$/.test(view.threadId) || !Number.isSafeInteger(view.threadRevision) || !view.threadRevision || view.threadRevision < 1)) {
         throw new Error("The response did not confirm this exact admitted request and retained thread revision. Check its receipt; no result was substituted.");
       }
       if (continuation && (view.threadId !== continuation.threadId || view.threadRevision !== continuation.threadRevision + 1)) {
@@ -159,7 +162,7 @@ function CopilotWorkspace({ scope, pinnedThreadId, pinnedRevision, bookmarkedReq
         )) return;
       }
       if (view.threadId) setLastThreadId(view.threadId);
-      if (continuation) setSelectedThread({ threadId: view.threadId, threadRevision: view.threadRevision });
+      if (continuation && view.threadId && view.threadRevision) setSelectedThread({ threadId: view.threadId, threadRevision: view.threadRevision });
       setAcceptedRequestKey("");
       retryRequest.current = null;
       bookmarkRequest("");
@@ -179,6 +182,7 @@ function CopilotWorkspace({ scope, pinnedThreadId, pinnedRevision, bookmarkedReq
           claims: view.synthesis?.claims ?? [],
           threadId: view.threadId,
           threadRevision: view.threadRevision,
+          unsaved,
         },
       ]);
     } catch (reason) {
@@ -272,6 +276,7 @@ function CopilotWorkspace({ scope, pinnedThreadId, pinnedRevision, bookmarkedReq
                     {!turn.toolCalls?.length && !turn.narration && <p>No matching operational context was found in this scope.</p>}
                   </>
                 )}
+                {turn.unsaved && <p className="copilot-fallback-note">This answer is not saved to history and cannot be continued.</p>}
                 {!turn.error && turn.degraded && turn.degradationNote && (
                   <p className="copilot-fallback-note" role="alert" aria-label="Copilot degradation">
                     {turn.degradationNote}

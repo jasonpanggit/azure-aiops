@@ -51,13 +51,27 @@ def test_admission_completion_and_replay_never_repeat_execution(tmp_path, monkey
     execute.assert_called_once()
 
 
-@pytest.mark.parametrize("unavailable", ["storage", "configuration", "compatibility"])
+def test_compatibility_path_answers_a_keyed_request_without_claiming_a_receipt(tmp_path, monkeypatch):
+    client, _, execute, key, payload = _fixture(tmp_path, monkeypatch)
+    monkeypatch.setattr(copilot, "canonical_orchestration_enabled", lambda **_: False)
+    # A private session id: the compatibility path records turns in a process-wide store.
+    payload = {**payload, "session_id": "compatibility-only"}
+    response = client.post("/api/v1/copilot/investigate", params=PARAMS, headers=_auth(), json=payload)
+    assert response.status_code == 200, response.text
+    data = response.json()["data"]
+    assert data["fallback_reason"] == "compatibility_rollout"
+    assert data["tool_calls"]
+    assert "request_key" not in data
+    assert "thread_id" not in data
+    assert client.get(f"/api/v1/copilot/requests/{key}", params=PARAMS, headers=_auth()).status_code == 404
+    execute.assert_not_called()
+
+
+@pytest.mark.parametrize("unavailable", ["storage", "configuration"])
 def test_admission_unavailable_never_dispatches(tmp_path, monkeypatch, unavailable):
     client, documents, execute, _, payload = _fixture(tmp_path, monkeypatch)
     if unavailable == "configuration":
         monkeypatch.setattr(copilot, "investigation_thread_store", lambda: InvestigationThreadStore())
-    elif unavailable == "compatibility":
-        monkeypatch.setattr(copilot, "canonical_orchestration_enabled", lambda **_: False)
     else:
         monkeypatch.setattr(documents, "create_only", Mock(side_effect=OSError("write failed")))
     response = client.post("/api/v1/copilot/investigate", params=PARAMS, headers=_auth(), json=payload)
