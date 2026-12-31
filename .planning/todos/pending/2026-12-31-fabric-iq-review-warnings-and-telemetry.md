@@ -16,6 +16,9 @@ Deferred by the owner when plan 03.8-40 closed. Both must be done before Phase 0
   caller can tell from `denied` versus `empty` whether a name exists outside their scope; projection results are
   miscounted or not counted; some fallback tests stub a shape that skips the restricted-scope refusal.
 - IN-01: the caller cannot see that a native query failed, and two sequential queries can each take 30 s.
+- Plan 41 follow-up review WR-06: the MCP Data Agent path sends `Authorized scope: {}` for unrestricted users
+  (`runtime.py`), so by the agent's instructions it would fall back every time. Inferred from source; no live client uses
+  this path.
 - The API has `APPLICATIONINSIGHTS_CONNECTION_STRING` but configures no exporter, so no telemetry reaches Application
   Insights. Plan 40 required graph call events there.
 

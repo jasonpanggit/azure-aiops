@@ -165,7 +165,10 @@ function finding(line: string): Finding | null {
     sources: Array.from(new Set(citations.map((item) => (
       [item?.gold_table, item?.as_of && `as of ${item.as_of}`].filter(Boolean).join(", ")
     )).filter(Boolean))),
-    limited: value.degraded === true ? String(value.degraded_reason || "The Data Agent marked this degraded.") : "",
+    // Anything short of an explicit pass is shown as limited.
+    limited: value.scope_ok === true && value.degraded === false
+      ? ""
+      : String(value.degraded_reason || "The Data Agent did not confirm this answer is complete and within scope."),
   };
 }
 

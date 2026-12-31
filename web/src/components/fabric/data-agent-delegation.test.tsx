@@ -393,6 +393,24 @@ describe("Data Agent delegation diagnostic", () => {
       expect(screen.queryByText(/resource_ids/)).not.toBeInTheDocument();
     });
 
+    it("marks a finding the agent did not confirm as in scope", async () => {
+      const result = new Response(
+        JSON.stringify({
+          data: {
+            answer: JSON.stringify({ summary: "vm2 exists.", scope_ok: false, degraded: false }),
+            source: "Fabric Data Agent",
+          },
+          warnings: [warning],
+        }),
+      );
+      Object.defineProperty(result, "url", { value: queryEndpoint });
+      mocks.fetch.mockResolvedValue(result);
+      renderDiagnostic();
+      ask();
+      expect(await screen.findByText("vm2 exists.")).toBeInTheDocument();
+      expect(screen.getByText(/did not confirm this answer is complete and within scope/)).toBeInTheDocument();
+    });
+
     it("cannot send a blank question", () => {
       renderDiagnostic();
       expect(screen.getByRole("button", { name: "Ask Data Agent" })).toBeDisabled();
