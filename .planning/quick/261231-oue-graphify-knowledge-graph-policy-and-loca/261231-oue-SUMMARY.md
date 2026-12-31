@@ -27,4 +27,4 @@ session-start hook refreshes the index. The index is local and git-ignored; the 
 - `graphify update .`: built in 53 s, 36,326 nodes.
 - `tests/test_identifying_values_guard.py`, `tests/test_aiops_hooks.py`, `tests/test_gsd_instruction_block.py` pass;
   `scripts/reconcile_gsd_block.py` exits 0.
-- Independent review (`261231-oue-REVIEW.md`): the first pass's three info findings are fixed in the instructions.
+- Independent review (`261231-oue-REVIEW.md`): findings from earlier passes are fixed.

@@ -156,10 +156,12 @@ Commands work best with exact names, so find the name with a quick search when u
 - The index is local and git-ignored (`graphify-out/`); `.graphifyignore` sets its scope. `.github/hooks/graphify.json`
   refreshes it in the background at session start. Also run `graphify update .` (parses code only, no model calls, about
   a minute) when each plan or quick task closes, after merging or rebasing `main`, and before relying on it for code
-  changed since the last refresh. `node .github/gsd-core/bin/gsd-tools.cjs graphify status` shows commits behind.
+  changed since the last refresh. GSD's `graphify status` can report the index as behind after a refresh that found no
+  structural change, so refresh rather than rely on it.
 - GSD's graphify support is enabled in `.planning/config.json`, so its planner and researcher read the same index.
-- Refresh only with `graphify update .`. Do not run the skill's `/graphify` or `/graphify --update` builds without the
-  owner asking: they can dispatch model subagents.
+- Refresh only with `graphify update .`. Do not run GSD's `graphify build` (it writes a second copy under
+  `.planning/graphs/`), or the skill's `/graphify` or `/graphify --update` builds, without the owner asking: the skill
+  builds can dispatch model subagents.
 - The skill and the `graphify` command are installed per user, not in this repository. If either is unavailable, say so
   and use the other or code search.
 
