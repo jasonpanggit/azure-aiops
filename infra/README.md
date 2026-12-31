@@ -72,9 +72,16 @@ The registry is created empty, so the container apps have nothing to pull on a
 first apply. Deployment is therefore three steps.
 
 ```bash
+# 0. Terraform state is a local file outside every checkout; see
+# docs/runbooks/terraform-local-state.md (copy existing state there first).
+install -d -m 700 "$HOME/.aiops/terraform/dev"
+export AIOPS_TF_STATE_PATH="$HOME/.aiops/terraform/dev/terraform.tfstate"
+
 # 1. Provision the platform. Apps start on a placeholder image.
 # The empty-snapshot flags are only for a verified new API; an existing API
 # imports its live environment instead (see below).
+# AIOPS_TF_BOOTSTRAP_EMPTY_STATE=1 is only for a genuine first deployment.
+AIOPS_TF_BOOTSTRAP_EMPTY_STATE=1 \
 AIOPS_DEFER_CATALOG_PUBLICATION=true ./infra/scripts/deploy.sh apply \
   '-var=api_live_environment=[]' -var=allow_empty_api_environment=true
 # Only if enable_fabric=true: bind config and publish the Fabric baseline.
