@@ -174,7 +174,7 @@ def test_parse_keeps_direction_versions_and_neighbour_subscription() -> None:
 def _adapter(monkeypatch: pytest.MonkeyPatch, graph_flag: bool = True) -> tuple[Any, list[dict[str, Any]]]:
     calls: list[dict[str, Any]] = []
     service = SimpleNamespace(
-        ontology_query=lambda question, entity: {"entities": [], "freshness": "runtime"}
+        ontology_query=lambda question, entity, exact: {"entities": [], "freshness": "runtime"}
     )
     runtime = SimpleNamespace(
         config=SimpleNamespace(auth=object(), workspace_id=_WORKSPACE), service=service

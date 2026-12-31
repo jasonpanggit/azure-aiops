@@ -31,6 +31,7 @@ from __future__ import annotations
 import inspect
 import logging
 import os
+import re
 import threading
 import time
 from collections import Counter, OrderedDict
@@ -123,6 +124,10 @@ def _extract_quoted_or_capitalized(question: str) -> str:
     quoted = re.findall(r"[\"“]([^\"”]{2,80})[\"”]", question)
     if quoted:
         return quoted[0].strip()
+    # "," also ends a capitalized run, so a dropped word never joins its neighbours.
+    question = _WORD.sub(
+        lambda match: "," if _is_descriptive(match[0].rstrip(".-")) else match[0], question
+    )
     stopwords = {
         "cve",
         "kb",
@@ -143,7 +148,10 @@ def _extract_quoted_or_capitalized(question: str) -> str:
     }
     capitalized = re.findall(r"\b([A-Z][A-Za-z0-9_-]*(?:\s+[A-Z][A-Za-z0-9_-]*)*)\b", question)
     # A leading command word ("Show Retail Banking") is never part of the subject.
-    command_words = {"show", "list", "give", "tell", "find", "me"}
+    command_words = {
+        "show", "list", "give", "tell", "find", "me", "please", "describe", "explain",
+        "get", "display", "identify", "summarize", "summarise", "check", "provide",
+    }
     trimmed: list[str] = []
     for run in capitalized:
         words = run.split()
@@ -162,27 +170,58 @@ def _extract_quoted_or_capitalized(question: str) -> str:
     return ""
 
 
-def _named_resource(question: str) -> str:
-    """Return the first resource-like name, in any letter case, else ``""``.
+_WORD = re.compile(r"(?<![\w.-])[A-Za-z][\w.-]*")
+# Protocol and version strings, and hyphenated English, describe a resource
+# rather than name one.
+_VERSION = re.compile(
+    r"v\d+(\.\d+)*|[a-z]+-?v?\d+(\.\d+)+|"
+    r"(tls|ssl|https?|ipv|oauth|smb|nfs|sha|aes|x)-?v?\d+|e2e",
+    flags=re.IGNORECASE,
+)
+_ADJECTIVE = re.compile(
+    r"on-prem(ises)?|read-only|.*-(of|to)-.*|"
+    r"(cross|multi|non|third|first|single|well|high|low|real|self|auto|long|short)-.*|"
+    r".*-(party|critical|facing|level|based|time|side|specific|managed|related|wide|grade)",
+    flags=re.IGNORECASE,
+)
 
-    A resource id, or a word carrying a digit, hyphen or underscore. Advisory
-    ids, severity tiers and common hyphenated English are not resource names.
+
+def _is_descriptive(word: str) -> bool:
+    if _VERSION.fullmatch(word):
+        return True
+    return not any(char.isdigit() for char in word) and bool(_ADJECTIVE.fullmatch(word))
+
+
+def _named_resource(question: str) -> str:
+    """Return a resource-like name, in any letter case, else ``""``.
+
+    A resource id, else a word carrying a digit, else one joined by a hyphen or
+    underscore. Advisory ids, severity tiers, versions and hyphenated
+    adjectives are not resource names.
     """
     import re
 
     resource_id = re.search(r"/subscriptions/[^\s\"'?,]+", question, flags=re.IGNORECASE)
     if resource_id:
         return resource_id.group(0).rstrip(".")
-    not_names = re.compile(
-        r"(cve|kb|inc)-?\d.*|(tier|sev|p)-?\d|on-prem(ises)?|end-to-end|read-only|"
-        r"(cross|multi|non)-.*|.*-(critical|facing|level|based)",
-        flags=re.IGNORECASE,
-    )
-    for word in re.findall(r"(?<![\w.-])[A-Za-z][\w.-]*", question):
-        word = word.rstrip(".-")
-        if re.search(r"[\d_-]", word) and not not_names.fullmatch(word):
+    identifiers = re.compile(r"(cve|kb|inc)-?\d.*|(tier|sev|p)-?\d", flags=re.IGNORECASE)
+    joined = ""
+    for match in _WORD.finditer(question):
+        word = match[0].rstrip(".-")
+        if identifiers.fullmatch(word) or _is_descriptive(word):
+            continue
+        if re.search(r"\d", word):
             return word
-    return ""
+        # "open-source components": a hyphenated word before a plural noun
+        # is an adjective.
+        plural = re.match(
+            r"\s+(services|dependencies|components|resources|systems|applications|apps)\b",
+            question[match.end():],
+            flags=re.IGNORECASE,
+        )
+        if not joined and re.search(r"[_-]", word) and not plural:
+            joined = word
+    return joined
 
 
 def _plan(question: str) -> list[tuple[str, dict[str, Any]]]:

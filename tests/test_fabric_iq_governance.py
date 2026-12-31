@@ -66,7 +66,7 @@ def test_settings_switches_apply_without_reloading_and_fail_closed(
 ) -> None:
     runtime = SimpleNamespace(
         config=SimpleNamespace(auth=object(), workspace_id="workspace-id"),
-        service=SimpleNamespace(ontology_query=lambda question, entity: {"items": [entity]}),
+        service=SimpleNamespace(ontology_query=lambda question, entity, exact: {"items": [entity]}),
     )
     monkeypatch.setenv("AIOPS_HOME", str(tmp_path))
     monkeypatch.setattr(api_runtime, "_fabric_runtime_from_environment", lambda: runtime)
@@ -277,7 +277,7 @@ def test_unavailable_data_agent_falls_back_to_the_named_projection(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     service = SimpleNamespace(
-        ontology_query=lambda question, entity: {
+        ontology_query=lambda question, entity, exact: {
             "entities": [{"resource_id": "/subscriptions/sub-a/x"}],
             "freshness": "runtime",
         }

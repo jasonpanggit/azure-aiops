@@ -67,6 +67,19 @@ def test_compatibility_path_answers_a_keyed_request_without_claiming_a_receipt(t
     execute.assert_not_called()
 
 
+def test_compatibility_path_refuses_a_continuation_before_any_tool_runs(tmp_path, monkeypatch):
+    client, _, execute, _, payload = _fixture(tmp_path, monkeypatch)
+    monkeypatch.setattr(copilot, "canonical_orchestration_enabled", lambda **_: False)
+    investigate = Mock()
+    monkeypatch.setattr(copilot, "run_investigation", investigate)
+    payload = {**payload, "thread_id": f"thr-{'b' * 32}", "expected_thread_revision": 1}
+    response = client.post("/api/v1/copilot/investigate", params=PARAMS, headers=_auth(), json=payload)
+    assert response.status_code == 503, response.text
+    assert "requires canonical orchestration" in response.text
+    investigate.assert_not_called()
+    execute.assert_not_called()
+
+
 @pytest.mark.parametrize("unavailable", ["storage", "configuration"])
 def test_admission_unavailable_never_dispatches(tmp_path, monkeypatch, unavailable):
     client, documents, execute, _, payload = _fixture(tmp_path, monkeypatch)

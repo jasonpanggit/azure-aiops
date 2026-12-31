@@ -29,7 +29,7 @@ def _adapter(monkeypatch, *, data_agent: bool = False, service: object = None):
         entities = EntityBuilder().build([resource()], "run-1")
         query = OntologyQueryService(entities, RelationshipBuilder().build(entities, "run-1"))
         service = SimpleNamespace(
-            ontology_query=lambda question, *, entity="": query.answer(question, entity=entity),
+            ontology_query=query.answer,
             semantic_version=lambda: "semantic-1",
         )
     runtime = SimpleNamespace(
@@ -77,6 +77,59 @@ def test_projection_withholds_rows_the_scope_cannot_be_checked_against(monkeypat
     assert result.data is None
 
 
+def _vm(name: str, group: str = "rg") -> dict[str, object]:
+    resource_id = f"/subscriptions/sub-1/resourcegroups/{group}/providers/microsoft.compute/virtualmachines/{name}"
+    payload = json.loads(str(resource()["payload_json"]))
+    payload |= {"id": resource_id, "name": name, "resourceGroup": group}
+    return resource(resource_id=resource_id, name=name, payload_json=json.dumps(payload))
+
+
+def _estate(*rows: dict[str, object]) -> object:
+    entities = EntityBuilder().build(list(rows), "run-1")
+    query = OntologyQueryService(entities, RelationshipBuilder().build(entities, "run-1"))
+    return SimpleNamespace(ontology_query=query.answer, semantic_version=lambda: "semantic-1")
+
+
+@pytest.mark.parametrize("subject", ["vm1", "vm"])
+def test_projection_never_answers_for_a_partial_name(monkeypatch, subject) -> None:
+    adapter, _ = _adapter(monkeypatch, service=_estate(_vm("vm10")))
+
+    result = adapter.run("topology", {"subject": subject}, Scope.unrestricted())
+
+    assert result.status == STATUS_EMPTY, result.data
+
+
+@pytest.mark.parametrize("subject", ["VM10", _vm("vm10")["resource_id"].upper()])
+def test_projection_answers_for_an_exact_name_or_id(monkeypatch, subject) -> None:
+    adapter, _ = _adapter(monkeypatch, service=_estate(_vm("vm10")))
+
+    result = adapter.run("topology", {"subject": subject}, Scope.unrestricted())
+
+    assert result.status == STATUS_OK, result.warning
+
+
+def test_projection_does_not_merge_resources_sharing_a_name(monkeypatch) -> None:
+    adapter, _ = _adapter(monkeypatch, service=_estate(_vm("vm1", "a"), _vm("vm1", "b")))
+
+    result = adapter.run("topology", {"subject": "vm1"}, Scope.unrestricted())
+
+    assert result.status == STATUS_UNAVAILABLE
+    assert "more than one resource" in result.warning
+
+
+@pytest.mark.parametrize("dimension", ["subscription", "region"])
+def test_scoped_answer_does_not_reveal_out_of_scope_data(monkeypatch, dimension) -> None:
+    scope = Scope.from_mapping({dimension: ["elsewhere"]})
+    outcomes = []
+    for rows in ([_vm("vm10")], [_vm("vm1")], [_vm("vm1", "a"), _vm("vm1", "b")]):
+        adapter, _ = _adapter(monkeypatch, service=_estate(*rows))
+        result = adapter.run("topology", {"subject": "vm1"}, scope)
+        outcomes.append((result.status, result.warning, result.data))
+
+    assert outcomes[0][0] == STATUS_UNAVAILABLE
+    assert outcomes[1:] == outcomes[:1] * 2
+
+
 def _finding(**overrides: object) -> dict[str, object]:
     return {
         "finding_id": "f-1",
@@ -91,7 +144,7 @@ def _finding(**overrides: object) -> dict[str, object]:
 
 
 def test_unenforceable_scope_never_calls_the_data_agent(monkeypatch) -> None:
-    service = SimpleNamespace(ontology_query=lambda question, entity: {"answer": entity})
+    service = SimpleNamespace(ontology_query=lambda question, **kwargs: {"answer": kwargs["entity"]})
     adapter, metrics = _adapter(monkeypatch, data_agent=True, service=service)
     calls: list[object] = []
 
@@ -109,7 +162,7 @@ def test_unenforceable_scope_never_calls_the_data_agent(monkeypatch) -> None:
 
 def test_degraded_in_scope_finding_falls_back_instead_of_denying(monkeypatch) -> None:
     service = SimpleNamespace(
-        ontology_query=lambda question, entity: {"answer": entity},
+        ontology_query=lambda question, **kwargs: {"answer": kwargs["entity"]},
         semantic_version=lambda: "semantic-1",
     )
     adapter, metrics = _adapter(monkeypatch, data_agent=True, service=service)
@@ -128,7 +181,7 @@ def test_degraded_in_scope_finding_falls_back_instead_of_denying(monkeypatch) ->
 
 
 def test_native_failure_is_recorded_when_the_projection_also_fails(monkeypatch) -> None:
-    def broken(question, entity):
+    def broken(question, **_kwargs):
         raise RuntimeError("ontology unreadable")
 
     service = SimpleNamespace(ontology_query=broken, semantic_version=lambda: "semantic-1")

@@ -27,7 +27,39 @@ def test_graph_question_about_a_named_resource_calls_the_graph(question, name):
     assert len(plan) <= MAX_TOOL_CALLS
 
 
-@pytest.mark.parametrize("command", ["Show", "List", "Give", "Tell", "Find"])
+@pytest.mark.parametrize(
+    "question",
+    [
+        "what third-party services does vm1 depend on?",
+        "what are the single-points-of-failure dependencies of vm1?",
+        "what depends on TLS1.2 for vm1?",
+        "Third-party dependencies of vm1",
+        "which high-availability open-source components does vm1 depend on?",
+        "Please show the dependencies of vm1",
+        "Describe the dependencies of vm1",
+        "Explain what vm1 depends on",
+        "Get the dependencies of vm1",
+        "Display the dependencies of vm1",
+    ],
+)
+def test_only_the_resource_name_becomes_a_subject(question):
+    subjects = {args["subject"] for _, args in _plan(question) if "subject" in args}
+
+    assert subjects == {"vm1"}
+
+
+@pytest.mark.parametrize(
+    "question",
+    ["what third-party services depend on us?", "which single-points-of-failure depend on TLS1.2?"],
+)
+def test_descriptive_words_alone_do_not_call_the_graph(question):
+    assert not any("subject" in args for _, args in _plan(question))
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["Show", "List", "Give", "Tell", "Find", "Please", "Describe", "Explain", "Get", "Display"],
+)
 def test_command_words_are_never_the_subject(command):
     assert _extract_quoted_or_capitalized(f"{command} dependencies of vm1") == ""
     assert _extract_quoted_or_capitalized(f"{command} Payroll") == "Payroll"

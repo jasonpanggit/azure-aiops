@@ -3269,7 +3269,15 @@ def _load_fabric_iq_adapter() -> FabricIQToolAdapter | None:
         question = _PROJECTION_QUESTIONS.get(kind)
         if question is None:
             raise LookupError(f"the ontology projection does not serve {kind} context")
-        result = runtime.service.ontology_query(question, entity=subject)
+        # One message for every restricted-scope refusal, so it cannot reveal
+        # whether out-of-scope data exists.
+        withheld = "the ontology projection cannot show these results within the authorized scope"
+        try:
+            result = runtime.service.ontology_query(question, entity=subject, exact=True)
+        except LookupError:
+            if scope.is_unrestricted():
+                raise
+            raise LookupError(withheld) from None
         if not isinstance(result, dict):
             raise TypeError("Ontology enrichment returned an invalid result")
         freshness = str(result.get("freshness") or "runtime")
@@ -3281,10 +3289,8 @@ def _load_fabric_iq_adapter() -> FabricIQToolAdapter | None:
                 row for row in items
                 if scope.is_unrestricted() or scope.matches(scope_attributes(row))
             ]
-            if items and not visible:
-                raise LookupError(
-                    "the ontology projection cannot show these results within the authorized scope"
-                )
+            if not visible and not scope.is_unrestricted():
+                raise LookupError(withheld)
             result = {**result, "items": visible, "count": len(visible), "returned": len(visible)} if visible else {}
         return {
             "data": result,

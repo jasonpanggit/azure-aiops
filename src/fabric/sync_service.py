@@ -2371,12 +2371,14 @@ class FabricSyncService:
                     retry_exc.add_note(_ONELAKE_UNAVAILABLE_HINT)
                 raise
 
-    def ontology_query(self, question: str, *, entity: str = "") -> dict[str, Any]:
+    def ontology_query(
+        self, question: str, *, entity: str = "", exact: bool = False
+    ) -> dict[str, Any]:
         from ontology.graph_queries import OntologyQueryService
 
         entities, relationships = self._read_authoritative_ontology()
         return OntologyQueryService(entities, relationships).answer(
-            question, entity=entity
+            question, entity=entity, exact=exact
         )
 
     def ontology_health(self) -> dict[str, Any]:

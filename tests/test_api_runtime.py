@@ -2353,7 +2353,7 @@ def test_hybrid_remediation_provider_serializes_concurrent_callers_for_same_key(
 
 def test_configured_fabric_iq_loader_returns_governed_adapter(monkeypatch):
     class FakeService:
-        def ontology_query(self, question, *, entity=""):
+        def ontology_query(self, question, *, entity="", exact=False):
             return {"answer": question, "entity": entity}
 
     class FakeRuntime:

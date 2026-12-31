@@ -11,9 +11,14 @@ key-files:
     - src/api/routers/copilot.py
     - src/api/runtime.py
     - src/operations/investigation.py
+    - src/ontology/graph_queries.py
+    - src/fabric/sync_service.py
     - web/src/app/copilot/page.tsx
     - web/src/app/copilot/page.test.tsx
     - tests/test_api_copilot_requests.py
+    - tests/test_api_runtime.py
+    - tests/test_fabric_iq_governance.py
+    - tests/test_fabric_iq_graph_query.py
   created:
     - tests/test_copilot_named_resource_plan.py
     - tests/test_fabric_iq_projection_fallback.py
