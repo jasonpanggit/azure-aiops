@@ -937,7 +937,7 @@ The [delivery reconciliation](phases/03.7-fabric-publication-decoupling-and-quer
 - [x] 03.8-01-PLAN.md
 - [x] 03.8-15-PLAN.md
 - [x] 03.8-40-PLAN.md
-- [ ] 03.8-41-PLAN.md
+- [x] 03.8-41-PLAN.md
 - [ ] 03.8-42-PLAN.md
 - [ ] 03.8-43-PLAN.md
 
