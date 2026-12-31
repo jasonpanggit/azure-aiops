@@ -1,7 +1,7 @@
 {
   "reviewer": "gsd-code-reviewer",
-  "agent_id": "1e408c0f-53bb-4e9d-8ef7-9b47be9923f0",
-  "review": "c74923cfe5bdd83bfd0cf35afbe10516475b06b4",
+  "agent_id": "9392ef06-1bba-4347-ba2d-4df089d4f475",
+  "review": "fe0a007c4ee969d7fecbcf8ebf942c8ad55bc04c",
   "files": {
     "web/src/app/copilot/page.test.tsx": "0e5dd69ed0744aca0b525cc403781fd3785c674d",
     "web/src/app/copilot/page.tsx": "9747f0f4cedb31f356c0f70a951736ffb0ea2938",
@@ -14,7 +14,7 @@
     "tests/test_fabric_iq_graph_query.py": "0ea021a86c47aebf69581dc4fb8db6a5ea506b41",
     "src/api/runtime.py": "fce3140b2dfe686d02acb511e6eb2e3c5504056b",
     "tests/test_fabric_iq_projection_fallback.py": "bcf436a04de438adca0bb6375d801b4e5f5aef9b",
-    "src/operations/investigation.py": "8cb91809dcc4eaa380edf2e26fe082a7445e2256",
-    "tests/test_copilot_named_resource_plan.py": "0ee8b5b84e83eacc74f52410906dbc576368915a"
+    "src/operations/investigation.py": "ac7bb73e44e90a8b03fb849db4c723946e855beb",
+    "tests/test_copilot_named_resource_plan.py": "3bc61c9f03f74c35b4f0caef8178a83a1861512e"
   }
 }
