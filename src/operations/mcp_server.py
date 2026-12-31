@@ -44,10 +44,8 @@ REVIEWED_TOOLS = tuple(
     )
 )
 _LEGACY_REVIEWED_TOOLS = _SPECIALIST_MANIFEST.legacy_operations_mcp_tools
-_AUDIT_CORRELATION = re.compile(
-    r"(?:[0-9a-fA-F]{32}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-"
-    r"[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})"
-)
+# The same rule as the API's x-correlation-id (api.app._CORRELATION_ID), so records stay joinable.
+_AUDIT_CORRELATION = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{7,127}")
 
 
 class MCPRequest(BaseModel):
