@@ -5,6 +5,23 @@ on amd64 inside Azure Container Registry. That is the right default and is
 usually the fastest option (~90-150s per image with a warm layer cache).
 These are illustrative warm-cache timings, not a release SLA.
 
+## Building only what changed
+
+`--only` takes any of `api`, `web`, `mcp-server` and `azure-mcp`, separated by
+commas. It builds those images, records their digests in `terraform.tfvars`
+(leaving `image_tag` alone) and prints the matching `deploy.sh apply -target=...`
+command:
+
+```bash
+./infra/scripts/build-and-push.sh my-fix --only web
+```
+
+It cannot be combined with `--deploy`, `--api-authorization-release` or a
+reviewed source build, and it needs `terraform.tfvars` and a new tag. Jobs that
+share the API image move only on a full `deploy.sh apply`. A full build moves a
+recorded `web_image_digest` forward and releases the MCP digests `--only` pinned
+(marked `# --only`); MCP digests you set yourself are left alone.
+
 ## Bounded parallel builds
 
 Full application builds submit two independent images at a time in ACR.
