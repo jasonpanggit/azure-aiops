@@ -39,6 +39,11 @@ unqualified `status: passed` verification; none has one today, and no waiver
 covers the final gate. Live 03.8 steps need a separately authorized, scoped and
 signed owner exception per verb and saved plan. See the 03.8 entry in `ROADMAP.md`.
 
+**Phase 03.8 dev closure decision (2026-12-31):** close for dev with the native graph
+and the Data Agent under user sign-in. The 37 unexecuted plans were replaced by slices
+S1-S5 and archived; this replaces the two paragraphs above for dev slices that change no
+cloud infrastructure. See [03.8 context](phases/03.8-native-fabric-iq-adoption/03.8-CONTEXT.md).
+
 **Stale Exposure findings (2026-12-29):** the owner accepted UAT 11 for dev and
 archived 03.7 plans 17, 18, 22, 23 and 24. 121 of 29,525 open image findings were
 stale, and 1,532 reported findings were not yet published because the publication

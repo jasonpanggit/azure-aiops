@@ -930,7 +930,9 @@ The [delivery reconciliation](phases/03.7-fabric-publication-decoupling-and-quer
 **Goal:** Convert the existing Fabric IQ-ready ontology, Data Agent items, and governed specialist tools into measured native Fabric IQ consumption for topology/blast-radius and policy context, while preserving inventory authority and deterministic fallback.
 **Requirements:** FIQ-01, FIQ-02, FIQ-03, FIQ-04
 **Depends on:** Phase 03.7, Phase 11, Phase 13
-**Plans:** 39 plans; 2 have summaries (03.8-01 and 03.8-15, offline only) and 37 do not. No VERIFICATION file exists; nothing in this phase is accepted.
+**Plans:** 03.8-01 and 03.8-15 are executed (offline only). The other 37 were replaced by slices S1-S5 and [archived](archive/unexecuted/03.8-02-39-DISPOSITION.md) on 2026-12-31; plans for the remaining slices (S2 enablement, S4, S3 and S5) are not written yet. No VERIFICATION file exists; nothing in this phase is accepted.
+
+**Dev closure decision (owner, 2026-12-31):** close for dev with the native graph and the Data Agent under user sign-in, measured, with switches on the Settings page. The observation windows, two-reviewer adjudication and the final gate stay unmet. This supersedes the final-gate and per-plan approval wording below for dev slices that change no cloud infrastructure; every live step still needs the owner's explicit authorization.
 
 Status: the planning history was recovered from an earlier working branch (recovery batch R-01) and is imported under `.planning/phases/03.8-native-fabric-iq-adoption/`. On 2026-12-24 the owner amended Plan 01 to start 03.8 **offline only** while 03.7 is set aside for dev and Phases 11 and 13 are not closed (see `03.8-01-PLAN.md`, `owner_amendment`). That amendment authorizes tests, the validator and the schema registry; it creates no dependency receipt and authorizes no cloud, Azure, Fabric, Foundry or Entra mutation. The prerequisite verifier hashes the summary and verification files of this phase and, for live evidence, the plan file of each summarized plan, so these files must not be edited casually.
 
