@@ -23,4 +23,4 @@ unchanged.
 
 - `tests/test_ci_backend_shards.py` and the two memory tests pass locally; ruff passes.
 - Independent review (`261231-m4t-REVIEW.md`): clean. The twelve shards plus `dedicated` cover every case exactly once.
-- CI time: not yet measured; the pull request run is the measurement.
+- CI time: 9.9 minutes end to end on the pull request (run 52916259331, success), against 14 before.
