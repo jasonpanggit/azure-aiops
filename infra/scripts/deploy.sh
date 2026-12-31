@@ -1025,11 +1025,15 @@ capture_apim_snapshot() {
 # confirm what is actually running matches the tag that was just deployed.
 report_running_images() {
   command -v az >/dev/null 2>&1 || return 0
-  local tfvars="${tf_dir}/terraform.tfvars" expected expected_digest expected_web_digest rg
+  local tfvars="${tf_dir}/terraform.tfvars" expected rg name_
+  local -a pinned=()
   [[ -f "${tfvars}" ]] || return 0
   expected="$(awk -F'=' '/^[ \t]*image_tag[ \t]*=/ {gsub(/[ \t"]/,"",$2); print $2}' "${tfvars}" | tail -1)"
-  expected_digest="$(awk -F'=' '/^[ \t]*api_image_digest[ \t]*=/ {gsub(/[ \t"]/,"",$2); print $2}' "${tfvars}" | tail -1)"
-  expected_web_digest="$(awk -F'=' '/^[ \t]*web_image_digest[ \t]*=/ {gsub(/[ \t"]/,"",$2); print $2}' "${tfvars}" | tail -1)"
+  # An app may be pinned to a digest instead of the tag.
+  for name_ in api web mcp_server azure_mcp; do
+    name_="$(awk -F'=' -v key="${name_}_image_digest" '$1 ~ "^[ \t]*" key "[ \t]*$" {sub(/#.*/,"",$2); gsub(/[ \t"]/,"",$2); print $2}' "${tfvars}" | tail -1)"
+    [[ -z "${name_}" ]] || pinned+=("@${name_}")
+  done
   [[ -n "${expected}" ]] || return 0
   rg="$(terraform output -raw resource_group_name 2>/dev/null || true)"
   [[ -n "${rg}" ]] || return 0
@@ -1040,13 +1044,17 @@ report_running_images() {
   # A Container Apps rollout takes roughly a minute to activate, so poll
   # rather than reading once -- checking immediately after apply would report
   # drift on every single successful deploy.
-  local attempt drift=1 report=""
+  local attempt drift=1 report="" suffix matched
   for attempt in $(seq 1 20); do
     drift=0
     report=""
     while IFS=$'\t' read -r name image; do
       [[ -n "${name}" ]] || continue
-      if [[ "${image}" == *":${expected}" || ( -n "${expected_digest}" && "${image}" == *"@${expected_digest}" ) || ( -n "${expected_web_digest}" && "${image}" == *"@${expected_web_digest}" ) ]]; then
+      matched=0
+      for suffix in ":${expected}" ${pinned[@]+"${pinned[@]}"}; do
+        [[ "${image}" != *"${suffix}" ]] || matched=1
+      done
+      if [[ "${matched}" -eq 1 ]]; then
         report+="  ok    ${name} -> ${image##*/}"$'\n'
       else
         report+="  DRIFT ${name} -> ${image##*/}"$'\n'

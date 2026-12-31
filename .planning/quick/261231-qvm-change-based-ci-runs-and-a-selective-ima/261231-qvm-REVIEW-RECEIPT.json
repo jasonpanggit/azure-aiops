@@ -1,0 +1,16 @@
+{
+  "reviewer": "gsd-code-reviewer",
+  "agent_id": "0beda8c7-125f-4334-95bd-d3955dbf7804",
+  "review": "987e23b7d697e076b4e2534ca3e9bb12621bebeb",
+  "files": {
+    ".github/workflows/ci.yml": "d5aaec053d4bc2cb3c22b0ea50979c0b88890199",
+    "infra/scripts/README-local-builds.md": "3d9159cf709ad4294d08ecf3a6fce0802af4bcca",
+    "infra/scripts/deploy.sh": "6e96bfa101afaad2b82bca025fc2eb8644b1cdb0",
+    "scripts/ci_scope.py": "d4b26f2456c4af077c7c116d4a16683f533bfa47",
+    "tests/test_ci_scope.py": "94b5c400f3d0e3972e1ccca5513c7b2c60756237",
+    "tests/test_deploy_drift_check.py": "bba94a537ba98545163252981e7168f45034f2ff",
+    "infra/scripts/build-and-push.sh": "fa71a0fcf6814b63781a570d6807989860ff8a3f",
+    "tests/test_parallel_image_builds.py": "70b0dd3eb7b88d928172e4bcfe5bad883feca29a",
+    "web/src/components/GovernanceSettingsEditor.tsx": "a90bb94f2dde28843cd6e81bcb26b698f2ef98df"
+  }
+}

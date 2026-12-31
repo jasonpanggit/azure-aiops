@@ -4,10 +4,10 @@ milestone: v1.0
 current_plan: Phase 4 milestone target; Phase 03.7 dev work closed, release gates open
 status: in_progress
 stopped_at: Phase 4 context captured; offline implementation authorized after verified Git integration. Phase 3 remains human_needed for live UAT.
-last_updated: "2026-12-31T12:51:31.079Z"
+last_updated: "2026-12-31T13:35:39.597Z"
 last_activity: 2026-12-31
 last_activity_desc: "Completed quick task 260920-f9f: required-first provider startup ordering with fail-closed readiness"
-state_head: 9961ef68df66719787be93f7b0d8e674995f6a4d
+state_head: 8c61cfeff6537ad3ffaf51571f720da9729a200c
 progress:
   total_phases: 24
   completed_phases: 11
@@ -296,6 +296,7 @@ No native Fabric definition, schedule, active pointer or gate was changed.
 | 261231-p7c | Record product and design context and require the impeccable skill for UI work | 2026-12-31 | f8cbc981f | complete | [261231-p7c-impeccable-ui-design-policy](./quick/261231-p7c-impeccable-ui-design-policy/) |
 | 13 | Say on the Settings page that Data Agent grounding is not working yet | 2026-12-31 | bc3592b9c | — | — |
 | 261231-q9r | Copilot answers keyed questions, uses the graph for inventory resources, and the projection fallback looks up the subject | 2026-12-31 | 9961ef68d | complete | [261231-q9r-copilot-answers-and-uses-the-graph-fabri](./quick/261231-q9r-copilot-answers-and-uses-the-graph-fabri/) |
+| 261231-qvm | Narrow pull request CI to what changed and add build-and-push --only | 2026-12-31 | 8c61cfeff | — | [261231-qvm-change-based-ci-runs-and-a-selective-ima](./quick/261231-qvm-change-based-ci-runs-and-a-selective-ima/) |
 
 Last activity: 2026-12-31 - Completed quick task 261231-mlc: Fabric IQ switches moved to Settings, CR-02 and WR-06 fixed (offline; not deployed)
 

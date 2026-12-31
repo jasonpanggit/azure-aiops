@@ -8,6 +8,10 @@
 #   ./infra/scripts/build-and-push.sh my-fix          # explicit tag
 #   ./infra/scripts/build-and-push.sh my-fix --deploy # build, push, apply
 #   ./infra/scripts/build-and-push.sh my-fix --api-authorization-release
+#   ./infra/scripts/build-and-push.sh my-fix --only web      # any of api,web,mcp-server,azure-mcp
+#
+# --only builds just those images, records their digests (not image_tag) and
+# prints the matching targeted deploy command. It cannot be combined with --deploy.
 #
 # The registry name is read from Terraform state, so this must run after a
 # successful apply.
@@ -72,8 +76,17 @@ fi
 deploy_after=0
 authorization_release=0
 tag=""
+only=""
+only_given=0
+only_value_expected=0
 for arg in "$@"; do
+  if [[ "${only_value_expected}" -eq 1 ]]; then only="${arg}"; only_value_expected=0; continue; fi
   case "${arg}" in
+    --only|--only=*)
+      if [[ "${only_given}" -eq 1 ]]; then echo "build-and-push: give --only once, as a comma-separated list." >&2; exit 2; fi
+      only_given=1
+      if [[ "${arg}" == "--only" ]]; then only_value_expected=1; else only="${arg#--only=}"; fi
+      ;;
     --deploy) deploy_after=1 ;;
     --api-authorization-release) authorization_release=1 ;;
     --default-promotion) echo "build-and-push: --default-promotion was retired with the Copilot authorization gate." >&2; exit 2 ;;
@@ -85,6 +98,47 @@ for arg in "$@"; do
 done
 
 source_manifest="${AIOPS_BUILD_SOURCE_MANIFEST:-}"
+
+all_images=(aiops-api aiops-web mcp-server azure-mcp)
+selected_images=("${all_images[@]}")
+if [[ "${only_given}" -eq 1 ]]; then
+  if [[ -z "${only}" ]]; then
+    echo "build-and-push: --only needs a list of api, web, mcp-server or azure-mcp." >&2
+    exit 2
+  fi
+  if [[ "${deploy_after}" -eq 1 || "${authorization_release}" -eq 1 || -n "${source_manifest}" ]]; then
+    echo "build-and-push: --only cannot be combined with --deploy, an API authorization release or a reviewed source build." >&2
+    exit 2
+  fi
+  # A tag that is an image name is almost always a list split by a space.
+  case "${tag}" in
+    api|web|mcp-server|azure-mcp)
+      echo "build-and-push: ${tag} is an image name, not a tag; separate --only images with commas." >&2
+      exit 2
+      ;;
+  esac
+  # Only terraform.tfvars carries the digests of a partial build to the deploy.
+  if [[ ! -f "${tfvars}" ]]; then
+    echo "build-and-push: ${tfvars} not found; --only needs it to record the built images." >&2
+    exit 2
+  fi
+  wanted=" "
+  for name in $(printf '%s' "${only}" | tr ',' ' '); do
+    case "${name}" in
+      api|web) wanted+="aiops-${name} " ;;
+      mcp-server|azure-mcp) wanted+="${name} " ;;
+      *) echo "build-and-push: unknown image ${name}; use api, web, mcp-server or azure-mcp." >&2; exit 2 ;;
+    esac
+  done
+  selected_images=()
+  for name in "${all_images[@]}"; do
+    if [[ "${wanted}" == *" ${name} "* ]]; then selected_images+=("${name}"); fi
+  done
+  if [[ "${#selected_images[@]}" -eq 0 ]]; then
+    echo "build-and-push: --only needs a list of api, web, mcp-server or azure-mcp." >&2
+    exit 2
+  fi
+fi
 candidate_temp=""
 candidate_context=""
 candidate_digest=""
@@ -274,16 +328,22 @@ prepare_acr_context() {
 }
 
 build_application_images() {
-  local images=(aiops-api aiops-web mcp-server azure-mcp)
-  local dockerfiles=(Dockerfile web/Dockerfile Dockerfile.mcp Dockerfile.azure-mcp)
-  local contexts=("${repo_root}" "${repo_root}/web" "${repo_root}" "${repo_root}")
-  local offset index end pid failed
+  local images=("${selected_images[@]}")
+  local offset index end pid failed image dockerfile context
   echo "build-and-push: application build concurrency=${build_parallelism}"
   for ((offset=0; offset<${#images[@]}; offset+=build_parallelism)); do
     build_pids=()
     end=$((offset + build_parallelism))
     for ((index=offset; index<end && index<${#images[@]}; index++)); do
-      build_image "${images[index]}" "${repo_root}/${dockerfiles[index]}" "${contexts[index]}" &
+      image="${images[index]}"
+      context="${repo_root}"
+      case "${image}" in
+        aiops-api) dockerfile=Dockerfile ;;
+        aiops-web) dockerfile=web/Dockerfile; context="${repo_root}/web" ;;
+        mcp-server) dockerfile=Dockerfile.mcp ;;
+        azure-mcp) dockerfile=Dockerfile.azure-mcp ;;
+      esac
+      build_image "${image}" "${repo_root}/${dockerfile}" "${context}" &
       build_pids+=("$!")
     done
     failed=0
@@ -321,8 +381,9 @@ build_image() {
       return 1
     fi
     if [[ "${AIOPS_FORCE_REBUILD:-0}" != "1" ]]; then
-      echo "build-and-push: reusing ${registry}/${image}:${tag}"
-      return 0
+      # Reusing it would record an image that may be older than this source.
+      echo "build-and-push: ${image}:${tag} already exists and would be recorded unbuilt; use a new tag." >&2
+      return 1
     fi
   fi
 
@@ -421,12 +482,12 @@ verify_pushed() {
 # terraform.tfvars is the source of truth Terraform reads on a plain apply.
 # Writing it here is what stops the deployed revision from drifting behind
 # the newest pushed tag.
-resolve_api_digest() {
-  local metadata resolved_tag resolved_digest
+resolve_digest() {
+  local image="$1" metadata resolved_tag resolved_digest
   metadata="$(
     az acr repository show \
       --name "${registry_name}" \
-      --image "aiops-api:${tag}" \
+      --image "${image}:${tag}" \
       --query "{name:name,digest:digest}" \
       --output json
   )"
@@ -439,14 +500,52 @@ resolve_api_digest() {
       <<<"${metadata}"
   )"
   if [[ "${resolved_tag}" != "${tag}" ]]; then
-    echo "build-and-push: resolved API manifest does not correspond to aiops-api:${tag}." >&2
+    echo "build-and-push: resolved ${image} manifest does not correspond to ${image}:${tag}." >&2
     exit 1
   fi
   if [[ ! "${resolved_digest}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-    echo "build-and-push: resolved API manifest digest is malformed." >&2
+    echo "build-and-push: resolved ${image} manifest digest is malformed." >&2
     exit 1
   fi
   printf '%s\n' "${resolved_digest}"
+}
+
+# A partial build cannot move the shared image_tag, because the images it did
+# not build have no such tag. It records each built image by digest instead.
+record_selected_release() {
+  local image digest pairs=""
+  for image in "${selected_images[@]}"; do
+    digest="$(resolve_digest "${image}")"
+    case "${image}" in
+      aiops-api) pairs+="api_image_digest=${digest} deployment_source_revision=${source_revision} copilot_default_base_image_digest= " ;;
+      aiops-web) pairs+="web_image_digest=${digest} " ;;
+      mcp-server) pairs+="mcp_server_image_digest=${digest} " ;;
+      azure-mcp) pairs+="azure_mcp_image_digest=${digest} " ;;
+    esac
+  done
+  local tmp="${tfvars}.tmp.$$"
+  # The "# --only" mark lets the next full build release an MCP pin made here.
+  if ! awk -v pairs="${pairs}" '
+    function line(name,   mark) {
+      mark = (name == "mcp_server_image_digest" || name == "azure_mcp_image_digest") ? " # --only" : ""
+      return name " = \"" want[name] "\"" mark
+    }
+    BEGIN {
+      count = split(pairs, list, " ")
+      for (i = 1; i <= count; i++) { split(list[i], pair, "="); names[i] = pair[1]; want[pair[1]] = pair[2] }
+    }
+    /^[ \t]*[A-Za-z0-9_]+[ \t]*=/ {
+      name = $0; sub(/^[ \t]*/, "", name); sub(/[ \t]*=.*/, "", name)
+      if (name in want) { print line(name); seen[name] = 1; next }
+    }
+    { print }
+    END { for (i = 1; i <= count; i++) if (!(names[i] in seen)) print line(names[i]) }
+  ' "${tfvars}" >"${tmp}"; then
+    rm -f "${tmp}"
+    return 1
+  fi
+  mv "${tmp}" "${tfvars}"
+  echo "build-and-push: atomically recorded digests for ${selected_images[*]}"
 }
 
 record_authorization_release() {
@@ -476,7 +575,7 @@ record_authorization_release() {
 }
 
 record_application_release() {
-  local api_digest="$1"
+  local api_digest="$1" web_digest="$2"
   if [[ ! -f "${tfvars}" ]]; then
     echo "build-and-push: ${tfvars} not found; cannot record application release." >&2
     if [[ "${deploy_after}" -eq 1 ]]; then
@@ -485,7 +584,10 @@ record_application_release() {
     return 0
   fi
   local tmp="${tfvars}.tmp.$$"
-  if ! awk -v tag="${tag}" -v digest="${api_digest}" -v revision="${source_revision}" '
+  if ! awk -v tag="${tag}" -v digest="${api_digest}" -v web="${web_digest}" -v revision="${source_revision}" '
+    /^[ \t]*web_image_digest[ \t]*=/ { print "web_image_digest = \"" web "\""; next }
+    /^[ \t]*mcp_server_image_digest[ \t]*=.*# --only[ \t]*$/ { print "mcp_server_image_digest = \"\""; next }
+    /^[ \t]*azure_mcp_image_digest[ \t]*=.*# --only[ \t]*$/ { print "azure_mcp_image_digest = \"\""; next }
     /^[ \t]*image_tag[ \t]*=/ { print "image_tag     = \"" tag "\""; seen = 1; next }
     /^[ \t]*api_image_digest[ \t]*=/ { print "api_image_digest = \"" digest "\""; seen_digest = 1; next }
     /^[ \t]*deployment_source_revision[ \t]*=/ { print "deployment_source_revision = \"" revision "\""; seen_revision = 1; next }
@@ -518,16 +620,23 @@ if [[ "${authorization_release}" -eq 1 ]]; then
   api_dockerfile="${repo_root}/Dockerfile"
   build_image aiops-api "${api_dockerfile}" "${repo_root}"
   verify_pushed aiops-api
-  api_digest="$(resolve_api_digest)"
+  api_digest="$(resolve_digest aiops-api)"
   record_authorization_release "${api_digest}" "${default_base_digest}"
   echo
   echo "build-and-push: pushed API authorization release '${tag}'."
+elif [[ "${only_given}" -eq 1 ]]; then
+  build_application_images
+  verify_pushed "${selected_images[@]}"
+  record_selected_release
+  echo
+  echo "build-and-push: pushed ${selected_images[*]} with tag '${tag}'."
 else
   build_application_images
   verify_pushed aiops-api aiops-web mcp-server azure-mcp
   if [[ -z "${source_manifest}" ]]; then
-    api_digest="$(resolve_api_digest)"
-    record_application_release "${api_digest}"
+    api_digest="$(resolve_digest aiops-api)"
+    web_digest="$(resolve_digest aiops-web)"
+    record_application_release "${api_digest}" "${web_digest}"
   fi
   echo
   echo "build-and-push: pushed application images with tag '${tag}'."
@@ -535,6 +644,22 @@ fi
 
 if [[ -n "${source_manifest}" ]]; then
   echo "build-and-push: terraform.tfvars was not changed; validate the candidate before deployment."
+elif [[ "${only_given}" -eq 1 ]]; then
+  targets=""
+  for image in "${selected_images[@]}"; do
+    case "${image}" in
+      aiops-api) targets+=" -target=azurerm_container_app.api" ;;
+      aiops-web) targets+=" -target=azurerm_container_app.web" ;;
+      mcp-server) targets+=" -target=azurerm_container_app.mcp_server" ;;
+      azure-mcp) targets+=" -target=azurerm_container_app.azure_mcp" ;;
+    esac
+  done
+  echo "Deploy them with:"
+  echo "  ./infra/scripts/deploy.sh apply${targets}"
+  echo "(an *.auto.tfvars that sets the same digest overrides the one recorded in terraform.tfvars)"
+  if [[ " ${selected_images[*]} " == *" aiops-api "* ]]; then
+    echo "(jobs that share the API image move only on a full ./infra/scripts/deploy.sh apply)"
+  fi
 elif [[ "${deploy_after}" -eq 1 ]]; then
   echo "build-and-push: deploying..."
   if [[ "${authorization_release}" -eq 1 ]]; then
