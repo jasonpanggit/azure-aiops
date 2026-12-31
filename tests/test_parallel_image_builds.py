@@ -269,13 +269,21 @@ def test_only_never_records_an_existing_tag(release, name, image):
     assert tfvars == 'image_tag = "old"\n'
 
 
-def test_full_build_releases_only_the_pins_that_only_made(release):
-    first, _, _ = release(
-        flags=("--only", "mcp-server"), seed='azure_mcp_image_digest = "sha256:mine"\n'
-    )
+def test_full_build_never_reuses_an_image_an_earlier_partial_build_left(release):
+    first, _, _ = release(flags=("--only", "mcp-server"))
     assert first.returncode == 0, first.stderr
     full, _, tfvars = release()
-    assert full.returncode == 0, full.stderr
+    assert full.returncode != 0
+    assert "mcp-server:release-test already exists" in full.stderr
+    assert "# --only" in tfvars and 'image_tag = "old"' in tfvars
+
+
+def test_full_build_releases_only_the_pins_that_only_made(release):
+    result, _, tfvars = release(seed=(
+        'mcp_server_image_digest = "sha256:partial" # --only\n'
+        'azure_mcp_image_digest = "sha256:mine"\n'
+    ))
+    assert result.returncode == 0, result.stderr
     assert 'mcp_server_image_digest = ""' in tfvars
     assert 'azure_mcp_image_digest = "sha256:mine"' in tfvars
 

@@ -381,12 +381,9 @@ build_image() {
       return 1
     fi
     if [[ "${AIOPS_FORCE_REBUILD:-0}" != "1" ]]; then
-      if [[ "${only_given}" -eq 1 ]]; then
-        echo "build-and-push: ${image}:${tag} already exists and would be recorded unbuilt; use a new tag." >&2
-        return 1
-      fi
-      echo "build-and-push: reusing ${registry}/${image}:${tag}"
-      return 0
+      # Reusing it would record an image that may be older than this source.
+      echo "build-and-push: ${image}:${tag} already exists and would be recorded unbuilt; use a new tag." >&2
+      return 1
     fi
   fi
 
