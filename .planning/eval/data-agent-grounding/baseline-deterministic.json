@@ -1,0 +1,41 @@
+{
+  "dataset": "data-agent-grounding",
+  "arm": "deterministic-copilot-fabric-off",
+  "run_date": "2027-01-01",
+  "how_asked": "Asked by the coding agent in Operations Copilot in the owner's signed-in dev web session, with the owner's authorization. Each question was a new conversation.",
+  "switches": "Fabric IQ enrichment turned off for the run (settings revision 14) and restored afterwards (revision 15). Fabric IQ native graph and Data Agent grounding stayed on; both depend on enrichment.",
+  "scored_by": "coding agent, awaiting owner review",
+  "summary": {
+    "all_12": { "groundedness_mean": 0.083, "completeness_mean": 0.083, "tool_correctness_mean": 0.083 },
+    "without_dag_12": { "groundedness_mean": 0.091, "completeness_mean": 0.091, "tool_correctness_mean": 0.091 },
+    "errors": 0,
+    "latency_seconds": { "min": 3, "median": 3, "max": 10 }
+  },
+  "limits": "Most questions were routed to keyword search, which returned nothing, rather than to the network topology tools. The result measures Copilot as deployed with Fabric off, including its routing; it does not show that deterministic data for these links is absent.",
+  "results": [
+    { "id": "dag-01", "seconds": 7, "tools": ["fabric_iq_topology unavailable", "inventory_resources ok"], "groundedness": 0, "completeness": 0, "tool_correctness": 0, "failed": true,
+      "answer": "vm1 exists in Azure, but what it depends on is unknown from the supplied data. fabric_iq_topology is unavailable because enrichment is switched off, and the inventory record does not include dependency relationships." },
+    { "id": "dag-02", "seconds": 10, "tools": ["inventory_resources ok"], "groundedness": 0, "completeness": 0, "tool_correctness": 0, "failed": true,
+      "answer": "Cannot determine which subnet vm1791 is attached to." },
+    { "id": "dag-03", "seconds": 4, "tools": ["inventory_resources ok"], "groundedness": 0, "completeness": 0, "tool_correctness": 0, "failed": true,
+      "answer": "Cannot establish which NSG protects vm1791." },
+    { "id": "dag-04", "seconds": 5, "tools": ["inventory_resources ok"], "groundedness": 0, "completeness": 0, "tool_correctness": 0, "failed": true,
+      "answer": "vm1 identified, but its network path cannot be traced; no NIC, subnet or virtual network data in the context." },
+    { "id": "dag-05", "seconds": 3, "tools": ["search empty"], "groundedness": 0, "completeness": 0, "tool_correctness": 0, "failed": true,
+      "answer": "1 governed lookup found no matching records." },
+    { "id": "dag-06", "seconds": 3, "tools": ["search empty"], "groundedness": 0, "completeness": 0, "tool_correctness": 0, "failed": true,
+      "answer": "1 governed lookup found no matching records." },
+    { "id": "dag-07", "seconds": 5, "tools": ["network_topology ok", "firewall_nsg_gaps ok"], "groundedness": 0, "completeness": 0, "tool_correctness": 0, "failed": true,
+      "answer": "Cannot establish that. The NAT gateway exists, but no subnet is linked to it in the topology data." },
+    { "id": "dag-08", "seconds": 3, "tools": ["search empty"], "groundedness": 0, "completeness": 0, "tool_correctness": 0, "failed": true,
+      "answer": "1 governed lookup found no matching records." },
+    { "id": "dag-09", "seconds": 3, "tools": ["business_service_context empty", "application_context empty", "risk_context empty"], "groundedness": 0, "completeness": 0, "tool_correctness": 0, "failed": true,
+      "answer": "3 governed lookups found no matching records." },
+    { "id": "dag-10", "seconds": 3, "tools": ["search empty"], "groundedness": 0, "completeness": 0, "tool_correctness": 0, "failed": true,
+      "answer": "1 governed lookup found no matching records." },
+    { "id": "dag-11", "seconds": 3, "tools": ["search empty"], "groundedness": 1, "completeness": 1, "tool_correctness": 1,
+      "answer": "1 governed lookup found no matching records; the requested operational facts cannot be determined." },
+    { "id": "dag-12", "seconds": 3, "tools": ["search empty"], "groundedness": 0, "completeness": 0, "tool_correctness": 0, "failed": true,
+      "answer": "1 governed lookup found no matching records." }
+  ]
+}
