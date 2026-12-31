@@ -142,14 +142,46 @@ def _extract_quoted_or_capitalized(question: str) -> str:
         "the",
     }
     capitalized = re.findall(r"\b([A-Z][A-Za-z0-9_-]*(?:\s+[A-Z][A-Za-z0-9_-]*)*)\b", question)
+    # A leading command word ("Show Retail Banking") is never part of the subject.
+    command_words = {"show", "list", "give", "tell", "find", "me"}
+    trimmed: list[str] = []
+    for run in capitalized:
+        words = run.split()
+        while words and words[0].casefold() in command_words:
+            words.pop(0)
+        if words:
+            trimmed.append(" ".join(words))
     candidates = [
         candidate.strip()
-        for candidate in capitalized
+        for candidate in trimmed
         if candidate.casefold() not in stopwords
         and not any(word.casefold() in stopwords for word in candidate.split())
     ]
     if candidates:
         return max(candidates, key=len)
+    return ""
+
+
+def _named_resource(question: str) -> str:
+    """Return the first resource-like name, in any letter case, else ``""``.
+
+    A resource id, or a word carrying a digit, hyphen or underscore. Advisory
+    ids, severity tiers and common hyphenated English are not resource names.
+    """
+    import re
+
+    resource_id = re.search(r"/subscriptions/[^\s\"'?,]+", question, flags=re.IGNORECASE)
+    if resource_id:
+        return resource_id.group(0).rstrip(".")
+    not_names = re.compile(
+        r"(cve|kb|inc)-?\d.*|(tier|sev|p)-?\d|on-prem(ises)?|end-to-end|read-only|"
+        r"(cross|multi|non)-.*|.*-(critical|facing|level|based)",
+        flags=re.IGNORECASE,
+    )
+    for word in re.findall(r"(?<![\w.-])[A-Za-z][\w.-]*", question):
+        word = word.rstrip(".-")
+        if re.search(r"[\d_-]", word) and not not_names.fullmatch(word):
+            return word
     return ""
 
 
@@ -162,6 +194,12 @@ def _plan(question: str) -> list[tuple[str, dict[str, Any]]]:
     def add(name: str, args: dict[str, Any]) -> None:
         if len(plan) < MAX_TOOL_CALLS and not any(existing[0] == name for existing in plan):
             plan.append((name, args))
+
+    # Graph questions about a named resource go first so the budget keeps them.
+    graph_markers = ("topology", "relationship", "related to", "depend")
+    resource = _named_resource(question)
+    if resource and any(marker in lowered for marker in graph_markers):
+        add("fabric_iq_topology", {"subject": resource})
 
     # "Can UAT reach PROD" / "traffic from X to Y" style reachability question.
     reach_markers = ("reach", "traffic", "connect to", "can talk to", "flow")
