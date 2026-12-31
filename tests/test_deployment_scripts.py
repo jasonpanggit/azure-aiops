@@ -229,6 +229,7 @@ def _saved_plan(settings):
         }},
         "variables": {
             "enable_fabric": {"value": True},
+            "copilot_rollout_mode": {"value": "compatibility"},
             **{
                 variable: {"value": settings[setting]}
                 for variable, setting in PLAN_VARIABLES.items()
@@ -726,6 +727,30 @@ def test_saved_plan_is_checked_before_apply(offline_scripts, bad_variable):
     else:
         assert result.returncode == 0, result.stderr
         assert commands.index("show") < commands.index("apply")
+
+
+@pytest.mark.parametrize(("mode", "allowed"), [
+    ("compatibility", True), ("shadow", True), ("canary", False), ("default", False),
+    (None, False),
+])
+def test_saved_plan_cannot_carry_an_authorization_release(offline_scripts, mode, allowed):
+    # The console (checkout tfvars) still says compatibility; only the plan differs.
+    run, _, path = offline_scripts
+    plan_file = path / "saved.tfplan"
+    plan_file.write_bytes(SYNTHETIC_SAVED_PLAN)
+    plan = _saved_plan(SETTINGS)
+    if mode is None:
+        del plan["variables"]["copilot_rollout_mode"]
+    else:
+        plan["variables"]["copilot_rollout_mode"]["value"] = mode
+    result, events = run(
+        "deploy.sh", "apply", "-auto-approve", str(plan_file),
+        extra_env={"TEST_PLAN_JSON": json.dumps(plan)},
+    )
+    assert (result.returncode == 0) is allowed, result.stderr
+    assert ("apply" in [event["args"][0] for event in events]) is allowed
+    if not allowed:
+        assert "two-apply workflow" in result.stderr
 
 
 @pytest.mark.parametrize(("case", "allowed"), [
