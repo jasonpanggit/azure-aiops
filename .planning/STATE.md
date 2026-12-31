@@ -62,12 +62,14 @@ closure fix (261230-kbu) and the cost figure fix (quick task 261230-szu) still n
 built, deployed and tested in Azure, with the results bound to the deployed image and
 revision. This records the requirement only; it authorizes no live action.
 
-**First live run (2026-12-31):** cost figures are confirmed in dev (5,195 rows including
-30 December, no duplicates). The Exposure view was **not** rebuilt: the stale findings are
-closed, but the check counted a failed-then-installed update as pending. A follow-up to
-261230-kbu fixes that and passed a read-only replay; it is not yet deployed. Still to do,
-each needing owner authorization: merge it, rebuild, redeploy the publication job and run
-it once; and deploy the API for the matching Patch priorities fix.
+**Live result (2026-12-31):** built from `main` at `17ac116e6` and deployed to dev: the
+publication job and API (`sha256:53ffe666…`, API revision `aiops-dev-api--0000033` at
+100%, `0000032` kept at 0% for rollback) and the web app (`sha256:cbe84534…`). Publication
+run `aiops-dev-inventory-publication-povu473` succeeded, the first since 22 December. The
+rebuilt Exposure view holds the 2 pending server updates, with none extra or missing; the
+cost table holds 5,196 rows to 30 December with no duplicates; the live API lists no
+repeated update. Not checked: any page in a signed-in browser, and cost figures in the API
+or web. Older API revisions `0000031`, `0000030` and `f-6d4aded` are deactivated.
 
 **Publication refresh (2026-12-30, closed):** inventory is current (151 of 151
 resources served) and the Exposure history is current (14 reported image findings
@@ -268,6 +270,7 @@ No native Fabric definition, schedule, active pointer or gate was changed.
 | 261230-mom | Require a receipted independent review before a quick task is listed (offline) | 2026-12-30 | 2e51c8bbe | Verified | [261230-mom-enforce-independent-review-receipts-for-](./quick/261230-mom-enforce-independent-review-receipts-for-/) |
 | 261230-szu | Stop dropping cost figures on inventory publication (offline; not run live) | 2026-12-30 | 2054760bb | Needs Review | [261230-szu-fix-cost-figures-dropped-on-inventory-pu](./quick/261230-szu-fix-cost-figures-dropped-on-inventory-pu/) |
 | 261231-c12 | Run the backend CI suite in twelve shards and fix an expired web test date | 2026-12-31 | 0f3281012 | Needs Review | [261231-c12-speed-up-backend-ci](./quick/261231-c12-speed-up-backend-ci/) |
+| 261231-m4t | Run the two Exposure memory tests in their own backend CI matrix entry | 2026-12-31 | 8309b16f0 | Needs Review | [261231-m4t-run-memory-tests-in-own-ci-entry](./quick/261231-m4t-run-memory-tests-in-own-ci-entry/) |
 
 Last activity: 2026-12-30 - Completed quick task 261230-szu: stop dropping cost figures on inventory publication (offline; not run live)
 

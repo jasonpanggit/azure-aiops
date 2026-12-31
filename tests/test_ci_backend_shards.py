@@ -93,11 +93,9 @@ def test_workflow_preserves_fail_closed_required_backend_gate():
     workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
     jobs = workflow["jobs"]
     tests = jobs["backend-tests"]
-    assert tests["strategy"]["matrix"]["shard"] == list(range(12))
+    assert tests["strategy"]["matrix"]["shard"] == [*range(12), "dedicated"]
     assert tests["strategy"]["fail-fast"] is False
     command = next(step["run"] for step in tests["steps"] if step.get("name") == "Run backend shard")
-    assert "--ci-shard-count=12" in command
-    assert "--ci-shard-index=${{ matrix.shard }}" in command
     assert "--durations=30" in command and "--junitxml=" in command
     gate = jobs["backend"]
     assert gate["if"] == "always()"
@@ -105,6 +103,46 @@ def test_workflow_preserves_fail_closed_required_backend_gate():
     assert gate["steps"][0]["env"]["SHARD_RESULT"] == "${{ needs.backend-tests.result }}"
     assert gate["steps"][0]["run"] == 'test "$SHARD_RESULT" = success'
     assert not tests.get("continue-on-error", False)
+
+
+def test_matrix_entries_run_every_case_exactly_once(suite, tmp_path_factory):
+    """Run the workflow's own script with a recording ``python``, then collect with what it passed."""
+    with (suite / "test_cases.py").open("a") as cases:
+        # More cases than shards, so that no shard is legitimately empty.
+        cases.write(
+            "@pytest.mark.parametrize('value', range(20))\ndef test_more(value):\n    pass\n"
+            "@pytest.mark.ci_dedicated\ndef test_heavy():\n    pass\n"
+        )
+    tests = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]["backend-tests"]
+    script = next(step["run"] for step in tests["steps"] if step.get("name") == "Run backend shard")
+    fake = tmp_path_factory.mktemp("fake")
+    (fake / "python").write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
+    (fake / "python").chmod(0o755)
+    expected = _cases(_run(suite, "--collect-only"))
+    collected = {}
+    for entry in tests["strategy"]["matrix"]["shard"]:
+        recorded = subprocess.run(
+            ["bash", "-e", "-c", script.replace("${{ matrix.shard }}", str(entry))],
+            capture_output=True, text=True, check=True,
+            env={**os.environ, "PATH": f"{fake}{os.pathsep}{os.environ['PATH']}"},
+        ).stdout.splitlines()
+        assert recorded[:2] == ["-m", "pytest"]
+        selection = [arg for arg in recorded[2:] if not arg.startswith(("--junitxml", "--durations")) and arg != "-v"]
+        result = _run(suite, "--collect-only", *selection)
+        assert result.returncode == 0, f"{entry}: {result.stdout}{result.stderr}"
+        collected[entry] = _cases(result)
+    assert collected["dedicated"] == ["test_cases.py::test_heavy"]
+    every = [case for cases in collected.values() for case in cases]
+    assert sorted(every) == sorted(expected) and len(every) == len(set(every))
+
+
+@pytest.mark.parametrize("name", [
+    "tests/test_exposure_history_slim.py::test_slim_path_peak_memory_is_a_small_fraction_of_legacy",
+    "tests/test_exposure_history_streaming.py::test_temporal_history_load_peak_memory_is_a_fraction_of_the_full_read",
+])
+def test_the_memory_tests_run_in_the_dedicated_entry(name):
+    path, function = name.split("::")
+    assert f"@pytest.mark.ci_dedicated\ndef {function}(" in (ROOT / path).read_text()
 
 
 @pytest.mark.parametrize("status", ["success", "failure", "cancelled", "skipped"])

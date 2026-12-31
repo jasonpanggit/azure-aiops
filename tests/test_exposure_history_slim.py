@@ -378,6 +378,7 @@ def _memory_probe(mode: str, uri, rows: int):
     return _probe_result(_probe(mode, uri, rows))
 
 
+@pytest.mark.ci_dedicated
 def test_slim_path_peak_memory_is_a_small_fraction_of_legacy(tmp_path) -> None:
     """>=300k x 30-column history, end to end including Gold projection."""
     import os

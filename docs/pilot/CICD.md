@@ -4,7 +4,7 @@
 
 | Job | What it validates | Blocking? |
 | --- | --- | --- |
-| `backend-tests` (twelve shards) | `ruff check src tests`, full pytest collection partitioned across twelve runners | Yes, through `backend` |
+| `backend-tests` (twelve shards and one `dedicated` entry) | `ruff check src tests`, full pytest collection partitioned across thirteen runners | Yes, through `backend` |
 | `backend` | Requires every backend shard to succeed, including when a shard fails or is cancelled | Yes |
 | `frontend` (new) | `next lint`, `vitest run`, `next build` | Yes |
 | `security-scan` (new) | Trivy filesystem scan (`vuln`, `secret`, `misconfig`), SARIF uploaded to the repo Security tab | Advisory (`exit-code: 0`) — surfaces findings without blocking merges while the pilot burns down any existing findings; tighten to blocking once a baseline is clean |
@@ -16,14 +16,16 @@ frontend and security jobs add wall-clock time to every push.
 
 Backend sharding is opt-in: `--ci-shard-index=0 --ci-shard-count=12` selects
 every twelfth collected test case, with indices 0 through 11 partitioning the
-entire collection exactly once. CI runs those twelve shards side by side. Each shard retains collection order and its
+entire collection exactly once. CI runs those twelve shards side by side, plus a `dedicated` entry for the tests marked
+`ci_dedicated` (the two multi-minute memory tests), which the shards leave out. Each shard retains collection order and
+its
 own runner/filesystem. Ordinary `python -m pytest` still runs everything.
 No integration, full-manifest or authorization checks are skipped or weakened.
 The stable required `backend` check fails unless all shards succeed;
 `fail-fast: false` lets the other shards finish collecting failure evidence.
 
 CI prints individual test names, the 30 slowest durations per shard and JUnit
-reports uploaded as `backend-results-0` through `backend-results-11`, including
+reports uploaded as `backend-results-0` through `backend-results-11` and `backend-results-dedicated`, including
 on failure. Use those results to distinguish an expensive real-storage test
 from a stalled runner instead of relying on quiet progress percentages.
 

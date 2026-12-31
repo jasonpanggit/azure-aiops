@@ -81,6 +81,7 @@ conflicts = [
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
+markers = ["ci_dedicated: heavy tests that CI runs in their own backend matrix entry"]
 
 [tool.ruff.lint.per-file-ignores]
 "__init__.py" = ["N999", "E402"]
