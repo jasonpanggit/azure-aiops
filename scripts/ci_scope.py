@@ -4,9 +4,10 @@ Reads changed paths on stdin and writes GitHub step outputs. ``tests`` lists the
 backend test files to run, and is empty when the whole suite is needed.
 ``frontend`` says whether the web job is needed.
 
-Only changes confined to ``web/``, ``docs/``, ``.planning/`` or the root README
-are narrowed, to the tests that name the changed area plus the repository-wide
-scanners. Pushes to ``main`` do not use this and run everything.
+Only changes confined to ``web/``, ``docs/``, ``.planning/``, the root README or
+agent instruction Markdown are narrowed, to the tests that name the changed area
+plus the repository-wide scanners. Pushes to ``main`` do not use this and run
+everything.
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 _AREA_REFERENCES = {
     "web": re.compile(r"""["']web["'/]|\bweb/"""),
     "docs": re.compile(r"""["']docs["'/]|\bdocs/|\.planning|README"""),
+    "instructions": re.compile(r"\.github|AGENTS|CLAUDE|copilot-instructions"),
 }
 # These read every tracked file or hold the merge gates, so no path check may skip them.
 REPOSITORY_WIDE_TESTS = (
@@ -39,6 +41,9 @@ def _area(path: str) -> str | None:
         return "web"
     if path.startswith(("docs/", ".planning/")) or path == "README.md":
         return "docs"
+    # Workflows, hooks and other non-Markdown files under .github still run everything.
+    if path in ("AGENTS.md", "CLAUDE.md") or (path.startswith(".github/") and path.endswith(".md")):
+        return "instructions"
     return None
 
 

@@ -48,9 +48,17 @@ def test_a_script_that_reads_an_area_brings_its_tests(repo):
     assert "tests/test_specialist_manifest_packaging.py" in real
 
 
+@pytest.mark.parametrize("path", ["AGENTS.md", "CLAUDE.md", ".github/copilot-instructions.md"])
+def test_instruction_markdown_runs_only_the_tests_that_read_it(repo, path):
+    (repo / "tests/test_policy.py").write_text('POLICY = ROOT / ".github"\n')
+    tests, frontend = ci_scope.select([path], repo)
+    assert tests == ["tests/test_identifying_values_guard.py", "tests/test_policy.py"]
+    assert not frontend
+
+
 @pytest.mark.parametrize("changed", [
     [], ["src/api/app.py"], ["web/src/a.tsx", "src/api/app.py"], [".github/workflows/ci.yml"],
-    ["AGENTS.md"], ["docs/build.py"], ["pyproject.toml"], ["infra/terraform/main.tf"],
+    [".github/hooks/aiops-gates.json"], ["docs/build.py"], ["pyproject.toml"], ["infra/terraform/main.tf"],
 ])
 def test_anything_else_runs_everything(repo, changed):
     assert ci_scope.select(changed, repo) == ([], True)
