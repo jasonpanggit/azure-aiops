@@ -70,7 +70,7 @@ const DESCRIPTIONS: Record<Section, Record<string, string>> = {
     investigation_timeout_seconds: "Set the policy time limit for an investigation, in seconds.",
     fabric_iq_enrichment_enabled: "Turn on Fabric IQ reads for Copilot and agents. The other two Fabric IQ switches need this one, and on its own it returns little or nothing. Takes effect on the next request.",
     fabric_iq_graph_enabled: "Answer topology and relationship reads from the Fabric IQ graph. Needs a graph model configured in the deployment.",
-    fabric_data_agent_grounding_enabled: "Ground the other Fabric IQ reads in the Fabric Data Agent. Needs a Data Agent configured in the deployment.",
+    fabric_data_agent_grounding_enabled: "Not working yet: leave this off. The Data Agent does not accept the API's sign-in (managed identity).",
   },
   retention_policy: {
     estate_snapshot_days: "Set how long policy calls for keeping estate inventory snapshots.",

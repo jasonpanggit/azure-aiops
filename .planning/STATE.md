@@ -4,10 +4,10 @@ milestone: v1.0
 current_plan: Phase 4 milestone target; Phase 03.7 dev work closed, release gates open
 status: in_progress
 stopped_at: Phase 4 context captured; offline implementation authorized after verified Git integration. Phase 3 remains human_needed for live UAT.
-last_updated: "2026-12-31T10:17:55.188Z"
+last_updated: "2026-12-31T10:40:54.989Z"
 last_activity: 2026-12-31
 last_activity_desc: "Completed quick task 260920-f9f: required-first provider startup ordering with fail-closed readiness"
-state_head: f8cbc981f628f34c40386f695b95c6dc5a5da976
+state_head: bc3592b9c9baf6695955074cd79ea12d0b76cb26
 progress:
   total_phases: 24
   completed_phases: 11
@@ -294,6 +294,7 @@ No native Fabric definition, schedule, active pointer or gate was changed.
 | 261231-oue | Require graphify commands in project policy, enable GSD graphify, keep the index local | 2026-12-31 | 194ede355 | complete | [261231-oue-graphify-knowledge-graph-policy-and-loca](./quick/261231-oue-graphify-knowledge-graph-policy-and-loca/) |
 | 261231-mlc | Fabric IQ switches moved to Settings, with out-of-scope graph rows (CR-02) and MCP loop blocking (WR-06) fixed | 2026-12-31 | 696186d6c | — | [261231-mlc-fabric-iq-settings-switches-with-cr-02-a](./quick/261231-mlc-fabric-iq-settings-switches-with-cr-02-a/) |
 | 261231-p7c | Record product and design context and require the impeccable skill for UI work | 2026-12-31 | f8cbc981f | complete | [261231-p7c-impeccable-ui-design-policy](./quick/261231-p7c-impeccable-ui-design-policy/) |
+| 13 | Say on the Settings page that Data Agent grounding is not working yet | 2026-12-31 | bc3592b9c | — | — |
 
 Last activity: 2026-12-31 - Completed quick task 261231-mlc: Fabric IQ switches moved to Settings, CR-02 and WR-06 fixed (offline; not deployed)
 
