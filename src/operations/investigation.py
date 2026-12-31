@@ -35,10 +35,11 @@ import re
 import threading
 import time
 from collections import Counter, OrderedDict
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from api.errors import ApiError
 from api.scope import Scope
 from operations.foundry_agent import FoundryAgentError
 from operations.tools import (
@@ -199,48 +200,47 @@ def _is_descriptive(word: str) -> bool:
     return not any(char.isdigit() for char in word) and bool(_ADJECTIVE.fullmatch(word))
 
 
-def _named_resource(question: str) -> str:
-    """Return a resource-like name, in any letter case, else ``""``.
+_NAME_CANDIDATE = re.compile(r"[A-Za-z0-9][\w.-]*")
+# Question words are not worth an inventory lookup.
+_NOT_A_NAME = frozenset({
+    "a", "all", "an", "and", "any", "are", "as", "at", "be", "by", "can", "depend", "depends",
+    "dependencies", "dependency", "do", "does", "for", "from", "give", "has", "have", "how", "i",
+    "in", "is", "it", "its", "list", "me", "my", "of", "on", "or", "our", "please", "related",
+    "relationship", "relationships", "resource", "resources", "show", "tell", "that", "the",
+    "their", "there", "this", "to", "topology", "us", "was", "what", "when", "where", "which",
+    "who", "why", "with",
+})
+_MAX_NAME_LOOKUPS = 12
 
-    A resource id, else a word carrying a digit, else one joined by a hyphen or
-    underscore. A name that only says where to look ("in rg-prod1") is used
-    when there is no other. Advisory ids, severity tiers, versions and
-    hyphenated adjectives are not resource names.
+
+def _inventory_resource(question: str, context: Any, scope: Scope) -> str:
+    """Return the first name in the question that is a resource in scope, else ``""``."""
+    words = dict.fromkeys(
+        word
+        for word in (match[0].rstrip(".-") for match in _NAME_CANDIDATE.finditer(question))
+        if len(word) > 1 and word.casefold() not in _NOT_A_NAME
+    )
+    # Names with a digit, hyphen or underscore are tried before plain words.
+    candidates = sorted(words, key=lambda word: not re.search(r"[\d_-]", word))
+    port = context.inventory_read_port()
+    for word in candidates[:_MAX_NAME_LOOKUPS]:
+        # ``query`` matches substrings of names and ids; only an exact name counts.
+        rows = port.list_resources(scope, query=word, limit=10_000)["resources"]
+        for row in rows:
+            name = str(row.get("resource_name") or "")
+            if name.casefold() == word.casefold():
+                return name  # the inventory's spelling, which the graph matches on
+    return ""
+
+
+def _plan(
+    question: str, find_resource: Callable[[str], str] | None = None
+) -> list[tuple[str, dict[str, Any]]]:
+    """Return an ordered, budgeted list of (tool_name, args) to execute.
+
+    ``find_resource`` names the inventory resource a question is about. Without
+    it, only a full resource id is sent to the dependency graph.
     """
-    import re
-
-    resource_id = re.search(r"/subscriptions/[^\s\"'?,]+", question, flags=re.IGNORECASE)
-    if resource_id:
-        return resource_id.group(0).rstrip(".")
-    identifiers = re.compile(r"(cve|kb|inc)-?\d.*|(tier|sev|p)-?\d", flags=re.IGNORECASE)
-    names: list[tuple[bool, bool, str]] = []  # (is a location, has no digit, name)
-    for match in _WORD.finditer(question):
-        word = match[0].rstrip(".-")
-        if identifiers.fullmatch(word) or _is_descriptive(word):
-            continue
-        digit = bool(re.search(r"\d", word))
-        # "open-source components": a hyphenated word before a plural noun
-        # is an adjective.
-        plural = re.match(
-            r"\s+(services|dependencies|components|resources|systems|applications|apps)\b",
-            question[match.end():],
-            flags=re.IGNORECASE,
-        )
-        if not digit and (plural or not re.search(r"[_-]", word)):
-            continue
-        located = re.search(
-            r"\b(in|within|inside|under|resource group|subscription|region)\s+(the\s+)?$",
-            question[: match.start()],
-            flags=re.IGNORECASE,
-        ) or re.match(
-            r"\s+(resource group|subscription|region)\b", question[match.end():], flags=re.IGNORECASE
-        )
-        names.append((bool(located), not digit, word))
-    return min(names, key=lambda name: name[:2])[2] if names else ""
-
-
-def _plan(question: str) -> list[tuple[str, dict[str, Any]]]:
-    """Return an ordered, budgeted list of (tool_name, args) to execute."""
     lowered = question.casefold()
     subject = _extract_quoted_or_capitalized(question)
     plan: list[tuple[str, dict[str, Any]]] = []
@@ -251,15 +251,19 @@ def _plan(question: str) -> list[tuple[str, dict[str, Any]]]:
 
     # Graph questions about a named resource go first so the budget keeps them.
     graph_markers = ("topology", "relationship", "related to", "depend")
-    resource = _named_resource(question)
-    if resource and any(marker in lowered for marker in graph_markers):
-        add("fabric_iq_topology", {"subject": resource})
+    if any(marker in lowered for marker in graph_markers):
+        resource_id = re.search(r"/subscriptions/[^\s\"'?,]+", question, flags=re.IGNORECASE)
+        resource = (
+            resource_id.group(0).rstrip(".")
+            if resource_id
+            else find_resource(question) if find_resource else ""
+        )
+        if resource:
+            add("fabric_iq_topology", {"subject": resource})
 
     # "Can UAT reach PROD" / "traffic from X to Y" style reachability question.
     reach_markers = ("reach", "traffic", "connect to", "can talk to", "flow")
     if any(marker in lowered for marker in reach_markers):
-        import re
-
         endpoints = re.findall(r"\b(uat|prod|production|dev|staging|test)\b", lowered)
         if len(endpoints) >= 2:
             add("traffic_flow", {"source": endpoints[0], "destination": endpoints[1]})
@@ -273,8 +277,6 @@ def _plan(question: str) -> list[tuple[str, dict[str, Any]]]:
         add("firewall_nsg_gaps", {})
 
     if "cve" in lowered or "vulnerab" in lowered or "patch" in lowered or "kb" in lowered:
-        import re
-
         cve_ids = re.findall(r"\bCVE-\d{4}-\d{4,7}\b", question, flags=re.IGNORECASE)
         kb_ids = re.findall(r"\bKB\d{4,}\b", question, flags=re.IGNORECASE)
         if cve_ids:
@@ -290,8 +292,6 @@ def _plan(question: str) -> list[tuple[str, dict[str, Any]]]:
                 add("risk_context", {"subject": subject})
 
     if "incident" in lowered or "outage" in lowered or "what changed" in lowered:
-        import re
-
         incident_ids = re.findall(r"\bINC-[A-Za-z0-9-]+\b", question, flags=re.IGNORECASE)
         add("incidents", {"incident_id": incident_ids[0]} if incident_ids else {})
 
@@ -826,12 +826,25 @@ def run_investigation(
     ``page_kind`` (e.g., "vulnerability_page") routes to a specialist agent
     instead of the generic Copilot agent.
     """
+    lookup_warnings: list[str] = []
+
+    def find_resource(text: str) -> str:
+        try:
+            return _inventory_resource(text, context, scope)
+        except (ApiError, LookupError, OSError, RuntimeError, TypeError, ValueError, AttributeError) as exc:
+            # The graph is enrichment; the turn still answers without it.
+            _LOGGER.warning("copilot_resource_lookup_failed error=%s", type(exc).__name__)
+            lookup_warnings.append(
+                "Inventory could not be searched, so the dependency graph was not queried."
+            )
+            return ""
+
     plan = (
         [(hint_tool, hint_args or {})]
         if hint_tool
         else list(planned_calls)
         if planned_calls is not None
-        else _plan(question)
+        else _plan(question, find_resource)
     )
     calls: list[ToolCallRecord] = []
     tool_timings: list[str] = []
@@ -848,7 +861,7 @@ def run_investigation(
         calls.append(ToolCallRecord(tool=name, arguments=dict(args), result=result))
 
     fact_status = _overall_status(calls)
-    warnings: list[str] = []
+    warnings: list[str] = list(lookup_warnings)
     for call in calls:
         if call.result.status == STATUS_UNAVAILABLE:
             warnings.append(
