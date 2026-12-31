@@ -28,7 +28,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from functools import cache
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from azure.core.exceptions import AzureError
 
@@ -58,7 +58,7 @@ from fabric.runtime import FabricRuntime, build_runtime
 from fabric.sql_endpoint import require_exposure_ready
 from fabric_pipelines.gold_grounding_contract import parse_gold_grounded_findings
 from intelligence.governance import EnterpriseSettingsStore
-from intelligence.governance.settings import PATCH_EXECUTION_KEY
+from intelligence.governance.settings import FABRIC_IQ_SWITCH_KEYS, PATCH_EXECUTION_KEY
 from intelligence.health.service import ResourceHealthService
 from intelligence.incidents.incident_engine import IncidentEngine
 from intelligence.vulnerability.connector import (
@@ -3208,6 +3208,26 @@ def _fabric_iq_metrics() -> FabricIqMetrics:
     return _FABRIC_IQ_METRICS
 
 
+class _FabricIqSwitches(NamedTuple):
+    enrichment: bool = False
+    graph: bool = False
+    data_agent: bool = False
+
+
+def _fabric_iq_switches(store: EnterpriseSettingsStore) -> _FabricIqSwitches:
+    """Read the Settings switches at the moment of use; all off when unreadable."""
+    try:
+        settings = store.read_versioned()
+        agent = settings["agent_policy"]
+        durable = settings["persistent"]
+    except Exception as exc:  # noqa: BLE001 - storage errors vary by backend
+        _LOGGER.warning("Fabric IQ settings unavailable; switches are off (%s)", type(exc).__name__)
+        return _FabricIqSwitches()
+    return _FabricIqSwitches(
+        *(durable and agent.get(key) is True for key in FABRIC_IQ_SWITCH_KEYS)
+    )
+
+
 def _load_fabric_iq_adapter() -> FabricIQToolAdapter | None:
     """Resolve optional semantic enrichment through the managed Fabric runtime.
 
@@ -3218,12 +3238,14 @@ def _load_fabric_iq_adapter() -> FabricIQToolAdapter | None:
     The enrichment is served today by the OneLake ontology projection, not by
     Fabric IQ itself; responses are stamped accordingly so a downstream
     citation never overstates the source.
+
+    The provider is loaded once, so the enrichment, native graph and Data Agent
+    switches from Settings are read on every call, not here.
     """
-    if not _truthy("AIOPS_ENABLE_FABRIC_IQ"):
-        return None
     runtime = _fabric_runtime_from_environment()
     if runtime is None:
         return None
+    settings_store = _settings_store()
     data_agent_id = os.environ.get("FABRIC_GOLD_GROUNDING_AGENT_ID", "").strip()
     data_agent_tool = (
         os.environ.get(
@@ -3232,15 +3254,12 @@ def _load_fabric_iq_adapter() -> FabricIQToolAdapter | None:
         ).strip()
         or "DataAgent_AI_Ops_Data_Agent"
     )
-    use_data_agent = _truthy("AIOPS_ENABLE_FABRIC_DATA_AGENT_GROUNDING")
-    if use_data_agent and not data_agent_id:
-        return None
     graph_model_id = os.environ.get("FABRIC_IQ_GRAPH_MODEL_ID", "").strip()
-    use_graph = _truthy("AIOPS_ENABLE_FABRIC_IQ_GRAPH") and bool(graph_model_id)
-    credential = (
-        build_credential(runtime.config.auth) if (use_data_agent or use_graph) else None
-    )
-    token_provider = WorkloadFabricToken(credential) if use_data_agent else None
+
+    @cache
+    def credential() -> Any:
+        return build_credential(runtime.config.auth)
+
     timeout_seconds = _fabric_data_agent_timeout_seconds()
     metrics = _fabric_iq_metrics()
 
@@ -3290,7 +3309,7 @@ def _load_fabric_iq_adapter() -> FabricIQToolAdapter | None:
                 kind, subject, provenance, "scope axes are not enforceable natively", started
             )
         try:
-            token = credential.get_token(GRAPH_TOKEN_SCOPE).token
+            token = credential().get_token(GRAPH_TOKEN_SCOPE).token
             results = {
                 direction: execute_gql(
                     workspace_id=runtime.config.workspace_id,
@@ -3354,12 +3373,17 @@ def _load_fabric_iq_adapter() -> FabricIQToolAdapter | None:
         }
 
     def query(kind: str, args: dict[str, Any], scope: Any) -> dict[str, Any]:
+        switches = _fabric_iq_switches(settings_store)
+        if not switches.enrichment:
+            raise LookupError("enrichment is switched off in Settings")
+        if switches.data_agent and not data_agent_id:
+            raise LookupError("Data Agent grounding is on but no agent is configured")
         subject = str(args.get("subject") or "").strip()
         if not subject:
             raise ValueError("Ontology enrichment subject is required")
-        if use_graph and kind in _GRAPH_KINDS:
+        if switches.graph and graph_model_id and kind in _GRAPH_KINDS:
             return graph_query(kind, subject, scope)
-        if not use_data_agent:
+        if not switches.data_agent:
             started = time.monotonic()
             result = projection(kind, subject)
             metrics.record_call(
@@ -3394,7 +3418,7 @@ def _load_fabric_iq_adapter() -> FabricIQToolAdapter | None:
                     data_agent_id=data_agent_id,
                     tool_name=data_agent_tool,
                     question=scoped_question,
-                    token_provider=token_provider,
+                    token_provider=WorkloadFabricToken(credential()),
                     timeout_seconds=timeout_seconds,
                 )
             )
@@ -3436,12 +3460,7 @@ def _load_fabric_iq_adapter() -> FabricIQToolAdapter | None:
             "source": _FABRIC_DATA_AGENT_PROVENANCE,
         }
 
-    source = (
-        _FABRIC_DATA_AGENT_PROVENANCE
-        if use_data_agent
-        else _ONTOLOGY_PROJECTION_PROVENANCE
-    )
-    return FabricIQToolAdapter(query=query, source=source)
+    return FabricIQToolAdapter(query=query, source=_ONTOLOGY_PROJECTION_PROVENANCE)
 
 
 def _fabric_network_service(runtime: FabricRuntime) -> NetworkIntelligenceService:

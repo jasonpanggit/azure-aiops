@@ -15,10 +15,10 @@ Ordering that these tests encode (03.8-VALIDATION rules 6, 9, 12, 14)
     ages evidence.
 
 GREEN today
-    Existing Terraform/runtime defaults the phase must preserve
-    (``enable_fabric_iq`` default false, the Phase 11 closed rollout vocabulary
-    analog, no token variables) and the Plan 01 registry's distinct saved-plan
-    and report-only semantics.
+    Existing defaults the phase must preserve (Fabric IQ switched off in
+    Settings, the Phase 11 closed rollout vocabulary analog, no token
+    variables) and the Plan 01 registry's distinct saved-plan and report-only
+    semantics.
 RED by design
     * ``operations.native_rollout`` (``NativeRolloutStage``, ``NativeRolloutArtifact``,
       ``NativeRolloutDecision``, ``evaluate_native_rollout``) does not exist -- Plan 09.
@@ -37,6 +37,7 @@ from typing import Any
 import pytest
 
 from api.scope import Scope
+from intelligence.governance.settings import FABRIC_IQ_SWITCH_KEYS, default_settings
 from operations.tools import call_tool
 from scripts import validate_native_fabric_live as validator
 
@@ -63,12 +64,12 @@ class Spy:
 # --------------------------------------------------------------------------- #
 
 
-def test_fabric_iq_stays_default_off_in_terraform() -> None:
-    text = VARIABLES_TF.read_text(encoding="utf-8")
-    block = re.search(r'variable "enable_fabric_iq" \{(.*?)\n\}', text, re.DOTALL)
-    assert block is not None
-    assert re.search(r"default\s*=\s*false", block.group(1))
-    assert 'value = tostring(var.enable_fabric_iq)' in CONTAINER_APPS_TF.read_text(encoding="utf-8")
+def test_fabric_iq_switches_stay_default_off() -> None:
+    agent_policy = default_settings()["agent_policy"]
+    assert not any(agent_policy[key] for key in FABRIC_IQ_SWITCH_KEYS)
+    terraform = VARIABLES_TF.read_text(encoding="utf-8") + CONTAINER_APPS_TF.read_text(encoding="utf-8")
+    assert "enable_fabric_iq" not in terraform
+    assert "AIOPS_ENABLE_FABRIC_IQ" not in terraform
 
 
 def test_phase_11_rollout_analog_is_a_closed_vocabulary_with_a_bounded_canary() -> None:

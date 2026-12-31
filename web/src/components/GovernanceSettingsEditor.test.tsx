@@ -163,6 +163,28 @@ describe("enterprise-wide settings review", () => {
     expect(screen.getByLabelText("Change reason")).toHaveValue("");
   });
 
+  it("groups the Fabric IQ switches and saves only the one turned on", async () => {
+    api.settings.mockResolvedValue(response({
+      ...initial,
+      agent_policy: {
+        max_concurrent_investigations: 3, fabric_iq_enrichment_enabled: false,
+        fabric_iq_graph_enabled: false, fabric_data_agent_grounding_enabled: false,
+      },
+    }));
+    render(<GovernanceSettingsEditor scope={{}} />);
+    const fabric = within(await screen.findByRole("region", { name: "Fabric IQ" }));
+    expect(fabric.getByLabelText("Fabric IQ native graph")).not.toBeChecked();
+    expect(fabric.getByLabelText("Fabric Data Agent grounding")).not.toHaveAccessibleDescription(/Saved as policy only/);
+    fireEvent.click(fabric.getByLabelText("Fabric IQ enrichment"));
+    fireEvent.change(screen.getByLabelText("Change reason"), { target: { value: "Enable enrichment" } });
+    fireEvent.click(screen.getByRole("button", { name: "Review 1 change" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirm enterprise-wide change" }));
+    await waitFor(() => expect(api.updateSettings).toHaveBeenCalledWith({
+      expected_revision: 4, reason: "Enable enrichment",
+      changes: { agent_policy: { fabric_iq_enrichment_enabled: true } },
+    }, expect.any(AbortSignal)));
+  });
+
   it("aborts an outstanding initial read on unmount", async () => {
     api.settings.mockReturnValueOnce(new Promise(() => {}));
     const view = render(<GovernanceSettingsEditor scope={{}} />);

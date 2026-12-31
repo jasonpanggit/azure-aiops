@@ -180,13 +180,12 @@ def _adapter(monkeypatch: pytest.MonkeyPatch, graph_flag: bool = True) -> tuple[
     )
     credential = SimpleNamespace(get_token=lambda *_s: SimpleNamespace(token="managed-token"))
     metrics = SimpleNamespace(record_call=lambda **kwargs: calls.append(kwargs))
-    monkeypatch.setenv("AIOPS_ENABLE_FABRIC_IQ", "true")
-    monkeypatch.delenv("AIOPS_ENABLE_FABRIC_DATA_AGENT_GROUNDING", raising=False)
+    monkeypatch.setattr(
+        api_runtime,
+        "_fabric_iq_switches",
+        lambda _store: api_runtime._FabricIqSwitches(enrichment=True, graph=graph_flag),
+    )
     monkeypatch.setenv("FABRIC_IQ_GRAPH_MODEL_ID", _GRAPH)
-    if graph_flag:
-        monkeypatch.setenv("AIOPS_ENABLE_FABRIC_IQ_GRAPH", "true")
-    else:
-        monkeypatch.delenv("AIOPS_ENABLE_FABRIC_IQ_GRAPH", raising=False)
     monkeypatch.setattr(api_runtime, "_fabric_runtime_from_environment", lambda: runtime)
     monkeypatch.setattr(api_runtime, "build_credential", lambda _auth: credential)
     monkeypatch.setattr(api_runtime, "_fabric_iq_metrics", lambda: metrics)

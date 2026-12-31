@@ -37,6 +37,12 @@ MAX_SETTINGS_BYTES = 512 * 1024
 MAX_SETTINGS_REVISION = 9_007_199_254_740_991
 PATCH_EXECUTION_KEY = "patch_execution_enabled"
 PATCH_EXECUTION_CHANGE_KEY = "patch_execution_toggle_change"
+#: Fabric IQ switches: enrichment, native graph and Data Agent grounding, in that order.
+FABRIC_IQ_SWITCH_KEYS = (
+    "fabric_iq_enrichment_enabled",
+    "fabric_iq_graph_enabled",
+    "fabric_data_agent_grounding_enabled",
+)
 _PATCH_KEYS = {PATCH_EXECUTION_KEY, PATCH_EXECUTION_CHANGE_KEY}
 _LEGACY_PATCH_KEYS = {"patch_execution", "patch_execution_change"}
 _LEGACY_PATCH_ARCHIVE = "legacy_patch_execution"
@@ -115,6 +121,7 @@ def default_settings() -> dict[str, Any]:
             "require_human_approval": True,
             "allow_self_approval": True,
             PATCH_EXECUTION_KEY: False,
+            **dict.fromkeys(FABRIC_IQ_SWITCH_KEYS, False),
             "max_concurrent_investigations": 3,
             "investigation_timeout_seconds": 900,
         },
@@ -442,6 +449,7 @@ class EnterpriseSettingsStore:
 
 
 __all__ = [
+    "FABRIC_IQ_SWITCH_KEYS",
     "SETTINGS_DOCUMENT",
     "EnterpriseSettingsStore",
     "SettingsValidationError",

@@ -40,7 +40,6 @@ locals {
     "AIOPS_DEPLOYMENT_TENANT_ID",
     "AIOPS_ENABLE_DATA_AGENT_DELEGATION_CHECK",
     "AIOPS_ENABLE_FABRIC",
-    "AIOPS_ENABLE_FABRIC_IQ",
     "AIOPS_ENTRA_AUDIENCE",
     "AIOPS_ENTRA_REQUIRED_USER_SCOPE",
     "AIOPS_ENTRA_TENANT_ID",
@@ -106,6 +105,7 @@ locals {
     "EXPOSURE_CURSOR_PREVIOUS_KID",
     "FABRIC_GOLD_GROUNDING_AGENT_ID",
     "FABRIC_GOLD_GROUNDING_TOOL_NAME",
+    "FABRIC_IQ_GRAPH_MODEL_ID",
     "FABRIC_LAKEHOUSE_ID",
     "FABRIC_ONTOLOGY_NAME",
     "FABRIC_WORKSPACE_ID",
@@ -549,8 +549,8 @@ resource "azurerm_container_app" "api" {
       }
 
       env {
-        name  = "AIOPS_ENABLE_FABRIC_IQ"
-        value = tostring(var.enable_fabric_iq)
+        name  = "FABRIC_IQ_GRAPH_MODEL_ID"
+        value = var.fabric_iq_graph_model_id
       }
 
       # Canonical specialist metadata: one env pair per ACTIVATED specialist,
