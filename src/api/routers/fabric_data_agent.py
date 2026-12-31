@@ -15,10 +15,11 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import StringConstraints
 from starlette.concurrency import run_in_threadpool
+from starlette.datastructures import Headers
 
 from fabric.data_agent_mcp_client import DataAgentMcpUnavailable, query_data_agent
 
-from ..dependencies import Context, CurrentPrincipal, ReadScope
+from ..dependencies import ApiContext, Context, CurrentPrincipal, ReadScope
 from ..errors import ApiError, ErrorCode
 from ..evidence import envelope
 from ..fabric_iq_auth import (
@@ -28,6 +29,9 @@ from ..fabric_iq_auth import (
     create_configured_dedicated_fabric_user_delegation,
 )
 from ..models import ApiModel, ErrorModel
+from ..rbac import Principal
+from ..runtime import data_agent_switch_on
+from ..scope import Scope
 
 _PREFIX = "/api/v1/fabric-data-agent"
 DELEGATION_CHECK_PATH = f"{_PREFIX}/delegation-check"
@@ -53,6 +57,99 @@ class DataAgentQueryRequest(ApiModel):
     question: Annotated[
         str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)
     ]
+
+
+class _ExchangeBusy(FabricDelegationUnavailable):
+    """Every exchange slot is in use."""
+
+
+def _assertion(headers: Headers) -> str | None:
+    values = headers.getlist(_ASSERTION_HEADER)
+    match = _ASSERTION.fullmatch(values[0]) if len(values) == 1 else None
+    return match.group(1) if match else None
+
+
+def _new_delegation(**factory_arguments):
+    """Validate one request's assertions; ``None`` when validation is busy."""
+    if not _VALIDATION_SLOTS.acquire(blocking=False):
+        return None
+    try:
+        return create_configured_dedicated_fabric_user_delegation(**factory_arguments)
+    finally:
+        _VALIDATION_SLOTS.release()
+
+
+async def _exchange_token(delegation, *, proceed: Callable[[], bool] | None = None) -> str | None:
+    """Run one bounded exchange and close the delegation; ``None`` when not to proceed."""
+    if not _EXCHANGE_SLOTS.acquire(blocking=False):
+        delegation.close()
+        raise _ExchangeBusy("User delegation exchange is busy")
+    try:
+        if proceed is not None and not proceed():
+            return None
+        return await asyncio.wait_for(delegation.get_fabric_token(), timeout=_TIMEOUT_SECONDS)
+    finally:
+        delegation.close()
+        _EXCHANGE_SLOTS.release()
+
+
+class RequestDelegation:
+    """One API request's user delegation, exchanged only if a tool asks for it.
+
+    ``refused`` means the request presented an assertion that may not be used.
+    """
+
+    def __init__(self, delegation) -> None:
+        self._delegation = delegation
+
+    @property
+    def refused(self) -> bool:
+        return self._delegation is None
+
+    async def get_fabric_token(self) -> str:
+        if self._delegation is None:
+            raise FabricDelegationDenied("User delegation was refused")
+        return await _exchange_token(self._delegation)
+
+    def close(self) -> None:
+        if self._delegation is not None:
+            self._delegation.close()
+
+
+def request_delegation(
+    request: Request,
+    context: ApiContext,
+    principal: Principal,
+    scope: Scope,
+) -> RequestDelegation | None:
+    """Build the delegation a request asks for, without exchanging anything.
+
+    ``None`` means no user delegation is available: no assertion was sent, or
+    delegation is not configured or is busy. The caller must close the result.
+    """
+    if not request.headers.getlist(_ASSERTION_HEADER):
+        return None
+    assertion = _assertion(request.headers)
+    if assertion is None:
+        return RequestDelegation(None)
+    try:
+        delegation = _new_delegation(
+            headers=request.headers,
+            authenticator=context.authenticator,
+            principal=principal,
+            effective_scope=scope,
+            dedicated_user_assertion=assertion,
+        )
+    except FabricDelegationDenied:
+        logger.info("data_agent_tool_delegation_denied")
+        return RequestDelegation(None)
+    except FabricDelegationUnavailable:
+        logger.error("data_agent_tool_delegation_not_configured")
+        return None
+    if delegation is None:
+        logger.warning("data_agent_tool_delegation_validation_busy")
+        return None
+    return RequestDelegation(delegation)
 
 
 class _ExchangedDelegation:
@@ -146,9 +243,8 @@ async def _run_delegated(
     single_attempt: bool = False,
     before_network: Callable[[], bool] | None = None,
 ) -> Response:
-    values = request.headers.getlist(_ASSERTION_HEADER)
-    match = _ASSERTION.fullmatch(values[0]) if len(values) == 1 else None
-    if match is None:
+    assertion = _assertion(request.headers)
+    if assertion is None:
         return _failure(request, ErrorCode.FORBIDDEN, "Delegation check was denied")
 
     # Cancellation can race with delivery of an already-prepared assertion.
@@ -158,26 +254,23 @@ async def _run_delegated(
 
     def prepare_delegation():
         nonlocal discard_prepared
-        if not _VALIDATION_SLOTS.acquire(blocking=False):
+        delegation = _new_delegation(
+            headers=request.headers,
+            authenticator=context.authenticator,
+            principal=principal,
+            effective_scope=scope,
+            dedicated_user_assertion=assertion,
+            **({"single_attempt": True} if single_attempt else {}),
+            **({"before_network": before_network} if before_network is not None else {}),
+        )
+        if delegation is None:
             return None
-        try:
-            delegation = create_configured_dedicated_fabric_user_delegation(
-                headers=request.headers,
-                authenticator=context.authenticator,
-                principal=principal,
-                effective_scope=scope,
-                dedicated_user_assertion=match.group(1),
-                **({"single_attempt": True} if single_attempt else {}),
-                **({"before_network": before_network} if before_network is not None else {}),
-            )
-            with validation_lock:
-                if cancelled:
-                    delegation.close()
-                    return None
-                discard_prepared = delegation.close
-            return delegation
-        finally:
-            _VALIDATION_SLOTS.release()
+        with validation_lock:
+            if cancelled:
+                delegation.close()
+                return None
+            discard_prepared = delegation.close
+        return delegation
 
     try:
         delegation = await run_in_threadpool(prepare_delegation)
@@ -204,21 +297,17 @@ async def _run_delegated(
             request, ErrorCode.PROVIDER_UNAVAILABLE, "Delegation check is unavailable"
         )
 
-    if not _EXCHANGE_SLOTS.acquire(blocking=False):
-        delegation.close()
+    def proceed() -> bool:
+        return (before_network is None or before_network()) and (
+            before_exchange is None or before_exchange()
+        )
+
+    try:
+        token = await _exchange_token(delegation, proceed=proceed)
+    except _ExchangeBusy:
         logger.warning("data_agent_delegation_check_busy")
         return _failure(
             request, ErrorCode.PROVIDER_UNAVAILABLE, "Delegation check is unavailable"
-        )
-    try:
-        if (before_network is not None and not before_network()) or (
-            before_exchange is not None and not before_exchange()
-        ):
-            return _failure(
-                request, ErrorCode.PROVIDER_UNAVAILABLE, "Fabric Data Agent query is unavailable"
-            )
-        token = await asyncio.wait_for(
-            delegation.get_fabric_token(), timeout=_TIMEOUT_SECONDS
         )
     except FabricDelegationInteractionRequired as error:
         if not delegation.challenge_capable:
@@ -244,10 +333,7 @@ async def _run_delegated(
         return _failure(
             request, ErrorCode.PROVIDER_UNAVAILABLE, "Delegation check is unavailable"
         )
-    finally:
-        delegation.close()
-        _EXCHANGE_SLOTS.release()
-    if before_network is not None and not before_network():
+    if token is None or (before_network is not None and not before_network()):
         return _failure(
             request, ErrorCode.PROVIDER_UNAVAILABLE, "Fabric Data Agent query is unavailable"
         )
@@ -317,6 +403,14 @@ async def _query(
         logger.error("data_agent_query_target_not_configured")
         return _failure(
             request, ErrorCode.PROVIDER_UNAVAILABLE, "Fabric Data Agent is not configured"
+        )
+    # Refuse before any delegation is built or exchanged.
+    if not await run_in_threadpool(data_agent_switch_on, context.settings_store):
+        logger.info("data_agent_query_switched_off")
+        return _failure(
+            request,
+            ErrorCode.PROVIDER_UNAVAILABLE,
+            "Fabric Data Agent is switched off in Settings",
         )
 
     async def execute(delegation: _ExchangedDelegation) -> Response:

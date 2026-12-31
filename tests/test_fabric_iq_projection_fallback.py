@@ -16,6 +16,10 @@ from ontology.relationship_builder import RelationshipBuilder
 from operations.tools import STATUS_EMPTY, STATUS_OK, STATUS_UNAVAILABLE
 
 
+class _Delegation:
+    refused = False
+
+
 class _Metrics:
     def __init__(self) -> None:
         self.calls: list[dict[str, object]] = []
@@ -165,9 +169,12 @@ def test_unenforceable_scope_never_calls_the_data_agent(monkeypatch) -> None:
         calls.append(kwargs)
         return {"content": [{"type": "text", "text": json.dumps(_finding())}]}
 
-    monkeypatch.setattr(api_runtime, "query_data_agent_as_workload", remote)
+    monkeypatch.setattr(api_runtime, "query_data_agent", remote)
 
-    adapter.run("topology", {"subject": "vm1"}, Scope.from_mapping({"environment": ["prod"]}))
+    adapter.run(
+        "topology", {"subject": "vm1"}, Scope.from_mapping({"environment": ["prod"]}),
+        delegation=_Delegation(),
+    )
 
     assert calls == []
     assert [c["outcome"] for c in metrics.calls] == ["fallback"]
@@ -184,9 +191,12 @@ def test_degraded_in_scope_finding_falls_back_instead_of_denying(monkeypatch) ->
         finding = _finding(degraded=True, degraded_reason="stale")
         return {"content": [{"type": "text", "text": json.dumps(finding)}]}
 
-    monkeypatch.setattr(api_runtime, "query_data_agent_as_workload", remote)
+    monkeypatch.setattr(api_runtime, "query_data_agent", remote)
 
-    result = adapter.run("topology", {"subject": "vm1"}, Scope.from_mapping({"subscription": ["sub-a"]}))
+    result = adapter.run(
+        "topology", {"subject": "vm1"}, Scope.from_mapping({"subscription": ["sub-a"]}),
+        delegation=_Delegation(),
+    )
 
     assert result.status == STATUS_OK, result.warning
     assert result.data["metadata"]["provenance"] == "onelake-ontology-projection"
@@ -203,9 +213,12 @@ def test_native_failure_is_recorded_when_the_projection_also_fails(monkeypatch) 
     async def remote(**_kwargs):
         raise api_runtime.DataAgentMcpUnavailable("timed out")
 
-    monkeypatch.setattr(api_runtime, "query_data_agent_as_workload", remote)
+    monkeypatch.setattr(api_runtime, "query_data_agent", remote)
 
-    result = adapter.run("topology", {"subject": "vm1"}, Scope.from_mapping({"subscription": ["sub-a"]}))
+    result = adapter.run(
+        "topology", {"subject": "vm1"}, Scope.from_mapping({"subscription": ["sub-a"]}),
+        delegation=_Delegation(),
+    )
 
     assert result.status == STATUS_UNAVAILABLE
     assert [(c["outcome"], c["reason"]) for c in metrics.calls] == [("unavailable", "timed out")]

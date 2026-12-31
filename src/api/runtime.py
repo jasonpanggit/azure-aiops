@@ -42,8 +42,7 @@ from fabric.config import (
 )
 from fabric.data_agent_mcp_client import (
     DataAgentMcpUnavailable,
-    WorkloadFabricToken,
-    query_data_agent_as_workload,
+    query_data_agent,
 )
 from fabric.dataset_mapper import ExposureOntologyMapper
 from fabric.graph_query_client import (
@@ -3230,6 +3229,14 @@ def _fabric_iq_switches(store: EnterpriseSettingsStore) -> _FabricIqSwitches:
     )
 
 
+def data_agent_switch_on(store: EnterpriseSettingsStore | None) -> bool:
+    """Whether Settings allows a Data Agent call now; it needs enrichment too."""
+    if store is None:
+        return False
+    switches = _fabric_iq_switches(store)
+    return switches.enrichment and switches.data_agent
+
+
 def _load_fabric_iq_adapter() -> FabricIQToolAdapter | None:
     """Resolve optional semantic enrichment through the managed Fabric runtime.
 
@@ -3407,7 +3414,10 @@ def _load_fabric_iq_adapter() -> FabricIQToolAdapter | None:
             "source": "fabric-iq",
         }
 
-    def query(kind: str, args: dict[str, Any], scope: Any) -> dict[str, Any]:
+    def query(
+        kind: str, args: dict[str, Any], scope: Any, delegation: Any = None
+    ) -> dict[str, Any]:
+        # ``delegation`` belongs to this call's request and is never retained.
         switches = _fabric_iq_switches(settings_store)
         if not switches.enrichment:
             raise LookupError("enrichment is switched off in Settings")
@@ -3428,6 +3438,20 @@ def _load_fabric_iq_adapter() -> FabricIQToolAdapter | None:
             return result
         if not data_agent_id:
             raise LookupError("Data Agent grounding is on but no agent is configured")
+        if delegation is None:
+            # The Data Agent is only ever asked as the signed-in user.
+            return fall_back(
+                kind, subject, scope, _FABRIC_DATA_AGENT_PROVENANCE,
+                "no user delegation", time.monotonic(),
+            )
+        if delegation.refused:
+            metrics.record_call(
+                kind=kind,
+                provenance=_FABRIC_DATA_AGENT_PROVENANCE,
+                outcome="denied",
+                duration_ms=0.0,
+            )
+            raise PermissionError("User delegation was refused")
         if set(scope.dimensions) - {"subscription"}:
             # Findings carry only resource ids, so the agent's answer could never
             # be authorized for these axes; do not wait for it.
@@ -3455,12 +3479,13 @@ def _load_fabric_iq_adapter() -> FabricIQToolAdapter | None:
 
         try:
             result = _run_coroutine_sync(
-                lambda: query_data_agent_as_workload(
+                lambda: query_data_agent(
                     workspace_id=runtime.config.workspace_id,
                     data_agent_id=data_agent_id,
                     tool_name=data_agent_tool,
                     question=scoped_question,
-                    token_provider=WorkloadFabricToken(credential()),
+                    delegation=delegation,
+                    effective_scope=scope,
                     timeout_seconds=timeout_seconds,
                 )
             )
