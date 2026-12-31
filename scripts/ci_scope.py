@@ -42,15 +42,29 @@ def _area(path: str) -> str | None:
     return None
 
 
+def _readers(root: Path, areas: set[str]) -> list[re.Pattern[str]]:
+    """Names of repository scripts that read an area, so a test can reach it through them."""
+    names = []
+    for directory in ("scripts", "infra/scripts"):
+        for script in (root / directory).glob("*"):
+            if script.suffix not in {".py", ".sh"} or script.name == Path(__file__).name:
+                continue
+            text = script.read_text(encoding="utf-8")
+            if any(_AREA_REFERENCES[area].search(text) for area in areas):
+                names.append(script.stem if script.suffix == ".py" else script.name)
+    return [re.compile(rf"(?<![\w-]){re.escape(name)}(?![\w-])") for name in names]
+
+
 def select(changed: Iterable[str], root: Path = ROOT) -> tuple[list[str], bool]:
     """Return the test files to run (empty for all) and whether to run the web job."""
     areas = {_area(path) for path in changed if path}
     if not areas or None in areas:
         return [], True
     selected = {name for name in REPOSITORY_WIDE_TESTS if (root / name).is_file()}
+    patterns = [_AREA_REFERENCES[area] for area in areas] + _readers(root, areas)
     for test in root.glob("tests/**/test_*.py"):
         text = test.read_text(encoding="utf-8")
-        if any(_AREA_REFERENCES[area].search(text) for area in areas):
+        if any(pattern.search(text) for pattern in patterns):
             selected.add(test.relative_to(root).as_posix())
     return sorted(selected), "web" in areas
 

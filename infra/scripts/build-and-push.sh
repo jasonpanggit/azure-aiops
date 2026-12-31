@@ -82,8 +82,11 @@ only_value_expected=0
 for arg in "$@"; do
   if [[ "${only_value_expected}" -eq 1 ]]; then only="${arg}"; only_value_expected=0; continue; fi
   case "${arg}" in
-    --only) only_given=1; only_value_expected=1 ;;
-    --only=*) only_given=1; only="${arg#--only=}" ;;
+    --only|--only=*)
+      if [[ "${only_given}" -eq 1 ]]; then echo "build-and-push: give --only once, as a comma-separated list." >&2; exit 2; fi
+      only_given=1
+      if [[ "${arg}" == "--only" ]]; then only_value_expected=1; else only="${arg#--only=}"; fi
+      ;;
     --deploy) deploy_after=1 ;;
     --api-authorization-release) authorization_release=1 ;;
     --default-promotion) echo "build-and-push: --default-promotion was retired with the Copilot authorization gate." >&2; exit 2 ;;
@@ -105,6 +108,18 @@ if [[ "${only_given}" -eq 1 ]]; then
   fi
   if [[ "${deploy_after}" -eq 1 || "${authorization_release}" -eq 1 || -n "${source_manifest}" ]]; then
     echo "build-and-push: --only cannot be combined with --deploy, an API authorization release or a reviewed source build." >&2
+    exit 2
+  fi
+  # A tag that is an image name is almost always a list split by a space.
+  case "${tag}" in
+    api|web|mcp-server|azure-mcp)
+      echo "build-and-push: ${tag} is an image name, not a tag; separate --only images with commas." >&2
+      exit 2
+      ;;
+  esac
+  # Only terraform.tfvars carries the digests of a partial build to the deploy.
+  if [[ ! -f "${tfvars}" ]]; then
+    echo "build-and-push: ${tfvars} not found; --only needs it to record the built images." >&2
     exit 2
   fi
   wanted=" "
@@ -366,6 +381,10 @@ build_image() {
       return 1
     fi
     if [[ "${AIOPS_FORCE_REBUILD:-0}" != "1" ]]; then
+      if [[ "${only_given}" -eq 1 ]]; then
+        echo "build-and-push: ${image}:${tag} already exists and would be recorded unbuilt; use a new tag." >&2
+        return 1
+      fi
       echo "build-and-push: reusing ${registry}/${image}:${tag}"
       return 0
     fi
@@ -497,10 +516,6 @@ resolve_digest() {
 # A partial build cannot move the shared image_tag, because the images it did
 # not build have no such tag. It records each built image by digest instead.
 record_selected_release() {
-  if [[ ! -f "${tfvars}" ]]; then
-    echo "build-and-push: ${tfvars} not found; cannot record the built images." >&2
-    return 0
-  fi
   local image digest pairs=""
   for image in "${selected_images[@]}"; do
     digest="$(resolve_digest "${image}")"
@@ -512,17 +527,22 @@ record_selected_release() {
     esac
   done
   local tmp="${tfvars}.tmp.$$"
+  # The "# --only" mark lets the next full build release an MCP pin made here.
   if ! awk -v pairs="${pairs}" '
+    function line(name,   mark) {
+      mark = (name == "mcp_server_image_digest" || name == "azure_mcp_image_digest") ? " # --only" : ""
+      return name " = \"" want[name] "\"" mark
+    }
     BEGIN {
       count = split(pairs, list, " ")
       for (i = 1; i <= count; i++) { split(list[i], pair, "="); names[i] = pair[1]; want[pair[1]] = pair[2] }
     }
     /^[ \t]*[A-Za-z0-9_]+[ \t]*=/ {
       name = $0; sub(/^[ \t]*/, "", name); sub(/[ \t]*=.*/, "", name)
-      if (name in want) { print name " = \"" want[name] "\""; seen[name] = 1; next }
+      if (name in want) { print line(name); seen[name] = 1; next }
     }
     { print }
-    END { for (i = 1; i <= count; i++) if (!(names[i] in seen)) print names[i] " = \"" want[names[i]] "\"" }
+    END { for (i = 1; i <= count; i++) if (!(names[i] in seen)) print line(names[i]) }
   ' "${tfvars}" >"${tmp}"; then
     rm -f "${tmp}"
     return 1
@@ -569,6 +589,8 @@ record_application_release() {
   local tmp="${tfvars}.tmp.$$"
   if ! awk -v tag="${tag}" -v digest="${api_digest}" -v web="${web_digest}" -v revision="${source_revision}" '
     /^[ \t]*web_image_digest[ \t]*=/ { print "web_image_digest = \"" web "\""; next }
+    /^[ \t]*mcp_server_image_digest[ \t]*=.*# --only[ \t]*$/ { print "mcp_server_image_digest = \"\""; next }
+    /^[ \t]*azure_mcp_image_digest[ \t]*=.*# --only[ \t]*$/ { print "azure_mcp_image_digest = \"\""; next }
     /^[ \t]*image_tag[ \t]*=/ { print "image_tag     = \"" tag "\""; seen = 1; next }
     /^[ \t]*api_image_digest[ \t]*=/ { print "api_image_digest = \"" digest "\""; seen_digest = 1; next }
     /^[ \t]*deployment_source_revision[ \t]*=/ { print "deployment_source_revision = \"" revision "\""; seen_revision = 1; next }
@@ -638,6 +660,9 @@ elif [[ "${only_given}" -eq 1 ]]; then
   echo "Deploy them with:"
   echo "  ./infra/scripts/deploy.sh apply${targets}"
   echo "(an *.auto.tfvars that sets the same digest overrides the one recorded in terraform.tfvars)"
+  if [[ " ${selected_images[*]} " == *" aiops-api "* ]]; then
+    echo "(jobs that share the API image move only on a full ./infra/scripts/deploy.sh apply)"
+  fi
 elif [[ "${deploy_after}" -eq 1 ]]; then
   echo "build-and-push: deploying..."
   if [[ "${authorization_release}" -eq 1 ]]; then

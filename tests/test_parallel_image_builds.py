@@ -1,5 +1,6 @@
 """Exercise the release script with offline tools and real child processes."""
 
+import hashlib
 import json
 import os
 import shutil
@@ -11,7 +12,19 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 IMAGES = {"aiops-api", "aiops-web", "mcp-server", "azure-mcp"}
-DIGEST = "sha256:" + "a" * 64
+
+
+def digest_of(image: str) -> str:
+    return "sha256:" + hashlib.sha256(image.encode()).hexdigest()
+
+
+# --only name, image, recorded variable and deploy target.
+PARTIAL = [
+    ("api", "aiops-api", "api_image_digest", "azurerm_container_app.api"),
+    ("web", "aiops-web", "web_image_digest", "azurerm_container_app.web"),
+    ("mcp-server", "mcp-server", "mcp_server_image_digest", "azurerm_container_app.mcp_server"),
+    ("azure-mcp", "azure-mcp", "azure_mcp_image_digest", "azurerm_container_app.azure_mcp"),
+]
 
 
 @pytest.fixture
@@ -58,6 +71,7 @@ def release(tmp_path):
     az.write_text(
         f"#!{sys.executable}\n"
         r"""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -86,7 +100,7 @@ if args[:3] == ["acr", "repository", "show"]:
         sys.exit(1)
     event("verify", image)
     if "--output" in args:
-        print(json.dumps({"name": "release-test", "digest": "sha256:" + "a" * 64}))
+        print(json.dumps({"name": "release-test", "digest": "sha256:" + hashlib.sha256(image.encode()).hexdigest()}))
 elif args[:2] == ["acr", "build"]:
     assert Path(args[args.index("--file") + 1]).is_file()
     image = args[args.index("--image") + 1].split(":")[0]
@@ -183,7 +197,7 @@ def test_builds_overlap_within_bound_before_recording_release(release, paralleli
         i for i, row in enumerate(events) if row[0] == "finish"
     )
     assert 'image_tag     = "release-test"' in tfvars
-    assert DIGEST in tfvars
+    assert digest_of("aiops-api") in tfvars
 
 
 def test_failed_batch_joins_siblings_without_recording_or_next_batch(release):
@@ -212,14 +226,15 @@ def test_missing_manifest_does_not_record_release(release):
     assert "tag is incomplete" in result.stderr
 
 
-@pytest.mark.parametrize("flags", [("--only", "web"), ("--only=web",)])
-def test_only_builds_and_records_the_named_images(release, flags):
-    result, events, tfvars = release(flags=flags)
+@pytest.mark.parametrize("name,image,variable,target", PARTIAL)
+def test_only_builds_and_records_the_named_image(release, name, image, variable, target):
+    result, events, tfvars = release(flags=(f"--only={name}",))
     assert result.returncode == 0, result.stderr
-    assert {image for _, image in events} == {"aiops-web"}
-    assert tfvars == f'image_tag = "old"\nweb_image_digest = "{DIGEST}"\n'
-    assert "-target=azurerm_container_app.web" in result.stdout
-    assert "container_app.api" not in result.stdout
+    assert {built for _, built in events} == {image}
+    assert f'{variable} = "{digest_of(image)}"' in tfvars
+    assert 'image_tag = "old"' in tfvars
+    assert f"-target={target}" in result.stdout
+    assert result.stdout.count("-target=") == 1
 
 
 def test_only_replaces_recorded_values_for_each_named_image(release):
@@ -229,15 +244,15 @@ def test_only_replaces_recorded_values_for_each_named_image(release):
     )
     assert result.returncode == 0, result.stderr
     assert {image for _, image in events} == {"aiops-api", "aiops-web"}
-    assert f'api_image_digest = "{DIGEST}"' in tfvars and "sha256:old" not in tfvars
-    assert f'web_image_digest = "{DIGEST}"' in tfvars
+    assert f'api_image_digest = "{digest_of("aiops-api")}"' in tfvars and "sha256:old" not in tfvars
+    assert f'web_image_digest = "{digest_of("aiops-web")}"' in tfvars
     assert "deployment_source_revision = " in tfvars
-    assert 'image_tag = "old"' in tfvars
 
 
 @pytest.mark.parametrize("flags", [
     ("--only",), ("--only", ""), ("--only", ","), ("--only", "web,db"),
     ("--only", "web", "--deploy"), ("--only", "api", "--api-authorization-release"),
+    ("--only", "web", "--only", "api"),
 ])
 def test_only_rejects_bad_selections_before_building(release, flags):
     result, events, tfvars = release(flags=flags)
@@ -246,10 +261,29 @@ def test_only_rejects_bad_selections_before_building(release, flags):
     assert tfvars == 'image_tag = "old"\n'
 
 
+@pytest.mark.parametrize("name,image", [(name, image) for name, image, _, _ in PARTIAL])
+def test_only_never_records_an_existing_tag(release, name, image):
+    result, events, tfvars = release({"BUILD_TEST_EXISTING": image}, flags=("--only", name))
+    assert result.returncode != 0
+    assert ["start", image] not in events
+    assert tfvars == 'image_tag = "old"\n'
+
+
+def test_full_build_releases_only_the_pins_that_only_made(release):
+    first, _, _ = release(
+        flags=("--only", "mcp-server"), seed='azure_mcp_image_digest = "sha256:mine"\n'
+    )
+    assert first.returncode == 0, first.stderr
+    full, _, tfvars = release()
+    assert full.returncode == 0, full.stderr
+    assert 'mcp_server_image_digest = ""' in tfvars
+    assert 'azure_mcp_image_digest = "sha256:mine"' in tfvars
+
+
 def test_full_build_moves_a_recorded_web_digest_forward(release):
     result, _, tfvars = release(seed='image_tag = "old"\nweb_image_digest = "sha256:old"\n')
     assert result.returncode == 0, result.stderr
-    assert f'web_image_digest = "{DIGEST}"' in tfvars
+    assert f'web_image_digest = "{digest_of("aiops-web")}"' in tfvars
 
 
 def test_authorization_release_stays_api_only(release):
@@ -257,7 +291,7 @@ def test_authorization_release_stays_api_only(release):
     assert result.returncode == 0, result.stderr
     assert {image for _, image in events} == {"aiops-api"}
     assert 'image_tag = "old"' in tfvars
-    assert DIGEST in tfvars
+    assert digest_of("aiops-api") in tfvars
 
 
 def test_existing_api_tag_is_not_overwritten(release):

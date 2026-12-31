@@ -37,6 +37,17 @@ def test_documentation_change_skips_the_web_job(repo):
     assert not frontend
 
 
+def test_a_script_that_reads_an_area_brings_its_tests(repo):
+    (repo / "scripts").mkdir()
+    (repo / "scripts/check_parity.py").write_text('RUNBOOK = ROOT / "docs" / "a.md"\n')
+    (repo / "tests/test_parity.py").write_text("from scripts import check_parity\n")
+    tests, _ = ci_scope.select(["docs/a.md"], repo)
+    assert "tests/test_parity.py" in tests
+    # The real runbook is read by a validator that only this test imports.
+    real, _ = ci_scope.select(["docs/runbooks/copilot-orchestration-rollout.md"])
+    assert "tests/test_specialist_manifest_packaging.py" in real
+
+
 @pytest.mark.parametrize("changed", [
     [], ["src/api/app.py"], ["web/src/a.tsx", "src/api/app.py"], [".github/workflows/ci.yml"],
     ["AGENTS.md"], ["docs/build.py"], ["pyproject.toml"], ["infra/terraform/main.tf"],
@@ -62,7 +73,7 @@ def test_shards_run_only_the_selected_files(tmp_path, shard):
     output = subprocess.run(
         ["bash", "-e", "-c", script.replace("${{ matrix.shard }}", str(shard))],
         capture_output=True, text=True, check=True,
-        env={**os.environ, "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}", "TESTS": "tests/a.py tests/b.py"},
+        env={**os.environ, "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}", "CI_TEST_FILES": "tests/a.py tests/b.py"},
     ).stdout.splitlines()
     if shard == "dedicated":
         assert output == ["No backend source changed."]

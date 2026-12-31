@@ -16,6 +16,7 @@ jobs:
   changes:
     # Narrows pull request runs to what the change can affect; see scripts/ci_scope.py.
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     outputs:
       tests: ${{ steps.scope.outputs.tests }}
       frontend: ${{ steps.scope.outputs.frontend }}
@@ -59,16 +60,18 @@ jobs:
         # The memory tests take minutes each, so they have their own entry instead of lengthening a shard.
         env:
           # Empty means the whole suite.
-          TESTS: ${{ needs.changes.outputs.tests }}
+          CI_TEST_FILES: ${{ needs.changes.outputs.tests }}
         run: |
+          # Unset, so tests that run this script do not inherit the selection.
+          files="${CI_TEST_FILES:-}"; unset CI_TEST_FILES
           if [ "${{ matrix.shard }}" = dedicated ]; then
-            if [ -n "$TESTS" ]; then echo "No backend source changed."; exit 0; fi
+            if [ -n "$files" ]; then echo "No backend source changed."; exit 0; fi
             selection=(-m ci_dedicated)
           else
             selection=(-m "not ci_dedicated" --ci-shard-index=${{ matrix.shard }} --ci-shard-count=12)
           fi
           python -m pytest -v --durations=30 "${selection[@]}" \
-            --junitxml=backend-results/shard-${{ matrix.shard }}.xml $TESTS
+            --junitxml=backend-results/shard-${{ matrix.shard }}.xml $files
       - name: Upload backend test results
         if: always()
         uses: actions/upload-artifact@v4

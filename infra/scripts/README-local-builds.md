@@ -17,8 +17,10 @@ command:
 ```
 
 It cannot be combined with `--deploy`, `--api-authorization-release` or a
-reviewed source build. A full build also moves a recorded `web_image_digest`
-forward, so the web app does not stay on an older `--only` image.
+reviewed source build, and it needs `terraform.tfvars` and a new tag. Jobs that
+share the API image move only on a full `deploy.sh apply`. A full build moves a
+recorded `web_image_digest` forward and releases the MCP digests `--only` pinned
+(marked `# --only`); MCP digests you set yourself are left alone.
 
 ## Bounded parallel builds
 
