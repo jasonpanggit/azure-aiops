@@ -1,7 +1,7 @@
 {
   "reviewer": "gsd-code-reviewer",
-  "agent_id": "9238a483-f1cc-4b05-8eee-55ffbeb83561",
-  "review": "384e9e1e97f1be8b80115319077b90a9aa08b0e6",
+  "agent_id": "8d5028d4-51a9-44a3-9812-e8fcd6e567a3",
+  "review": "c37fde98ab3d664921a32ebdd8b5599cb63cb247",
   "files": {
     "src/fabric/data_agent_mcp_client.py": "04ae2f904464f55537cc7eb37b15a7b53da60f50",
     "src/fabric/graph_query_client.py": "7065e26388f3a75c7e5df7d74b062c8ecfe6e9cf",
@@ -24,9 +24,11 @@
     "src/api/rbac.py": "3fde4438ea956fcaabc248f8f087f1c925021c5c",
     "src/api/routers/fabric_data_agent.py": "65947ff67d9a364b5f9c7fbf8a4b99ad15916cd8",
     "src/api/scope.py": "ab67e203827cae256c1f500823b07eaf30866bec",
-    "src/fabric/gold_grounding_definition.py": "69c7882906e1cbcc61a630c5a74accbf3f994a69",
     "tests/test_fabric_data_agent_query.py": "c361a3fee74ae1068d54b7b179e1c448a60b380f",
     "web/src/components/fabric/data-agent-delegation.test.tsx": "1314cc1090601ad3f4ea16002ce70d925e65dce5",
-    "web/src/components/fabric/data-agent-delegation.tsx": "24bcac0133a19321d9fc77e47e3cd3f4de5647dc"
+    "web/src/components/fabric/data-agent-delegation.tsx": "24bcac0133a19321d9fc77e47e3cd3f4de5647dc",
+    "src/fabric/gold_grounding_definition.py": "6613d464a510ef5cfb17f2034c8e4e0b24414c41",
+    "scripts/configure-gold-grounding-agent.py": "d91d8bd3d61d119edccc9e61fbee99559add929a",
+    "tests/test_gold_grounding_definition.py": "a462f3958f12ec351deab4930d729b9d104bfcac"
   }
 }

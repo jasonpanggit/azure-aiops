@@ -780,11 +780,16 @@ script's instructions/table selection and run:
 
 ```bash
 uv run --no-sync python scripts/configure-gold-grounding-agent.py \
-  --fabric-config fabric.config.yaml
+  --fabric-config fabric.config.yaml --full-definition
 # Review the staged definition first, then explicitly publish:
 uv run --no-sync python scripts/configure-gold-grounding-agent.py \
-  --fabric-config fabric.config.yaml --publish
+  --fabric-config fabric.config.yaml --full-definition --publish
 ```
+
+To add only the relationship guidance to an agent that selects the two ontology
+tables, use `--relationship-guidance --save-previous <new-file>` in place of
+`--full-definition`, with a new file name on each run. Revert with
+`--restore <first-saved-file> --publish`.
 
 Publication is not query acceptance or runtime grounding enablement. Follow
 the current environment's grounding gates; do not inherit historical item IDs.
