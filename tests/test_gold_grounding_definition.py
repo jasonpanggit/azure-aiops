@@ -5,11 +5,17 @@ import json
 
 import pytest
 
-from fabric.data_agent_manager import hydrate_data_agent_table_selection
+from fabric.data_agent_manager import (
+    build_data_agent_definition,
+    hydrate_data_agent_table_selection,
+)
 from fabric.gold_grounding_definition import (
     GOLD_GROUNDING_FEW_SHOTS,
     GOLD_GROUNDING_INSTRUCTIONS,
     GOLD_GROUNDING_TABLES,
+    RELATIONSHIP_GUIDANCE_FEW_SHOTS,
+    RELATIONSHIP_GUIDANCE_INSTRUCTIONS,
+    add_relationship_guidance,
     build_gold_grounding_definition,
 )
 
@@ -70,6 +76,52 @@ def test_gold_grounding_few_shots_are_bounded_read_only_queries() -> None:
             keyword in query
             for keyword in ("insert ", "update ", "delete ", "drop ", "alter ")
         )
+
+
+def _live(draft_instructions: str, published_instructions: str) -> dict:
+    """A published two-table agent without any data source guidance."""
+    built = build_data_agent_definition(
+        lakehouse_id="lakehouse-id",
+        lakehouse_workspace_id="workspace-id",
+        lakehouse_display_name="operational_context_graph_v2",
+        ai_instructions=draft_instructions,
+    )
+    published = build_data_agent_definition(
+        lakehouse_id="lakehouse-id",
+        lakehouse_workspace_id="workspace-id",
+        lakehouse_display_name="operational_context_graph_v2",
+        ai_instructions=published_instructions,
+    )
+    parts = built["parts"] + [
+        {**part, "path": part["path"].replace("/draft/", "/published/")}
+        for part in published["parts"]
+        if "/draft/" in part["path"]
+    ]
+    return {"definition": {"parts": parts}}
+
+
+def test_relationship_guidance_changes_only_source_guidance() -> None:
+    live = _live("live instructions", "live instructions")
+    before = _decoded_parts(live["definition"])
+
+    after = _decoded_parts(add_relationship_guidance(live))
+
+    source = next(
+        path for path in before if "/draft/" in path and path.endswith("/datasource.json")
+    )
+    fewshots = source.replace("datasource.json", "fewshots.json")
+    assert set(after) - set(before) == {fewshots}
+    assert [path for path in before if after[path] != before[path]] == [source]
+    assert after[source] == {
+        **before[source],
+        "dataSourceInstructions": RELATIONSHIP_GUIDANCE_INSTRUCTIONS,
+    }
+    assert after[fewshots]["fewShots"] == list(RELATIONSHIP_GUIDANCE_FEW_SHOTS)
+
+
+def test_relationship_guidance_refuses_an_unpublished_draft() -> None:
+    with pytest.raises(ValueError, match="draft differs"):
+        add_relationship_guidance(_live("edited in the portal", "live instructions"))
 
 
 def test_hydrated_definition_selects_only_requested_tables() -> None:

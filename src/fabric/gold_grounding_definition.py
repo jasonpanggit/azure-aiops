@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import base64
+import copy
+import json
+from collections.abc import Mapping
 from typing import Any
 
 from ontology_discovery.generation_resolver import ONTOLOGY_TABLES
@@ -136,6 +140,122 @@ GOLD_GROUNDING_FEW_SHOTS = (
 )
 
 
+# Guidance for a published agent that selects only the two ontology tables. It
+# names no resource type or predicate, so new relationship types need no edit.
+RELATIONSHIP_GUIDANCE_INSTRUCTIONS = """
+ontology_entities holds one row per resource or record. ontology_relationships
+holds one directed edge per row, read as subject_id predicate object_id. Use
+lifecycle_status = 'active' in both.
+
+Find a named resource by name, ignoring case, in ontology_entities. Several
+entities can share a name: check every match and report each one separately.
+Join edges to entities on resource_id = subject_id or object_id, ignoring case.
+The resource_id column of ontology_relationships identifies the edge, not a
+resource.
+
+Query both directions: rows where the entity is the subject and rows where it is
+the object. State each edge in its stored direction; never swap subject and
+object.
+
+Do not filter on a predicate you have not seen in the data; read the predicates
+actually present for the entity. A question about dependencies, connections or
+protection is not limited to a predicate with that name: a dependency is usually
+an edge from the entity to another resource. Finding, recommendation, cost and
+vulnerability records that point at a resource are not dependencies.
+
+For a path, follow edges hop by hop for up to four hops, including edges that
+point into the current resource, and report every hop. Say a path is unavailable
+only after querying each hop.
+
+These tables hold no exposure priority score. When asked to rank exposures or
+risks, say that the selected tables cannot rank them; do not pick one.
+""".strip()
+
+RELATIONSHIP_GUIDANCE_FEW_SHOTS = (
+    {
+        "id": "b7a0f0c4-5a53-4d0e-9a57-0f4f3a1d8c21",
+        "question": "Show every relationship of the resource named example-resource.",
+        "query": (
+            "SELECT TOP (200) x.matched_name, x.matched_type, x.predicate, "
+            "x.subject_name, x.subject_type, x.subject_id, x.object_name, "
+            "x.object_type, x.object_id, x.source, x.[timestamp] FROM ("
+            "SELECT e.name AS matched_name, e.entity_type AS matched_type, "
+            "r.predicate, s.name AS subject_name, r.subject_type, r.subject_id, "
+            "o.name AS object_name, r.object_type, r.object_id, r.source, "
+            "r.[timestamp], ROW_NUMBER() OVER (PARTITION BY e.resource_id, "
+            "r.predicate ORDER BY r.resource_id) AS n "
+            "FROM ontology_entities AS e JOIN ontology_relationships AS r "
+            "ON LOWER(r.subject_id) = LOWER(e.resource_id) "
+            "OR LOWER(r.object_id) = LOWER(e.resource_id) "
+            "LEFT JOIN ontology_entities AS s ON LOWER(s.resource_id) = "
+            "LOWER(r.subject_id) AND s.lifecycle_status = 'active' "
+            "LEFT JOIN ontology_entities AS o ON LOWER(o.resource_id) = "
+            "LOWER(r.object_id) AND o.lifecycle_status = 'active' "
+            "WHERE LOWER(e.name) = 'example-resource' "
+            "AND e.lifecycle_status = 'active' AND r.lifecycle_status = 'active'"
+            ") AS x WHERE x.n <= 10 ORDER BY x.matched_type, x.predicate"
+        ),
+    },
+)
+
+
+def add_relationship_guidance(live_definition: Mapping[str, Any]) -> dict[str, Any]:
+    """Return the live definition with only the relationship guidance added.
+
+    Refuses when the live draft already differs from what is published, because
+    publishing would then also release that unreviewed draft.
+    """
+    parts = copy.deepcopy(
+        (live_definition.get("definition") or live_definition).get("parts")
+    )
+    if not isinstance(parts, list):
+        raise TypeError("Live Data Agent definition parts are unavailable")
+    by_path = {str(part["path"]): part for part in parts}
+    draft = {
+        path.removeprefix("Files/Config/draft/"): _decode(part)
+        for path, part in by_path.items()
+        if path.startswith("Files/Config/draft/")
+    }
+    published = {
+        path.removeprefix("Files/Config/published/"): _decode(part)
+        for path, part in by_path.items()
+        if path.startswith("Files/Config/published/")
+    }
+    if draft != published:
+        raise ValueError("Live Data Agent draft differs from the published definition")
+    sources = [name for name in draft if name.endswith("/datasource.json")]
+    if len(sources) != 1:
+        raise ValueError("Data Agent definition must contain one draft datasource")
+    folder = sources[0].removesuffix("/datasource.json")
+
+    datasource = draft[sources[0]]
+    fewshots = draft.get(f"{folder}/fewshots.json", {})
+    if datasource.get("dataSourceInstructions") or fewshots.get("fewShots"):
+        raise ValueError("Live Data Agent already has guidance; review it first")
+    datasource["dataSourceInstructions"] = RELATIONSHIP_GUIDANCE_INSTRUCTIONS
+    built = build_data_agent_definition(
+        lakehouse_id=str(datasource["artifactId"]),
+        lakehouse_workspace_id=str(datasource["workspaceId"]),
+        lakehouse_display_name=str(datasource["displayName"]),
+        ai_instructions="unused",
+        few_shots=RELATIONSHIP_GUIDANCE_FEW_SHOTS,
+    )
+    fewshot_part = next(
+        part for part in built["parts"] if part["path"].endswith("/fewshots.json")
+    )
+    fewshot_part["path"] = f"Files/Config/draft/{folder}/fewshots.json"
+
+    by_path[f"Files/Config/draft/{sources[0]}"]["payload"] = base64.b64encode(
+        json.dumps(datasource).encode()
+    ).decode("ascii")
+    by_path[fewshot_part["path"]] = fewshot_part
+    return {"parts": list(by_path.values())}
+
+
+def _decode(part: Mapping[str, Any]) -> dict[str, Any]:
+    return json.loads(base64.b64decode(part["payload"]).decode("utf-8-sig"))
+
+
 def build_gold_grounding_definition(
     *,
     lakehouse_id: str,
@@ -159,5 +279,8 @@ __all__ = [
     "GOLD_GROUNDING_FEW_SHOTS",
     "GOLD_GROUNDING_INSTRUCTIONS",
     "GOLD_GROUNDING_TABLES",
+    "RELATIONSHIP_GUIDANCE_FEW_SHOTS",
+    "RELATIONSHIP_GUIDANCE_INSTRUCTIONS",
+    "add_relationship_guidance",
     "build_gold_grounding_definition",
 ]

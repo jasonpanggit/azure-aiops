@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from pathlib import Path
 
@@ -20,6 +21,7 @@ from fabric.fabric_client import FabricClient
 from fabric.gold_grounding_definition import (
     GOLD_GROUNDING_FEW_SHOTS,
     GOLD_GROUNDING_TABLES,
+    add_relationship_guidance,
     build_gold_grounding_definition,
 )
 from fabric.lakehouse_manager import LakehouseManager
@@ -39,7 +41,29 @@ def main() -> int:
         action="store_true",
         help="Publish only after the staged definition has been reviewed.",
     )
+    parser.add_argument(
+        "--relationship-guidance",
+        action="store_true",
+        help="Add only the relationship guidance to the live definition.",
+    )
+    parser.add_argument(
+        "--save-previous",
+        type=Path,
+        help="Write the live definition here before changing it (required "
+        "with --relationship-guidance).",
+    )
+    parser.add_argument(
+        "--restore",
+        type=Path,
+        help="Stage a definition saved by --save-previous instead.",
+    )
     args = parser.parse_args()
+    if args.relationship_guidance and args.restore:
+        parser.error("--relationship-guidance and --restore are exclusive")
+    if args.relationship_guidance and not args.save_previous:
+        parser.error("--relationship-guidance requires --save-previous")
+    if args.save_previous and args.save_previous.exists():
+        parser.error(f"{args.save_previous} already exists; it is the revert point")
 
     config_path = Path(args.fabric_config)
     if not config_path.exists():
@@ -96,19 +120,40 @@ def main() -> int:
 
     agent_id = str(item["id"])
     existing_definition = manager.get_definition(agent_id)
-    definition = hydrate_data_agent_table_selection(
-        definition,
-        existing_definition,
-        GOLD_GROUNDING_TABLES,
-    )
+    if args.save_previous:
+        args.save_previous.write_text(json.dumps(existing_definition, indent=1))
+    if args.restore:
+        saved = json.loads(args.restore.read_text())
+        # Published parts stay as they are until --publish releases the draft.
+        definition = {
+            "parts": [
+                part
+                for part in (saved.get("definition") or saved)["parts"]
+                if not part["path"].startswith("Files/Config/published/")
+                and part["path"] != "Files/Config/publish_info.json"
+            ]
+        }
+    elif args.relationship_guidance:
+        definition = add_relationship_guidance(existing_definition)
+    else:
+        definition = hydrate_data_agent_table_selection(
+            definition,
+            existing_definition,
+            GOLD_GROUNDING_TABLES,
+        )
     manager.update_definition(
         agent_id,
         definition,
         existing_definition=existing_definition,
     )
     print(f"Data Agent updated: id={agent_id} displayName={display_name}")
-    print(f"Selected tables: {', '.join(GOLD_GROUNDING_TABLES)}")
-    print(f"Few-shot queries: {len(GOLD_GROUNDING_FEW_SHOTS)}")
+    if args.restore:
+        print(f"Restored the draft from {args.restore}")
+    elif args.relationship_guidance:
+        print("Added relationship guidance; tables and instructions unchanged.")
+    else:
+        print(f"Selected tables: {', '.join(GOLD_GROUNDING_TABLES)}")
+        print(f"Few-shot queries: {len(GOLD_GROUNDING_FEW_SHOTS)}")
     if args.publish:
         manager.publish(
             agent_id,
