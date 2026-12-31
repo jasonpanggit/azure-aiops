@@ -165,6 +165,24 @@ Commands work best with exact names, so find the name with a quick search when u
 - The skill and the `graphify` command are installed per user, not in this repository. If either is unavailable, say so
   and use the other or code search.
 
+## UI design (Impeccable)
+
+Use the impeccable skill for UI work under `web/`: design, planning, building, fixing and review. `PRODUCT.md` holds
+users and principles; `DESIGN.md` records the current visual system. Follow the skill's setup once per session.
+
+| Activity | Use |
+|---|---|
+| Designing or planning a new screen or flow | `shape`, before code; its result informs the phase `UI-SPEC.md` |
+| Building or fixing | keep the system in `DESIGN.md`; run the skill's detector (`scripts/detect.mjs --json`) on the changed files |
+| Before a UI change is done | `audit` for accessibility and responsiveness, `polish` for finish |
+| Reviewing an existing page | `critique` |
+
+- Accessibility target is WCAG 2.2 AA; desktop first, smaller screens stay readable.
+- A scoped change preserves the existing design. Redesign, and fixing detector findings in code the change does not
+  touch, need the owner's request.
+- Do not update the skill or enable its hooks without asking: updating downloads from a public registry.
+- The skill is provided by the Copilot app, not this repository. If it is unavailable, say so and follow `DESIGN.md`.
+
 ## Engineering conventions
 
 - Every API response is an envelope of `data`, `evidence` and `scope`; errors go through `ApiError`/`ErrorCode`.

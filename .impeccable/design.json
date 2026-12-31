@@ -1,0 +1,131 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-31T18:11:00+08:00",
+  "title": "Design System: Azure AI Operations Workbench",
+  "extensions": {
+    "colorMeta": {
+      "brand": { "role": "primary", "displayName": "Brand Blue", "canonical": "#0f6cbd", "tonalRamp": ["oklch(15% 0.149 252)", "oklch(26% 0.149 252)", "oklch(37% 0.149 252)", "oklch(48% 0.149 252)", "oklch(59% 0.149 252)", "oklch(70% 0.149 252)", "oklch(83% 0.149 252)", "oklch(95% 0.149 252)"] },
+      "canvas": { "role": "neutral", "displayName": "Canvas", "canonical": "#eef2f7", "tonalRamp": ["oklch(15% 0.008 254)", "oklch(26% 0.008 254)", "oklch(37% 0.008 254)", "oklch(48% 0.008 254)", "oklch(59% 0.008 254)", "oklch(70% 0.008 254)", "oklch(83% 0.008 254)", "oklch(95% 0.008 254)"] },
+      "surface": { "role": "neutral", "displayName": "Surface", "canonical": "#ffffff", "tonalRamp": ["oklch(15% 0 0)", "oklch(26% 0 0)", "oklch(37% 0 0)", "oklch(48% 0 0)", "oklch(59% 0 0)", "oklch(70% 0 0)", "oklch(83% 0 0)", "oklch(95% 0 0)"] },
+      "text": { "role": "neutral", "displayName": "Ink", "canonical": "#17202a", "tonalRamp": ["oklch(15% 0.023 251)", "oklch(26% 0.023 251)", "oklch(37% 0.023 251)", "oklch(48% 0.023 251)", "oklch(59% 0.023 251)", "oklch(70% 0.023 251)", "oklch(83% 0.023 251)", "oklch(95% 0.023 251)"] },
+      "border": { "role": "neutral", "displayName": "Rule", "canonical": "#dfe3e8", "tonalRamp": ["oklch(15% 0.008 254)", "oklch(26% 0.008 254)", "oklch(37% 0.008 254)", "oklch(48% 0.008 254)", "oklch(59% 0.008 254)", "oklch(70% 0.008 254)", "oklch(83% 0.008 254)", "oklch(95% 0.008 254)"] },
+      "critical": { "role": "state", "displayName": "Critical", "canonical": "#b42318", "tonalRamp": ["oklch(15% 0.182 30)", "oklch(26% 0.182 30)", "oklch(37% 0.182 30)", "oklch(48% 0.182 30)", "oklch(59% 0.182 30)", "oklch(70% 0.182 30)", "oklch(83% 0.182 30)", "oklch(95% 0.182 30)"] },
+      "high": { "role": "state", "displayName": "High", "canonical": "#d83b01", "tonalRamp": ["oklch(15% 0.201 36)", "oklch(26% 0.201 36)", "oklch(37% 0.201 36)", "oklch(48% 0.201 36)", "oklch(59% 0.201 36)", "oklch(70% 0.201 36)", "oklch(83% 0.201 36)", "oklch(95% 0.201 36)"] },
+      "warning": { "role": "state", "displayName": "Warning", "canonical": "#8a6100", "tonalRamp": ["oklch(15% 0.108 80)", "oklch(26% 0.108 80)", "oklch(37% 0.108 80)", "oklch(48% 0.108 80)", "oklch(59% 0.108 80)", "oklch(70% 0.108 80)", "oklch(83% 0.108 80)", "oklch(95% 0.108 80)"] },
+      "success": { "role": "state", "displayName": "Success", "canonical": "#107c10", "tonalRamp": ["oklch(15% 0.165 143)", "oklch(26% 0.165 143)", "oklch(37% 0.165 143)", "oklch(48% 0.165 143)", "oklch(59% 0.165 143)", "oklch(70% 0.165 143)", "oklch(83% 0.165 143)", "oklch(95% 0.165 143)"] },
+      "info": { "role": "state", "displayName": "Info", "canonical": "#005a9e", "tonalRamp": ["oklch(15% 0.132 250)", "oklch(26% 0.132 250)", "oklch(37% 0.132 250)", "oklch(48% 0.132 250)", "oklch(59% 0.132 250)", "oklch(70% 0.132 250)", "oklch(83% 0.132 250)", "oklch(95% 0.132 250)"] },
+      "shell-navy": { "role": "neutral", "displayName": "Shell Navy", "canonical": "#0b1d34", "tonalRamp": ["oklch(15% 0.051 256)", "oklch(26% 0.051 256)", "oklch(37% 0.051 256)", "oklch(48% 0.051 256)", "oklch(59% 0.051 256)", "oklch(70% 0.051 256)", "oklch(83% 0.051 256)", "oklch(95% 0.051 256)"] }
+    },
+    "typographyMeta": {
+      "headline": { "displayName": "Headline", "purpose": "Page title." },
+      "title": { "displayName": "Title", "purpose": "Section heading." },
+      "subtitle": { "displayName": "Subtitle", "purpose": "Sub-section heading." },
+      "metric": { "displayName": "Metric", "purpose": "Metric card value." },
+      "body": { "displayName": "Body", "purpose": "Default text." },
+      "body-small": { "displayName": "Small", "purpose": "Metadata and field labels." },
+      "label": { "displayName": "Label", "purpose": "Uppercase table headers." }
+    },
+    "shadows": [
+      { "name": "shadow-card", "value": "0 1px 2px rgb(16 37 63 / 6%), 0 6px 18px rgb(16 37 63 / 5%)", "purpose": "Cards and table wrappers." },
+      { "name": "shadow-overlay", "value": "0 8px 24px rgb(0 0 0 / 18%)", "purpose": "Menus and dialogs." }
+    ],
+    "motion": [
+      { "name": "card-hover", "value": "160ms ease", "purpose": "Card border, shadow and lift." },
+      { "name": "drawer-in", "value": "0.2s ease-out", "purpose": "Copilot drawer slide." },
+      { "name": "live-pulse", "value": "1.8s ease-in-out infinite", "purpose": "Live evidence dot." }
+    ],
+    "breakpoints": [
+      { "name": "compact", "value": "820px" },
+      { "name": "wide", "value": "1200px" }
+    ]
+  },
+  "components": [
+    {
+      "name": "Button",
+      "kind": "button",
+      "refersTo": "button",
+      "description": "Default and secondary action.",
+      "html": "<button class=\"ds-btn\">Refresh</button>",
+      "css": ".ds-btn { min-height: 40px; padding: 8px 12px; font: 600 14px/1.25 'Segoe UI Variable','Segoe UI',Arial,sans-serif; color: #17202a; background: #fff; border: 1px solid #c9cfd7; border-radius: 4px; cursor: pointer; } .ds-btn:hover { background: #f0f2f5; } .ds-btn:focus-visible { outline: 3px solid #0f6cbd; outline-offset: 2px; }"
+    },
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "Main action.",
+      "html": "<button class=\"ds-btn-primary\">Investigate</button>",
+      "css": ".ds-btn-primary { min-height: 40px; padding: 8px 12px; font: 600 14px/1.25 'Segoe UI Variable','Segoe UI',Arial,sans-serif; color: #fff; background: #0f6cbd; border: 1px solid #0f6cbd; border-radius: 4px; cursor: pointer; } .ds-btn-primary:hover { background: #115ea3; } .ds-btn-primary:focus-visible { outline: 3px solid #0f6cbd; outline-offset: 2px; }"
+    },
+    {
+      "name": "Danger Button",
+      "kind": "button",
+      "refersTo": "button-danger",
+      "description": "Destructive action.",
+      "html": "<button class=\"ds-btn-danger\">Reject</button>",
+      "css": ".ds-btn-danger { min-height: 40px; padding: 8px 12px; font: 600 14px/1.25 'Segoe UI Variable','Segoe UI',Arial,sans-serif; color: #b42318; background: #fff1f0; border: 1px solid #e8b5b0; border-radius: 4px; cursor: pointer; } .ds-btn-danger:focus-visible { outline: 3px solid #0f6cbd; outline-offset: 2px; }"
+    },
+    {
+      "name": "Field",
+      "kind": "input",
+      "description": "Labelled text input (38px variant; heights vary in the app).",
+      "html": "<label class=\"ds-field\">Resource<input placeholder=\"Name\"></label>",
+      "css": ".ds-field { display: flex; flex-direction: column; gap: 6px; font: 600 12px 'Segoe UI',Arial,sans-serif; color: #56616f; } .ds-field input { min-height: 38px; padding: 8px 10px; font: inherit; color: #17202a; background: #fff; border: 1px solid #c9cfd7; border-radius: 4px; } .ds-field input:focus-visible { outline: 2px solid #0f6cbd; outline-offset: 2px; }"
+    },
+    {
+      "name": "Sidebar Link",
+      "kind": "nav",
+      "description": "Sidebar navigation item, active state.",
+      "html": "<a class=\"ds-nav\" href=\"#\">Inventory</a>",
+      "css": ".ds-nav { display: flex; align-items: center; min-height: 38px; padding: 0 11px; font: 500 13px 'Segoe UI',Arial,sans-serif; color: #0f6cbd; background: #eff6fc; border-left: 3px solid #0f6cbd; border-radius: 6px; text-decoration: none; } .ds-nav:focus-visible { outline: 2px solid #0f6cbd; outline-offset: 2px; }"
+    },
+    {
+      "name": "Status Badge",
+      "kind": "chip",
+      "refersTo": "status-badge",
+      "description": "State with dot and label, warning tone.",
+      "html": "<span class=\"ds-badge\"><i></i>Stale</span>",
+      "css": ".ds-badge { display: inline-flex; align-items: center; gap: 6px; min-height: 24px; padding: 3px 8px; font: 600 11px/1.35 'Segoe UI',Arial,sans-serif; color: #8a6100; background: #fff8e1; border: 1px solid #ead99a; border-radius: 999px; } .ds-badge i { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }"
+    },
+    {
+      "name": "Metric Card",
+      "kind": "card",
+      "refersTo": "card",
+      "description": "KPI with label, value and implication.",
+      "html": "<article class=\"ds-metric\"><div class=\"ds-metric-label\">Label</div><div class=\"ds-metric-value\">—</div><div class=\"ds-metric-detail\">Detail</div></article>",
+      "css": ".ds-metric { position: relative; min-height: 124px; padding: 17px 18px; overflow: hidden; font-family: 'Segoe UI',Arial,sans-serif; background: #fff; border: 1px solid #dfe3e8; border-radius: 8px; box-shadow: 0 1px 2px rgb(16 37 63 / 6%), 0 6px 18px rgb(16 37 63 / 5%); } .ds-metric::before { content: ''; position: absolute; top: 0; bottom: 0; left: 0; width: 3px; background: #0f6cbd; } .ds-metric-label { font-size: 12px; font-weight: 600; color: #56616f; } .ds-metric-value { margin-top: 8px; font-size: 30px; font-weight: 650; line-height: 1; color: #17202a; } .ds-metric-detail { margin-top: 9px; font-size: 12px; color: #5f6b78; }"
+    },
+    {
+      "name": "Empty State Panel",
+      "kind": "custom",
+      "description": "Centred dashed panel for empty results.",
+      "html": "<div class=\"ds-state\"><h2>No results</h2><p>Nothing matched this scope.</p></div>",
+      "css": ".ds-state { display: grid; min-height: 230px; padding: 28px; place-items: center; align-content: center; text-align: center; font-family: 'Segoe UI',Arial,sans-serif; color: #17202a; background: #fff; border: 1px dashed #c9cfd7; border-radius: 8px; }"
+    },
+    {
+      "name": "Data Table",
+      "kind": "custom",
+      "refersTo": "table-header",
+      "description": "Bordered table with uppercase headers.",
+      "html": "<table class=\"ds-table\"><thead><tr><th>Resource</th></tr></thead><tbody><tr><td>vm-example</td></tr></tbody></table>",
+      "css": ".ds-table { width: 100%; border-collapse: collapse; text-align: left; font: 14px 'Segoe UI',Arial,sans-serif; color: #17202a; background: #fff; border: 1px solid #dfe3e8; } .ds-table th, .ds-table td { padding: 14px 20px; border-bottom: 1px solid #dfe3e8; } .ds-table th { font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: #5f6b78; background: #fafafa; } .ds-table tbody tr:hover td { background: #eff6fc; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Operations Workbench",
+    "overview": "A light interface with a fixed dark-navy top bar, a white left navigation and a pale blue-grey canvas. White, bordered containers hold tables, metrics and evidence. Type is small and dense. One blue carries actions, links, selection and focus; other hues mostly report state.",
+    "keyCharacteristics": [
+      "Light theme only; no dark theme was found.",
+      "System font stack, mostly 11–14px.",
+      "4px controls, 8px containers, pill badges.",
+      "Evidence completeness and freshness are printed as text, not colour alone."
+    ],
+    "rules": [],
+    "dos": [
+      "Do use the `--color-*`, `--radius-*`, `--shadow-*` and `--control-height` variables declared in `:root`.",
+      "Do reuse `PageHeader`, `StatusBadge`, `MetricCard`, `EvidenceBar`, `StatePanel` and `TablePagination`.",
+      "Do pair a status colour with a text label.",
+      "Do show missing, stale, partial and unavailable evidence distinctly from empty or healthy (WCAG 2.2 AA and this rule come from PRODUCT.md)."
+    ],
+    "donts": ["Don't copy the undeclared variables or literal fallbacks listed below into new rules."]
+  }
+}
