@@ -14,16 +14,16 @@ Runs are also deduplicated per ref
 same PR doesn't queue redundant, superseded CI runs — important once the
 frontend and security jobs add wall-clock time to every push.
 
-Backend sharding is opt-in: `--ci-shard-index=0 --ci-shard-count=4` selects
-every fourth collected test case, with indices 0 through 3 partitioning the
-entire collection exactly once. Each shard retains collection order and its
+Backend sharding is opt-in: `--ci-shard-index=0 --ci-shard-count=12` selects
+every twelfth collected test case, with indices 0 through 11 partitioning the
+entire collection exactly once. CI runs those twelve shards side by side. Each shard retains collection order and its
 own runner/filesystem. Ordinary `python -m pytest` still runs everything.
 No integration, full-manifest or authorization checks are skipped or weakened.
 The stable required `backend` check fails unless all shards succeed;
 `fail-fast: false` lets the other shards finish collecting failure evidence.
 
 CI prints individual test names, the 30 slowest durations per shard and JUnit
-reports uploaded as `backend-results-0` through `backend-results-3`, including
+reports uploaded as `backend-results-0` through `backend-results-11`, including
 on failure. Use those results to distinguish an expensive real-storage test
 from a stalled runner instead of relying on quiet progress percentages.
 

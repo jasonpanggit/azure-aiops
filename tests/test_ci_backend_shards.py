@@ -93,10 +93,10 @@ def test_workflow_preserves_fail_closed_required_backend_gate():
     workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
     jobs = workflow["jobs"]
     tests = jobs["backend-tests"]
-    assert tests["strategy"]["matrix"]["shard"] == [0, 1, 2, 3]
+    assert tests["strategy"]["matrix"]["shard"] == list(range(12))
     assert tests["strategy"]["fail-fast"] is False
     command = next(step["run"] for step in tests["steps"] if step.get("name") == "Run backend shard")
-    assert "--ci-shard-count=4" in command
+    assert "--ci-shard-count=12" in command
     assert "--ci-shard-index=${{ matrix.shard }}" in command
     assert "--durations=30" in command and "--junitxml=" in command
     gate = jobs["backend"]
