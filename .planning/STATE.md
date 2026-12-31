@@ -267,6 +267,7 @@ No native Fabric definition, schedule, active pointer or gate was changed.
 | 261230-kbu | Close patch findings that left the latest complete patch scan in the Exposure projection (offline; live publication pending owner authorization) | 2026-12-30 | 53e235fa7 | Needs Review | [261230-kbu-close-patch-findings-that-left-the-lates](./quick/261230-kbu-close-patch-findings-that-left-the-lates/) |
 | 261230-mom | Require a receipted independent review before a quick task is listed (offline) | 2026-12-30 | 2e51c8bbe | Verified | [261230-mom-enforce-independent-review-receipts-for-](./quick/261230-mom-enforce-independent-review-receipts-for-/) |
 | 261230-szu | Stop dropping cost figures on inventory publication (offline; not run live) | 2026-12-30 | 2054760bb | Needs Review | [261230-szu-fix-cost-figures-dropped-on-inventory-pu](./quick/261230-szu-fix-cost-figures-dropped-on-inventory-pu/) |
+| 261231-c12 | Run the backend CI suite in twelve shards and fix an expired web test date | 2026-12-31 | 0f3281012 | Needs Review | [261231-c12-speed-up-backend-ci](./quick/261231-c12-speed-up-backend-ci/) |
 
 Last activity: 2026-12-30 - Completed quick task 261230-szu: stop dropping cost figures on inventory publication (offline; not run live)
 
