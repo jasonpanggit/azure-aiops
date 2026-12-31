@@ -63,8 +63,8 @@ that contradicts this policy. Do not assume this policy overrides a restored rul
   protected action genuinely requires operator authorization. Do not create an additional approval checkpoint merely
   because a design or implementation plan has been produced.
 - Ground designs in current source and tests. Cite official references for relevant external claims and flag unsupported
-  assumptions. When using Graphify for affected code, check index freshness and refresh it as needed; verify claims
-  against source and disclose gaps.
+  assumptions. Navigate with Graphify as described in "Code knowledge graph"; verify claims against source and disclose
+  gaps.
 - Have the rubber-duck agent independently review the work and resolve material findings. For GSD plans, also use the
   plan checker. Implement through the production path with focused tests and independently verify acceptance evidence.
 - Requirements come from the owner's request, approved planning artifacts and applicable project policy. Research
@@ -130,6 +130,25 @@ The stack and layout summaries are navigation aids; check them against source wh
 - `src/operations/`, `src/agents/`: Foundry/MAF agents, specialists (`specialists.v1.json`), prompts.
 - `src/mcp_server/`: MCP server. `scripts/`: operations and validation scripts. `docs/`: runbooks.
 - `.planning/`: GSD roadmap and phase artifacts; `STATE.md` records declared progress.
+
+## Code knowledge graph (Graphify)
+
+Use the graphify skill during design, planning, troubleshooting and fixing. Query the graph before reading code broadly,
+then read only what it points to, instead of guessing or rescanning the codebase each turn.
+
+- `graphify query "<question>"` for how something works, `graphify explain "<symbol>"` for one symbol,
+  `graphify affected "<symbol>"` for callers and impact before changing it, `graphify path "<a>" "<b>"` for a link.
+- The graph is a navigation aid, not proof. Confirm in source what you rely on, and search source before reporting
+  something as missing: the graph misses duck-typed lookups such as `context.resolve_provider("inventory")`.
+- The index is local and git-ignored (`graphify-out/`); `.graphifyignore` sets its scope. Refresh it with
+  `graphify update .` (parses code only, no model calls, about a minute):
+  - at the start of a session, when it is missing or older than the checked-out code;
+  - when each plan or quick task closes, after its summary is written;
+  - after merging or rebasing `main`;
+  - before relying on it for code changed since the last refresh.
+- Do not run the skill's full `/graphify` build without the owner asking: it dispatches model subagents.
+- Give delegated planners, debuggers, fixers and reviewers the relevant graph results.
+- If `graphify` is unavailable, say so and use code search.
 
 ## Engineering conventions
 

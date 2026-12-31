@@ -1,4 +1,6 @@
 # Runtime and generated data
+# Local code knowledge graph; rebuild with `graphify update .`
+graphify-out/
 .venv/
 .azure/setup/
 __pycache__/
