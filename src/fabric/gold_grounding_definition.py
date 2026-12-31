@@ -167,6 +167,9 @@ For a path, follow edges hop by hop for up to four hops, including edges that
 point into the current resource, and report every hop. Say a path is unavailable
 only after querying each hop.
 
+The example query returns at most 10 edges per predicate and direction. When a
+list reaches that, query that predicate alone or say the list may be incomplete.
+
 These tables hold no exposure priority score. When asked to rank exposures or
 risks, say that the selected tables cannot rank them; do not pick one.
 """.strip()
@@ -178,12 +181,15 @@ RELATIONSHIP_GUIDANCE_FEW_SHOTS = (
         "query": (
             "SELECT TOP (200) x.matched_name, x.matched_type, x.predicate, "
             "x.subject_name, x.subject_type, x.subject_id, x.object_name, "
-            "x.object_type, x.object_id, x.source, x.[timestamp] FROM ("
+            "x.object_type, x.object_id, x.resource_id, x.confidence, x.source, "
+            "x.[timestamp] FROM ("
             "SELECT e.name AS matched_name, e.entity_type AS matched_type, "
             "r.predicate, s.name AS subject_name, r.subject_type, r.subject_id, "
-            "o.name AS object_name, r.object_type, r.object_id, r.source, "
-            "r.[timestamp], ROW_NUMBER() OVER (PARTITION BY e.resource_id, "
-            "r.predicate ORDER BY r.resource_id) AS n "
+            "o.name AS object_name, r.object_type, r.object_id, r.resource_id, "
+            "r.confidence, r.source, r.[timestamp], ROW_NUMBER() OVER ("
+            "PARTITION BY e.resource_id, r.predicate, CASE WHEN "
+            "LOWER(r.subject_id) = LOWER(e.resource_id) THEN 1 ELSE 0 END "
+            "ORDER BY r.resource_id) AS n "
             "FROM ontology_entities AS e JOIN ontology_relationships AS r "
             "ON LOWER(r.subject_id) = LOWER(e.resource_id) "
             "OR LOWER(r.object_id) = LOWER(e.resource_id) "
@@ -193,7 +199,7 @@ RELATIONSHIP_GUIDANCE_FEW_SHOTS = (
             "LOWER(r.object_id) AND o.lifecycle_status = 'active' "
             "WHERE LOWER(e.name) = 'example-resource' "
             "AND e.lifecycle_status = 'active' AND r.lifecycle_status = 'active'"
-            ") AS x WHERE x.n <= 10 ORDER BY x.matched_type, x.predicate"
+            ") AS x WHERE x.n <= 10 ORDER BY x.n, x.matched_type, x.predicate"
         ),
     },
 )
@@ -202,37 +208,22 @@ RELATIONSHIP_GUIDANCE_FEW_SHOTS = (
 def add_relationship_guidance(live_definition: Mapping[str, Any]) -> dict[str, Any]:
     """Return the live definition with only the relationship guidance added.
 
-    Refuses when the live draft already differs from what is published, because
-    publishing would then also release that unreviewed draft.
+    The live draft must be what is published, or that plus exactly this guidance
+    (staged, not yet published). Anything else is an unreviewed draft that
+    publishing would also release.
     """
-    parts = copy.deepcopy(
-        (live_definition.get("definition") or live_definition).get("parts")
-    )
-    if not isinstance(parts, list):
-        raise TypeError("Live Data Agent definition parts are unavailable")
-    by_path = {str(part["path"]): part for part in parts}
-    draft = {
-        path.removeprefix("Files/Config/draft/"): _decode(part)
-        for path, part in by_path.items()
-        if path.startswith("Files/Config/draft/")
-    }
-    published = {
-        path.removeprefix("Files/Config/published/"): _decode(part)
-        for path, part in by_path.items()
-        if path.startswith("Files/Config/published/")
-    }
-    if draft != published:
-        raise ValueError("Live Data Agent draft differs from the published definition")
-    sources = [name for name in draft if name.endswith("/datasource.json")]
+    parts = _live_parts(live_definition)
+    draft = _stage(parts, "draft")
+    published = _stage(parts, "published")
+    sources = [name for name in published if name.endswith("/datasource.json")]
     if len(sources) != 1:
-        raise ValueError("Data Agent definition must contain one draft datasource")
+        raise ValueError("Data Agent definition must contain one published datasource")
     folder = sources[0].removesuffix("/datasource.json")
 
-    datasource = draft[sources[0]]
-    fewshots = draft.get(f"{folder}/fewshots.json", {})
+    datasource = published[sources[0]]
+    fewshots = published.get(f"{folder}/fewshots.json", {})
     if datasource.get("dataSourceInstructions") or fewshots.get("fewShots"):
         raise ValueError("Live Data Agent already has guidance; review it first")
-    datasource["dataSourceInstructions"] = RELATIONSHIP_GUIDANCE_INSTRUCTIONS
     built = build_data_agent_definition(
         lakehouse_id=str(datasource["artifactId"]),
         lakehouse_workspace_id=str(datasource["workspaceId"]),
@@ -240,16 +231,74 @@ def add_relationship_guidance(live_definition: Mapping[str, Any]) -> dict[str, A
         ai_instructions="unused",
         few_shots=RELATIONSHIP_GUIDANCE_FEW_SHOTS,
     )
-    fewshot_part = next(
-        part for part in built["parts"] if part["path"].endswith("/fewshots.json")
-    )
-    fewshot_part["path"] = f"Files/Config/draft/{folder}/fewshots.json"
+    guided = {
+        **published,
+        sources[0]: {
+            **datasource,
+            "dataSourceInstructions": RELATIONSHIP_GUIDANCE_INSTRUCTIONS,
+        },
+        f"{folder}/fewshots.json": next(
+            _decode(part)
+            for part in built["parts"]
+            if part["path"].endswith("/fewshots.json")
+        ),
+    }
+    if draft not in (published, guided):
+        raise ValueError("Live Data Agent draft differs from the published definition")
+    return {
+        "parts": [
+            part for part in parts if not part["path"].startswith("Files/Config/draft/")
+        ]
+        + [_part(f"Files/Config/draft/{name}", body) for name, body in guided.items()]
+    }
 
-    by_path[f"Files/Config/draft/{sources[0]}"]["payload"] = base64.b64encode(
-        json.dumps(datasource).encode()
-    ).decode("ascii")
-    by_path[fewshot_part["path"]] = fewshot_part
-    return {"parts": list(by_path.values())}
+
+def restore_definition(saved_definition: Mapping[str, Any]) -> dict[str, Any]:
+    """Return a draft equal to what was published when the definition was saved."""
+    parts = _live_parts(saved_definition)
+    published = _stage(parts, "published")
+    if not published:
+        raise ValueError("Saved definition has no published parts to restore")
+    return {
+        "parts": [
+            part
+            for part in parts
+            if part["path"] in ("Files/Config/data_agent.json", ".platform")
+        ]
+        + [_part(f"Files/Config/draft/{name}", body) for name, body in published.items()]
+    }
+
+
+def published_description(definition: Mapping[str, Any]) -> str:
+    """Return the description the definition was published with, if any."""
+    for part in _live_parts(definition):
+        if part["path"] == "Files/Config/publish_info.json":
+            return str(_decode(part).get("description") or "")
+    return ""
+
+
+def _live_parts(definition: Mapping[str, Any]) -> list[dict[str, Any]]:
+    parts = (definition.get("definition") or definition).get("parts")
+    if not isinstance(parts, list):
+        raise TypeError("Live Data Agent definition parts are unavailable")
+    return copy.deepcopy(parts)
+
+
+def _stage(parts: list[dict[str, Any]], stage: str) -> dict[str, dict[str, Any]]:
+    prefix = f"Files/Config/{stage}/"
+    return {
+        part["path"].removeprefix(prefix): _decode(part)
+        for part in parts
+        if part["path"].startswith(prefix)
+    }
+
+
+def _part(path: str, body: Mapping[str, Any]) -> dict[str, str]:
+    return {
+        "path": path,
+        "payload": base64.b64encode(json.dumps(body).encode()).decode("ascii"),
+        "payloadType": "InlineBase64",
+    }
 
 
 def _decode(part: Mapping[str, Any]) -> dict[str, Any]:
@@ -283,4 +332,6 @@ __all__ = [
     "RELATIONSHIP_GUIDANCE_INSTRUCTIONS",
     "add_relationship_guidance",
     "build_gold_grounding_definition",
+    "published_description",
+    "restore_definition",
 ]

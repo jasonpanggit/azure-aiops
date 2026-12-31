@@ -23,6 +23,8 @@ from fabric.gold_grounding_definition import (
     GOLD_GROUNDING_TABLES,
     add_relationship_guidance,
     build_gold_grounding_definition,
+    published_description,
+    restore_definition,
 )
 from fabric.lakehouse_manager import LakehouseManager
 
@@ -41,10 +43,22 @@ def main() -> int:
         action="store_true",
         help="Publish only after the staged definition has been reviewed.",
     )
-    parser.add_argument(
+    # No default: a bare --publish must not replace the live agent.
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument(
+        "--full-definition",
+        action="store_true",
+        help="Replace the agent with the repository's full Gold definition.",
+    )
+    mode.add_argument(
         "--relationship-guidance",
         action="store_true",
         help="Add only the relationship guidance to the live definition.",
+    )
+    mode.add_argument(
+        "--restore",
+        type=Path,
+        help="Return to what was published in a --save-previous file.",
     )
     parser.add_argument(
         "--save-previous",
@@ -52,18 +66,11 @@ def main() -> int:
         help="Write the live definition here before changing it (required "
         "with --relationship-guidance).",
     )
-    parser.add_argument(
-        "--restore",
-        type=Path,
-        help="Stage a definition saved by --save-previous instead.",
-    )
     args = parser.parse_args()
-    if args.relationship_guidance and args.restore:
-        parser.error("--relationship-guidance and --restore are exclusive")
     if args.relationship_guidance and not args.save_previous:
         parser.error("--relationship-guidance requires --save-previous")
     if args.save_previous and args.save_previous.exists():
-        parser.error(f"{args.save_previous} already exists; it is the revert point")
+        parser.error(f"{args.save_previous} already exists; it is a revert point")
 
     config_path = Path(args.fabric_config)
     if not config_path.exists():
@@ -120,27 +127,22 @@ def main() -> int:
 
     agent_id = str(item["id"])
     existing_definition = manager.get_definition(agent_id)
-    if args.save_previous:
-        args.save_previous.write_text(json.dumps(existing_definition, indent=1))
+    description = DESCRIPTION
     if args.restore:
         saved = json.loads(args.restore.read_text())
-        # Published parts stay as they are until --publish releases the draft.
-        definition = {
-            "parts": [
-                part
-                for part in (saved.get("definition") or saved)["parts"]
-                if not part["path"].startswith("Files/Config/published/")
-                and part["path"] != "Files/Config/publish_info.json"
-            ]
-        }
+        definition = restore_definition(saved)
+        description = published_description(saved)
     elif args.relationship_guidance:
         definition = add_relationship_guidance(existing_definition)
+        description = published_description(existing_definition)
     else:
         definition = hydrate_data_agent_table_selection(
             definition,
             existing_definition,
             GOLD_GROUNDING_TABLES,
         )
+    if args.save_previous:
+        args.save_previous.write_text(json.dumps(existing_definition, indent=1))
     manager.update_definition(
         agent_id,
         definition,
@@ -157,7 +159,7 @@ def main() -> int:
     if args.publish:
         manager.publish(
             agent_id,
-            published_description=DESCRIPTION,
+            published_description=description,
         )
         print("Published reviewed Data Agent definition.")
     else:

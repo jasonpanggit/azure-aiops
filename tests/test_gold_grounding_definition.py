@@ -17,6 +17,7 @@ from fabric.gold_grounding_definition import (
     RELATIONSHIP_GUIDANCE_INSTRUCTIONS,
     add_relationship_guidance,
     build_gold_grounding_definition,
+    restore_definition,
 )
 
 
@@ -122,6 +123,23 @@ def test_relationship_guidance_changes_only_source_guidance() -> None:
 def test_relationship_guidance_refuses_an_unpublished_draft() -> None:
     with pytest.raises(ValueError, match="draft differs"):
         add_relationship_guidance(_live("edited in the portal", "live instructions"))
+
+
+def test_staged_guidance_can_be_published_and_restored() -> None:
+    saved = _live("live instructions", "live instructions")
+    published = [
+        part for part in saved["definition"]["parts"] if "/published/" in part["path"]
+    ]
+    staged = {"parts": add_relationship_guidance(saved)["parts"]}
+
+    # The publishing run reads the staged draft back and must accept it.
+    again = add_relationship_guidance(staged)
+    restored = _decoded_parts(restore_definition(staged))
+
+    assert _decoded_parts(again) == _decoded_parts(staged)
+    for path, body in _decoded_parts({"parts": published}).items():
+        assert restored[path.replace("/published/", "/draft/")] == body
+    assert not any(path.endswith("/fewshots.json") for path in restored)
 
 
 def test_hydrated_definition_selects_only_requested_tables() -> None:
