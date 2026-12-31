@@ -281,6 +281,9 @@ users and principles; `DESIGN.md` records the current visual system. Follow the 
 - `.planning/` holds roadmap and phase artifacts. `.planning/STATE.md` records declared progress and is not proof of
   implementation: verify it against source, integration paths, tests and, where applicable, runtime evidence, and keep
   offline development distinct from live acceptance.
+- Use one session per phase plan (owner, 2027-01-01). A plan's implementation, review, fixes, deploy and live check stay
+  in that session. When the plan is done, record the handoff (the plan summary and `.planning/STATE.md`), get it onto
+  `main`, and start the next plan in a new session. Small `gsd-fast` or `gsd-quick` tasks can share a session.
 - Three recovery attempts on a failure is a maximum, not a minimum; continue unaffected work meanwhile.
 - Never run GSD with `--auto` or `--chain`, and keep `workflow.auto_advance` off: in auto mode GSD approves
   human-verification and decision checkpoints itself. Give a protected checkpoint `gate="blocking-human"`.

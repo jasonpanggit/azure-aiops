@@ -44,16 +44,24 @@ and the Data Agent under user sign-in. The 37 unexecuted plans were replaced by 
 S1-S5 and archived; this replaces the two paragraphs above for dev slices that change no
 cloud infrastructure. See [03.8 context](phases/03.8-native-fabric-iq-adoption/03.8-CONTEXT.md).
 
-**Phase 03.8 S2 live in dev (2026-12-31):** #672 (`bdebcb9ea`) deployed with `deploy.sh`
-as API revision `aiops-dev-api--0000034` (`sha256:4132d178…`, `0000033` kept at 0%) and
-web revision `aiops-dev-web--0000037` (`sha256:e1bf0986…`). At the owner's request,
-Fabric IQ enrichment and native graph were then switched on (settings revision 7); Data
-Agent grounding stays off. `fabric_iq_topology` and `fabric_iq_relationships` for `vm1`
-returned 23 relationships from `fabric-iq-graph`; the first topology call right after the
-switch still used the ontology projection. Revert: switch off. Not checked: a
-restricted-scope caller, the CR-02 case live, the signed-in UI. Plan 03.8-40 is not
-complete. The main checkout's tfvars are stale (an apply would roll back images) and the
-deploy's catalog publication step did not run.
+**Phase 03.8 handoff (2027-01-01):** plans 40 (native graph) and 41 (Data Agent under
+user sign-in) are done and on in dev; see their summaries. Next is `03.8-42-PLAN.md`
+(measure Data Agent answers, then tune), in a new session: the owner chose one session
+per plan. Dev: API `aiops-dev-api--0000040` (`sha256:6b91b29a…`), web
+`aiops-dev-web--0000042` (`sha256:0541e67b…`); the main checkout's tfvars digests match.
+
+For plan 42:
+- "What does vm1 depend on?" answered correctly once (NIC `vm1791`) and wrongly once
+  (no dependency). `vm1` is both an Azure VM and an Arc machine.
+- The native graph returned relationships for `vm1791`, `aiops-dev-api`, `aiops-dev-web`,
+  `aiops-dev-vnet`, `aiops-dev-kv-pe`, `aiops-dev-cae`, `aiopsdevacr7h0ih3`,
+  `sre-agent-egress-nat` and `vm1_OsDisk_…`; none for `aiops-pub-dev-blob-pe`,
+  `aiops-dev-validation-aks`, `aks-vnet-19182039` or `aiops-dev-vnet-bastion`. The first
+  call after a capacity resume timed out.
+- Needs the owner: confirm the question set, run or authorize the runs, and approve any
+  change to the Data Agent item before it is published. The capacity is paused nightly;
+  never resume or pause it without authorization.
+- Follow-up due before the phase closes: `todos/pending/2026-12-31-fabric-iq-review-warnings-and-telemetry.md`.
 
 **Phase 03.7 closed for dev (2026-12-31):** code review clean, verification `passed`
 with a deferred verdict, completion gate passed. It does not satisfy the 03.7
