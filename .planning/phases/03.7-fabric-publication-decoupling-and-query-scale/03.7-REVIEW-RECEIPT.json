@@ -1,7 +1,7 @@
 {
   "reviewer": "gsd-code-reviewer",
-  "agent_id": "e2b2cf2d-8a2d-4ab9-b821-28e1dc18a95c",
-  "review": "14fe2358edc71c97c10bf0b98dad4e9612c0890e",
+  "agent_id": "3406ccf6-6911-4b70-bf65-0d8137ad6d86",
+  "review": "2d9cef8f7538eb9f681b279871d504281de736ae",
   "files": {
     ".dockerignore": "daf060d82194c932e8da32efdfb389f6f7e2ee64",
     "Dockerfile": "d748f743299172ebd2166f3327ad60f90a35b039",
@@ -63,6 +63,18 @@
     "tests/test_copilot_evidence_separation.py": "5566993ec34169dfe74d3a3db844ee4f3878092b",
     "tests/test_deployment_scripts.py": "bc4bf5ce72a19ad0cee615686cab82aa189bbabe",
     "tests/test_fabric_iq_plan_diagnostic.py": "8e51bc8b70e25842fae73f1f9b1bcb8a9404165d",
-    "tests/test_inventory_attestation_infra.py": "987bde33cbeb6c99d7388c91fdf0c93f2eb0f9d1"
+    "tests/test_inventory_attestation_infra.py": "987bde33cbeb6c99d7388c91fdf0c93f2eb0f9d1",
+    "tests/test_inventory_attestation_keyvault.py": "ca83465194ef7fc7e0391f2f24e1be9ee9ca898d",
+    "tests/test_inventory_attestation_signing.py": "2fb4a14d40ba1dfe2ded987d42a581f194515cad",
+    "tests/test_inventory_consumer_guards.py": "43f40f46041761c59c78c98d69f888b988395fef",
+    "tests/test_inventory_publisher_gate.py": "ee24cffb3a7a714e7fd2b213301893bde98ce135",
+    "tests/test_inventory_query_adapter.py": "4fe1f35f94a5a71d4f717c72708e819ee5c16ee8",
+    "tests/test_inventory_read_port.py": "2fd73fca075c86b42391358aca02f0c1024361c7",
+    "tests/test_isolated_api_staging.py": "863e4086db5a0c755db2795ca9c16c029611f65b",
+    "tests/test_isolated_api_staging_guard.py": "43274cbef785696496e191d90867c4fb99e51151",
+    "tests/test_log_redaction.py": "057d260263cf07cfecfb3f6f78f3e8a529e07a3e",
+    "tests/test_product_publication.py": "56869ac1e7705efcbb577e5572b0f6815357e6d7",
+    "tests/test_setup_platform.py": "003471402c71e458259d2dba616cf7077078d28d",
+    "tests/test_terraform_deployment_bindings.py": "ac1e3748bc31d031ed223d1e935f43b45c469055"
   }
 }
