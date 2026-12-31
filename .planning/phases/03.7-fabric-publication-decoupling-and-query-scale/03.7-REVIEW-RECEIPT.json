@@ -1,7 +1,7 @@
 {
   "reviewer": "gsd-code-reviewer",
-  "agent_id": "19a4e05a-fbd1-4f1e-afe4-f330dc23ddbb",
-  "review": "a4ebbe6c864fab4c524064905e081c25568e14f5",
+  "agent_id": "a98e669c-5a04-4ade-84a5-5454b33cd377",
+  "review": "e2f983546f59945f7bc507c7ea69db3d32345144",
   "files": {
     ".dockerignore": "daf060d82194c932e8da32efdfb389f6f7e2ee64",
     "Dockerfile": "d748f743299172ebd2166f3327ad60f90a35b039",
@@ -45,6 +45,12 @@
     "src/operations/foundry_agent.py": "167a79db03228b1ace8cc3dff91eaa964af11e9d",
     "src/operations/investigation.py": "daa50895a77c8d6ff68ae8e0ba93a8c2e373d892",
     "src/operations/mcp_server.py": "ae7b54f6376c1e9b120926d947ae31fa7944e288",
-    "src/operations/orchestration_service.py": "df20b3b034f262cd73984742a879b89ecef564f2"
+    "src/operations/orchestration_service.py": "df20b3b034f262cd73984742a879b89ecef564f2",
+    "scripts/analyze_release_artifact.py": "9e4a0621aa89e7947af1ff112785b4f22f20df2f",
+    "scripts/collect_ontology_evidence.py": "5d6f604cbbecdd4339fa32cd460cd3c85a7def42",
+    "scripts/evaluate_agents.py": "e91979762443fe6042777e5144c6f978df9cd3f6",
+    "scripts/refresh_exposure_enrichment.py": "099c7308dbb4aff5b2ea80817507bf92db2e97ac",
+    "scripts/run_scq_offline_fixture.py": "5a281c122d71d1d860c033cb2c49cb7f488c2067",
+    "scripts/validate_ontology_publisher_rbac.py": "fb780786fde2557c9ad6c82f6f887bdcaf84d77b"
   }
 }
