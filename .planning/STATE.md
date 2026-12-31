@@ -295,6 +295,7 @@ No native Fabric definition, schedule, active pointer or gate was changed.
 | 261231-mlc | Fabric IQ switches moved to Settings, with out-of-scope graph rows (CR-02) and MCP loop blocking (WR-06) fixed | 2026-12-31 | 696186d6c | — | [261231-mlc-fabric-iq-settings-switches-with-cr-02-a](./quick/261231-mlc-fabric-iq-settings-switches-with-cr-02-a/) |
 | 261231-p7c | Record product and design context and require the impeccable skill for UI work | 2026-12-31 | f8cbc981f | complete | [261231-p7c-impeccable-ui-design-policy](./quick/261231-p7c-impeccable-ui-design-policy/) |
 | 13 | Say on the Settings page that Data Agent grounding is not working yet | 2026-12-31 | bc3592b9c | — | — |
+| 261231-q9r | Copilot answers keyed questions, uses the graph for inventory resources, and the projection fallback looks up the subject | 2026-12-31 | 9961ef68d | complete | [261231-q9r-copilot-answers-and-uses-the-graph-fabri](./quick/261231-q9r-copilot-answers-and-uses-the-graph-fabri/) |
 | 261231-qvm | Narrow pull request CI to what changed and add build-and-push --only | 2026-12-31 | 8c61cfeff | — | [261231-qvm-change-based-ci-runs-and-a-selective-ima](./quick/261231-qvm-change-based-ci-runs-and-a-selective-ima/) |
 
 Last activity: 2026-12-31 - Completed quick task 261231-mlc: Fabric IQ switches moved to Settings, CR-02 and WR-06 fixed (offline; not deployed)

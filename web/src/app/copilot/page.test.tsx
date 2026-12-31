@@ -100,6 +100,25 @@ describe("Copilot scope continuity", () => {
     expect(new URL(window.location.href).searchParams.has("request_key")).toBe(false);
   });
 
+  it("shows an unsaved compatibility answer without a receipt, bookmark or continuation", async () => {
+    mocks.ask.mockResolvedValueOnce({ data: { fallbackReason: "compatibility_rollout", narration: { text: "Compatibility answer" } } });
+    render(<CopilotPage />);
+    fireEvent.click(screen.getByRole("button", { name: /Review current evidence/ }));
+    expect(await screen.findByText("Compatibility answer")).toBeVisible();
+    expect(screen.getByText(/not saved to history/)).toBeVisible();
+    expect(screen.queryByText("Request outcome unconfirmed")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Continue from/ })).not.toBeInTheDocument();
+    expect(new URL(window.location.href).searchParams.has("request_key")).toBe(false);
+  });
+
+  it("still rejects an unconfirmed response that is not from the compatibility path", async () => {
+    mocks.ask.mockResolvedValueOnce({ data: { narration: { text: "Unconfirmed answer" } } });
+    render(<CopilotPage />);
+    fireEvent.click(screen.getByRole("button", { name: /Review current evidence/ }));
+    expect(await screen.findByText("Request outcome unconfirmed")).toBeVisible();
+    expect(screen.queryByText("Unconfirmed answer")).not.toBeInTheDocument();
+  });
+
   it("does not publish a late response into a newly selected scope", async () => {
     let resolve!: (value: unknown) => void;
     mocks.ask.mockImplementationOnce(() => new Promise(value => { resolve = value; }));

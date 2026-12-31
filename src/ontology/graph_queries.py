@@ -197,14 +197,16 @@ class OntologyQueryService:
             self.outgoing[row["subject_id"]].append(row)
             self.incoming[row["object_id"]].append(row)
 
-    def answer(self, question: str, *, entity: str = "") -> dict[str, Any]:
+    def answer(self, question: str, *, entity: str = "", exact: bool = False) -> dict[str, Any]:
         if not isinstance(question, str) or not question.strip():
             raise ValueError("Ontology question must be a non-empty string")
         if not isinstance(entity, str):
             raise TypeError("Ontology entity selector must be a string")
         self._traversal_truncated = False
         normalized = " ".join(question.strip().rstrip(".?!").casefold().split())
-        roots = self._find(entity or _extract_subject(question))
+        roots = self._find(entity or _extract_subject(question), exact=exact)
+        if exact and len(roots) > 1:
+            raise LookupError("more than one resource has that name; ask with the resource id")
         if "cve" in normalized and "workload" in normalized:
             impact = self.image_vulnerability_impact(
                 entity or _extract_cve(question)
@@ -462,7 +464,7 @@ class OntologyQueryService:
         }
         return self._rows(target_ids, types=_SERVER_ENTITY_TYPES)
 
-    def _find(self, value: str) -> set[str]:
+    def _find(self, value: str, *, exact: bool = False) -> set[str]:
         needle = value.casefold().strip()
         if not needle:
             return set()
@@ -470,7 +472,7 @@ class OntologyQueryService:
             entity_id
             for entity_id, row in self.entities.items()
             if needle in {entity_id.casefold(), str(row.get("name") or "").casefold()}
-            or needle in str(row.get("name") or "").casefold()
+            or (not exact and needle in str(row.get("name") or "").casefold())
         }
 
     def _neighbors(self, roots: set[str], *, predicates: set[str]) -> list[dict[str, Any]]:

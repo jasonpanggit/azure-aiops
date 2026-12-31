@@ -1613,12 +1613,13 @@ def investigate(
         except RequestReceiptUnavailable as exc:
             raise ApiError(ErrorCode.PROVIDER_UNAVAILABLE, str(exc)) from exc
 
-    if payload.request_key:
+    # The compatibility path keeps no receipt or thread: a submitted
+    # ``request_key`` is neither recorded nor echoed back.
+    if payload.thread_id is not None:
         raise ApiError(
             ErrorCode.PROVIDER_UNAVAILABLE,
-            "Durable request recovery requires canonical orchestration; no provider work was dispatched",
+            "Thread continuation requires canonical orchestration; no provider work was dispatched",
         )
-
     if payload.tool and payload.tool not in known_tools:
         raise ApiError(
             ErrorCode.INVALID_REQUEST,

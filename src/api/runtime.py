@@ -3101,6 +3101,8 @@ _ONTOLOGY_PROJECTION_PROVENANCE = "onelake-ontology-projection"
 _FABRIC_DATA_AGENT_PROVENANCE = "fabric-data-agent"
 _FABRIC_IQ_GRAPH_PROVENANCE = "fabric-iq-graph"
 _GRAPH_KINDS = frozenset({"topology", "relationships"})
+#: Supported ``OntologyQueryService`` question for each kind the projection serves.
+_PROJECTION_QUESTIONS = {"topology": "application topology", "relationships": "dependencies"}
 
 
 def _data_agent_findings(result: Mapping[str, Any]) -> list[dict[str, Any]]:
@@ -3118,7 +3120,7 @@ def _data_agent_findings(result: Mapping[str, Any]) -> list[dict[str, Any]]:
     )
     if not findings:
         raise ValueError("Fabric Data Agent returned no structured findings")
-    if any(finding.degraded or not finding.scope_ok for finding in findings):
+    if any(not finding.scope_ok for finding in findings):
         raise PermissionError("Fabric Data Agent evidence failed scope validation")
     return [finding.model_dump(mode="json") for finding in findings]
 
@@ -3263,22 +3265,40 @@ def _load_fabric_iq_adapter() -> FabricIQToolAdapter | None:
     timeout_seconds = _fabric_data_agent_timeout_seconds()
     metrics = _fabric_iq_metrics()
 
-    def projection(kind: str, subject: str) -> dict[str, Any]:
-        result = runtime.service.ontology_query(
-            f"{kind} context for {subject}", entity=kind
-        )
+    def projection(kind: str, subject: str, scope: Any) -> dict[str, Any]:
+        question = _PROJECTION_QUESTIONS.get(kind)
+        if question is None:
+            raise LookupError(f"the ontology projection does not serve {kind} context")
+        # One message for every restricted-scope refusal, so it cannot reveal
+        # whether out-of-scope data exists.
+        withheld = "the ontology projection cannot show these results within the authorized scope"
+        try:
+            result = runtime.service.ontology_query(question, entity=subject, exact=True)
+        except LookupError:
+            if scope.is_unrestricted():
+                raise
+            raise LookupError(withheld) from None
         if not isinstance(result, dict):
             raise TypeError("Ontology enrichment returned an invalid result")
+        freshness = str(result.get("freshness") or "runtime")
+        items = result.get("items")
+        if isinstance(items, list):
+            # Public rows carry no subscription id and the subject itself is not
+            # among them, so a restricted scope can be checked for neither.
+            if not scope.is_unrestricted():
+                raise LookupError(withheld)
+            if not items:
+                result = {}
         return {
             "data": result,
-            "freshness": str(result.get("freshness") or "runtime"),
+            "freshness": freshness,
             "authorization": "scope-checked",
             "provenance": _ONTOLOGY_PROJECTION_PROVENANCE,
             "source": _ONTOLOGY_PROJECTION_PROVENANCE,
         }
 
     def fall_back(
-        kind: str, subject: str, provenance: str, reason: str, started: float
+        kind: str, subject: str, scope: Any, provenance: str, reason: str, started: float
     ) -> dict[str, Any]:
         # Native evidence is enrichment only: fall back to the separately
         # named OneLake projection instead of failing the investigation. The
@@ -3290,7 +3310,17 @@ def _load_fabric_iq_adapter() -> FabricIQToolAdapter | None:
             provenance,
             reason,
         )
-        fallback = projection(kind, subject)
+        try:
+            fallback = projection(kind, subject, scope)
+        except Exception:
+            metrics.record_call(
+                kind=kind,
+                provenance=provenance,
+                outcome="unavailable",
+                duration_ms=(time.monotonic() - started) * 1000,
+                reason=reason,
+            )
+            raise
         fallback["fallback_from"] = provenance
         metrics.record_call(
             kind=kind,
@@ -3306,7 +3336,7 @@ def _load_fabric_iq_adapter() -> FabricIQToolAdapter | None:
         provenance = _FABRIC_IQ_GRAPH_PROVENANCE
         if set(scope.dimensions) - {"subscription"}:
             return fall_back(
-                kind, subject, provenance, "scope axes are not enforceable natively", started
+                kind, subject, scope, provenance, "scope axes are not enforceable natively", started
             )
         try:
             token = credential().get_token(GRAPH_TOKEN_SCOPE).token
@@ -3321,12 +3351,12 @@ def _load_fabric_iq_adapter() -> FabricIQToolAdapter | None:
                 for direction, query_text in neighbourhood_queries(subject).items()
             }
         except GraphQueryUnavailable as exc:
-            return fall_back(kind, subject, provenance, str(exc), started)
+            return fall_back(kind, subject, scope, provenance, str(exc), started)
         except ValueError:
-            return fall_back(kind, subject, provenance, "subject is not supported", started)
+            return fall_back(kind, subject, scope, provenance, "subject is not supported", started)
         except Exception as exc:  # noqa: BLE001 - credential errors vary by provider
             return fall_back(
-                kind, subject, provenance, f"token unavailable ({type(exc).__name__})", started
+                kind, subject, scope, provenance, f"token unavailable ({type(exc).__name__})", started
             )
         try:
             parsed = parse_neighbourhood(
@@ -3388,7 +3418,7 @@ def _load_fabric_iq_adapter() -> FabricIQToolAdapter | None:
             return graph_query(kind, subject, scope)
         if not switches.data_agent:
             started = time.monotonic()
-            result = projection(kind, subject)
+            result = projection(kind, subject, scope)
             metrics.record_call(
                 kind=kind,
                 provenance=_ONTOLOGY_PROJECTION_PROVENANCE,
@@ -3398,6 +3428,13 @@ def _load_fabric_iq_adapter() -> FabricIQToolAdapter | None:
             return result
         if not data_agent_id:
             raise LookupError("Data Agent grounding is on but no agent is configured")
+        if set(scope.dimensions) - {"subscription"}:
+            # Findings carry only resource ids, so the agent's answer could never
+            # be authorized for these axes; do not wait for it.
+            return fall_back(
+                kind, subject, scope, _FABRIC_DATA_AGENT_PROVENANCE,
+                "scope axes are not enforceable natively", time.monotonic(),
+            )
         generation_id = str(args.get("generation_id") or "").strip()
         if not generation_id:
             generation_id = _published_ontology_generation(runtime)
@@ -3432,6 +3469,8 @@ def _load_fabric_iq_adapter() -> FabricIQToolAdapter | None:
                 raise PermissionError(
                     "Fabric Data Agent evidence is outside the authorized scope"
                 )
+            if any(finding.get("degraded") for finding in findings):
+                raise ValueError("Fabric Data Agent returned degraded evidence")
         except PermissionError:
             metrics.record_call(
                 kind=kind,
@@ -3446,7 +3485,9 @@ def _load_fabric_iq_adapter() -> FabricIQToolAdapter | None:
                 if isinstance(exc, DataAgentMcpUnavailable)
                 else type(exc).__name__
             )
-            return fall_back(kind, subject, _FABRIC_DATA_AGENT_PROVENANCE, reason, started)
+            return fall_back(
+                kind, subject, scope, _FABRIC_DATA_AGENT_PROVENANCE, reason, started
+            )
         metrics.record_call(
             kind=kind,
             provenance=_FABRIC_DATA_AGENT_PROVENANCE,

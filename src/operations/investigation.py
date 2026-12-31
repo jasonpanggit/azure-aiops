@@ -31,13 +31,15 @@ from __future__ import annotations
 import inspect
 import logging
 import os
+import re
 import threading
 import time
 from collections import Counter, OrderedDict
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from api.errors import ApiError
 from api.scope import Scope
 from operations.foundry_agent import FoundryAgentError
 from operations.tools import (
@@ -123,6 +125,16 @@ def _extract_quoted_or_capitalized(question: str) -> str:
     quoted = re.findall(r"[\"“]([^\"”]{2,80})[\"”]", question)
     if quoted:
         return quoted[0].strip()
+    # "," also ends a capitalized run, so a dropped word never joins its neighbours.
+    def drop(match: Any) -> str:
+        word = match[0].rstrip(".-")
+        if not _is_descriptive(word):
+            return match[0]
+        # "Real-Time Payments" is a name; "Third-party services" describes one.
+        named = not _VERSION.fullmatch(word) and match.string[match.end():].lstrip()[:1].isupper()
+        return match[0] if named else ","
+
+    question = _WORD.sub(drop, question)
     stopwords = {
         "cve",
         "kb",
@@ -142,9 +154,21 @@ def _extract_quoted_or_capitalized(question: str) -> str:
         "the",
     }
     capitalized = re.findall(r"\b([A-Z][A-Za-z0-9_-]*(?:\s+[A-Z][A-Za-z0-9_-]*)*)\b", question)
+    # A leading command word ("Show Retail Banking") is never part of the subject.
+    command_words = {
+        "show", "list", "give", "tell", "find", "me", "please", "describe", "explain",
+        "get", "display", "identify", "summarize", "summarise", "check", "provide",
+    }
+    trimmed: list[str] = []
+    for run in capitalized:
+        words = run.split()
+        while words and words[0].casefold() in command_words:
+            words.pop(0)
+        if words:
+            trimmed.append(" ".join(words))
     candidates = [
         candidate.strip()
-        for candidate in capitalized
+        for candidate in trimmed
         if candidate.casefold() not in stopwords
         and not any(word.casefold() in stopwords for word in candidate.split())
     ]
@@ -153,21 +177,112 @@ def _extract_quoted_or_capitalized(question: str) -> str:
     return ""
 
 
-def _plan(question: str) -> list[tuple[str, dict[str, Any]]]:
-    """Return an ordered, budgeted list of (tool_name, args) to execute."""
+_WORD = re.compile(r"(?<![\w.-])[A-Za-z][\w.-]*")
+# Protocol and version strings, and hyphenated English, describe a resource
+# rather than name one.
+_VERSION = re.compile(
+    r"v\d+(\.\d+)*|[a-z]+-?v?\d+(\.\d+)+|"
+    r"(tls|ssl|https?|ipv|oauth|smb|nfs|sha|aes|x)-?v?\d+|e2e",
+    flags=re.IGNORECASE,
+)
+_ADJECTIVE = re.compile(
+    # Two-part words only: "real-time-api" is a name, not an adjective.
+    r"on-prem(ises)?|read-only|[a-z]+(-[a-z]+)*-(of|to)-[a-z]+(-[a-z]+)*|"
+    r"(cross|multi|non|third|first|single|well|high|low|real|self|auto|long|short)-[a-z]+|"
+    r"[a-z]+-(party|critical|facing|level|based|time|side|specific|managed|related|wide|grade)",
+    flags=re.IGNORECASE,
+)
+
+
+def _is_descriptive(word: str) -> bool:
+    if _VERSION.fullmatch(word):
+        return True
+    return not any(char.isdigit() for char in word) and bool(_ADJECTIVE.fullmatch(word))
+
+
+_NAME_CANDIDATE = re.compile(r"[A-Za-z0-9][\w.-]*")
+# Question words are not worth an inventory lookup.
+_NOT_A_NAME = frozenset({
+    "a", "all", "an", "and", "any", "are", "as", "at", "be", "by", "can", "depend", "depends",
+    "dependencies", "dependency", "do", "does", "for", "from", "give", "has", "have", "how", "i",
+    "in", "is", "it", "its", "list", "me", "my", "of", "on", "or", "our", "please", "related",
+    "relationship", "relationships", "resource", "resources", "show", "tell", "that", "the",
+    "their", "there", "this", "to", "topology", "us", "was", "what", "when", "where", "which",
+    "who", "why", "with",
+    # These match the type or id of almost every resource.
+    "group", "microsoft", "providers", "region", "resourcegroups", "subscription", "subscriptions",
+})
+_MAX_NAME_LOOKUPS = 5
+_NAME_PAGE_SIZE = 1_000
+
+
+def _inventory_name(port: Any, scope: Scope, word: str) -> str:
+    """Return the inventory's spelling of the resource called ``word``, else ``""``."""
+    offset = 0
+    while True:
+        # ``query`` matches substrings of names and ids; only an exact name counts.
+        page = port.list_resources(scope, query=word, offset=offset, limit=_NAME_PAGE_SIZE)
+        rows = page["resources"]
+        for row in rows:
+            name = str(row.get("resource_name") or "")
+            if name.casefold() == word.casefold():
+                return name
+        offset += len(rows)
+        if not rows or offset >= int(page.get("total") or 0):
+            return ""
+
+
+def _inventory_resource(question: str, context: Any, scope: Scope) -> str:
+    """Return the first name in the question that is a resource in scope, else ``""``."""
+    words = dict.fromkeys(
+        word
+        for word in (match[0].rstrip(".-") for match in _NAME_CANDIDATE.finditer(question))
+        if len(word) > 1 and word.casefold() not in _NOT_A_NAME
+    )
+    # Names with a digit, hyphen or underscore are tried before plain words.
+    candidates = sorted(words, key=lambda word: not re.search(r"[\d_-]", word))
+    port = context.inventory_read_port()
+    for word in candidates[:_MAX_NAME_LOOKUPS]:
+        if name := _inventory_name(port, scope, word):
+            return name
+    return ""
+
+
+_RESOURCE_ID = re.compile(r"/subscriptions/[^\s\"'?,]+", flags=re.IGNORECASE)
+
+
+def _plan(
+    question: str, find_resource: Callable[[str], str] | None = None
+) -> list[tuple[str, dict[str, Any]]]:
+    """Return an ordered, budgeted list of (tool_name, args) to execute.
+
+    ``find_resource`` names the inventory resource a question is about. Without
+    it, only a full resource id is sent to the dependency graph.
+    """
     lowered = question.casefold()
-    subject = _extract_quoted_or_capitalized(question)
+    # A resource id's segments ("Microsoft") are not a subject.
+    subject = _extract_quoted_or_capitalized(_RESOURCE_ID.sub(",", question))
     plan: list[tuple[str, dict[str, Any]]] = []
 
     def add(name: str, args: dict[str, Any]) -> None:
         if len(plan) < MAX_TOOL_CALLS and not any(existing[0] == name for existing in plan):
             plan.append((name, args))
 
+    # Graph questions about a named resource go first so the budget keeps them.
+    graph_markers = ("topology", "relationship", "related to", "depend")
+    if any(marker in lowered for marker in graph_markers):
+        resource_id = _RESOURCE_ID.search(question)
+        resource = (
+            resource_id.group(0).rstrip(".);:!]")
+            if resource_id
+            else find_resource(question) if find_resource else ""
+        )
+        if resource:
+            add("fabric_iq_topology", {"subject": resource})
+
     # "Can UAT reach PROD" / "traffic from X to Y" style reachability question.
     reach_markers = ("reach", "traffic", "connect to", "can talk to", "flow")
     if any(marker in lowered for marker in reach_markers):
-        import re
-
         endpoints = re.findall(r"\b(uat|prod|production|dev|staging|test)\b", lowered)
         if len(endpoints) >= 2:
             add("traffic_flow", {"source": endpoints[0], "destination": endpoints[1]})
@@ -181,8 +296,6 @@ def _plan(question: str) -> list[tuple[str, dict[str, Any]]]:
         add("firewall_nsg_gaps", {})
 
     if "cve" in lowered or "vulnerab" in lowered or "patch" in lowered or "kb" in lowered:
-        import re
-
         cve_ids = re.findall(r"\bCVE-\d{4}-\d{4,7}\b", question, flags=re.IGNORECASE)
         kb_ids = re.findall(r"\bKB\d{4,}\b", question, flags=re.IGNORECASE)
         if cve_ids:
@@ -198,8 +311,6 @@ def _plan(question: str) -> list[tuple[str, dict[str, Any]]]:
                 add("risk_context", {"subject": subject})
 
     if "incident" in lowered or "outage" in lowered or "what changed" in lowered:
-        import re
-
         incident_ids = re.findall(r"\bINC-[A-Za-z0-9-]+\b", question, flags=re.IGNORECASE)
         add("incidents", {"incident_id": incident_ids[0]} if incident_ids else {})
 
@@ -734,12 +845,25 @@ def run_investigation(
     ``page_kind`` (e.g., "vulnerability_page") routes to a specialist agent
     instead of the generic Copilot agent.
     """
+    lookup_warnings: list[str] = []
+
+    def find_resource(text: str) -> str:
+        try:
+            return _inventory_resource(text, context, scope)
+        except (ApiError, LookupError, OSError, RuntimeError, TypeError, ValueError, AttributeError) as exc:
+            # The graph is enrichment; the turn still answers without it.
+            _LOGGER.warning("copilot_resource_lookup_failed error=%s", type(exc).__name__)
+            lookup_warnings.append(
+                "Inventory could not be searched, so the dependency graph was not queried."
+            )
+            return ""
+
     plan = (
         [(hint_tool, hint_args or {})]
         if hint_tool
         else list(planned_calls)
         if planned_calls is not None
-        else _plan(question)
+        else _plan(question, find_resource)
     )
     calls: list[ToolCallRecord] = []
     tool_timings: list[str] = []
@@ -756,7 +880,7 @@ def run_investigation(
         calls.append(ToolCallRecord(tool=name, arguments=dict(args), result=result))
 
     fact_status = _overall_status(calls)
-    warnings: list[str] = []
+    warnings: list[str] = list(lookup_warnings)
     for call in calls:
         if call.result.status == STATUS_UNAVAILABLE:
             warnings.append(

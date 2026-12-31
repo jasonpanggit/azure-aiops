@@ -1,0 +1,20 @@
+{
+  "reviewer": "gsd-code-reviewer",
+  "agent_id": "af316623-dd95-41f5-ae0f-e5509d411bdb",
+  "review": "fbcccb4dc692553370942d759bbafcb4707156f3",
+  "files": {
+    "web/src/app/copilot/page.test.tsx": "0e5dd69ed0744aca0b525cc403781fd3785c674d",
+    "web/src/app/copilot/page.tsx": "9747f0f4cedb31f356c0f70a951736ffb0ea2938",
+    "src/api/routers/copilot.py": "030ffc88772eff3a26866a93a8417928c5dc2341",
+    "src/fabric/sync_service.py": "861e77d919a5ebfe5ddfb6eac342863b4cebf752",
+    "src/ontology/graph_queries.py": "8a5c4c6babb4fc60a8f2d8a08645a9fd2804d8a7",
+    "tests/test_api_copilot_requests.py": "c744f38c24205b940f1174dfde4d060e116a4661",
+    "tests/test_api_runtime.py": "92424ff4287756dab0702afda0ccf0eec846b1d5",
+    "tests/test_fabric_iq_governance.py": "618140e688e03d97dc290784019bfbc36f423371",
+    "tests/test_fabric_iq_graph_query.py": "0ea021a86c47aebf69581dc4fb8db6a5ea506b41",
+    "src/api/runtime.py": "fce3140b2dfe686d02acb511e6eb2e3c5504056b",
+    "tests/test_fabric_iq_projection_fallback.py": "bcf436a04de438adca0bb6375d801b4e5f5aef9b",
+    "src/operations/investigation.py": "23f84e9453deaa7bafdfdf97d607bf81479ab693",
+    "tests/test_copilot_named_resource_plan.py": "7b45f5bee826fca890e412e5c7355b790286ca28"
+  }
+}
