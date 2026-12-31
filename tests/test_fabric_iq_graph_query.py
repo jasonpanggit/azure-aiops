@@ -11,6 +11,7 @@ from api import runtime as api_runtime
 from api.scope import Scope
 from fabric import graph_query_client as graph
 from fabric.graph_query_client import (
+    MAX_NEIGHBOURS,
     GraphQueryUnavailable,
     execute_gql,
     neighbourhood_queries,
@@ -297,6 +298,31 @@ def test_a_name_matching_several_resources_returns_no_merged_relationships(
     assert "relationships" not in result.data["enrichment"] or not result.data["enrichment"]["relationships"]
     assert result.data["enrichment"]["ambiguous_resource_ids"] == sorted([_VM, other_vm])
     assert calls[-1]["outcome"] == "empty"
+
+
+def test_a_full_page_is_disclosed_and_is_not_treated_as_a_denial(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    scope = Scope.from_mapping({"subscription": [_SUB_A]})
+    other_vm = _VM.replace(_SUB_A, _SUB_B)
+    adapter, _calls = _adapter(monkeypatch)
+    _stub_graph(
+        monkeypatch,
+        {"outgoing": [_row(_OTHER, "o", "NetworkInterface", "r", a_id=other_vm)] * MAX_NEIGHBOURS},
+    )
+    hidden = adapter.run("topology", {"subject": "vm1"}, scope)
+    assert hidden.status == STATUS_OK
+    assert "Ask again with one resource id" in hidden.data["enrichment"]["detail"]
+    assert other_vm not in str(hidden.data)
+
+    _stub_graph(monkeypatch, {"outgoing": [_row(_NIC, "n", "NetworkInterface", "r")] * MAX_NEIGHBOURS})
+    partial = adapter.run("topology", {"subject": "vm1"}, scope)
+    assert partial.data["enrichment"]["truncated"] is True
+
+
+def test_an_ambiguous_ontology_id_can_be_asked_for_again() -> None:
+    query = neighbourhood_queries("ontology://application/abc")["outgoing"]
+    assert "lower(a.resource_id) = 'ontology://application/abc'" in query
 
 
 def test_no_rows_is_empty_not_an_error(monkeypatch: pytest.MonkeyPatch) -> None:

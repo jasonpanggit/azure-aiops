@@ -88,6 +88,7 @@ def test_settings_switches_apply_without_reloading_and_fail_closed(
     assert ask().status == STATUS_OK
 
     switch(1, fabric_data_agent_grounding_enabled=True)
+    assert api_runtime._fabric_iq_switches(api_runtime._settings_store()) == (True, False, True)
     monkeypatch.delenv("FABRIC_GOLD_GROUNDING_AGENT_ID", raising=False)
     # The agent ID is read at load time, so this adapter has none.
     assert "no agent is configured" in api_runtime._load_fabric_iq_adapter().run(

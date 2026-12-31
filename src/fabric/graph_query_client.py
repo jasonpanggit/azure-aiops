@@ -100,7 +100,7 @@ def _subject_filter(subject: str) -> str:
     if not _SUBJECT.fullmatch(cleaned):
         raise ValueError("Ontology subject contains unsupported characters")
     literal = cleaned.casefold()
-    field = "resource_id" if literal.startswith("/subscriptions/") else "name"
+    field = "resource_id" if literal.startswith(("/subscriptions/", "ontology://")) else "name"
     return f"lower(a.{field}) = '{literal}'"
 
 
@@ -143,6 +143,9 @@ def parse_neighbourhood(
     from more than one source are never merged: the result then lists the
     matching ids (``ambiguous_resource_ids``) and no relationships.
 
+    A full page means rows were cut off before these checks, so the result says
+    ``truncated`` and an empty remainder is not treated as a denial.
+
     Each row carries the neighbour's subscription (when it is an ARM resource)
     so the caller's scope filter can drop neighbours outside the request scope.
     Logical ontology nodes such as applications have no ARM id and carry none.
@@ -153,13 +156,16 @@ def parse_neighbourhood(
         for row in result.get("data") or []
         if isinstance(row, Mapping)
     ]
+    truncated = any(
+        len(result.get("data") or []) >= MAX_NEIGHBOURS for result in results.values()
+    )
     if allowed_subscriptions and rows:
         rows = [
             (direction, row)
             for direction, row in rows
             if _subscription_of(row.get("a_id")) in allowed_subscriptions
         ]
-        if not rows:
+        if not rows and not truncated:
             raise PermissionError("Fabric IQ graph subject is outside the authorized scope")
     sources = {
         str(row.get("a_id") or "").casefold(): str(row.get("a_id") or "")
@@ -170,6 +176,7 @@ def parse_neighbourhood(
             "anchor": {},
             "ontology_versions": [],
             "relationships": [],
+            "truncated": truncated,
             "ambiguous_resource_ids": sorted(filter(None, sources.values())),
         }
     anchor: dict[str, str] = {}
@@ -205,4 +212,5 @@ def parse_neighbourhood(
         "anchor": anchor,
         "ontology_versions": sorted(versions),
         "relationships": relationships,
+        "truncated": truncated,
     }

@@ -3347,16 +3347,21 @@ def _load_fabric_iq_adapter() -> FabricIQToolAdapter | None:
             outcome="ok" if parsed["relationships"] else "empty",
             duration_ms=(time.monotonic() - started) * 1000,
         )
+        detail = ""
         if ambiguous:
+            detail = "The name matches more than one resource. Ask again with one resource id."
+        elif parsed["truncated"] and not parsed["relationships"]:
+            detail = "Too many matches to check them all. Ask again with one resource id."
+        if detail:
+            data: dict[str, Any] = {
+                "subject": subject,
+                "detail": detail,
+                "truncated": parsed["truncated"],
+            }
+            if ambiguous:
+                data["ambiguous_resource_ids"] = ambiguous
             return {
-                "data": {
-                    "subject": subject,
-                    "detail": (
-                        "The name matches more than one resource. "
-                        "Ask again with one resource id."
-                    ),
-                    "ambiguous_resource_ids": ambiguous,
-                },
+                "data": data,
                 "authorization": "application-scope-checked",
                 "provenance": provenance,
                 "source": "fabric-iq",
@@ -3376,8 +3381,6 @@ def _load_fabric_iq_adapter() -> FabricIQToolAdapter | None:
         switches = _fabric_iq_switches(settings_store)
         if not switches.enrichment:
             raise LookupError("enrichment is switched off in Settings")
-        if switches.data_agent and not data_agent_id:
-            raise LookupError("Data Agent grounding is on but no agent is configured")
         subject = str(args.get("subject") or "").strip()
         if not subject:
             raise ValueError("Ontology enrichment subject is required")
@@ -3393,6 +3396,8 @@ def _load_fabric_iq_adapter() -> FabricIQToolAdapter | None:
                 duration_ms=(time.monotonic() - started) * 1000,
             )
             return result
+        if not data_agent_id:
+            raise LookupError("Data Agent grounding is on but no agent is configured")
         generation_id = str(args.get("generation_id") or "").strip()
         if not generation_id:
             generation_id = _published_ontology_generation(runtime)

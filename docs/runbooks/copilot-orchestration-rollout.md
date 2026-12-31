@@ -282,7 +282,9 @@ when settings cannot be read:
 
 The `AIOPS_ENABLE_FABRIC_IQ`, `AIOPS_ENABLE_FABRIC_IQ_GRAPH` and
 `AIOPS_ENABLE_FABRIC_DATA_AGENT_GROUNDING` variables are no longer read, so an
-environment that set them must turn the switches on after deployment.
+environment that set them must turn the switches on after deployment. A value
+left on the app has no effect. Terraform sets `FABRIC_IQ_GRAPH_MODEL_ID` only
+when `fabric_iq_graph_model_id` is set.
 
 Each request includes the server-resolved authorized scope and immutable
 ontology generation. Structured findings must cite governed Gold rows, pass

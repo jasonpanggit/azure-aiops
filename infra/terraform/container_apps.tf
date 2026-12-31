@@ -105,7 +105,6 @@ locals {
     "EXPOSURE_CURSOR_PREVIOUS_KID",
     "FABRIC_GOLD_GROUNDING_AGENT_ID",
     "FABRIC_GOLD_GROUNDING_TOOL_NAME",
-    "FABRIC_IQ_GRAPH_MODEL_ID",
     "FABRIC_LAKEHOUSE_ID",
     "FABRIC_ONTOLOGY_NAME",
     "FABRIC_WORKSPACE_ID",
@@ -127,6 +126,10 @@ locals {
     "AIOPS_AZURE_MCP_AUDIENCE",
     "AIOPS_AZURE_MCP_URL",
   ] : []
+  # Managed only when configured, so an unset variable keeps a live value.
+  api_fabric_iq_environment_names = var.fabric_iq_graph_model_id != "" ? [
+    "FABRIC_IQ_GRAPH_MODEL_ID",
+  ] : []
   # Per-specialist names are generated from the activation mapping.
   api_managed_environment_pattern = "^FOUNDRY_.+_AGENT_(NAME|VERSION)$"
 
@@ -146,6 +149,7 @@ locals {
       contains(local.api_managed_environment_names, item.name) ||
       contains(local.api_azure_mcp_mediation_environment_names, item.name) ||
       contains(local.api_inventory_attestation_environment_names, item.name) ||
+      contains(local.api_fabric_iq_environment_names, item.name) ||
       can(regex(local.api_managed_environment_pattern, item.name))
     )
   ]
@@ -548,9 +552,12 @@ resource "azurerm_container_app" "api" {
         value = var.fabric_ontology_name
       }
 
-      env {
-        name  = "FABRIC_IQ_GRAPH_MODEL_ID"
-        value = var.fabric_iq_graph_model_id
+      dynamic "env" {
+        for_each = local.api_fabric_iq_environment_names
+        content {
+          name  = "FABRIC_IQ_GRAPH_MODEL_ID"
+          value = var.fabric_iq_graph_model_id
+        }
       }
 
       # Canonical specialist metadata: one env pair per ACTIVATED specialist,
