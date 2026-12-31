@@ -277,8 +277,9 @@ No native Fabric definition, schedule, active pointer or gate was changed.
 | 261231-c12 | Run the backend CI suite in twelve shards and fix an expired web test date | 2026-12-31 | 0f3281012 | Needs Review | [261231-c12-speed-up-backend-ci](./quick/261231-c12-speed-up-backend-ci/) |
 | 261231-m4t | Run the two Exposure memory tests in their own backend CI matrix entry | 2026-12-31 | 8309b16f0 | Needs Review | [261231-m4t-run-memory-tests-in-own-ci-entry](./quick/261231-m4t-run-memory-tests-in-own-ci-entry/) |
 | 261231-oue | Require graphify commands in project policy, enable GSD graphify, keep the index local | 2026-12-31 | 194ede355 | complete | [261231-oue-graphify-knowledge-graph-policy-and-loca](./quick/261231-oue-graphify-knowledge-graph-policy-and-loca/) |
+| 261231-mlc | Fabric IQ switches moved to Settings, with out-of-scope graph rows (CR-02) and MCP loop blocking (WR-06) fixed | 2026-12-31 | 696186d6c | — | [261231-mlc-fabric-iq-settings-switches-with-cr-02-a](./quick/261231-mlc-fabric-iq-settings-switches-with-cr-02-a/) |
 
-Last activity: 2026-12-30 - Completed quick task 261230-szu: stop dropping cost figures on inventory publication (offline; not run live)
+Last activity: 2026-12-31 - Completed quick task 261231-mlc: Fabric IQ switches moved to Settings, CR-02 and WR-06 fixed (offline; not deployed)
 
 ## Performance Metrics
 

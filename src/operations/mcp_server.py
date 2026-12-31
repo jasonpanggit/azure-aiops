@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import threading
 import time
 from collections.abc import Mapping
 from typing import Any
@@ -275,6 +276,15 @@ class MCPServer:
     def __init__(self) -> None:
         self.calls = 0
         self.audit_entries: list[dict[str, Any]] = []
+        self._calls_lock = threading.Lock()
+
+    def _reserve_call(self) -> bool:
+        """Count one tool call, refusing it when the budget is already spent."""
+        with self._calls_lock:
+            if self.calls >= MAX_CALLS:
+                return False
+            self.calls += 1
+            return True
 
     def handle(
         self,
@@ -293,7 +303,7 @@ class MCPServer:
             request = MCPRequest.model_validate(payload)
         except ValidationError:
             return _error(-32600, "Invalid MCP request", request_id)
-        if self.calls >= MAX_CALLS and request.method == "tools/call":
+        def _budget_exhausted() -> dict[str, Any]:
             _audit_authorization(
                 correlation_id, specialist_id, "tools/call",
                 str(request.params.get("name") or ""), "not_evaluated", "budget_exhausted",
@@ -305,6 +315,9 @@ class MCPServer:
                     "isError": True,
                 },
             }
+
+        if self.calls >= MAX_CALLS and request.method == "tools/call":
+            return _budget_exhausted()
 
         if request.method == "initialize":
             requested = str(request.params.get("protocolVersion") or MCP_VERSION)
@@ -417,7 +430,8 @@ class MCPServer:
                 },
             }
 
-        self.calls += 1
+        if not self._reserve_call():
+            return _budget_exhausted()
         started = time.monotonic()
         # Lazy import avoids making the API package import its application
         # while the governed registry is itself being imported.

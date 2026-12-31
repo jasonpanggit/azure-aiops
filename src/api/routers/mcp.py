@@ -7,6 +7,7 @@ import uuid
 from typing import Any
 
 from fastapi import APIRouter, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
@@ -41,7 +42,9 @@ async def mcp(
         return JSONResponse(status_code=400, content={"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Invalid JSON"}})
     if not isinstance(payload, dict):
         return JSONResponse(status_code=400, content={"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "MCP request must be an object"}})
-    response = _SERVER.handle(
+    # Tools block on network calls (Fabric IQ for up to minutes), so keep them off the loop.
+    response = await run_in_threadpool(
+        _SERVER.handle,
         payload, context=context, principal=principal, scope=scope,
         correlation_id=correlation_id,
         specialist_id=principal.mcp_specialist_id(),

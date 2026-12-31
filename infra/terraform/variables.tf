@@ -1037,10 +1037,15 @@ variable "agent_orchestration_mode" {
   }
 }
 
-variable "enable_fabric_iq" {
-  description = "Enable optional governed Fabric IQ enrichment. Identity remains owned by InventoryReadPort."
-  type        = bool
-  default     = false
+variable "fabric_iq_graph_model_id" {
+  description = "Fabric IQ GraphModel item ID for native graph enrichment. Empty leaves it unconfigured; the Settings switch turns the feature on and off."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.fabric_iq_graph_model_id == "" || can(regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$", var.fabric_iq_graph_model_id))
+    error_message = "fabric_iq_graph_model_id must be a UUID or empty."
+  }
 }
 
 variable "enable_fabric_ontology_item" {

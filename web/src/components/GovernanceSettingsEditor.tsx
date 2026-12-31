@@ -19,12 +19,22 @@ const PATCH_EXECUTION = "patch_execution_enabled";
 const REMEDIATION_FIELDS = new Set([
   PATCH_EXECUTION, "allow_autonomous_remediation", "require_human_approval",
 ]);
+/** Enforced on/off switches, with the label shown for each. */
+const SWITCH_LABELS: Record<string, string> = {
+  [PATCH_EXECUTION]: "Patch execution",
+  fabric_iq_enrichment_enabled: "Fabric IQ enrichment",
+  fabric_iq_graph_enabled: "Fabric IQ native graph",
+  fabric_data_agent_grounding_enabled: "Fabric Data Agent grounding",
+};
+const agentGroup = (key: string) =>
+  REMEDIATION_FIELDS.has(key) ? "remediation" : key in SWITCH_LABELS ? "fabric-iq" : "copilot";
 const POLICY_GROUPS = [
   { id: "remediation", label: "Remediation", section: "agent_policy" },
   { id: "connections", label: "Data & integrations", section: "onboarding_policy" },
   { id: "compliance", label: "Compliance", section: "architecture_policy" },
   { id: "vulnerabilities", label: "Vulnerabilities", section: "vulnerability_policy" },
   { id: "copilot", label: "Operations Copilot", section: "agent_policy" },
+  { id: "fabric-iq", label: "Fabric IQ", section: "agent_policy" },
   { id: "retention", label: "Workspace-wide retention", section: "retention_policy" },
 ] as const;
 const HIDDEN_AGENT_FIELDS = new Set([
@@ -58,6 +68,9 @@ const DESCRIPTIONS: Record<Section, Record<string, string>> = {
     require_human_approval: "Require a named approver on every patch run. In Remediation, the operator who approves and runs the change is recorded as the approver.",
     max_concurrent_investigations: "Set the policy limit for investigations running at the same time.",
     investigation_timeout_seconds: "Set the policy time limit for an investigation, in seconds.",
+    fabric_iq_enrichment_enabled: "Turn on Fabric IQ reads for Copilot and agents. The other two Fabric IQ switches need this one, and on its own it returns little or nothing. Takes effect on the next request.",
+    fabric_iq_graph_enabled: "Answer topology and relationship reads from the Fabric IQ graph. Needs a graph model configured in the deployment.",
+    fabric_data_agent_grounding_enabled: "Ground the other Fabric IQ reads in the Fabric Data Agent. Needs a Data Agent configured in the deployment.",
   },
   retention_policy: {
     estate_snapshot_days: "Set how long policy calls for keeping estate inventory snapshots.",
@@ -176,7 +189,7 @@ function Editor({ initial, reload }: { initial: EnterpriseSettings; reload: () =
       <div className="policy-editor">
         {POLICY_GROUPS.map(({ id: group, label, section }) => {
           const fields = Object.entries(draft[section]).filter(([key]) =>
-            section !== "agent_policy" || (group === "remediation") === REMEDIATION_FIELDS.has(key),
+            section !== "agent_policy" || agentGroup(key) === group,
           );
           if (!fields.length) return null;
           return <section key={group} id={`${group}-settings`} className="policy-editor-group" aria-labelledby={`${fieldPrefix}-${group}`}>
@@ -184,12 +197,13 @@ function Editor({ initial, reload }: { initial: EnterpriseSettings; reload: () =
             {fields.map(([key, value]) => {
               const id = `${fieldPrefix}-${section}-${key}`;
               const isPatch = section === "agent_policy" && key === PATCH_EXECUTION;
-              const enforced = isPatch || (section === "agent_policy" && key === "require_human_approval");
+              const switchLabel = section === "agent_policy" ? SWITCH_LABELS[key] : undefined;
+              const enforced = Boolean(switchLabel) || (section === "agent_policy" && key === "require_human_approval");
               const copy = DESCRIPTIONS[section][key];
               const description = typeof copy === "string" ? copy : "This policy extension has no documented Workbench behavior.";
               return <div key={key} className="policy-editor-field">
                 <div>
-                  <label htmlFor={id}>{isPatch ? "Patch execution" : titleize(key)}</label>
+                  <label htmlFor={id}>{switchLabel ?? titleize(key)}</label>
                   <p id={`${id}-help`} className="policy-editor-description">
                     {description}{!enforced && " Saved as policy only; not enforced by this setting."}
                   </p>
@@ -220,9 +234,9 @@ function Editor({ initial, reload }: { initial: EnterpriseSettings; reload: () =
       <div className="table-scroll" role="region" aria-label="Policy change comparison" tabIndex={0}>
         <table className="operations-table"><thead><tr><th>Setting</th><th>Before</th><th>Proposed</th></tr></thead>
           <tbody>{changes.map(item => <tr key={`${item.section}.${item.key}`}>
-            <th scope="row">{item.section === "agent_policy" && item.key === PATCH_EXECUTION ? "Remediation: Patch execution" : <>{titleize(item.section)}<br />{titleize(item.key)}</>}</th>
-            <td>{item.key === PATCH_EXECUTION ? (item.before ? "On" : "Off") : JSON.stringify(item.before)}</td>
-            <td>{item.key === PATCH_EXECUTION ? (item.after ? "On" : "Off") : JSON.stringify(item.after)}</td>
+            <th scope="row">{item.key === PATCH_EXECUTION ? "Remediation: Patch execution" : SWITCH_LABELS[item.key] ?? <>{titleize(item.section)}<br />{titleize(item.key)}</>}</th>
+            <td>{item.key in SWITCH_LABELS ? (item.before ? "On" : "Off") : JSON.stringify(item.before)}</td>
+            <td>{item.key in SWITCH_LABELS ? (item.after ? "On" : "Off") : JSON.stringify(item.after)}</td>
           </tr>)}</tbody></table>
       </div>
       <p className="table-wrap"><strong>Reason:</strong> {reason.trim()}</p>
