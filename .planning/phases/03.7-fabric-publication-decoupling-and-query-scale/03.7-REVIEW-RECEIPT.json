@@ -1,7 +1,7 @@
 {
   "reviewer": "gsd-code-reviewer",
-  "agent_id": "7e9aca2b-0eb1-4f98-97d1-b3af2a1fbb1b",
-  "review": "4d6f619c7fcb8729701039efa5302f183ade9fc8",
+  "agent_id": "b9d177b1-9fd5-4d88-a66a-c593dadd7b2d",
+  "review": "922f033962187be08797e61caf10d50df001e67d",
   "files": {
     ".dockerignore": "daf060d82194c932e8da32efdfb389f6f7e2ee64",
     "Dockerfile": "d748f743299172ebd2166f3327ad60f90a35b039",
@@ -19,6 +19,22 @@
     "infra/terraform/outputs.tf": "6282614c8cb9bf172789e72229635e634f7187ea",
     "infra/terraform/tests/isolated_mode.tftest.hcl": "8ca95e6d21239b8416b878ba8cae1e794803c3ad",
     "infra/terraform/variables.tf": "376ebc5a01c287d041c1879bec3b9fde5c26f2be",
-    "pyproject.toml": "6f4e3064d467fba21c6b31aa7f2b1d25943ae220"
+    "pyproject.toml": "6f4e3064d467fba21c6b31aa7f2b1d25943ae220",
+    "src/fabric/domain_refresh.py": "545961627a48865cca567a6ae007a9562ff636a1",
+    "src/intelligence/inventory/attestation_keyvault.py": "4a594e2ee8b8a27f07d15501942c113d02576f51",
+    "src/intelligence/inventory/attestation_signing.py": "b967b98bc1b235e1218aa43b0aa3d0d76408d383",
+    "src/intelligence/inventory/combine.py": "5ab8be702c4c624084d7a818d2f5b28118dd67c5",
+    "src/intelligence/inventory/product_authority.py": "e7f7399296c269b5086ce3db554c9e24d78e4167",
+    "src/intelligence/inventory/publication_cli.py": "cbdbbcf19fadb5cd1868be4c1fabf01c90e585ff",
+    "src/intelligence/inventory/publisher_gate.py": "924c1d2639ecdc8f6c27685a34cee6966f60d994",
+    "src/intelligence/inventory/service.py": "2d540fd84f7153dc6272139e53930be04b1eca0b",
+    "src/onboarding/cli.py": "e52149be4fc42a54aded13ea41422b2dd2593147",
+    "src/onboarding/log_redaction.py": "e2be92907b4d03963e07f35705a6b5ebe3c97445",
+    "src/onboarding/monitor_logs.py": "3f6f4157b92063aae266035cbce97ef2fc237a7d",
+    "src/onboarding/service.py": "80154642ddf9f35e573ae12f7f4df93117cbb221",
+    "src/onboarding/sync.py": "e65543944e874d520935849c0d98f3a36b20ba70",
+    "src/ontology_discovery/cli.py": "9c76813e13268e7a51883c6b2849c8bd9b132f27",
+    "src/ontology_discovery/publisher_cli.py": "3058b43e2ca56eaef00f36e9abc896cff52deb3e",
+    "src/ontology_discovery/runtime.py": "3ef9f057a62eb905637924278b1f1bee3ea725c2"
   }
 }
