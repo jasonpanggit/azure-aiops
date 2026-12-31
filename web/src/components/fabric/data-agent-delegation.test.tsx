@@ -367,6 +367,32 @@ describe("Data Agent delegation diagnostic", () => {
       expect(options.body).toBe(JSON.stringify({ question: "How many entities?" }));
     });
 
+    it("shows a structured finding as its summary, resource names and sources, not raw JSON", async () => {
+      const finding = JSON.stringify({
+        resource_ids: ["/subscriptions/one/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/vm1"],
+        citations: [{ gold_table: "ontology_relationships", row_key: "r1", as_of: "2026-12-31T05:47:07Z" }],
+        degraded: true,
+        degraded_reason: "No scope was supplied.",
+        summary: "vm1 depends on nic1.",
+      });
+      const result = new Response(
+        JSON.stringify({
+          data: { answer: `${finding}\n\nA file was generated.`, source: "Fabric Data Agent" },
+          warnings: [warning],
+        }),
+      );
+      Object.defineProperty(result, "url", { value: queryEndpoint });
+      mocks.fetch.mockResolvedValue(result);
+      renderDiagnostic();
+      ask();
+      expect(await screen.findByText("vm1 depends on nic1.")).toBeInTheDocument();
+      expect(screen.getByText("Resources: vm1")).toBeInTheDocument();
+      expect(screen.getByText("Sources: ontology_relationships, as of 2026-12-31T05:47:07Z")).toBeInTheDocument();
+      expect(screen.getByText(/No scope was supplied/)).toBeInTheDocument();
+      expect(screen.getByText("A file was generated.")).toBeInTheDocument();
+      expect(screen.queryByText(/resource_ids/)).not.toBeInTheDocument();
+    });
+
     it("cannot send a blank question", () => {
       renderDiagnostic();
       expect(screen.getByRole("button", { name: "Ask Data Agent" })).toBeDisabled();

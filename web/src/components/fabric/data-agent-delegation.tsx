@@ -140,13 +140,60 @@ export function DataAgentDelegationDiagnostic() {
         {/* A live region without role="status" keeps one named status on the diagnostic. */}
         <p aria-live="polite" aria-atomic="true">{QUERY_MESSAGES[statusFor("query")]}</p>
       </form>
-      {answer && (
-        <section aria-labelledby="data-agent-answer-heading">
-          <h4 id="data-agent-answer-heading">Data Agent answer</h4>
-          {answer.warnings.map((warning, index) => <p key={index}><strong>{warning}</strong></p>)}
-          <p style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{answer.text}</p>
-        </section>
-      )}
+      {answer && <DataAgentAnswerView answer={answer} />}
+    </section>
+  );
+}
+
+type Finding = { summary: string; resources: string[]; sources: string[]; limited: string };
+
+const strings = (value: unknown): string[] =>
+  Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
+
+function finding(line: string): Finding | null {
+  let value: Record<string, unknown>;
+  try {
+    value = JSON.parse(line);
+  } catch {
+    return null;
+  }
+  if (!value || typeof value.summary !== "string") return null;
+  const citations = Array.isArray(value.citations) ? value.citations : [];
+  return {
+    summary: value.summary,
+    resources: strings(value.resource_ids).map((id) => id.split("/").filter(Boolean).pop() ?? id),
+    sources: Array.from(new Set(citations.map((item) => (
+      [item?.gold_table, item?.as_of && `as of ${item.as_of}`].filter(Boolean).join(", ")
+    )).filter(Boolean))),
+    limited: value.degraded === true ? String(value.degraded_reason || "The Data Agent marked this degraded.") : "",
+  };
+}
+
+/** The agent answers with one JSON finding per line; any other text is shown as it came. */
+function DataAgentAnswerView({ answer }: { answer: DataAgentAnswer }) {
+  const findings: Finding[] = [];
+  const rest: string[] = [];
+  for (const line of answer.text.split("\n")) {
+    const parsed = line.trimStart().startsWith("{") ? finding(line) : null;
+    if (parsed) findings.push(parsed);
+    else rest.push(line);
+  }
+  const text = rest.join("\n").trim();
+  const wrap = { whiteSpace: "pre-wrap", overflowWrap: "anywhere" } as const;
+
+  return (
+    <section aria-labelledby="data-agent-answer-heading">
+      <h4 id="data-agent-answer-heading">Data Agent answer</h4>
+      {answer.warnings.map((warning, index) => <p key={index}><strong>{warning}</strong></p>)}
+      {findings.map((item, index) => (
+        <div key={index}>
+          <p style={wrap}>{item.summary}</p>
+          {item.resources.length > 0 && <p style={wrap}>Resources: {item.resources.join(", ")}</p>}
+          {item.sources.length > 0 && <p style={wrap}>Sources: {item.sources.join("; ")}</p>}
+          {item.limited && <p style={wrap}><strong>Limited answer:</strong> {item.limited}</p>}
+        </div>
+      ))}
+      {text && <p style={wrap}>{text}</p>}
     </section>
   );
 }

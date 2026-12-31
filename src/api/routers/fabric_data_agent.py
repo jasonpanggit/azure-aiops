@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import json
 import logging
 import os
 import re
@@ -19,7 +20,13 @@ from starlette.datastructures import Headers
 
 from fabric.data_agent_mcp_client import DataAgentMcpUnavailable, query_data_agent
 
-from ..dependencies import ApiContext, Context, CurrentPrincipal, ReadScope
+from ..dependencies import (
+    ApiContext,
+    Context,
+    CurrentPrincipal,
+    ReadScope,
+    live_subscription_ids,
+)
 from ..errors import ApiError, ErrorCode
 from ..evidence import envelope
 from ..fabric_iq_auth import (
@@ -413,13 +420,20 @@ async def _query(
             "Fabric Data Agent is switched off in Settings",
         )
 
+    # The agent's instructions filter by AUTHORIZED_SCOPE and return degraded or no
+    # findings without it.
+    subscriptions = await run_in_threadpool(live_subscription_ids, context, scope, default_all=True)
+    question = payload.question
+    if subscriptions:
+        question += f"\n\nAUTHORIZED_SCOPE: {json.dumps({'subscription': sorted(subscriptions)})}"
+
     async def execute(delegation: _ExchangedDelegation) -> Response:
         try:
             result = await query_data_agent(
                 workspace_id=workspace_id,
                 data_agent_id=agent_id,
                 tool_name=tool_name,
-                question=payload.question,
+                question=question,
                 delegation=delegation,
                 effective_scope=scope,
                 timeout_seconds=_QUERY_TIMEOUT_SECONDS,
