@@ -255,6 +255,51 @@ def test_anchor_outside_the_scope_is_denied(monkeypatch: pytest.MonkeyPatch) -> 
     assert calls[-1]["outcome"] == "denied"
 
 
+@pytest.mark.parametrize("other_first", [False, True])
+def test_same_named_resource_outside_the_scope_contributes_nothing(
+    monkeypatch: pytest.MonkeyPatch, other_first: bool
+) -> None:
+    other_vm = _VM.replace(_SUB_A, _SUB_B)
+    rows = [
+        _row("ontology://application/mine", "app-allowed", "Application", "member_of"),
+        _row("ontology://application/theirs", "app-other", "Application", "member_of", a_id=other_vm),
+        _row(_NIC, "unattributed", "NetworkInterface", "r", a_id=""),
+    ]
+    adapter, _calls = _adapter(monkeypatch)
+    _stub_graph(monkeypatch, {"outgoing": rows[::-1] if other_first else rows})
+
+    result = adapter.run("topology", {"subject": "vm1"}, Scope.from_mapping({"subscription": [_SUB_A]}))
+
+    assert result.status == STATUS_OK
+    assert result.data["enrichment"]["anchor"]["resource_id"] == _VM
+    names = [r["neighbour"]["name"] for r in result.data["enrichment"]["relationships"]]
+    assert names == ["app-allowed"]
+    assert other_vm not in str(result.data)
+
+
+def test_a_name_matching_several_resources_returns_no_merged_relationships(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    other_vm = _VM.replace(_SUB_A, _SUB_B)
+    adapter, calls = _adapter(monkeypatch)
+    _stub_graph(
+        monkeypatch,
+        {
+            "outgoing": [_row(_NIC, "n", "NetworkInterface", "r")],
+            "incoming": [_row(_OTHER, "o", "NetworkInterface", "r", a_id=other_vm)],
+        },
+    )
+
+    result = adapter.run(
+        "topology", {"subject": "vm1"}, Scope.from_mapping({"subscription": [_SUB_A, _SUB_B]})
+    )
+
+    assert result.status == STATUS_OK
+    assert "relationships" not in result.data["enrichment"] or not result.data["enrichment"]["relationships"]
+    assert result.data["enrichment"]["ambiguous_resource_ids"] == sorted([_VM, other_vm])
+    assert calls[-1]["outcome"] == "empty"
+
+
 def test_no_rows_is_empty_not_an_error(monkeypatch: pytest.MonkeyPatch) -> None:
     adapter, calls = _adapter(monkeypatch)
     _stub_graph(monkeypatch, {})

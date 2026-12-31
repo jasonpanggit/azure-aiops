@@ -3301,7 +3301,6 @@ def _load_fabric_iq_adapter() -> FabricIQToolAdapter | None:
                 )
                 for direction, query_text in neighbourhood_queries(subject).items()
             }
-            parsed = parse_neighbourhood(results)
         except GraphQueryUnavailable as exc:
             return fall_back(kind, subject, provenance, str(exc), started)
         except ValueError:
@@ -3310,22 +3309,39 @@ def _load_fabric_iq_adapter() -> FabricIQToolAdapter | None:
             return fall_back(
                 kind, subject, provenance, f"token unavailable ({type(exc).__name__})", started
             )
-        allowed = scope.values("subscription")
-        anchor_subscription = parsed["anchor"].get("subscription_id", "")
-        if parsed["anchor"] and allowed and anchor_subscription not in allowed:
+        try:
+            parsed = parse_neighbourhood(
+                results, allowed_subscriptions=scope.values("subscription")
+            )
+        except PermissionError:
             metrics.record_call(
                 kind=kind,
                 provenance=provenance,
                 outcome="denied",
                 duration_ms=(time.monotonic() - started) * 1000,
             )
-            raise PermissionError("Fabric IQ graph subject is outside the authorized scope")
+            raise
+        ambiguous = parsed.get("ambiguous_resource_ids")
         metrics.record_call(
             kind=kind,
             provenance=provenance,
             outcome="ok" if parsed["relationships"] else "empty",
             duration_ms=(time.monotonic() - started) * 1000,
         )
+        if ambiguous:
+            return {
+                "data": {
+                    "subject": subject,
+                    "detail": (
+                        "The name matches more than one resource. "
+                        "Ask again with one resource id."
+                    ),
+                    "ambiguous_resource_ids": ambiguous,
+                },
+                "authorization": "application-scope-checked",
+                "provenance": provenance,
+                "source": "fabric-iq",
+            }
         if not parsed["relationships"]:
             return {"data": {}, "provenance": provenance, "source": "fabric-iq"}
         versions = ",".join(parsed["ontology_versions"])
