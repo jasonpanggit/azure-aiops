@@ -61,6 +61,7 @@ vi.mock("@/lib/auth", () => ({
 vi.mock("@/lib/api-client", () => ({ resolveApiBaseUrl: mocks.resolveBase }));
 
 import { DataAgentDelegationCheck } from "@/lib/data-agent-delegation";
+import { ScopeProvider } from "@/lib/scope-context";
 import { DataAgentDelegationDiagnostic } from "./data-agent-delegation";
 
 const endpoint = "https://api.example.test/api/v1/fabric-data-agent/delegation-check";
@@ -324,6 +325,76 @@ describe("Data Agent delegation diagnostic", () => {
       });
       expect(await check.start()).toBe("unavailable");
       expect(check.takeAnswer()).toBeNull();
+    });
+  });
+
+  describe("asking a question in the web app", () => {
+    const queryEndpoint = "https://api.example.test/api/v1/fabric-data-agent/query";
+    const warning = "Fabric Data Agent output is not verified Copilot evidence.";
+
+    function queryResponse(status: number) {
+      const result = new Response(
+        status === 200
+          ? JSON.stringify({ data: { answer: "7534 entities", source: "Fabric Data Agent" }, warnings: [warning] })
+          : null,
+        { status },
+      );
+      Object.defineProperty(result, "url", { value: queryEndpoint });
+      return result;
+    }
+
+    function ask(question = "How many entities?") {
+      fireEvent.change(screen.getByRole("textbox", { name: "Question for the Data Agent" }), {
+        target: { value: question },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Ask Data Agent" }));
+    }
+
+    it("sends no scope even when one is selected, and shows the answer with its warning", async () => {
+      mocks.fetch.mockResolvedValue(queryResponse(200));
+      render(
+        <ScopeProvider initialScope={{ subscription: ["one"], environment: ["prod"] }}>
+          <DataAgentDelegationDiagnostic />
+        </ScopeProvider>,
+      );
+      expect(screen.getByText(/not limited to the scope selected in the app/)).toBeInTheDocument();
+      ask(" How many entities? ");
+      expect(await screen.findByText("7534 entities")).toBeInTheDocument();
+      expect(screen.getByText(warning)).toBeInTheDocument();
+      expect(mocks.fetch).toHaveBeenCalledTimes(1);
+      const [url, options] = mocks.fetch.mock.calls[0];
+      expect(url).toBe(queryEndpoint);
+      expect(options.body).toBe(JSON.stringify({ question: "How many entities?" }));
+    });
+
+    it("cannot send a blank question", () => {
+      renderDiagnostic();
+      expect(screen.getByRole("button", { name: "Ask Data Agent" })).toBeDisabled();
+      ask("   ");
+      expect(mocks.silent).not.toHaveBeenCalled();
+    });
+
+    it("shows that a refused question was denied", async () => {
+      mocks.fetch.mockResolvedValue(queryResponse(403));
+      renderDiagnostic();
+      ask();
+      expect(await screen.findByText(/Your question was denied for this account/)).toBeInTheDocument();
+      expect(screen.queryByText("7534 entities")).not.toBeInTheDocument();
+    });
+
+    it("offers the continue button when sign-in interaction is required", async () => {
+      mocks.silent
+        .mockResolvedValueOnce(token(primaryToken))
+        .mockRejectedValueOnce(new mocks.InteractionRequired("interaction"))
+        .mockResolvedValueOnce(token(primaryToken));
+      mocks.fetch.mockResolvedValue(queryResponse(200));
+      renderDiagnostic();
+      ask();
+      expect(await screen.findByText(/Additional sign-in is required/)).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Check delegation" })).toBeDisabled();
+      expect(mocks.popup).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole("button", { name: "Continue sign-in" }));
+      expect(await screen.findByText("7534 entities")).toBeInTheDocument();
     });
   });
 
