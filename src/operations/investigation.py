@@ -213,6 +213,23 @@ _NOT_A_NAME = frozenset({
     "group", "microsoft", "providers", "region", "resourcegroups", "subscription", "subscriptions",
 })
 _MAX_NAME_LOOKUPS = 5
+_NAME_PAGE_SIZE = 1_000
+
+
+def _inventory_name(port: Any, scope: Scope, word: str) -> str:
+    """Return the inventory's spelling of the resource called ``word``, else ``""``."""
+    offset = 0
+    while True:
+        # ``query`` matches substrings of names and ids; only an exact name counts.
+        page = port.list_resources(scope, query=word, offset=offset, limit=_NAME_PAGE_SIZE)
+        rows = page["resources"]
+        for row in rows:
+            name = str(row.get("resource_name") or "")
+            if name.casefold() == word.casefold():
+                return name
+        offset += len(rows)
+        if not rows or offset >= int(page.get("total") or 0):
+            return ""
 
 
 def _inventory_resource(question: str, context: Any, scope: Scope) -> str:
@@ -226,12 +243,8 @@ def _inventory_resource(question: str, context: Any, scope: Scope) -> str:
     candidates = sorted(words, key=lambda word: not re.search(r"[\d_-]", word))
     port = context.inventory_read_port()
     for word in candidates[:_MAX_NAME_LOOKUPS]:
-        # ``query`` matches substrings of names and ids; only an exact name counts.
-        rows = port.list_resources(scope, query=word, limit=10_000)["resources"]
-        for row in rows:
-            name = str(row.get("resource_name") or "")
-            if name.casefold() == word.casefold():
-                return name  # the inventory's spelling, which the graph matches on
+        if name := _inventory_name(port, scope, word):
+            return name
     return ""
 
 

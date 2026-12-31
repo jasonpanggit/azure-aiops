@@ -34,8 +34,9 @@ class _Inventory:
     def inventory_read_port(self):
         return self
 
-    def list_resources(self, scope, *, query=None, limit=100):
-        return {"resources": [row for row in self.rows if listing_row_matches(row, query=query)][:limit]}
+    def list_resources(self, scope, *, query=None, offset=0, limit=100):
+        matched = [row for row in self.rows if listing_row_matches(row, query=query)]
+        return {"resources": matched[offset : offset + limit], "total": len(matched)}
 
 
 def _planned(question, names=_NAMES):
@@ -95,6 +96,12 @@ def test_the_lookup_stays_in_the_callers_scope_and_is_bounded(monkeypatch):
     investigation.run_investigation(question, context=Recording(), scope=scope)
 
     assert lookups == [(scope, word) for word in ("alpha", "beta", "gamma", "delta", "epsilon")]
+
+
+def test_an_exact_name_beyond_the_first_page_is_found():
+    inventory = _Inventory(*(f"vm1-nic-{index}" for index in range(1_500)), "vm1")
+
+    assert _inventory_resource("what does vm1 depend on?", inventory, Scope()) == "vm1"
 
 
 def test_a_pasted_resource_id_is_the_only_subject():
