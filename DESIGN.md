@@ -247,7 +247,7 @@ CSS rules to the headline / title / label roles.
 ### Observed inconsistencies (not rules)
 - **Undeclared variables** are referenced but never defined: `--color-text-primary`, `--color-border-subtle`,
   `--color-surface-hover`, `--color-surface-accent`, `--color-brand-contrast`, `--color-surface-alt`, `--border-subtle`,
-  `--font-mono`, `--font-geist-mono`.
+  `--font-mono`, `--font-geist-mono`, `--muted-foreground`, `--foreground`.
 - **Monospace** stacks differ; Geist font files sit in `app/fonts` but no reference loading them was found.
 - **Focus rings** are 2px brand or 3px focus, with differing fallback colours.
 - **Control heights** include 36, 38, 40, 44px and `--control-height`.

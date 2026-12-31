@@ -177,10 +177,13 @@ users and principles; `DESIGN.md` records the current visual system. Follow the 
 | Before a UI change is done | `audit` for accessibility and responsiveness, `polish` for finish |
 | Reviewing an existing page | `critique` |
 
+- `shape`'s interview and confirmation are for decisions only the owner can make. For already authorized, autonomous or
+  delegated work, record the brief and its assumptions and continue.
 - Accessibility target is WCAG 2.2 AA; desktop first, smaller screens stay readable.
 - A scoped change preserves the existing design. Redesign, and fixing detector findings in code the change does not
   touch, need the owner's request.
-- Do not update the skill or enable its hooks without asking: updating downloads from a public registry.
+- Do not update the skill or enable its hooks without asking. An update follows the download rule above: the Microsoft
+  feed proxy only, never a public registry.
 - The skill is provided by the Copilot app, not this repository. If it is unavailable, say so and follow `DESIGN.md`.
 
 ## Engineering conventions
