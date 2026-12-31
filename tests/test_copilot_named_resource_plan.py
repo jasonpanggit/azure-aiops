@@ -65,6 +65,11 @@ def test_command_words_are_never_the_subject(command):
     assert _extract_quoted_or_capitalized(f"{command} Payroll") == "Payroll"
 
 
+def test_hyphenated_names_are_kept_whole():
+    assert _extract_quoted_or_capitalized("what does Real-Time Payments depend on?") == "Real-Time Payments"
+    assert ("fabric_iq_topology", {"subject": "real-time-api"}) in _plan("what does real-time-api depend on?")
+
+
 @pytest.mark.parametrize(
     "question",
     [

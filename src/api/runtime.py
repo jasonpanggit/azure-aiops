@@ -199,7 +199,7 @@ from .providers import (
     ProviderValue,
 )
 from .rbac import Authorizer, Principal
-from .scope import Scope, scope_attributes, subscription_ids_for_scope
+from .scope import Scope, subscription_ids_for_scope
 from .telemetry import ApiTelemetry
 from .workload_identity import ManagedIdentityVerifier
 
@@ -3282,16 +3282,13 @@ def _load_fabric_iq_adapter() -> FabricIQToolAdapter | None:
             raise TypeError("Ontology enrichment returned an invalid result")
         freshness = str(result.get("freshness") or "runtime")
         items = result.get("items")
-        if "count" in result and isinstance(items, list):
-            # Public rows carry no subscription id, so a row the scope cannot be
-            # checked against is withheld, and that is not reported as "none".
-            visible = [
-                row for row in items
-                if scope.is_unrestricted() or scope.matches(scope_attributes(row))
-            ]
-            if not visible and not scope.is_unrestricted():
+        if isinstance(items, list):
+            # Public rows carry no subscription id and the subject itself is not
+            # among them, so a restricted scope can be checked for neither.
+            if not scope.is_unrestricted():
                 raise LookupError(withheld)
-            result = {**result, "items": visible, "count": len(visible), "returned": len(visible)} if visible else {}
+            if not items:
+                result = {}
         return {
             "data": result,
             "freshness": freshness,

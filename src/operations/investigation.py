@@ -125,9 +125,15 @@ def _extract_quoted_or_capitalized(question: str) -> str:
     if quoted:
         return quoted[0].strip()
     # "," also ends a capitalized run, so a dropped word never joins its neighbours.
-    question = _WORD.sub(
-        lambda match: "," if _is_descriptive(match[0].rstrip(".-")) else match[0], question
-    )
+    def drop(match: Any) -> str:
+        word = match[0].rstrip(".-")
+        if not _is_descriptive(word):
+            return match[0]
+        # "Real-Time Payments" is a name; "Third-party services" describes one.
+        named = not _VERSION.fullmatch(word) and match.string[match.end():].lstrip()[:1].isupper()
+        return match[0] if named else ","
+
+    question = _WORD.sub(drop, question)
     stopwords = {
         "cve",
         "kb",
@@ -179,9 +185,10 @@ _VERSION = re.compile(
     flags=re.IGNORECASE,
 )
 _ADJECTIVE = re.compile(
-    r"on-prem(ises)?|read-only|.*-(of|to)-.*|"
-    r"(cross|multi|non|third|first|single|well|high|low|real|self|auto|long|short)-.*|"
-    r".*-(party|critical|facing|level|based|time|side|specific|managed|related|wide|grade)",
+    # Two-part words only: "real-time-api" is a name, not an adjective.
+    r"on-prem(ises)?|read-only|[a-z]+(-[a-z]+)*-(of|to)-[a-z]+(-[a-z]+)*|"
+    r"(cross|multi|non|third|first|single|well|high|low|real|self|auto|long|short)-[a-z]+|"
+    r"[a-z]+-(party|critical|facing|level|based|time|side|specific|managed|related|wide|grade)",
     flags=re.IGNORECASE,
 )
 

@@ -130,6 +130,19 @@ def test_scoped_answer_does_not_reveal_out_of_scope_data(monkeypatch, dimension)
     assert outcomes[1:] == outcomes[:1] * 2
 
 
+def test_restricted_scope_gets_no_neighbours_of_a_subject_it_cannot_check(monkeypatch) -> None:
+    service = SimpleNamespace(
+        ontology_query=lambda question, **kwargs: {"count": 1, "items": [{"region": "eastus"}]},
+        semantic_version=lambda: "semantic-1",
+    )
+    adapter, _ = _adapter(monkeypatch, service=service)
+
+    result = adapter.run("topology", {"subject": "vm1"}, Scope.from_mapping({"region": ["eastus"]}))
+
+    assert result.status == STATUS_UNAVAILABLE
+    assert result.data is None
+
+
 def _finding(**overrides: object) -> dict[str, object]:
     return {
         "finding_id": "f-1",
