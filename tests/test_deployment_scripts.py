@@ -729,6 +729,14 @@ def test_saved_plan_is_checked_before_apply(offline_scripts, bad_variable):
         assert commands.index("show") < commands.index("apply")
 
 
+def test_mistyped_command_is_rejected_before_terraform(offline_scripts):
+    run, _, _ = offline_scripts
+    result, events = run("deploy.sh", "aply")
+    assert result.returncode != 0
+    assert "unknown command 'aply'" in result.stderr
+    assert events == []
+
+
 @pytest.mark.parametrize(("weights", "selected"), [
     ((100,), "r0"), ((100, 0, 0), "r0"), ((0, 100), "r1"),
     ((50, 50), ""), ((99, 0), ""), ((0, 0), ""), ((100, None), ""),

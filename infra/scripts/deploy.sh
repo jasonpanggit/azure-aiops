@@ -26,6 +26,15 @@ shift || true
 export PATH="${PATH}:/opt/homebrew/bin:/usr/local/bin"
 
 case "${command}" in
+  plan|apply|destroy|import|init|validate|fmt|output|isolated-api-staging) ;;
+  *)
+    echo "deploy: unknown command '${command}'" >&2
+    echo "usage: deploy.sh {init|validate|fmt|plan|apply|import|destroy|output|isolated-api-staging}" >&2
+    exit 1
+    ;;
+esac
+
+case "${command}" in
   plan|apply|destroy|import|init|validate|fmt|output)
     journal_helper="${repo_root}/infra/scripts/staging_journal.py"
     journal_lock="$(python3 -I "${journal_helper}" locate)"
