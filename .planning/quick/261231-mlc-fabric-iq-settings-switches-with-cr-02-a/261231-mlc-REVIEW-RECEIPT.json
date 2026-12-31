@@ -1,0 +1,25 @@
+{
+  "reviewer": "gsd-code-reviewer",
+  "agent_id": "7f71e7d1-5a8a-459e-bb89-02b6ae8a0887",
+  "review": "3c3d2194a672e2a9a00f22f98703eaf1e2af8117",
+  "files": {
+    "infra/terraform/variables.tf": "2d718e15271d2aeeb8b75487918d0a18a03616be",
+    "src/api/routers/mcp.py": "cef4a9c3bbb46313dbc4f742b85918131ff1af54",
+    "src/intelligence/governance/settings.py": "6f8d8178e05832440dcfb5117ec21cdcf0c738ff",
+    "src/operations/mcp_server.py": "ed7485438bf0673568d5ba5901e68d5d04c078f1",
+    "tests/phase_03_8/test_rollout.py": "e99640d9b31dc522d28d90cc7619c6147b4ddf84",
+    "tests/test_api_runtime.py": "c11e1098b196f1f0074ddf444b6aabd5774cbe95",
+    "tests/test_mcp_protocol.py": "9df400c194346788bbbc015a273f525bcdd257a5",
+    "web/src/components/GovernanceSettingsEditor.test.tsx": "4ab743e0aaf9956c97bcec8c5cf3c29022ee4536",
+    "docs/runbooks/copilot-orchestration-rollout.md": "c96ce615054efc1efe3a8b144795b04fa61db53d",
+    "fabric.config.deploy.yaml": "d27fc63703b134bf591a41ddea51aa52fb45b889",
+    "infra/terraform/container_apps.tf": "c8702cba9d182d1b9bc5decbaa1ee1e653e467d0",
+    "src/api/runtime.py": "d6c29fc0e0d947f285b42da1eb06cd8ac8a4142b",
+    "src/fabric/graph_query_client.py": "7065e26388f3a75c7e5df7d74b062c8ecfe6e9cf",
+    "src/operations/tools.py": "43e2bc8d21ce7d6e7881eb00c27a501d429b0adb",
+    "tests/test_fabric_iq_governance.py": "95023c9ec048dbc0e25b3b5b84c0bcf2583ab7f4",
+    "tests/test_fabric_iq_graph_query.py": "8ceaf85bc73ffcdabbe8e57512e7807a1a311d94",
+    "tests/test_terraform_deployment_bindings.py": "557695fb091f1fb62d5f439a97130a5e24aaab79",
+    "web/src/components/GovernanceSettingsEditor.tsx": "513c15487e82d3a9e82c3e877ee43cbe0f2f7bdd"
+  }
+}
