@@ -80,19 +80,29 @@ def test_the_graph_is_not_called_without_an_exact_resource(question, names):
     assert "fabric_iq_topology" not in {name for name, _ in _planned(question, names)}
 
 
-def test_the_lookup_stays_in_the_callers_scope_and_is_bounded():
-    scopes = []
+def test_the_lookup_stays_in_the_callers_scope_and_is_bounded(monkeypatch):
+    lookups = []
 
     class Recording(_Inventory):
         def list_resources(self, scope, **kwargs):
-            scopes.append(scope)
+            lookups.append((scope, kwargs["query"]))
             return super().list_resources(scope, **kwargs)
 
+    monkeypatch.setattr(investigation, "call_tool", lambda name, args, **_: ToolResult(status=STATUS_EMPTY))
     scope = Scope.from_mapping({"subscription": ["s"]})
     question = "which subscription providers depend on alpha beta gamma delta epsilon zeta eta theta?"
 
-    assert _inventory_resource(question, Recording(), scope) == ""
-    assert scopes == [scope] * 5
+    investigation.run_investigation(question, context=Recording(), scope=scope)
+
+    assert lookups == [(scope, word) for word in ("alpha", "beta", "gamma", "delta", "epsilon")]
+
+
+def test_a_pasted_resource_id_is_the_only_subject():
+    resource_id = "/subscriptions/s/resourceGroups/r/providers/Microsoft.Compute/virtualMachines/vm1"
+
+    plan = _plan(f"what depends on this (see {resource_id});")
+
+    assert [args for _, args in plan if "subject" in args] == [{"subject": resource_id}]
 
 
 def test_a_full_resource_id_needs_no_inventory_lookup():

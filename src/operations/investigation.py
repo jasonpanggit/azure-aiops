@@ -235,6 +235,9 @@ def _inventory_resource(question: str, context: Any, scope: Scope) -> str:
     return ""
 
 
+_RESOURCE_ID = re.compile(r"/subscriptions/[^\s\"'?,]+", flags=re.IGNORECASE)
+
+
 def _plan(
     question: str, find_resource: Callable[[str], str] | None = None
 ) -> list[tuple[str, dict[str, Any]]]:
@@ -244,7 +247,8 @@ def _plan(
     it, only a full resource id is sent to the dependency graph.
     """
     lowered = question.casefold()
-    subject = _extract_quoted_or_capitalized(question)
+    # A resource id's segments ("Microsoft") are not a subject.
+    subject = _extract_quoted_or_capitalized(_RESOURCE_ID.sub(",", question))
     plan: list[tuple[str, dict[str, Any]]] = []
 
     def add(name: str, args: dict[str, Any]) -> None:
@@ -254,9 +258,9 @@ def _plan(
     # Graph questions about a named resource go first so the budget keeps them.
     graph_markers = ("topology", "relationship", "related to", "depend")
     if any(marker in lowered for marker in graph_markers):
-        resource_id = re.search(r"/subscriptions/[^\s\"'?,]+", question, flags=re.IGNORECASE)
+        resource_id = _RESOURCE_ID.search(question)
         resource = (
-            resource_id.group(0).rstrip(".")
+            resource_id.group(0).rstrip(".);:!]")
             if resource_id
             else find_resource(question) if find_resource else ""
         )
