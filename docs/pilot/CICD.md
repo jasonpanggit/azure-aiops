@@ -4,7 +4,7 @@
 
 | Job | What it validates | Blocking? |
 | --- | --- | --- |
-| `backend-tests` (four shards) | `ruff check src tests`, full pytest collection partitioned across four runners | Yes, through `backend` |
+| `backend-tests` (twelve shards) | `ruff check src tests`, full pytest collection partitioned across twelve runners | Yes, through `backend` |
 | `backend` | Requires every backend shard to succeed, including when a shard fails or is cancelled | Yes |
 | `frontend` (new) | `next lint`, `vitest run`, `next build` | Yes |
 | `security-scan` (new) | Trivy filesystem scan (`vuln`, `secret`, `misconfig`), SARIF uploaded to the repo Security tab | Advisory (`exit-code: 0`) — surfaces findings without blocking merges while the pilot burns down any existing findings; tighten to blocking once a baseline is clean |
