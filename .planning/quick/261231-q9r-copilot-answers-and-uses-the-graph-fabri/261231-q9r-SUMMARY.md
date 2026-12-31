@@ -54,15 +54,28 @@ replaced by `test_compatibility_path_answers_a_keyed_request_without_claiming_a_
 
 - Projected rows carry no subscription id, so under a subscription (or other unmatchable) scope the projection now
   withholds them and reports "unavailable" with that reason, not "empty" and not the rows.
-- Resource names are recognised by a digit, hyphen, underscore or `/subscriptions/` id. A letters-only name such as
-  `payrolldb` keeps the previous plan.
+- The dependency graph is called only for a word that exactly matches a resource name in the caller's scoped inventory,
+  or for a full resource id (owner decision 2026-12-31, after wording-based guessing kept picking the wrong name). When a
+  question names two resources the first candidate is used; at most 5 words are looked up. Ontology entities that are
+  not inventory resources are no longer sent to the graph.
 - Optional, not changed: `OntologyQueryService._find` matches substrings, so the projection for `vm1` also includes
-  `vm10`.
+  `vm10`. Two Info notes remain in `261231-q9r-REVIEW.md`.
+
+## Later changes and final review
+
+After the three commits above, review rounds and the owner's decision changed the planner; `git log` has each commit up
+to `334b67779`. `261231-q9r-REVIEW.md` is `clean` for that commit (0 critical, 0 warning).
+
+- Backend: the planner, Copilot request, evaluation and orchestration-policy files passed, and the reviewer ran six
+  files (212 passing); `ruff check src tests` clean.
+- Web: `page.test.tsx` 26 passed; lint and `tsc --noEmit` clean.
+- Through the app with the real in-memory inventory read port (synthetic resources): `vm1` and `VM1` reached
+  `fabric_iq_topology`; `vm` did not.
 
 ## Pending
 
-- Independent code review (`261231-q9r-REVIEW.md`, `gsd-code-reviewer`): not run here.
-- Live check in dev (owner or orchestrator): not run.
+- Pull request, merge and dev deploy: waiting for the owner (no new pull request while the CI change is in progress).
+- Live check in dev: not run.
 
 ## Self-Check: PASSED
 
