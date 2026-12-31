@@ -930,7 +930,7 @@ The [delivery reconciliation](phases/03.7-fabric-publication-decoupling-and-quer
 **Goal:** Convert the existing Fabric IQ-ready ontology, Data Agent items, and governed specialist tools into measured native Fabric IQ consumption for topology/blast-radius and policy context, while preserving inventory authority and deterministic fallback.
 **Requirements:** FIQ-01, FIQ-02, FIQ-03, FIQ-04
 **Depends on:** Phase 03.7, Phase 11, Phase 13
-**Plans:** 03.8-01 and 03.8-15 are executed (offline only). The other 37 were replaced by slices S1-S5 and [archived](archive/unexecuted/03.8-02-39-DISPOSITION.md) on 2026-12-31; plans for the remaining slices (S2 enablement, S4, S3 and S5) are not written yet. No VERIFICATION file exists; nothing in this phase is accepted.
+**Plans:** 03.8-01 and 03.8-15 are executed (offline only). The other 37 were replaced by slices S1-S5 and [archived](archive/unexecuted/03.8-02-39-DISPOSITION.md) on 2026-12-31. The remaining slices are planned and not executed: 03.8-40 (S2 finish), 03.8-41 (S4), 03.8-42 (S3) and 03.8-43 (S5), in that order. No VERIFICATION file exists; nothing in this phase is accepted.
 
 **Dev closure decision (owner, 2026-12-31):** close for dev with the native graph and the Data Agent under user sign-in, measured, with switches on the Settings page. The observation windows, two-reviewer adjudication and the final gate stay unmet. This supersedes the final-gate and per-plan approval wording below for dev slices that change no cloud infrastructure; every live step still needs the owner's explicit authorization.
 
