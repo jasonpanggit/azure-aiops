@@ -27,11 +27,70 @@ pytest_plugins = ("test_fabric_data_agent_delegation_check",)
 
 
 @pytest.fixture
-def configured_target(monkeypatch):
+def configured_target(app_client, monkeypatch):
     monkeypatch.setenv("FABRIC_WORKSPACE_ID", _WORKSPACE)
     monkeypatch.setenv("FABRIC_GOLD_GROUNDING_AGENT_ID", _AGENT)
     monkeypatch.setenv("FABRIC_GOLD_GROUNDING_TOOL_NAME", _TOOL)
     monkeypatch.delenv(FLAG, raising=False)
+    settings = _Settings()
+    app_client[0].app.state.context.settings_store = settings
+    return settings
+
+
+class _Settings:
+    """The merged Settings document the query gate reads."""
+
+    def __init__(self) -> None:
+        self.persistent = True
+        self.agent_policy = {
+            "fabric_iq_enrichment_enabled": True,
+            "fabric_data_agent_grounding_enabled": True,
+        }
+
+    def read_versioned(self):
+        return {"persistent": self.persistent, "agent_policy": self.agent_policy}
+
+
+class _UnreadableSettings:
+    def read_versioned(self):
+        raise OSError("synthetic private storage detail")
+
+
+@pytest.mark.parametrize(
+    "case", ["default", "grounding-off", "enrichment-off", "not-durable", "unreadable", "no-store"]
+)
+def test_query_is_refused_before_any_delegation_unless_the_switch_is_on(
+    app_client, signing_key, exchange, configured_target, monkeypatch, case
+):
+    context = app_client[0].app.state.context
+    if case == "default":
+        configured_target.agent_policy = {}
+    elif case == "grounding-off":
+        configured_target.agent_policy["fabric_data_agent_grounding_enabled"] = False
+    elif case == "enrichment-off":
+        configured_target.agent_policy["fabric_iq_enrichment_enabled"] = False
+    elif case == "not-durable":
+        configured_target.persistent = False
+    else:
+        context.settings_store = _UnreadableSettings() if case == "unreadable" else None
+    calls: list[str] = []
+    monkeypatch.setattr(
+        fabric_data_agent,
+        "create_configured_dedicated_fabric_user_delegation",
+        lambda **_kwargs: calls.append("factory"),
+    )
+    monkeypatch.setattr(
+        fabric_data_agent, "query_data_agent", lambda **_kwargs: calls.append("data-agent")
+    )
+
+    response = app_client[0].post(
+        PATH, headers=_headers(signing_key), json={"question": "How many?"}
+    )
+
+    assert response.status_code == 503
+    assert response.json()["error"]["message"] == "Fabric Data Agent is switched off in Settings"
+    assert response.headers["cache-control"] == "no-store"
+    assert calls == [] and exchange["calls"] == []
 
 
 def test_query_exchanges_current_user_and_calls_the_real_mcp_transport(

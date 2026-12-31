@@ -17,6 +17,7 @@ from operations.page_context import PageSnapshot
 
 from ..dependencies import Context, CurrentPrincipal, ReadScope
 from ..errors import ApiError, ErrorCode
+from .fabric_data_agent import request_delegation
 
 router = APIRouter(prefix="/api/v1/mcp", tags=["mcp"])
 _SERVER = MCPServer()
@@ -43,12 +44,21 @@ async def mcp(
     if not isinstance(payload, dict):
         return JSONResponse(status_code=400, content={"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "MCP request must be an object"}})
     # Tools block on network calls (Fabric IQ for up to minutes), so keep them off the loop.
-    response = await run_in_threadpool(
-        _SERVER.handle,
-        payload, context=context, principal=principal, scope=scope,
-        correlation_id=correlation_id,
-        specialist_id=principal.mcp_specialist_id(),
-    )
+    def handle() -> dict[str, Any]:
+        # A caller's Data Agent assertion lives only for this request.
+        delegation = request_delegation(request, context, principal, scope)
+        try:
+            return _SERVER.handle(
+                payload, context=context, principal=principal, scope=scope,
+                correlation_id=correlation_id,
+                specialist_id=principal.mcp_specialist_id(),
+                data_agent_delegation=delegation,
+            )
+        finally:
+            if delegation is not None:
+                delegation.close()
+
+    response = await run_in_threadpool(handle)
     return JSONResponse(status_code=200, content=response)
 
 

@@ -26,7 +26,7 @@ from __future__ import annotations
 import logging
 import re
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from api.errors import ApiError
@@ -190,6 +190,8 @@ class ToolContext:
     principal: Any | None = None
     generation_selection: Any | None = None
     resolved_network_subscription_ids: tuple[str, ...] = ()
+    # One request's user delegation for the Data Agent; never kept past the call.
+    data_agent_delegation: Any | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -207,15 +209,26 @@ class FabricIQToolAdapter:
     false source on an evidence citation.
     """
 
-    query: Callable[[str, Mapping[str, Any], Scope], Mapping[str, Any]]
+    query: Callable[..., Mapping[str, Any]]
     source: str = "fabric-iq"
     allowed_kinds: tuple[str, ...] = ("relationships", "topology", "policy")
 
-    def run(self, kind: str, args: Mapping[str, Any], scope: Scope) -> ToolResult:
+    def run(
+        self,
+        kind: str,
+        args: Mapping[str, Any],
+        scope: Scope,
+        *,
+        delegation: Any | None = None,
+    ) -> ToolResult:
         if kind not in self.allowed_kinds:
             return ToolResult(status=STATUS_DENIED, warning="Fabric IQ operation is not allowlisted")
         try:
-            raw = self.query(kind, args, scope)
+            # The adapter is process-wide: a delegation only passes through it.
+            raw = self.query(
+                kind, args, scope,
+                **({"delegation": delegation} if delegation is not None else {}),
+            )
         except PermissionError:
             return ToolResult(status=STATUS_DENIED, warning="Fabric IQ access is not authorized")
         except (LookupError, RuntimeError, TimeoutError, ValueError, TypeError) as exc:
@@ -249,7 +262,10 @@ def _fabric_iq_result(tool_context: ToolContext, kind: str, args: Mapping[str, A
     generation_id = _generation_id(tool_context.generation_selection)
     if generation_id:
         grounded_args["generation_id"] = generation_id
-    return adapter.run(kind, grounded_args, tool_context.scope)
+    return adapter.run(
+        kind, grounded_args, tool_context.scope,
+        delegation=tool_context.data_agent_delegation,
+    )
 
 
 def _resolve_vnet_id(service: Any, subject: str) -> str:
@@ -2683,6 +2699,7 @@ def call_tool(
     context: Any,
     scope: Scope,
     principal: Any | None = None,
+    data_agent_delegation: Any | None = None,
 ) -> ToolResult:
     """Invoke one governed tool by name.
 
@@ -2708,6 +2725,7 @@ def call_tool(
         scope=scope,
         principal=principal,
         generation_selection=generation_selection,
+        data_agent_delegation=data_agent_delegation,
     )
     try:
         return spec.handler(tool_context, args)

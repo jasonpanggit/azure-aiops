@@ -20,6 +20,13 @@ class Context:
     pass
 
 
+class _Delegation:
+    refused = False
+
+    async def get_fabric_token(self) -> str:
+        raise AssertionError("the adapter must hand the delegation on, not exchange it")
+
+
 def _switch_on_data_agent(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         api_runtime,
@@ -146,18 +153,21 @@ def test_data_agent_backs_fabric_iq_with_generation_and_scope(
         lambda: runtime,
     )
     monkeypatch.setattr(api_runtime, "build_credential", lambda _auth: credential)
-    monkeypatch.setattr(api_runtime, "query_data_agent_as_workload", query_data_agent)
+    monkeypatch.setattr(api_runtime, "query_data_agent", query_data_agent)
 
     adapter = api_runtime._load_fabric_iq_adapter()
+    delegation = _Delegation()
 
     assert adapter is not None
     result = adapter.run(
         "relationships",
         {"subject": "vm-a", "generation_id": "generation:abc"},
         Scope.from_mapping({"subscription": ["sub-a"]}),
+        delegation=delegation,
     )
 
     assert result.status == STATUS_OK
+    assert calls[0]["delegation"] is delegation
     assert result.data["metadata"]["source"] == "fabric-data-agent"
     assert result.data["metadata"]["provenance"] == "fabric-data-agent"
     assert result.data["enrichment"]["generation_id"] == "generation:abc"
@@ -191,6 +201,7 @@ def test_data_agent_grounding_fails_closed_without_generation(
         "relationships",
         {"subject": "vm-a"},
         Scope.from_mapping({"subscription": ["sub-a"]}),
+        delegation=_Delegation(),
     )
     assert result.status == STATUS_UNAVAILABLE
     assert "immutable generation" in result.warning
@@ -236,7 +247,7 @@ def test_data_agent_grounding_rejects_out_of_scope_resources(
         return {"content": [{"type": "text", "text": json.dumps(finding)}]}
 
     monkeypatch.setattr(
-        api_runtime, "query_data_agent_as_workload", cross_scope_result
+        api_runtime, "query_data_agent", cross_scope_result
     )
 
     adapter = api_runtime._load_fabric_iq_adapter()
@@ -246,6 +257,7 @@ def test_data_agent_grounding_rejects_out_of_scope_resources(
         "relationships",
         {"subject": "vm-b", "generation_id": "generation:abc"},
         Scope.from_mapping({"subscription": ["sub-a"]}),
+        delegation=_Delegation(),
     )
     assert result.status == STATUS_DENIED
     assert result.warning == "Fabric IQ access is not authorized"
@@ -287,12 +299,13 @@ def test_unavailable_data_agent_falls_back_to_the_named_projection(
     async def unavailable(**_kwargs):
         raise api_runtime.DataAgentMcpUnavailable("timed out")
 
-    monkeypatch.setattr(api_runtime, "query_data_agent_as_workload", unavailable)
+    monkeypatch.setattr(api_runtime, "query_data_agent", unavailable)
 
     result = api_runtime._load_fabric_iq_adapter().run(
         "topology",
         {"subject": "vm-a", "generation_id": "generation:abc"},
         Scope.from_mapping({"subscription": ["sub-a"]}),
+        delegation=_Delegation(),
     )
 
     assert result.status == STATUS_OK
@@ -326,12 +339,13 @@ def test_native_calls_record_outcome_citations_and_latency(
     async def answer(**_kwargs):
         return {"content": [{"type": "text", "text": json.dumps(finding)}]}
 
-    monkeypatch.setattr(api_runtime, "query_data_agent_as_workload", answer)
+    monkeypatch.setattr(api_runtime, "query_data_agent", answer)
 
     result = api_runtime._load_fabric_iq_adapter().run(
         "policy",
         {"subject": "vm-a", "generation_id": "generation:abc"},
         Scope.from_mapping({"subscription": ["sub-a"]}),
+        delegation=_Delegation(),
     )
 
     assert result.data["metadata"]["source"] == "fabric-data-agent"
@@ -390,15 +404,79 @@ def test_generation_comes_from_the_published_ontology_version_when_the_tool_has_
         questions.append(str(kwargs["question"]))
         return {"content": [{"type": "text", "text": json.dumps(finding)}]}
 
-    monkeypatch.setattr(api_runtime, "query_data_agent_as_workload", answer)
+    monkeypatch.setattr(api_runtime, "query_data_agent", answer)
 
     result = api_runtime._load_fabric_iq_adapter().run(
-        "topology", {"subject": "vm-a"}, Scope.from_mapping({"subscription": ["sub-a"]})
+        "topology", {"subject": "vm-a"}, Scope.from_mapping({"subscription": ["sub-a"]}),
+        delegation=_Delegation(),
     )
 
     assert result.status == STATUS_OK
     assert result.data["enrichment"]["generation_id"] == "semantic-c2d218cecf98853d"
     assert "Immutable generation: semantic-c2d218cecf98853d" in questions[0]
+
+
+@pytest.mark.parametrize("kind", ["topology", "policy"])
+@pytest.mark.parametrize("refused", [False, True])
+def test_data_agent_is_never_asked_without_a_usable_user_delegation(
+    monkeypatch: pytest.MonkeyPatch, kind: str, refused: bool
+) -> None:
+    service = SimpleNamespace(
+        ontology_query=lambda question, entity, exact: {"answer": entity},
+        semantic_version=lambda: "semantic-1",
+    )
+    metrics = _enable_data_agent(monkeypatch, service)
+    calls: list[object] = []
+
+    async def remote(**kwargs):
+        calls.append(kwargs)
+
+    monkeypatch.setattr(api_runtime, "query_data_agent", remote)
+    delegation = None
+    if refused:
+        delegation = _Delegation()
+        delegation.refused = True
+
+    result = api_runtime._load_fabric_iq_adapter().run(
+        kind, {"subject": "vm-a"}, Scope.unrestricted(), delegation=delegation
+    )
+
+    assert calls == []
+    if refused:
+        assert result.status == STATUS_DENIED
+        assert [call["outcome"] for call in metrics.calls] == ["denied"]
+    elif kind == "topology":
+        assert result.status == STATUS_OK
+        assert result.data["metadata"]["source"] == "onelake-ontology-projection"
+        assert [(c["outcome"], c["reason"]) for c in metrics.calls] == [
+            ("fallback", "no user delegation")
+        ]
+    else:
+        assert result.status == STATUS_UNAVAILABLE
+
+
+def test_cached_adapter_does_not_reuse_an_earlier_requests_delegation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service = SimpleNamespace(
+        ontology_query=lambda question, entity, exact: {"answer": entity},
+        semantic_version=lambda: "semantic-1",
+    )
+    _enable_data_agent(monkeypatch, service)
+    seen: list[object] = []
+
+    async def remote(**kwargs):
+        seen.append(kwargs["delegation"])
+        raise api_runtime.DataAgentMcpUnavailable("timed out")
+
+    monkeypatch.setattr(api_runtime, "query_data_agent", remote)
+    adapter = api_runtime._load_fabric_iq_adapter()
+    first = _Delegation()
+
+    adapter.run("topology", {"subject": "vm-a"}, Scope.unrestricted(), delegation=first)
+    adapter.run("topology", {"subject": "vm-a"}, Scope.unrestricted())
+
+    assert seen == [first]
 
 
 @pytest.mark.parametrize("version", ["", "semantic-unversioned"])

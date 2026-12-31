@@ -295,6 +295,7 @@ class MCPServer:
         scope: Any,
         correlation_id: str,
         specialist_id: str | None = None,
+        data_agent_delegation: Any | None = None,
     ) -> dict[str, Any]:
         request_id = payload.get("id")
         if not _safe_size(payload, MAX_MESSAGE_BYTES):
@@ -443,6 +444,7 @@ class MCPServer:
             context=context,
             scope=scope,
             principal=principal,
+            data_agent_delegation=data_agent_delegation,
         )
         output = result.to_dict()
         if not _safe_size(output, MAX_RESPONSE_BYTES):
