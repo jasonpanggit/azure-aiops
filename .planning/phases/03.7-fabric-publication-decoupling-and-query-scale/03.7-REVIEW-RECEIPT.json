@@ -1,7 +1,7 @@
 {
   "reviewer": "gsd-code-reviewer",
-  "agent_id": "b9d177b1-9fd5-4d88-a66a-c593dadd7b2d",
-  "review": "922f033962187be08797e61caf10d50df001e67d",
+  "agent_id": "19a4e05a-fbd1-4f1e-afe4-f330dc23ddbb",
+  "review": "a4ebbe6c864fab4c524064905e081c25568e14f5",
   "files": {
     ".dockerignore": "daf060d82194c932e8da32efdfb389f6f7e2ee64",
     "Dockerfile": "d748f743299172ebd2166f3327ad60f90a35b039",
@@ -35,6 +35,16 @@
     "src/onboarding/sync.py": "e65543944e874d520935849c0d98f3a36b20ba70",
     "src/ontology_discovery/cli.py": "9c76813e13268e7a51883c6b2849c8bd9b132f27",
     "src/ontology_discovery/publisher_cli.py": "3058b43e2ca56eaef00f36e9abc896cff52deb3e",
-    "src/ontology_discovery/runtime.py": "3ef9f057a62eb905637924278b1f1bee3ea725c2"
+    "src/ontology_discovery/runtime.py": "3ef9f057a62eb905637924278b1f1bee3ea725c2",
+    "src/api/akv_bootstrap.py": "369620a4f044183c0650b78fc612e3d6006e341c",
+    "src/api/app.py": "f996cf03b8905c9286eae2816fdde4771c3be021",
+    "src/api/runtime.py": "b1ee3d2460b2901dd774fa004612950793745001",
+    "src/mcp_server/app.py": "1c515ddca1be6ad40b79c0f3b3945149240b1d3c",
+    "src/operations/execution_diagnostics.py": "3e9f9a2a6e5575307b0d38f9ccad280df3c7e9a8",
+    "src/operations/execution_evidence.py": "54ba53e0f374b573a39c55783d721600cda6d67a",
+    "src/operations/foundry_agent.py": "167a79db03228b1ace8cc3dff91eaa964af11e9d",
+    "src/operations/investigation.py": "daa50895a77c8d6ff68ae8e0ba93a8c2e373d892",
+    "src/operations/mcp_server.py": "ae7b54f6376c1e9b120926d947ae31fa7944e288",
+    "src/operations/orchestration_service.py": "df20b3b034f262cd73984742a879b89ecef564f2"
   }
 }
