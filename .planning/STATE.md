@@ -44,6 +44,17 @@ and the Data Agent under user sign-in. The 37 unexecuted plans were replaced by 
 S1-S5 and archived; this replaces the two paragraphs above for dev slices that change no
 cloud infrastructure. See [03.8 context](phases/03.8-native-fabric-iq-adoption/03.8-CONTEXT.md).
 
+**Phase 03.8 S2 live in dev (2026-12-31):** #672 (`bdebcb9ea`) deployed with `deploy.sh`
+as API revision `aiops-dev-api--0000034` (`sha256:4132d178…`, `0000033` kept at 0%) and
+web revision `aiops-dev-web--0000037` (`sha256:e1bf0986…`). At the owner's request,
+Fabric IQ enrichment and native graph were then switched on (settings revision 7); Data
+Agent grounding stays off. `fabric_iq_topology` and `fabric_iq_relationships` for `vm1`
+returned 23 relationships from `fabric-iq-graph`; the first topology call right after the
+switch still used the ontology projection. Revert: switch off. Not checked: a
+restricted-scope caller, the CR-02 case live, the signed-in UI. Plan 03.8-40 is not
+complete. The main checkout's tfvars are stale (an apply would roll back images) and the
+deploy's catalog publication step did not run.
+
 **Phase 03.7 closed for dev (2026-12-31):** code review clean, verification `passed`
 with a deferred verdict, completion gate passed. It does not satisfy the 03.7
 prerequisite of 03.8 or 13.1 live work; release checks are carried over to Phase 5.
