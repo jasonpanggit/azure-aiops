@@ -1,14 +1,17 @@
 {
   "reviewer": "gsd-code-reviewer",
-  "agent_id": "c4fe0d67-d34c-46cd-b2bb-641677c62678",
-  "review": "f2e71039a1763a06225a5f52501f997d3a7f4627",
+  "agent_id": "e4213515-2029-422c-ad63-6d01712d9e13",
+  "review": "87cc326a47cf9df2518804baa0b06cf96524ab02",
   "files": {
     "src/fabric_pipelines/vulnerability_pipeline.py": "dfed6dc373f10d80818a155a9478992e87966b8e",
-    "src/intelligence/vulnerability/exposure_projection.py": "040bbdc6f5891e9064c4d286548b0796b6b03b3f",
     "src/intelligence/vulnerability/exposure_provenance.py": "a09d25d765c4ca81418fa26c4abd47131eb90602",
     "src/onboarding/registry.py": "ba40cdce9237d21ba34864cb14c6f1cf7b88a93a",
     "src/onboarding/service.py": "80154642ddf9f35e573ae12f7f4df93117cbb221",
-    "tests/test_aum_provenance_reconciliation.py": "b0f90639ef95e7b0647cc8ba4f599f04bf6d5092",
-    "tests/test_subscription_onboarding.py": "337c5c631cf43b3a92a342246a790e185ecb836b"
+    "tests/test_subscription_onboarding.py": "337c5c631cf43b3a92a342246a790e185ecb836b",
+    "src/intelligence/vulnerability/exposure_projection.py": "788105383d6d560acb7a4f654c55b83f3a262609",
+    "src/fabric/dataset_mapper.py": "c464e4e59e19e88dc277dc46e57a2f0e7b448064",
+    "tests/test_aum_provenance_reconciliation.py": "1cdbe0eadc6bb3befbe54e289cc8b29f54f413cc",
+    "src/api/exposure_query.py": "eaefce1fd306ec2a1c8e0b634e12dbc09419406d",
+    "tests/test_exposure_query_silver_patch_projection.py": "c54c3040433def12ccd045ad9e7e52ac201b1f99"
   }
 }
