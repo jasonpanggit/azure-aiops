@@ -77,6 +77,7 @@ historical checkboxes are not a reconciled completion percentage.
 - [ ] **Phase 14: Fabric-Native Read Model** - Compute silver/gold and inventory aggregates with Fabric materialized lake views and serve them only through SQL analytics endpoint views.
 - [ ] **Phase 15: Transactional State on Fabric SQL Database** - Move web-driven mutable state from OneLake JSON documents to a Fabric SQL database with real transactions, starting with inventory operator state.
 - [ ] **Phase 16: Legacy Inventory Retirement and Fabric Access Guard** - Remove the in-memory legacy inventory and compatibility code and guarantee the API reads Fabric only through the SQL endpoint.
+- [ ] **Phase 17: Persona-Based Workbench**
 
 ## Phase Details
 
@@ -999,3 +1000,13 @@ Backlog candidates: evaluate Fabric-native ingestion (data pipelines, dataflows,
 3. `InventoryService`, `InventorySnapshot`, the runtime Delta loader, the SQL qualification layer, the staged selector, the compatibility gate and aliases are deleted, and the roughly six legacy-dependent test files are migrated, with API memory and cold-start improvement measured.
 4. A CI guard blocks direct imports of the Delta and OneLake modules in API code, with an explicit allow-list (publisher and CLI code and the documented Delta time-travel admin route), and the remaining direct-read providers (generation datasets, temporal exposure) are migrated or formally excepted.
 5. Rollback relies on retained revisions, and `STATE.md`, `ROADMAP.md` and the runbook are reconciled with the delivered behavior.
+
+### Phase 17: Persona-Based Workbench
+
+**Goal:** Support the Workbench's three primary personas, which the product does not do today: operations engineers/SREs who investigate and remediate, cloud architects who review estate, risk and posture, and service owners or managers who watch risk and accountability (owner, 2026-12-31). What each persona sees or can do is decided when the phase is discussed.
+**Requirements**: TBD
+**Depends on:** Nothing
+**Plans:** 0 plans
+
+Plans:
+- [ ] TBD (run /gsd-plan-phase 17 to break down)

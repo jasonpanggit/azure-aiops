@@ -466,6 +466,7 @@ Last activity: 2026-12-30 - Completed quick task 261230-szu: stop dropping cost 
 
 ### Roadmap Evolution
 
+- Phase 17 added: Persona-Based Workbench (owner, 2026-12-31: persona support is not built yet)
 - Phase 13 added: Autonomous Ontology Discovery and Fabric Synchronization
 - Phase 12 added: Network Topology Integrity and Scale
 - Phase 11 added: Cross-Page Operations Copilot Orchestration and Specialist Parity
