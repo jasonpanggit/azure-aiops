@@ -645,7 +645,15 @@ class InventoryCandidateGate:
             "recorded_at": result["recorded_at"],
         }
         if self._signature_mode is not SignatureMode.OFF and self._attestation_signer is not None:
-            document = sign_document(document, self._attestation_signer)
+            try:
+                document = sign_document(document, self._attestation_signer)
+            except Exception as exc:  # only ``required`` refuses on a signing failure
+                if self._signature_mode is SignatureMode.REQUIRED:
+                    raise
+                _LOGGER.warning(
+                    "inventory_attestation_unsigned generation=%s error=%s",
+                    generation, type(exc).__name__,
+                )
         try:
             self._publisher.create_generation_document(generation, ATTESTATION_DOCUMENT, document)
             # ``required`` refuses a new marker the API would refuse, before anything is promoted.
