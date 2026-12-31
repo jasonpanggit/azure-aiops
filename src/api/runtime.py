@@ -3330,7 +3330,7 @@ def _load_fabric_iq_adapter() -> FabricIQToolAdapter | None:
             )
         try:
             parsed = parse_neighbourhood(
-                results, allowed_subscriptions=scope.values("subscription")
+                results, subject=subject, allowed_subscriptions=scope.values("subscription")
             )
         except PermissionError:
             metrics.record_call(

@@ -319,6 +319,18 @@ def test_a_full_page_is_disclosed_and_is_not_treated_as_a_denial(
     partial = adapter.run("topology", {"subject": "vm1"}, scope)
     assert partial.data["enrichment"]["truncated"] is True
 
+    # An id names one resource, so a full page of another subscription's rows is still a denial.
+    _stub_graph(
+        monkeypatch,
+        {"outgoing": [_row(_OTHER, "o", "NetworkInterface", "r", a_id=other_vm)] * MAX_NEIGHBOURS},
+    )
+    assert adapter.run("topology", {"subject": other_vm}, scope).status == STATUS_DENIED
+
+    # The adapter cuts lists shorter than a graph page, and that is disclosed too.
+    _stub_graph(monkeypatch, {"outgoing": [_row(_NIC, "n", "NetworkInterface", "r")] * 30})
+    cut = adapter.run("topology", {"subject": "vm1"}, scope).data["enrichment"]
+    assert (len(cut["relationships"]), cut["truncated"]) == (25, True)
+
 
 def test_an_ambiguous_ontology_id_can_be_asked_for_again() -> None:
     query = neighbourhood_queries("ontology://application/abc")["outgoing"]

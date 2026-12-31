@@ -95,12 +95,17 @@ def execute_gql(
     return result
 
 
+def _is_node_id(subject: str) -> bool:
+    """Whether the subject names one node, by ARM or ontology id."""
+    return subject.strip().casefold().startswith(("/subscriptions/", "ontology://"))
+
+
 def _subject_filter(subject: str) -> str:
     cleaned = subject.strip()
     if not _SUBJECT.fullmatch(cleaned):
         raise ValueError("Ontology subject contains unsupported characters")
     literal = cleaned.casefold()
-    field = "resource_id" if literal.startswith(("/subscriptions/", "ontology://")) else "name"
+    field = "resource_id" if _is_node_id(literal) else "name"
     return f"lower(a.{field}) = '{literal}'"
 
 
@@ -133,6 +138,7 @@ def _first_label(value: object) -> str:
 def parse_neighbourhood(
     results: Mapping[str, Mapping[str, Any]],
     *,
+    subject: str = "",
     allowed_subscriptions: Collection[str] = (),
 ) -> dict[str, Any]:
     """Turn the two directional results into bounded, cited relationship rows.
@@ -144,7 +150,8 @@ def parse_neighbourhood(
     matching ids (``ambiguous_resource_ids``) and no relationships.
 
     A full page means rows were cut off before these checks, so the result says
-    ``truncated`` and an empty remainder is not treated as a denial.
+    ``truncated``. For a name, an empty remainder is then not a denial, because
+    an in-scope match may be among the rows cut off.
 
     Each row carries the neighbour's subscription (when it is an ARM resource)
     so the caller's scope filter can drop neighbours outside the request scope.
@@ -165,7 +172,7 @@ def parse_neighbourhood(
             for direction, row in rows
             if _subscription_of(row.get("a_id")) in allowed_subscriptions
         ]
-        if not rows and not truncated:
+        if not rows and (_is_node_id(subject) or not truncated):
             raise PermissionError("Fabric IQ graph subject is outside the authorized scope")
     sources = {
         str(row.get("a_id") or "").casefold(): str(row.get("a_id") or "")
