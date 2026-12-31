@@ -92,6 +92,14 @@ def validate_plan_settings(plan: dict, settings: Mapping[str, str]) -> None:
     if not isinstance(variables, dict):
         raise PlanBindingError("Terraform plan is missing its input variables")
     _validate_candidate_suffix(plan, variables)
+    # A saved canary/default plan would skip the staged compatibility apply in deploy.sh.
+    rollout = variables.get("copilot_rollout_mode")
+    rollout_mode = rollout.get("value") if isinstance(rollout, dict) else None
+    if rollout_mode not in ("compatibility", "shadow"):
+        raise PlanBindingError(
+            "Saved plans cannot carry an API authorization release "
+            "(copilot_rollout_mode); use the two-apply workflow"
+        )
     expected = {
         "subscription_id": "AZURE_SUBSCRIPTION_ID",
         "tenant_id": "AZURE_TENANT_ID",

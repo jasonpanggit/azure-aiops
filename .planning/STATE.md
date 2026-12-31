@@ -39,6 +39,26 @@ unqualified `status: passed` verification; none has one today, and no waiver
 covers the final gate. Live 03.8 steps need a separately authorized, scoped and
 signed owner exception per verb and saved plan. See the 03.8 entry in `ROADMAP.md`.
 
+**Phase 03.8 dev closure decision (2026-12-31):** close for dev with the native graph
+and the Data Agent under user sign-in. The 37 unexecuted plans were replaced by slices
+S1-S5 and archived; this replaces the two paragraphs above for dev slices that change no
+cloud infrastructure. See [03.8 context](phases/03.8-native-fabric-iq-adoption/03.8-CONTEXT.md).
+
+**Phase 03.8 S2 live in dev (2026-12-31):** #672 (`bdebcb9ea`) deployed with `deploy.sh`
+as API revision `aiops-dev-api--0000034` (`sha256:4132d178…`, `0000033` kept at 0%) and
+web revision `aiops-dev-web--0000037` (`sha256:e1bf0986…`). At the owner's request,
+Fabric IQ enrichment and native graph were then switched on (settings revision 7); Data
+Agent grounding stays off. `fabric_iq_topology` and `fabric_iq_relationships` for `vm1`
+returned 23 relationships from `fabric-iq-graph`; the first topology call right after the
+switch still used the ontology projection. Revert: switch off. Not checked: a
+restricted-scope caller, the CR-02 case live, the signed-in UI. Plan 03.8-40 is not
+complete. The main checkout's tfvars are stale (an apply would roll back images) and the
+deploy's catalog publication step did not run.
+
+**Phase 03.7 closed for dev (2026-12-31):** code review clean, verification `passed`
+with a deferred verdict, completion gate passed. It does not satisfy the 03.7
+prerequisite of 03.8 or 13.1 live work; release checks are carried over to Phase 5.
+
 **Stale Exposure findings (2026-12-29):** the owner accepted UAT 11 for dev and
 archived 03.7 plans 17, 18, 22, 23 and 24. 121 of 29,525 open image findings were
 stale, and 1,532 reported findings were not yet published because the publication
@@ -271,7 +291,9 @@ No native Fabric definition, schedule, active pointer or gate was changed.
 | 261230-szu | Stop dropping cost figures on inventory publication (offline; not run live) | 2026-12-30 | 2054760bb | Needs Review | [261230-szu-fix-cost-figures-dropped-on-inventory-pu](./quick/261230-szu-fix-cost-figures-dropped-on-inventory-pu/) |
 | 261231-c12 | Run the backend CI suite in twelve shards and fix an expired web test date | 2026-12-31 | 0f3281012 | Needs Review | [261231-c12-speed-up-backend-ci](./quick/261231-c12-speed-up-backend-ci/) |
 | 261231-m4t | Run the two Exposure memory tests in their own backend CI matrix entry | 2026-12-31 | 8309b16f0 | Needs Review | [261231-m4t-run-memory-tests-in-own-ci-entry](./quick/261231-m4t-run-memory-tests-in-own-ci-entry/) |
+| 261231-oue | Require graphify commands in project policy, enable GSD graphify, keep the index local | 2026-12-31 | 194ede355 | complete | [261231-oue-graphify-knowledge-graph-policy-and-loca](./quick/261231-oue-graphify-knowledge-graph-policy-and-loca/) |
 | 261231-mlc | Fabric IQ switches moved to Settings, with out-of-scope graph rows (CR-02) and MCP loop blocking (WR-06) fixed | 2026-12-31 | 696186d6c | — | [261231-mlc-fabric-iq-settings-switches-with-cr-02-a](./quick/261231-mlc-fabric-iq-settings-switches-with-cr-02-a/) |
+| 261231-p7c | Record product and design context and require the impeccable skill for UI work | 2026-12-31 | f8cbc981f | complete | [261231-p7c-impeccable-ui-design-policy](./quick/261231-p7c-impeccable-ui-design-policy/) |
 | 13 | Say on the Settings page that Data Agent grounding is not working yet | 2026-12-31 | bc3592b9c | — | — |
 
 Last activity: 2026-12-31 - Completed quick task 261231-mlc: Fabric IQ switches moved to Settings, CR-02 and WR-06 fixed (offline; not deployed)
@@ -462,6 +484,7 @@ Last activity: 2026-12-31 - Completed quick task 261231-mlc: Fabric IQ switches 
 
 ### Roadmap Evolution
 
+- Phase 17 added: Persona-Based Workbench (owner, 2026-12-31: persona support is not built yet)
 - Phase 13 added: Autonomous Ontology Discovery and Fabric Synchronization
 - Phase 12 added: Network Topology Integrity and Scale
 - Phase 11 added: Cross-Page Operations Copilot Orchestration and Specialist Parity

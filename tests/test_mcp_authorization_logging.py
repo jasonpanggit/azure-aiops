@@ -109,6 +109,24 @@ def test_authorized_incident_scenario_preserves_execution_result(dispatch, caplo
     assert f"decision=allowed status={status}" in caplog.text
 
 
+@pytest.mark.parametrize("correlation,logged", [
+    ("incident-1234", "incident-1234"),
+    ("a_" * 64, "a_" * 64),
+    ("short", "unknown"),
+    ("x" * 129, "unknown"),
+])
+def test_authorization_events_keep_the_correlation_id_the_api_accepts(
+    dispatch, caplog, correlation, logged
+):
+    from api.app import _CORRELATION_ID
+
+    assert bool(_CORRELATION_ID.fullmatch(correlation)) == (logged != "unknown")
+    _, call = dispatch
+    with caplog.at_level(logging.INFO):
+        call("tools/call", {"name": "network_topology", "arguments": {}}, correlation_id=correlation)
+    assert f"correlation_id={logged} " in caplog.text
+
+
 def test_untrusted_event_fields_and_budget_are_bounded(dispatch, caplog, monkeypatch):
     import operations.mcp_server as mcp
 

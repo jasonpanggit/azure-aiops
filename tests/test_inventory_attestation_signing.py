@@ -433,6 +433,36 @@ def test_required_publisher_fails_when_no_signer_is_available(product, verifier)
         gate._attest(product.generation, _result(product), 1)
 
 
+def test_required_publisher_checks_admission_after_the_first_write(product, verifier) -> None:
+    _clear(product)
+    authority = _authority(product, verifier, SignatureMode.REQUIRED)
+    publisher = _CapturingPublisher(product.root)
+    gate = _gate(product, publisher, admission_authority=authority, signature_mode=SignatureMode.REQUIRED)
+    with pytest.raises(ProductPublicationSafetyError, match="not admissible"):
+        gate._attest(product.generation, _result(product), 1)
+
+
+@pytest.mark.parametrize("mode", [SignatureMode.OBSERVE, SignatureMode.REQUIRED])
+def test_a_signing_failure_only_blocks_in_required_mode(product, verifier, mode) -> None:
+    class _Failing:
+        def sign(self, message: bytes) -> tuple[str, bytes]:
+            raise RuntimeError("Key Vault signing of the inventory attestation failed")
+
+    _clear(product)
+    publisher = _CapturingPublisher(product.root)
+    gate = _gate(
+        product, publisher, admission_authority=_authority(product, verifier, mode),
+        attestation_signer=_Failing(), signature_mode=mode,
+    )
+    if mode is SignatureMode.REQUIRED:
+        with pytest.raises(RuntimeError, match="signing"):
+            gate._attest(product.generation, _result(product), 1)
+        assert publisher.documents == {}
+        return
+    gate._attest(product.generation, _result(product), 1)
+    assert publisher.documents == {ATTESTATION_DOCUMENT: _document(product)}
+
+
 def test_observe_publisher_signs_both_documents(product, signer, verifier) -> None:
     _clear(product)
     publisher = _CapturingPublisher(product.root)

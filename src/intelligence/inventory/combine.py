@@ -131,7 +131,7 @@ def _build_candidate_gate(
     storage_options_provider: Callable[[], Mapping[str, str]] | None = None,
 ) -> Callable[[Any], None] | None:
     """Build the pre-promotion candidate gate, or None when its mode is ``off``."""
-    from .attestation_signing import signing_from_environment
+    from .attestation_signing import SignatureMode, signing_from_environment
     from .product_authority import InventoryProductAuthority
     from .publisher_gate import (
         GateMode,
@@ -146,6 +146,8 @@ def _build_candidate_gate(
     if mode is GateMode.OFF:
         return None
     attestation_signer, attestation_verifier, signature_mode = signing_from_environment()
+    if signature_mode is SignatureMode.REQUIRED and attestation_signer is None:
+        raise ValueError("required signature mode needs a signer client id on the publisher")
     root = store.document_root
     resident_run = str(source_manifest.get("runId") or "")
 

@@ -1081,12 +1081,15 @@ def test_scq_execution_sdk_retry_unknown(scq_guarded_imports, monkeypatch):
 
 
 @pytest.mark.parametrize("sink_fails", [False, True])
-def test_scq_execution_uniform_404(scq_guarded_imports, sink_fails):
+def test_scq_execution_uniform_404(scq_guarded_imports, monkeypatch, sink_fails):
     import asyncio
     import threading
+    import uuid
 
     from operations import execution_evidence as ee
 
+    # A random request ID contains "404" about 1% of the time; pin one that always does.
+    monkeypatch.setattr(ee.uuid, "uuid4", lambda: uuid.UUID("404" + "0" * 29))
     outcomes = []
     events = []
     sink_called = threading.Event()
@@ -1120,7 +1123,9 @@ def test_scq_execution_uniform_404(scq_guarded_imports, sink_fails):
             "request_started", "request_finished", "observations_finished",
         ]
         assert events[-1]["decision"] == "HOLD"
-        assert "404" not in json.dumps(events) and "not found" not in json.dumps(events)
+        # The random request ID may itself contain "404"; only the other values are checked.
+        stable = [{k: v for k, v in event.items() if k != "request_id"} for event in events]
+        assert "404" not in json.dumps(stable) and "not found" not in json.dumps(stable)
 
 
 def test_scq_execution_slow_sink_does_not_block_request(scq_guarded_imports, monkeypatch):
@@ -1627,11 +1632,26 @@ def test_scq_diag_export_rejects_nonallowlisted_fields(scq_diagnostic_guards, ki
     assert lines == []
 
 
-@pytest.mark.parametrize("fault", [
-    "missing", "partial", "wrong-revision", "wrong-request", "mixed-replica", "sequence-gap",
-    "duplicate", "malformed", "duplicate-json", "unmatched-attempt", "timeout", "http-error",
-    "query-partial", "missing-column", "row-cap", "invalid-selector",
-])
+_SCQ_DIAG_REASONS = {
+    "missing": "missing_or_excess_rows",
+    "partial": "incomplete_lifecycle",
+    "wrong-revision": "wrong_platform_identity",
+    "wrong-request": "invalid_event",
+    "mixed-replica": "mixed_platform_identity",
+    "sequence-gap": "missing_or_duplicate_sequence",
+    "duplicate": "missing_or_duplicate_sequence",
+    "malformed": "invalid_line",
+    "duplicate-json": "invalid_line",
+    "unmatched-attempt": "incomplete_lifecycle",
+    "timeout": "query_unavailable",
+    "http-error": "query_unavailable",
+    "query-partial": "query_unavailable",
+    "missing-column": "query_unavailable",
+    "invalid-selector": "invalid_selector",
+}
+
+
+@pytest.mark.parametrize("fault", sorted(_SCQ_DIAG_REASONS))
 def test_scq_diag_join_failure_is_hold(scq_diagnostic_guards, fault):
     import httpx
 
@@ -1659,12 +1679,16 @@ def test_scq_diag_join_failure_is_hold(scq_diagnostic_guards, fault):
     elif fault == "duplicate-json":
         rows[1]["line"] = rows[1]["line"].replace('"sequence": 2', '"sequence": 2, "sequence": 2')
     elif fault == "unmatched-attempt":
-        event = json.loads(rows[1]["line"][len(diag.CONSOLE_PREFIX):])
-        event.update(kind="attempt_started", attempt_id="c" * 32, transport="rest", stage="planner")
-        del event["branch"]
-        rows[1]["line"] = diag.CONSOLE_PREFIX + json.dumps(event)
-    elif fault == "row-cap":
-        rows = [rows[0]] * 513
+        # An extra, never finished attempt in an otherwise complete lifecycle.
+        events = [json.loads(row["line"][len(diag.CONSOLE_PREFIX):]) for row in rows]
+        events.insert(2, {
+            "schema_version": 1, "request_id": request_id, "kind": "attempt_started",
+            "attempt_id": "c" * 32, "transport": "rest", "stage": "planner",
+        })
+        rows = [
+            {**rows[0], "line": diag.CONSOLE_PREFIX + json.dumps({**event, "sequence": sequence})}
+            for sequence, event in enumerate(events, start=1)
+        ]
     elif fault == "invalid-selector":
         request_id = "private' | take 1"
     calls = []
@@ -1694,9 +1718,23 @@ def test_scq_diag_join_failure_is_hold(scq_diagnostic_guards, fault):
     )
     assert result["decision"] == "HOLD" and result["diagnostic_status"] == "incomplete"
     assert result["spend_status"] == "unknown" and result["release_credit"] is False
+    assert result["reason"] == _SCQ_DIAG_REASONS[fault]
     assert "private" not in json.dumps(result)
     if fault == "invalid-selector":
         assert calls == []
+
+
+def test_scq_diag_join_refuses_more_rows_than_the_limit(scq_diagnostic_guards, monkeypatch):
+    from operations import execution_diagnostics as diag
+
+    # Four valid, consecutively numbered rows: only the limit can refuse them.
+    selector = {"app_name": "fixture-api", "revision": "fixture-api--candidate", "request_id": "a" * 32}
+    monkeypatch.setattr(diag, "_MAX_EVENTS_PER_REQUEST", 4)
+    assert diag.join_execution_diagnostic(_scq_diag_rows(), **selector)["reason"] == "self_reported_only"
+    monkeypatch.setattr(diag, "_MAX_EVENTS_PER_REQUEST", 3)
+    result = diag.join_execution_diagnostic(_scq_diag_rows(), **selector)
+    assert result["reason"] == "missing_or_excess_rows"
+    assert result["diagnostic_status"] == "incomplete"
 
 
 def _scq_guard_fixture_io(evaluator, monkeypatch):

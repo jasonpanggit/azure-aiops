@@ -4973,6 +4973,21 @@ def test_groundedness_judge_negation_follows_real_hub_dependents_facts():
     assert _judge_hub_dependents("The dependent count is 0", HUB_VNET) == "unsupported"
 
 
+@pytest.mark.parametrize("claim,values,expected", [
+    ("peering count is not 0", {"0"}, "indeterminate"),
+    ("peering count is not zero", {"0"}, "indeterminate"),
+    ("peering count is never zero", {"0"}, "indeterminate"),
+    ("there is no peering", {"0", "3"}, "unsupported"),
+    ("there is no peering", {"0"}, "supported"),
+])
+def test_groundedness_judge_does_not_credit_contradicting_negations(claim, values, expected):
+    evaluate_agents = _load_evaluate_agents()
+
+    assert evaluate_agents._proposition_support_status(
+        claim, values_by_assertion={("peering count", "peering"): values},
+    ) == expected
+
+
 def _preflight(monkeypatch, capsys, *arguments, vnets=("demo-vnet",), **env):
     """Run --preflight with every prerequisite present unless overridden (None removes one)."""
     import sys

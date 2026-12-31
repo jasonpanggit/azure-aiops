@@ -1,0 +1,14 @@
+{
+  "reviewer": "gsd-code-reviewer",
+  "agent_id": "3e23b533-1bb4-44c5-8cdc-bceaf8c11b7f",
+  "review": "3a937fafe747aaa925ff5626e80e541e17f57d2f",
+  "files": {
+    ".github/hooks/graphify.json": "6807deab300df14c3ba02558e11a8421652d6b8f",
+    ".planning/config.json": "e633397b5a8ee456cd858d23f03e5b1277bcaf1f",
+    ".graphifyignore": "c7b11f65032b2c4928c950c0d98dc623cc08ec33",
+    "tests/test_identifying_values_guard.py": "20ca8592f16aef8ccedd3e6295559a63fc59cea9",
+    ".gitignore": "02bfb8666becb9791e6aaf5863d343eb2dbc7793",
+    ".github/copilot-instructions.md": "0bdb9aa5fb6ce23e04609af54303dae375053876",
+    ".github/skills/aiops-delegated-policy/SKILL.md": "d67f426c1b8847659b581429086914381eb3fa28"
+  }
+}

@@ -1,0 +1,7 @@
+.agents/
+.azure/
+.github/
+.planning/
+graphify-out/
+historical-recovery/
+node_modules/

@@ -26,6 +26,15 @@ shift || true
 export PATH="${PATH}:/opt/homebrew/bin:/usr/local/bin"
 
 case "${command}" in
+  plan|apply|destroy|import|init|validate|fmt|output|isolated-api-staging) ;;
+  *)
+    echo "deploy: unknown command '${command}'" >&2
+    echo "usage: deploy.sh {init|validate|fmt|plan|apply|import|destroy|output|isolated-api-staging}" >&2
+    exit 1
+    ;;
+esac
+
+case "${command}" in
   plan|apply|destroy|import|init|validate|fmt|output)
     journal_helper="${repo_root}/infra/scripts/staging_journal.py"
     journal_lock="$(python3 -I "${journal_helper}" locate)"
@@ -1106,6 +1115,15 @@ active_revisions = [
     if revision.get("properties", {}).get("active")
     and revision.get("properties", {}).get("healthState") == "Healthy"
 ]
+if len(active_revisions) > 1:
+    # Retained rollback targets stay active and healthy at zero traffic.
+    serving = [
+        revision
+        for revision in active_revisions
+        if revision["properties"].get("trafficWeight") != 0
+    ]
+    if len(serving) == 1 and serving[0]["properties"].get("trafficWeight") == 100:
+        active_revisions = serving
 active = active_revisions[0] if len(active_revisions) == 1 else {}
 container = (
     active.get("properties", {})

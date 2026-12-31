@@ -465,7 +465,8 @@ def test_deploy_without_fabric_does_not_require_fabric_config(tmp_path, tmp_path
     script = tmp_path / "infra/scripts/deploy.sh"
     script.parent.mkdir(parents=True)
     script.write_text((ROOT / "infra/scripts/deploy.sh").read_text())
-    (script.parent / "staging_journal.py").write_text((ROOT / "infra/scripts/staging_journal.py").read_text())
+    # An empty helper keeps the real account's staging journal out of this test.
+    (script.parent / "staging_journal.py").write_text("")
     terraform = tmp_path / "infra/terraform"
     (terraform / ".terraform").mkdir(parents=True)
     # The state path must be outside the checkout, which is tmp_path here.
@@ -501,7 +502,7 @@ def test_deploy_without_fabric_does_not_require_fabric_config(tmp_path, tmp_path
         capture_output=True,
         check=False,
         env={
-            **os.environ,
+            "HOME": str(tmp_path),
             "PATH": f"{tools}:{os.environ['PATH']}",
             "AIOPS_ENV_FILE": str(env_file),
             "AIOPS_DEPLOYER_OBJECT_ID": CLIENT,
