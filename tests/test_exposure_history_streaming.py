@@ -318,6 +318,7 @@ def _probe_result(process: subprocess.Popen[str]) -> dict[str, int]:
     return json.loads(output.strip().splitlines()[-1])
 
 
+@pytest.mark.ci_dedicated
 def test_temporal_history_load_peak_memory_is_a_fraction_of_the_full_read(
     tmp_path: Path,
 ) -> None:
