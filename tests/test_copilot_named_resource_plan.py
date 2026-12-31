@@ -71,6 +71,20 @@ def test_hyphenated_names_are_kept_whole():
 
 
 @pytest.mark.parametrize(
+    "question,name",
+    [
+        ("what does web-api depend on in rg-prod1?", "web-api"),
+        ("what does web-api in rg-prod1 depend on?", "web-api"),
+        ("in resource group rg-prod1, what does web-api depend on?", "web-api"),
+        ("what depends on web-api in the rg-prod1 resource group?", "web-api"),
+        ("what are the dependencies in rg-prod1?", "rg-prod1"),
+    ],
+)
+def test_a_location_is_not_preferred_over_the_resource(question, name):
+    assert ("fabric_iq_topology", {"subject": name}) in _plan(question)
+
+
+@pytest.mark.parametrize(
     "question",
     [
         "Which services depend on the hub firewall?",

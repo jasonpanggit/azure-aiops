@@ -1,21 +1,20 @@
 {
   "reviewer": "gsd-code-reviewer",
-  "agent_id": "a12c5a47-b887-4747-b837-a68a435cfd57",
-  "review": "271d287550aff658dc5cf4883a489abf5fbc7612",
+  "agent_id": "de220d6b-0e4e-4a6d-bcce-049c339fde20",
+  "review": "41c123d2e5e6e1e47bb718d1e1d7d05089ab8341",
   "files": {
     "web/src/app/copilot/page.test.tsx": "0e5dd69ed0744aca0b525cc403781fd3785c674d",
     "web/src/app/copilot/page.tsx": "9747f0f4cedb31f356c0f70a951736ffb0ea2938",
     "src/api/routers/copilot.py": "030ffc88772eff3a26866a93a8417928c5dc2341",
-    "src/api/runtime.py": "8b282d0521f0a6474d1c6d6a63dc74331aa665c8",
     "src/fabric/sync_service.py": "861e77d919a5ebfe5ddfb6eac342863b4cebf752",
     "src/ontology/graph_queries.py": "8a5c4c6babb4fc60a8f2d8a08645a9fd2804d8a7",
-    "src/operations/investigation.py": "2dae6949eb334a7e7ea43179fec8ea157d60715b",
     "tests/test_api_copilot_requests.py": "c744f38c24205b940f1174dfde4d060e116a4661",
     "tests/test_api_runtime.py": "92424ff4287756dab0702afda0ccf0eec846b1d5",
-    "tests/test_copilot_named_resource_plan.py": "f8053eca1a052eda12535157e48c1f16a13db0a7",
     "tests/test_fabric_iq_governance.py": "618140e688e03d97dc290784019bfbc36f423371",
     "tests/test_fabric_iq_graph_query.py": "0ea021a86c47aebf69581dc4fb8db6a5ea506b41",
-    "tests/test_fabric_iq_projection_fallback.py": "07bf8937530ee41b74c8a1eb50f52f77c2a8b3f7",
-    "web/src/components/GovernanceSettingsEditor.tsx": "513c15487e82d3a9e82c3e877ee43cbe0f2f7bdd"
+    "src/api/runtime.py": "fce3140b2dfe686d02acb511e6eb2e3c5504056b",
+    "src/operations/investigation.py": "8a32bce8cb485a1150fd796a6ca0d2a6380dc1ca",
+    "tests/test_copilot_named_resource_plan.py": "391fb9c02ad6127eb5ba3a322f5d1aa59cacec83",
+    "tests/test_fabric_iq_projection_fallback.py": "bcf436a04de438adca0bb6375d801b4e5f5aef9b"
   }
 }

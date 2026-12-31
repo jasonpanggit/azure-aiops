@@ -203,8 +203,9 @@ def _named_resource(question: str) -> str:
     """Return a resource-like name, in any letter case, else ``""``.
 
     A resource id, else a word carrying a digit, else one joined by a hyphen or
-    underscore. Advisory ids, severity tiers, versions and hyphenated
-    adjectives are not resource names.
+    underscore. A name that only says where to look ("in rg-prod1") is used
+    when there is no other. Advisory ids, severity tiers, versions and
+    hyphenated adjectives are not resource names.
     """
     import re
 
@@ -212,13 +213,12 @@ def _named_resource(question: str) -> str:
     if resource_id:
         return resource_id.group(0).rstrip(".")
     identifiers = re.compile(r"(cve|kb|inc)-?\d.*|(tier|sev|p)-?\d", flags=re.IGNORECASE)
-    joined = ""
+    names: list[tuple[bool, bool, str]] = []  # (is a location, has no digit, name)
     for match in _WORD.finditer(question):
         word = match[0].rstrip(".-")
         if identifiers.fullmatch(word) or _is_descriptive(word):
             continue
-        if re.search(r"\d", word):
-            return word
+        digit = bool(re.search(r"\d", word))
         # "open-source components": a hyphenated word before a plural noun
         # is an adjective.
         plural = re.match(
@@ -226,9 +226,17 @@ def _named_resource(question: str) -> str:
             question[match.end():],
             flags=re.IGNORECASE,
         )
-        if not joined and re.search(r"[_-]", word) and not plural:
-            joined = word
-    return joined
+        if not digit and (plural or not re.search(r"[_-]", word)):
+            continue
+        located = re.search(
+            r"\b(in|within|inside|under|resource group)\s+(the\s+)?$",
+            question[: match.start()],
+            flags=re.IGNORECASE,
+        ) or re.match(
+            r"\s+(resource group|subscription|region)\b", question[match.end():], flags=re.IGNORECASE
+        )
+        names.append((bool(located), not digit, word))
+    return min(names, key=lambda name: name[:2])[2] if names else ""
 
 
 def _plan(question: str) -> list[tuple[str, dict[str, Any]]]:
