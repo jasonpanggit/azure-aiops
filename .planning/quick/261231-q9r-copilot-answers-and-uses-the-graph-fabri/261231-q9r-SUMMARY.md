@@ -72,10 +72,11 @@ to `334b67779`. `261231-q9r-REVIEW.md` is `clean` for that commit (0 critical, 0
 - Through the app with the real in-memory inventory read port (synthetic resources): `vm1` and `VM1` reached
   `fabric_iq_topology`; `vm` did not.
 
-## Pending
+## Delivery and live check
 
-- Pull request, merge and dev deploy: waiting for the owner (no new pull request while the CI change is in progress).
-- Live check in dev: not run.
+Merged as PR #676 and deployed to dev on 2026-12-31. On the live Copilot page the request-key error is gone and
+"what does vm1 depend on?" was answered from the graph. Details are in
+`.planning/phases/03.8-native-fabric-iq-adoption/03.8-40-SUMMARY.md`.
 
 ## Self-Check: PASSED
 
