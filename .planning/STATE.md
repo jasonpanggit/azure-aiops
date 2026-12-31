@@ -4,10 +4,10 @@ milestone: v1.0
 current_plan: Phase 4 milestone target; Phase 03.7 dev work closed, release gates open
 status: in_progress
 stopped_at: Phase 4 context captured; offline implementation authorized after verified Git integration. Phase 3 remains human_needed for live UAT.
-last_updated: "2026-12-30T14:05:40.062Z"
+last_updated: "2026-12-31T10:08:01.214Z"
 last_activity: 2026-12-30
 last_activity_desc: "Completed quick task 260920-f9f: required-first provider startup ordering with fail-closed readiness"
-state_head: 2054760bb7e094847b71679fc6c625a348f4397c
+state_head: 194ede355757c45c7ead7b0ea26d3949da2303de
 progress:
   total_phases: 24
   completed_phases: 11
@@ -276,6 +276,7 @@ No native Fabric definition, schedule, active pointer or gate was changed.
 | 261230-szu | Stop dropping cost figures on inventory publication (offline; not run live) | 2026-12-30 | 2054760bb | Needs Review | [261230-szu-fix-cost-figures-dropped-on-inventory-pu](./quick/261230-szu-fix-cost-figures-dropped-on-inventory-pu/) |
 | 261231-c12 | Run the backend CI suite in twelve shards and fix an expired web test date | 2026-12-31 | 0f3281012 | Needs Review | [261231-c12-speed-up-backend-ci](./quick/261231-c12-speed-up-backend-ci/) |
 | 261231-m4t | Run the two Exposure memory tests in their own backend CI matrix entry | 2026-12-31 | 8309b16f0 | Needs Review | [261231-m4t-run-memory-tests-in-own-ci-entry](./quick/261231-m4t-run-memory-tests-in-own-ci-entry/) |
+| 261231-oue | Require graphify commands in project policy, enable GSD graphify, keep the index local | 2026-12-31 | 194ede355 | complete | [261231-oue-graphify-knowledge-graph-policy-and-loca](./quick/261231-oue-graphify-knowledge-graph-policy-and-loca/) |
 
 Last activity: 2026-12-30 - Completed quick task 261230-szu: stop dropping cost figures on inventory publication (offline; not run live)
 
