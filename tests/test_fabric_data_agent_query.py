@@ -93,6 +93,25 @@ def test_query_is_refused_before_any_delegation_unless_the_switch_is_on(
     assert calls == [] and exchange["calls"] == []
 
 
+def test_query_sends_the_authorized_subscriptions_with_the_question(
+    app_client, signing_key, exchange, configured_target, monkeypatch
+):
+    server = _Server()
+    server.call_result["content"] = [{"type": "text", "text": "Entities: 7534"}]
+    _install_transport(monkeypatch, server)
+    monkeypatch.setattr(
+        fabric_data_agent, "live_subscription_ids", lambda *_args, **_kwargs: ["sub-b", "sub-a"]
+    )
+
+    response = app_client[0].post(PATH, headers=_headers(signing_key), json={"question": "How many?"})
+
+    assert response.status_code == 200
+    tool_call = next(call for call in server.calls if call["method"] == "tools/call")
+    assert tool_call["payload"]["params"]["arguments"] == {
+        "prompt_text": 'How many?\n\nAUTHORIZED_SCOPE: {"subscription": ["sub-a", "sub-b"]}'
+    }
+
+
 def test_query_exchanges_current_user_and_calls_the_real_mcp_transport(
     app_client, signing_key, exchange, configured_target, monkeypatch, caplog
 ):
