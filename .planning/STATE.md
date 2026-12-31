@@ -50,6 +50,10 @@ user sign-in) are done and on in dev; see their summaries. Next is `03.8-42-PLAN
 per plan. Dev: API `aiops-dev-api--0000040` (`sha256:6b91b29a…`), web
 `aiops-dev-web--0000042` (`sha256:0541e67b…`); the main checkout's tfvars digests match.
 
+**Plan 44 added (owner, 2027-01-01):** relationships are hand-written per type and only 38 of 151 dev resources have a
+recognised type; the owner requires all Azure resources. Draft in `03.8-44-PLAN.md`, to be planned and run in its own
+session.
+
 For plan 42:
 - "What does vm1 depend on?" answered correctly once (NIC `vm1791`) and wrongly once
   (no dependency). `vm1` is both an Azure VM and an Arc machine.

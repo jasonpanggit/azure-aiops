@@ -940,6 +940,7 @@ The [delivery reconciliation](phases/03.7-fabric-publication-decoupling-and-quer
 - [x] 03.8-41-PLAN.md
 - [ ] 03.8-42-PLAN.md
 - [ ] 03.8-43-PLAN.md
+- [ ] 03.8-44-PLAN.md (draft, added 2027-01-01 at the owner's request: relationships for all Azure resource types)
 
 **Dev closure decision (owner, 2026-12-31):** close for dev with the native graph and the Data Agent under user sign-in, measured, with switches on the Settings page. The observation windows, two-reviewer adjudication and the final gate stay unmet. This supersedes the final-gate and per-plan approval wording below for dev slices that change no cloud infrastructure; every live step still needs the owner's explicit authorization.
 
