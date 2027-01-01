@@ -83,6 +83,11 @@ dev, as before; nothing was published or deployed. Detail and limits are in `03.
 - Before Phase 03.8 closes: the 2026-12-31 review-warnings and telemetry todo. Graph gaps are in
   `todos/pending/2027-01-02-native-graph-gaps.md`.
 
+**Step 1 planned (2027-01-02):** execute `03.8-45-PLAN.md` (graph) in a new session, then `03.8-46-PLAN.md` (Data
+Agent) in another; `03.8-44-PLAN.md` follows as step 2. Nothing was changed in Azure or Fabric. Main finding (read-only,
+dev): the API queries a graph model that is never refreshed (subnets 4 of 10, resources 26 of 94); the publication job
+refreshes a different one. Owner: no run schedule in development; Copilot chat integration later; no new code flags.
+
 For plan 42:
 - "What does vm1 depend on?" answered correctly once (NIC `vm1791`) and wrongly once
   (no dependency). `vm1` is both an Azure VM and an Arc machine.

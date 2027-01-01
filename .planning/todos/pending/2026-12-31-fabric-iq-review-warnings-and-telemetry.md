@@ -22,6 +22,11 @@ Deferred by the owner when plan 03.8-40 closed. Both must be done before Phase 0
 - The API has `APPLICATIONINSIGHTS_CONNECTION_STRING` but configures no exporter, so no telemetry reaches Application
   Insights. Plan 40 required graph call events there.
 
+## Plan (2027-01-02)
+
+`03.8-45-PLAN.md` takes WR-01 to WR-04 and IN-01. Telemetry export and the MCP-path WR-06 are not in step 1 and stay
+due before the phase closes.
+
 ## Solution
 
 Fix WR-01 to WR-04 with tests and re-review. For telemetry, choose and wire an exporter (a new dependency) and confirm
