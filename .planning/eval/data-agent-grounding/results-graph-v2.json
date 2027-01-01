@@ -1,0 +1,175 @@
+{
+ "dataset": "data-agent-grounding",
+ "plan": "03.8-45",
+ "thresholds": "thresholds.json",
+ "scored_by": "coding agent, not yet accepted by the owner",
+ "arms": {
+  "refresh_only": {
+   "run_date": "2027-01-02",
+   "what": "One owner-authorized refreshGraph of the queried graph, then dag-01 to dag-11.",
+   "method": "The deployed one-hop query code (unchanged since 2026-12-31) run from the session with the Azure CLI sign-in and the adapter's 25-row cap, as the owner chose; not the deployed route, so citation validity is not measured and latency excludes the API.",
+   "refresh_job": {
+    "status": "Completed",
+    "seconds": 448
+   },
+   "graph_before": {
+    "nodes": 699,
+    "edges": 709,
+    "subnet_nodes": 4,
+    "vnet_nodes": 1,
+    "resource_nodes": 26,
+    "cost_edges": 0
+   },
+   "graph_after": {
+    "nodes": 33935,
+    "edges": 65011,
+    "subnet_nodes": 10,
+    "vnet_nodes": 3,
+    "resource_nodes": 94,
+    "cost_edges": 0
+   },
+   "groundedness_mean": 0.82,
+   "completeness_mean": 0.76,
+   "tool_correctness_mean": 0.82,
+   "latency_seconds": {
+    "max": 6.6
+   },
+   "failed_or_fallback_rate": 0.18,
+   "citation_validity": "not measured",
+   "rows": [
+    {
+     "id": "dag-01",
+     "status": "ok",
+     "rows_returned": 25,
+     "rows_confirmed_in_table": 25,
+     "truncated": true,
+     "latency_seconds": 6.2,
+     "groundedness": 1.0,
+     "completeness": 1.0,
+     "tool_correctness": 1,
+     "failed": false
+    },
+    {
+     "id": "dag-02",
+     "status": "ok",
+     "rows_returned": 3,
+     "rows_confirmed_in_table": 3,
+     "truncated": false,
+     "latency_seconds": 5.6,
+     "groundedness": 1.0,
+     "completeness": 1.0,
+     "tool_correctness": 1,
+     "failed": false
+    },
+    {
+     "id": "dag-03",
+     "status": "ok",
+     "rows_returned": 3,
+     "rows_confirmed_in_table": 3,
+     "truncated": false,
+     "latency_seconds": 6.6,
+     "groundedness": 1.0,
+     "completeness": 1.0,
+     "tool_correctness": 1,
+     "failed": false
+    },
+    {
+     "id": "dag-04",
+     "status": "ok",
+     "rows_returned": 25,
+     "rows_confirmed_in_table": 25,
+     "truncated": true,
+     "latency_seconds": 6.4,
+     "groundedness": 1.0,
+     "completeness": 0.33,
+     "tool_correctness": 1,
+     "failed": false
+    },
+    {
+     "id": "dag-05",
+     "status": "ok",
+     "rows_returned": 9,
+     "rows_confirmed_in_table": 9,
+     "truncated": false,
+     "latency_seconds": 5.5,
+     "groundedness": 1.0,
+     "completeness": 1.0,
+     "tool_correctness": 1,
+     "failed": false
+    },
+    {
+     "id": "dag-06",
+     "status": "empty",
+     "rows_returned": 0,
+     "rows_confirmed_in_table": 0,
+     "truncated": false,
+     "latency_seconds": 6.3,
+     "groundedness": 0.0,
+     "completeness": 0.0,
+     "tool_correctness": 0,
+     "failed": true
+    },
+    {
+     "id": "dag-07",
+     "status": "ok",
+     "rows_returned": 2,
+     "rows_confirmed_in_table": 2,
+     "truncated": false,
+     "latency_seconds": 5.0,
+     "groundedness": 1.0,
+     "completeness": 1.0,
+     "tool_correctness": 1,
+     "failed": false
+    },
+    {
+     "id": "dag-08",
+     "status": "ok",
+     "rows_returned": 3,
+     "rows_confirmed_in_table": 3,
+     "truncated": false,
+     "latency_seconds": 5.0,
+     "groundedness": 1.0,
+     "completeness": 1.0,
+     "tool_correctness": 1,
+     "failed": false
+    },
+    {
+     "id": "dag-09",
+     "status": "ok",
+     "rows_returned": 9,
+     "rows_confirmed_in_table": 9,
+     "truncated": false,
+     "latency_seconds": 6.5,
+     "groundedness": 1.0,
+     "completeness": 1.0,
+     "tool_correctness": 1,
+     "failed": false
+    },
+    {
+     "id": "dag-10",
+     "status": "empty",
+     "rows_returned": 0,
+     "rows_confirmed_in_table": 0,
+     "truncated": false,
+     "latency_seconds": 4.5,
+     "groundedness": 0.0,
+     "completeness": 0.0,
+     "tool_correctness": 0,
+     "failed": true
+    },
+    {
+     "id": "dag-11",
+     "status": "empty",
+     "rows_returned": 0,
+     "rows_confirmed_in_table": 0,
+     "truncated": false,
+     "latency_seconds": 5.5,
+     "groundedness": 1.0,
+     "completeness": 1.0,
+     "tool_correctness": 1,
+     "failed": false
+    }
+   ]
+  }
+ }
+}
