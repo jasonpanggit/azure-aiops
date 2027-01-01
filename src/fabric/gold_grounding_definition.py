@@ -197,9 +197,11 @@ _ONTOLOGY_ONLY_SENTENCE = (
 EXPOSURE_AI_SENTENCES = (
     "Use only ontology_entities, ontology_relationships, gold_exposure_facts and "
     "metadata_exposure_gold_generations from the configured "
-    "operational_context_graph_v2 Lakehouse. An exposure fact has no Azure "
-    "resource ID: report it with an empty resource_ids array, cite its fact_id "
-    "as row_key, and name its weakness_id and target in the summary."
+    "operational_context_graph_v2 Lakehouse. In an exposure fact, target_id is "
+    "an Azure resource ID only for a server: list it in resource_ids then, and "
+    "otherwise report the fact with an empty resource_ids array, which is not "
+    "missing evidence. Cite its fact_id as row_key and name its weakness_id and "
+    "target in the summary."
 )
 
 # Only the columns needed to filter, rank and cite.
@@ -244,16 +246,19 @@ EXPOSURE_FEW_SHOTS = (
         "id": "0a5f2d3c-8f1e-4b4a-9d7c-2f6b1c9e4a10",
         "question": "What is the highest-priority active exposure right now?",
         "query": (
-            "SELECT TOP (5) priority_score, severity, weakness_id, target_kind, "
-            "COUNT_BIG(*) AS affected_rows, MIN(target_id) AS example_target_id, "
-            "MIN(fact_id) AS example_fact_id, MAX([timestamp]) AS as_of, "
-            "SUM(COUNT_BIG(*)) OVER () AS rows_at_top_score, "
-            "COUNT(*) OVER () AS weaknesses_at_top_score "
+            "SELECT TOP (5) x.priority_score, x.severity, x.weakness_id, "
+            "x.target_kind, x.target_id, x.fact_id, x.[timestamp], "
+            "x.affected_rows, x.rows_at_top_score, "
+            "COUNT(*) OVER () AS weaknesses_at_top_score FROM ("
+            "SELECT priority_score, severity, weakness_id, target_kind, "
+            "target_id, fact_id, [timestamp], ROW_NUMBER() OVER ("
+            "PARTITION BY weakness_id ORDER BY fact_id) AS n, "
+            "COUNT_BIG(*) OVER (PARTITION BY weakness_id) AS affected_rows, "
+            "COUNT_BIG(*) OVER () AS rows_at_top_score "
             f"FROM gold_exposure_facts WHERE {_CURRENT_EXPOSURE} "
             "AND priority_score = (SELECT MAX(priority_score) FROM "
-            f"gold_exposure_facts WHERE {_CURRENT_EXPOSURE}) "
-            "GROUP BY priority_score, severity, weakness_id, target_kind "
-            "ORDER BY affected_rows DESC, weakness_id"
+            f"gold_exposure_facts WHERE {_CURRENT_EXPOSURE})"
+            ") AS x WHERE x.n = 1 ORDER BY x.affected_rows DESC, x.weakness_id"
         ),
     },
 )
