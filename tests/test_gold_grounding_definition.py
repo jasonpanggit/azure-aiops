@@ -131,12 +131,24 @@ def test_staged_guidance_can_be_published_and_restored() -> None:
         part for part in saved["definition"]["parts"] if "/published/" in part["path"]
     ]
     staged = {"parts": add_relationship_guidance(saved)["parts"]}
+    # Fabric returns the example file with its own "$schema" value.
+    for part in staged["parts"]:
+        if part["path"].endswith("/fewshots.json"):
+            body = json.loads(base64.b64decode(part["payload"]))
+            body["$schema"] = "https://example.invalid/fewShots/schema.json"
+            part["payload"] = base64.b64encode(json.dumps(body).encode()).decode()
 
     # The publishing run reads the staged draft back and must accept it.
     again = add_relationship_guidance(staged)
     restored = _decoded_parts(restore_definition(staged))
 
-    assert _decoded_parts(again) == _decoded_parts(staged)
+    def without_schema(definition: dict) -> dict:
+        return {
+            path: {k: v for k, v in body.items() if k != "$schema"}
+            for path, body in _decoded_parts(definition).items()
+        }
+
+    assert without_schema(again) == without_schema(staged)
     for path, body in _decoded_parts({"parts": published}).items():
         assert restored[path.replace("/published/", "/draft/")] == body
     assert not any(path.endswith("/fewshots.json") for path in restored)

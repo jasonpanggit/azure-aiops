@@ -243,7 +243,8 @@ def add_relationship_guidance(live_definition: Mapping[str, Any]) -> dict[str, A
             if part["path"].endswith("/fewshots.json")
         ),
     }
-    if draft not in (published, guided):
+    # Fabric rewrites "$schema" on upload, so compare the content only.
+    if _content(draft) not in (_content(published), _content(guided)):
         raise ValueError("Live Data Agent draft differs from the published definition")
     return {
         "parts": [
@@ -290,6 +291,13 @@ def _stage(parts: list[dict[str, Any]], stage: str) -> dict[str, dict[str, Any]]
         part["path"].removeprefix(prefix): _decode(part)
         for part in parts
         if part["path"].startswith(prefix)
+    }
+
+
+def _content(stage: Mapping[str, Mapping[str, Any]]) -> dict[str, dict[str, Any]]:
+    return {
+        name: {key: value for key, value in body.items() if key != "$schema"}
+        for name, body in stage.items()
     }
 
 
