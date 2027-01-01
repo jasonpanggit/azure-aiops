@@ -74,6 +74,13 @@ session.
   session files). The reworded Data Agent setting text reaches dev with the next web deploy.
 - **Latency (measured on the rerun, mean 42 s):** SQL about 1 s; most of the rest is the Data Agent's own model
   steps before, between and after its queries; opening the MCP session was about 6 s in one measurement.
+- **Third round (owner, 2027-01-01):** "fix the question that fail" and UI option A. "Add path tracing to the AI Ops
+  Data Agent" is implemented and reviewed (`cd72d9153`, `c72a72182`), **not staged or published**; it waits for
+  approval by name (`--path-tracing --save-previous <new-file>`, then again with `--publish`, then rerun). Cause of
+  the failure: the agent capped its relationship query before the network interface link and looked only for a
+  direct link. The Data Agent question box was redesigned (`6be599186`, `2f66065a1`), **not deployed**. Open review
+  warning WR-18: answers made of JSON findings do not offer the returned text. A deploy needs the git-ignored
+  `terraform.tfvars` and `web/.env.local`, which this worktree does not have.
 - `03.8-42-SUMMARY.md` is written as `awaiting-owner-review`: the owner has not reviewed the scores or the corrected
   question 12. Next after that is `03.8-43-PLAN.md`, in a new session.
 - Revert: the first saved definition (`data-agent-revert-1.json`, in the plan-42 session's files, not in the repo)
