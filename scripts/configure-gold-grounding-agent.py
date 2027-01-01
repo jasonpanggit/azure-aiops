@@ -21,6 +21,7 @@ from fabric.fabric_client import FabricClient
 from fabric.gold_grounding_definition import (
     GOLD_GROUNDING_FEW_SHOTS,
     GOLD_GROUNDING_TABLES,
+    add_exposure_tables,
     add_relationship_guidance,
     build_gold_grounding_definition,
     published_description,
@@ -56,6 +57,11 @@ def main() -> int:
         help="Add only the relationship guidance to the live definition.",
     )
     mode.add_argument(
+        "--exposure-tables",
+        action="store_true",
+        help="Add the two exposure tables to the guided two-table definition.",
+    )
+    mode.add_argument(
         "--restore",
         type=Path,
         help="Return to what was published in a --save-previous file.",
@@ -67,8 +73,8 @@ def main() -> int:
         "with --relationship-guidance).",
     )
     args = parser.parse_args()
-    if args.relationship_guidance and not args.save_previous:
-        parser.error("--relationship-guidance requires --save-previous")
+    if (args.relationship_guidance or args.exposure_tables) and not args.save_previous:
+        parser.error("this change requires --save-previous")
     if args.save_previous and args.save_previous.exists():
         parser.error(f"{args.save_previous} already exists; it is a revert point")
 
@@ -135,6 +141,9 @@ def main() -> int:
     elif args.relationship_guidance:
         definition = add_relationship_guidance(existing_definition)
         description = published_description(existing_definition)
+    elif args.exposure_tables:
+        definition = add_exposure_tables(existing_definition)
+        description = published_description(existing_definition)
     else:
         definition = hydrate_data_agent_table_selection(
             definition,
@@ -153,6 +162,8 @@ def main() -> int:
         print(f"Restored the draft from {args.restore}")
     elif args.relationship_guidance:
         print("Added relationship guidance; tables and instructions unchanged.")
+    elif args.exposure_tables:
+        print("Added the exposure tables and their guidance.")
     else:
         print(f"Selected tables: {', '.join(GOLD_GROUNDING_TABLES)}")
         print(f"Few-shot queries: {len(GOLD_GROUNDING_FEW_SHOTS)}")

@@ -10,11 +10,16 @@ from fabric.data_agent_manager import (
     hydrate_data_agent_table_selection,
 )
 from fabric.gold_grounding_definition import (
+    EXPOSURE_AI_SENTENCES,
+    EXPOSURE_FEW_SHOTS,
+    EXPOSURE_GUIDANCE,
+    EXPOSURE_TABLE_COLUMNS,
     GOLD_GROUNDING_FEW_SHOTS,
     GOLD_GROUNDING_INSTRUCTIONS,
     GOLD_GROUNDING_TABLES,
     RELATIONSHIP_GUIDANCE_FEW_SHOTS,
     RELATIONSHIP_GUIDANCE_INSTRUCTIONS,
+    add_exposure_tables,
     add_relationship_guidance,
     build_gold_grounding_definition,
     restore_definition,
@@ -123,6 +128,53 @@ def test_relationship_guidance_changes_only_source_guidance() -> None:
 def test_relationship_guidance_refuses_an_unpublished_draft() -> None:
     with pytest.raises(ValueError, match="draft differs"):
         add_relationship_guidance(_live("edited in the portal", "live instructions"))
+
+
+def test_exposure_tables_extend_only_the_guided_definition() -> None:
+    ontology = [
+        {"display_name": "ontology_entities", "is_selected": True, "children": []}
+    ]
+    ai = (
+        "Use only ontology_entities and ontology_relationships from the configured "
+        "operational_context_graph_v2 Lakehouse. Answer evidence-based questions."
+    )
+    live = add_relationship_guidance(_live(ai, ai))
+    # Publish the guided draft, with Fabric's nested table tree.
+    parts = [part for part in live["parts"] if "/published/" not in part["path"]]
+    for part in parts:
+        if part["path"].endswith("/datasource.json"):
+            body = json.loads(base64.b64decode(part["payload"]))
+            body["elements"] = [{"display_name": "Tables", "children": ontology}]
+            part["payload"] = base64.b64encode(json.dumps(body).encode()).decode()
+    parts = [p for p in parts if "/published/" not in p["path"]] + [
+        {**p, "path": p["path"].replace("/draft/", "/published/")}
+        for p in parts
+        if "/draft/" in p["path"]
+    ]
+    before = _decoded_parts({"parts": parts})
+
+    staged = add_exposure_tables({"parts": parts})
+    after = _decoded_parts(staged)
+
+    source = next(
+        path for path in before if "/draft/" in path and path.endswith("/datasource.json")
+    )
+    tables = after[source]["elements"][0]["children"]
+    assert [t["display_name"] for t in tables if t["is_selected"]] == [
+        "ontology_entities",
+        *EXPOSURE_TABLE_COLUMNS,
+    ]
+    assert EXPOSURE_GUIDANCE in after[source]["dataSourceInstructions"]
+    assert "hold no exposure" not in after[source]["dataSourceInstructions"]
+    assert after[source.replace("datasource.json", "fewshots.json")]["fewShots"] == [
+        *RELATIONSHIP_GUIDANCE_FEW_SHOTS,
+        *EXPOSURE_FEW_SHOTS,
+    ]
+    stage = after["Files/Config/draft/stage_config.json"]["aiInstructions"]
+    assert stage == f"{EXPOSURE_AI_SENTENCES} Answer evidence-based questions."
+    assert all(after[p] == before[p] for p in before if "/published/" in p)
+    # The publishing run accepts its own staged draft.
+    assert _decoded_parts(add_exposure_tables(staged)) == after
 
 
 def test_staged_guidance_can_be_published_and_restored() -> None:
