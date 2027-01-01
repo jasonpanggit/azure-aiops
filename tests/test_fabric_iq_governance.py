@@ -11,6 +11,7 @@ from operations.tools import (
     STATUS_DENIED,
     STATUS_EMPTY,
     STATUS_OK,
+    STATUS_PARTIAL,
     STATUS_UNAVAILABLE,
     FabricIQToolAdapter,
 )
@@ -73,7 +74,7 @@ def test_settings_switches_apply_without_reloading_and_fail_closed(
 ) -> None:
     runtime = SimpleNamespace(
         config=SimpleNamespace(auth=object(), workspace_id="workspace-id"),
-        service=SimpleNamespace(ontology_query=lambda question, entity, exact: {"items": [entity]}),
+        service=SimpleNamespace(ontology_query=lambda question, entity, exact: _topology(entity)),
     )
     monkeypatch.setenv("AIOPS_HOME", str(tmp_path))
     monkeypatch.setattr(api_runtime, "_fabric_runtime_from_environment", lambda: runtime)
@@ -285,15 +286,22 @@ def _enable_data_agent(monkeypatch: pytest.MonkeyPatch, service: object) -> _Rec
     return metrics
 
 
+def _topology(*names: str) -> dict[str, object]:
+    """The shape ``OntologyQueryService.answer`` returns."""
+    return {
+        "question": "application topology",
+        "count": len(names),
+        "returned": len(names),
+        "truncated": False,
+        "items": [{"name": name} for name in names],
+    }
+
+
+@pytest.mark.parametrize("restricted", [False, True])
 def test_unavailable_data_agent_falls_back_to_the_named_projection(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, restricted: bool
 ) -> None:
-    service = SimpleNamespace(
-        ontology_query=lambda question, entity, exact: {
-            "entities": [{"resource_id": "/subscriptions/sub-a/x"}],
-            "freshness": "runtime",
-        }
-    )
+    service = SimpleNamespace(ontology_query=lambda question, entity, exact: _topology("app-a"))
     metrics = _enable_data_agent(monkeypatch, service)
 
     async def unavailable(**_kwargs):
@@ -304,17 +312,75 @@ def test_unavailable_data_agent_falls_back_to_the_named_projection(
     result = api_runtime._load_fabric_iq_adapter().run(
         "topology",
         {"subject": "vm-a", "generation_id": "generation:abc"},
-        Scope.from_mapping({"subscription": ["sub-a"]}),
+        Scope.from_mapping({"subscription": ["sub-a"]}) if restricted else Scope.unrestricted(),
         delegation=_Delegation(),
     )
 
-    assert result.status == STATUS_OK
-    metadata = result.data["metadata"]
-    assert metadata["source"] == "onelake-ontology-projection"
-    assert metadata["provenance"] == "onelake-ontology-projection"
+    if restricted:
+        # Projection rows carry no subscription, so nothing is shown.
+        assert result.status == STATUS_UNAVAILABLE
+        assert "fabric-data-agent query failed (timed out)" in result.warning
+        assert "within the authorized scope" in result.warning
+        outcome = "unavailable"
+    else:
+        assert result.status == STATUS_OK
+        metadata = result.data["metadata"]
+        assert metadata["source"] == "onelake-ontology-projection"
+        assert metadata["provenance"] == "onelake-ontology-projection"
+        assert metadata["fallback_from"] == "fabric-data-agent"
+        assert metadata["fallback_reason"] == "timed out"
+        outcome = "fallback"
     assert [(c["provenance"], c["outcome"], c["reason"]) for c in metrics.calls] == [
-        ("fabric-data-agent", "fallback", "timed out")
+        ("fabric-data-agent", outcome, "timed out")
     ]
+
+
+@pytest.mark.parametrize(
+    ("service_rows", "outcome"),
+    [
+        (_topology("app-a"), "ok"),
+        ({**_topology(), "outside_application_topology": True}, "empty"),
+        (_topology(), "empty"),
+        (None, "unavailable"),
+    ],
+)
+def test_projection_calls_are_counted_by_what_they_returned(
+    monkeypatch: pytest.MonkeyPatch, service_rows: dict[str, object] | None, outcome: str
+) -> None:
+    def ontology_query(question: str, entity: str, exact: bool) -> dict[str, object]:
+        if service_rows is None:
+            raise LookupError("more than one resource has that name")
+        return service_rows
+
+    metrics = _enable_data_agent(monkeypatch, SimpleNamespace(ontology_query=ontology_query))
+    monkeypatch.setattr(
+        api_runtime,
+        "_fabric_iq_switches",
+        lambda _store: api_runtime._FabricIqSwitches(enrichment=True),
+    )
+
+    api_runtime._load_fabric_iq_adapter().run(
+        "relationships", {"subject": "vm-a"}, Scope.unrestricted()
+    )
+
+    assert [call["outcome"] for call in metrics.calls] == [outcome]
+
+
+def test_an_empty_answer_after_a_failed_query_is_not_an_observed_empty() -> None:
+    adapter = FabricIQToolAdapter(
+        lambda *_: {
+            "data": {},
+            "source": "onelake-ontology-projection",
+            "fallback_from": "fabric-iq-graph",
+            "fallback_reason": "Fabric graph request timed out",
+        }
+    )
+
+    result = adapter.run("topology", {"subject": "x"}, Scope.unrestricted())
+
+    assert result.status == STATUS_PARTIAL
+    assert result.data["metadata"]["fallback_from"] == "fabric-iq-graph"
+    assert "Fabric graph request timed out" in result.warning
 
 
 def test_native_calls_record_outcome_citations_and_latency(
@@ -422,7 +488,7 @@ def test_data_agent_is_never_asked_without_a_usable_user_delegation(
     monkeypatch: pytest.MonkeyPatch, kind: str, refused: bool
 ) -> None:
     service = SimpleNamespace(
-        ontology_query=lambda question, entity, exact: {"answer": entity},
+        ontology_query=lambda question, entity, exact: _topology(entity),
         semantic_version=lambda: "semantic-1",
     )
     metrics = _enable_data_agent(monkeypatch, service)
@@ -459,7 +525,7 @@ def test_cached_adapter_does_not_reuse_an_earlier_requests_delegation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     service = SimpleNamespace(
-        ontology_query=lambda question, entity, exact: {"answer": entity},
+        ontology_query=lambda question, entity, exact: _topology(entity),
         semantic_version=lambda: "semantic-1",
     )
     _enable_data_agent(monkeypatch, service)

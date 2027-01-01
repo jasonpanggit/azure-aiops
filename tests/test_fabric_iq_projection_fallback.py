@@ -161,7 +161,7 @@ def _finding(**overrides: object) -> dict[str, object]:
 
 
 def test_unenforceable_scope_never_calls_the_data_agent(monkeypatch) -> None:
-    service = SimpleNamespace(ontology_query=lambda question, **kwargs: {"answer": kwargs["entity"]})
+    service = SimpleNamespace(ontology_query=lambda question, **kwargs: {"count": 1, "items": [{}]})
     adapter, metrics = _adapter(monkeypatch, data_agent=True, service=service)
     calls: list[object] = []
 
@@ -171,18 +171,19 @@ def test_unenforceable_scope_never_calls_the_data_agent(monkeypatch) -> None:
 
     monkeypatch.setattr(api_runtime, "query_data_agent", remote)
 
-    adapter.run(
+    result = adapter.run(
         "topology", {"subject": "vm1"}, Scope.from_mapping({"environment": ["prod"]}),
         delegation=_Delegation(),
     )
 
     assert calls == []
-    assert [c["outcome"] for c in metrics.calls] == ["fallback"]
+    assert result.status == STATUS_UNAVAILABLE
+    assert [c["outcome"] for c in metrics.calls] == ["unavailable"]
 
 
 def test_degraded_in_scope_finding_falls_back_instead_of_denying(monkeypatch) -> None:
     service = SimpleNamespace(
-        ontology_query=lambda question, **kwargs: {"answer": kwargs["entity"]},
+        ontology_query=lambda question, **kwargs: {"count": 1, "items": [{}]},
         semantic_version=lambda: "semantic-1",
     )
     adapter, metrics = _adapter(monkeypatch, data_agent=True, service=service)
@@ -198,9 +199,26 @@ def test_degraded_in_scope_finding_falls_back_instead_of_denying(monkeypatch) ->
         delegation=_Delegation(),
     )
 
-    assert result.status == STATUS_OK, result.warning
-    assert result.data["metadata"]["provenance"] == "onelake-ontology-projection"
-    assert [c["outcome"] for c in metrics.calls] == ["fallback"]
+    # The projection cannot be checked against a restricted scope: unavailable, not denied.
+    assert result.status == STATUS_UNAVAILABLE
+    assert "fabric-data-agent query failed (ValueError)" in result.warning
+    assert [(c["provenance"], c["outcome"]) for c in metrics.calls] == [
+        ("fabric-data-agent", "unavailable")
+    ]
+
+
+@pytest.mark.parametrize("kind", ["topology", "relationships"])
+def test_projection_says_not_supported_outside_any_application(monkeypatch, kind) -> None:
+    payload = json.loads(str(resource()["payload_json"])) | {"tags": {}}
+    adapter, metrics = _adapter(
+        monkeypatch, service=_estate(resource(payload_json=json.dumps(payload)))
+    )
+
+    result = adapter.run(kind, {"subject": "vm1"}, Scope.unrestricted())
+
+    assert result.status == STATUS_UNAVAILABLE, result.data
+    assert "not supported" in result.warning
+    assert [c["outcome"] for c in metrics.calls] == ["empty"]
 
 
 def test_native_failure_is_recorded_when_the_projection_also_fails(monkeypatch) -> None:

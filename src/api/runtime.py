@@ -46,12 +46,12 @@ from fabric.data_agent_mcp_client import (
 )
 from fabric.dataset_mapper import ExposureOntologyMapper
 from fabric.graph_query_client import (
-    DEFAULT_GRAPH_TIMEOUT_SECONDS,
+    GRAPH_ANSWER_TIMEOUT_SECONDS,
     GRAPH_TOKEN_SCOPE,
+    MAX_HOPS,
     GraphQueryUnavailable,
     execute_gql,
-    neighbourhood_queries,
-    parse_neighbourhood,
+    read_neighbourhood,
 )
 from fabric.runtime import FabricRuntime, build_runtime
 from fabric.sql_endpoint import require_exposure_ready
@@ -3104,6 +3104,10 @@ _GRAPH_KINDS = frozenset({"topology", "relationships"})
 _PROJECTION_QUESTIONS = {"topology": "application topology", "relationships": "dependencies"}
 
 
+class _ProjectionEmpty(LookupError):
+    """The projection has no rows to offer, which is not "no relationships"."""
+
+
 def _data_agent_findings(result: Mapping[str, Any]) -> list[dict[str, Any]]:
     content = result.get("content")
     if not isinstance(content, list):
@@ -3276,26 +3280,24 @@ def _load_fabric_iq_adapter() -> FabricIQToolAdapter | None:
         question = _PROJECTION_QUESTIONS.get(kind)
         if question is None:
             raise LookupError(f"the ontology projection does not serve {kind} context")
-        # One message for every restricted-scope refusal, so it cannot reveal
-        # whether out-of-scope data exists.
-        withheld = "the ontology projection cannot show these results within the authorized scope"
-        try:
-            result = runtime.service.ontology_query(question, entity=subject, exact=True)
-        except LookupError:
-            if scope.is_unrestricted():
-                raise
-            raise LookupError(withheld) from None
+        # Public rows carry no subscription id and the subject itself is not
+        # among them, so a restricted scope can be checked for neither. One
+        # message for every refusal, so it cannot reveal out-of-scope data.
+        if not scope.is_unrestricted():
+            raise LookupError(
+                "the ontology projection cannot show these results within the authorized scope"
+            )
+        result = runtime.service.ontology_query(question, entity=subject, exact=True)
         if not isinstance(result, dict):
             raise TypeError("Ontology enrichment returned an invalid result")
         freshness = str(result.get("freshness") or "runtime")
-        items = result.get("items")
-        if isinstance(items, list):
-            # Public rows carry no subscription id and the subject itself is not
-            # among them, so a restricted scope can be checked for neither.
-            if not scope.is_unrestricted():
-                raise LookupError(withheld)
-            if not items:
-                result = {}
+        if result.get("outside_application_topology"):
+            raise _ProjectionEmpty(
+                "not supported: the ontology projection covers application topology only, "
+                "and the subject is in none"
+            )
+        if result.get("items") == []:
+            result = {}
         return {
             "data": result,
             "freshness": freshness,
@@ -3319,7 +3321,7 @@ def _load_fabric_iq_adapter() -> FabricIQToolAdapter | None:
         )
         try:
             fallback = projection(kind, subject, scope)
-        except Exception:
+        except Exception as exc:
             metrics.record_call(
                 kind=kind,
                 provenance=provenance,
@@ -3327,8 +3329,12 @@ def _load_fabric_iq_adapter() -> FabricIQToolAdapter | None:
                 duration_ms=(time.monotonic() - started) * 1000,
                 reason=reason,
             )
-            raise
+            if not isinstance(exc, (LookupError, RuntimeError, TimeoutError, ValueError, TypeError)):
+                raise
+            # The caller must be able to tell a failed query from an empty one.
+            raise LookupError(f"{provenance} query failed ({reason}); {exc}") from exc
         fallback["fallback_from"] = provenance
+        fallback["fallback_reason"] = reason
         metrics.record_call(
             kind=kind,
             provenance=provenance,
@@ -3347,53 +3353,63 @@ def _load_fabric_iq_adapter() -> FabricIQToolAdapter | None:
             )
         try:
             token = credential().get_token(GRAPH_TOKEN_SCOPE).token
-            results = {
-                direction: execute_gql(
-                    workspace_id=runtime.config.workspace_id,
-                    graph_model_id=graph_model_id,
-                    query=query_text,
-                    token=token,
-                    timeout_seconds=DEFAULT_GRAPH_TIMEOUT_SECONDS,
-                )
-                for direction, query_text in neighbourhood_queries(subject).items()
-            }
-        except GraphQueryUnavailable as exc:
-            return fall_back(kind, subject, scope, provenance, str(exc), started)
-        except ValueError:
-            return fall_back(kind, subject, scope, provenance, "subject is not supported", started)
         except Exception as exc:  # noqa: BLE001 - credential errors vary by provider
             return fall_back(
                 kind, subject, scope, provenance, f"token unavailable ({type(exc).__name__})", started
             )
-        try:
-            parsed = parse_neighbourhood(
-                results, subject=subject, allowed_subscriptions=scope.values("subscription")
+
+        def run(query_text: str, timeout_seconds: float) -> dict[str, Any]:
+            return execute_gql(
+                workspace_id=runtime.config.workspace_id,
+                graph_model_id=graph_model_id,
+                query=query_text,
+                token=token,
+                timeout_seconds=timeout_seconds,
             )
-        except PermissionError:
+
+        def record(outcome: str) -> None:
             metrics.record_call(
                 kind=kind,
                 provenance=provenance,
-                outcome="denied",
+                outcome=outcome,
                 duration_ms=(time.monotonic() - started) * 1000,
             )
+
+        try:
+            found = read_neighbourhood(
+                subject,
+                run=run,
+                hops=MAX_HOPS if kind == "topology" else 1,
+                allowed_subscriptions=scope.values("subscription"),
+                budget_seconds=GRAPH_ANSWER_TIMEOUT_SECONDS - (time.monotonic() - started),
+            )
+        except PermissionError:
+            record("denied")
             raise
-        ambiguous = parsed.get("ambiguous_resource_ids")
-        metrics.record_call(
-            kind=kind,
-            provenance=provenance,
-            outcome="ok" if parsed["relationships"] else "empty",
-            duration_ms=(time.monotonic() - started) * 1000,
-        )
+        except GraphQueryUnavailable as exc:
+            return fall_back(kind, subject, scope, provenance, str(exc), started)
+        except ValueError:
+            return fall_back(kind, subject, scope, provenance, "subject is not supported", started)
+        except Exception as exc:  # noqa: BLE001 - enrichment never fails an investigation
+            return fall_back(
+                kind, subject, scope, provenance, f"graph read failed ({type(exc).__name__})", started
+            )
+        matches = found["matches"]
+        if found["denied"]:
+            record("denied")
+        else:
+            record("ok" if any(match["relationships"] for match in matches) else "empty")
+        ambiguous = found.get("ambiguous_resource_ids")
         detail = ""
         if ambiguous:
             detail = "The name matches more than one resource. Ask again with one resource id."
-        elif parsed["truncated"] and not parsed["relationships"]:
+        elif found["truncated"] and not matches:
             detail = "Too many matches to check them all. Ask again with one resource id."
         if detail:
             data: dict[str, Any] = {
                 "subject": subject,
                 "detail": detail,
-                "truncated": parsed["truncated"],
+                "truncated": found["truncated"],
             }
             if ambiguous:
                 data["ambiguous_resource_ids"] = ambiguous
@@ -3403,11 +3419,18 @@ def _load_fabric_iq_adapter() -> FabricIQToolAdapter | None:
                 "provenance": provenance,
                 "source": "fabric-iq",
             }
-        if not parsed["relationships"]:
+        if not matches:
+            # Not found. A resource without links is returned with its anchor.
             return {"data": {}, "provenance": provenance, "source": "fabric-iq"}
-        versions = ",".join(parsed["ontology_versions"])
+        versions = ",".join(found["ontology_versions"])
+        answer = matches[0] if len(matches) == 1 else {"matches": matches}
         return {
-            "data": {"subject": subject, **parsed},
+            "data": {
+                "subject": subject,
+                "ontology_versions": found["ontology_versions"],
+                **answer,
+                "truncated": found["truncated"],
+            },
             "freshness": f"ontology:{versions}" if versions else "unknown",
             "authorization": "application-scope-checked",
             "provenance": provenance,
@@ -3428,13 +3451,20 @@ def _load_fabric_iq_adapter() -> FabricIQToolAdapter | None:
             return graph_query(kind, subject, scope)
         if not switches.data_agent:
             started = time.monotonic()
-            result = projection(kind, subject, scope)
-            metrics.record_call(
-                kind=kind,
-                provenance=_ONTOLOGY_PROJECTION_PROVENANCE,
-                outcome="ok",
-                duration_ms=(time.monotonic() - started) * 1000,
-            )
+            outcome = "unavailable"
+            try:
+                result = projection(kind, subject, scope)
+                outcome = "ok" if result["data"] else "empty"
+            except _ProjectionEmpty:
+                outcome = "empty"
+                raise
+            finally:
+                metrics.record_call(
+                    kind=kind,
+                    provenance=_ONTOLOGY_PROJECTION_PROVENANCE,
+                    outcome=outcome,
+                    duration_ms=(time.monotonic() - started) * 1000,
+                )
             return result
         if not data_agent_id:
             raise LookupError("Data Agent grounding is on but no agent is configured")
