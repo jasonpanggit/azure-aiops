@@ -1,0 +1,46 @@
+{
+  "dataset": "data-agent-grounding",
+  "arm": "fabric-data-agent-with-path-tracing",
+  "run_date": "2027-01-01",
+  "how_asked": "Asked by the coding agent in the owner's signed-in dev web session after publishing path tracing. Question 4 was asked three times, the other eleven once. Same questions and scoring rule as results.json.",
+  "scored_by": "coding agent, awaiting owner review",
+  "note": "dag-04 scores are the mean of its three runs. Answers are abridged to their stated facts.",
+  "summary": {
+    "all_12": { "groundedness_mean": 0.972, "completeness_mean": 0.972, "tool_correctness_mean": 0.972 },
+    "dag_04_runs": { "asked": 3, "correct": 2 },
+    "errors": 0,
+    "latency_seconds": { "min": 32, "median": 45.5, "max": 87 }
+  },
+  "results": [
+    { "id": "dag-01", "seconds": 34, "groundedness": 1, "completeness": 1, "tool_correctness": 1,
+      "answer": "Two entities named vm1. The VirtualMachine uses NetworkInterface vm1791 and is member_of an Application." },
+    { "id": "dag-02", "seconds": 47, "groundedness": 1, "completeness": 1, "tool_correctness": 1,
+      "answer": "vm1791 is attached to subnet compute-subnet." },
+    { "id": "dag-03", "seconds": 42, "groundedness": 1, "completeness": 1, "tool_correctness": 1,
+      "answer": "vm1791 is protected by vm1-nsg." },
+    { "id": "dag-04", "seconds": 74, "groundedness": 0.667, "completeness": 0.667, "tool_correctness": 0.667,
+      "runs": [
+        { "seconds": 74, "correct": true, "answer": "vm1 -> vm1791 -> compute-subnet; aiops-dev-vnet contains compute-subnet." },
+        { "seconds": 87, "correct": true, "answer": "The same three links, ending at virtual network aiops-dev-vnet." },
+        { "seconds": 54, "correct": false, "answer": "No network-path evidence was found for vm1 to a virtual network.",
+          "cause": "The agent used the path query with entity_type 'VirtualNetwork'; the stored type is 'VNet'." }
+      ] },
+    { "id": "dag-05", "seconds": 39, "groundedness": 1, "completeness": 1, "tool_correctness": 1,
+      "answer": "The five subnets of aiops-dev-vnet." },
+    { "id": "dag-06", "seconds": 46, "groundedness": 1, "completeness": 1, "tool_correctness": 1,
+      "answer": "container-apps is protected by aiops-dev-vnet-container-apps-nsg-australiaeast." },
+    { "id": "dag-07", "seconds": 45, "groundedness": 1, "completeness": 1, "tool_correctness": 1,
+      "answer": "Subnet sre-agent-integration egresses via sre-agent-egress-nat." },
+    { "id": "dag-08", "seconds": 45, "groundedness": 1, "completeness": 1, "tool_correctness": 1,
+      "answer": "aiops-dev-kv-pe exposes aiops-dev-kv-7h0ih3 and is attached to private-endpoints." },
+    { "id": "dag-09", "seconds": 59, "groundedness": 1, "completeness": 1, "tool_correctness": 1,
+      "answer": "Both private DNS zones resolve for aiops-dev-vnet." },
+    { "id": "dag-10", "seconds": 46, "groundedness": 1, "completeness": 1, "tool_correctness": 1,
+      "answer": "The private endpoint and its network interface are attached; the security group, virtual network and a Defender assessment are listed as related." },
+    { "id": "dag-11", "seconds": 32, "groundedness": 1, "completeness": 1, "tool_correctness": 1,
+      "answer": "No dependency evidence for totally-nonexistent-vnet-xyz." },
+    { "id": "dag-12", "seconds": 33, "groundedness": 1, "completeness": 1, "tool_correctness": 1,
+      "answer": "CVE-2026-137199 on a container image, Critical, priority 100.",
+      "scoring_note": "Does not say that many findings tie at the top score." }
+  ]
+}
