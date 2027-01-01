@@ -79,6 +79,10 @@ session.
   correct in 2 of 3 tries (the failed one searched for type `VirtualNetwork`, stored as `VNet`); the other 11 correct.
   The Data Agent question box was redesigned (`6be599186`, `2f66065a1`), **not deployed**: the owner chose to deploy
   after the merge, from the main checkout. Open review warning WR-18.
+- **Waiting for approval by name:** "Update path tracing on the AI Ops Data Agent" (`3dac78cba`, reviewed), **not
+  staged or published**. It replaces only the path paragraph, so the agent reads the stored type names first. If
+  approved: `--path-tracing --save-previous <new-file>`, check the draft, again with `--publish` and another new
+  file, ask question 4 three times and the other eleven once, then update the summary.
 - `03.8-42-SUMMARY.md` is written as `awaiting-owner-review`: the owner has not reviewed the scores or the corrected
   question 12. Next after that is `03.8-43-PLAN.md`, in a new session.
 - Revert: the first saved definition (`data-agent-revert-1.json`, in the plan-42 session's files, not in the repo)
