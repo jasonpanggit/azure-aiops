@@ -54,7 +54,7 @@ per plan. Dev: API `aiops-dev-api--0000040` (`sha256:6b91b29a…`), web
 recognised type; the owner requires all Azure resources. Draft in `03.8-44-PLAN.md`, to be planned and run in its own
 session.
 
-**Plan 42 state (2027-01-01): tuned and published, rerun pending, not closed.**
+**Plan 42 state (2027-01-01): tuned, published and measured; owner review of the scores pending.**
 - Measured on the frozen 12 questions (means; scored by the coding agent, owner review pending): Data Agent
   groundedness 0.82, completeness 0.79, tool correctness 0.75; Copilot with Fabric IQ off 0.08 on all three.
   Files in `.planning/eval/data-agent-grounding/`. Fabric IQ enrichment was restored (settings revision 15).
@@ -65,8 +65,11 @@ session.
 - **Published 2027-01-01 (owner approved by name):** "Add relationship guidance to the AI Ops Data Agent". Read back:
   instructions and example query match the reviewed text, other instructions and tables unchanged, description
   empty. Fabric rewrites the example file's `$schema`; the script now ignores it (`696b794d5`, reviewed).
-- **Not run:** the 12-question rerun, which needs the owner signed in to the dev web app. Then record before and
-  after, and write `03.8-42-SUMMARY.md`.
+- Rerun after the publish (2027-01-01): groundedness, completeness and tool correctness 0.83 each (0.91 without
+  question 12). One run, so it does not show that the guidance helped. Question 4 still fails on the `vm1` link;
+  question 12 now answers "No active exposure was found", which is false (the agent has no exposure table).
+- `03.8-42-SUMMARY.md` is written as `awaiting-owner-review`: the owner has not reviewed the scores or the corrected
+  question 12. Next after that is `03.8-43-PLAN.md`, in a new session.
 - Revert: the first saved definition (`data-agent-revert-1.json`, in the plan-42 session's files, not in the repo)
   with `--restore <file> --publish`; the script has no Azure CLI sign-in mode, so supply that credential at run time.
 
