@@ -15,12 +15,10 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
-import httpx
-
 from fabric.config import FabricRuntimeConfig
 from fabric.deployment_bindings import validate_setup_fabric_runtime
 from fabric.domain_bootstrap import bootstrap_domain_connection
-from fabric.graph_refresh import GraphRefresher
+from fabric.graph_refresh import graph_refresher_from_env as _graph_refresher
 from fabric.product_publisher import FabricProductPublisher
 from fabric.runtime import FabricRuntimeMode, build_runtime
 from intelligence.inventory.fabric_publication import inventory_product_table_contracts
@@ -82,25 +80,6 @@ def _connection_scope(connections: list[Any]) -> dict[str, str]:
             definition, sort_keys=True, separators=(",", ":")
         )
     return scope
-
-
-def _graph_refresher(state_root: str, guard: Callable[[], None]) -> GraphRefresher | None:
-    workspace = os.environ.get("AIOPS_GRAPH_REFRESH_WORKSPACE_ID", "").strip()
-    graph = os.environ.get("AIOPS_GRAPH_REFRESH_GRAPH_MODEL_ID", "").strip()
-    if not workspace and not graph:
-        return None
-    if not workspace or not graph:
-        raise ValueError("Graph refresh requires both workspace and graph model ids")
-    from azure.identity import DefaultAzureCredential
-
-    return GraphRefresher(
-        DefaultAzureCredential(),
-        workspace_id=workspace,
-        graph_model_id=graph,
-        state_store=OneLakeDocumentStore(state_root),
-        guard=guard,
-        http_client=httpx.Client(),
-    )
 
 
 def _inventory_pointer_reader(

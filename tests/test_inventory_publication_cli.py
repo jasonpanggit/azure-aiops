@@ -5,7 +5,9 @@ import httpx
 import pytest
 
 from fabric.graph_refresh import (
+    GraphRefreshAmbiguousError,
     GraphRefresher,
+    GraphRefreshError,
 )
 from intelligence.inventory import publication_cli
 from storage.onelake_documents import OneLakeDocumentStore
@@ -166,6 +168,66 @@ def test_preflight_storage_failure_stops_before_acquisition_and_is_not_hidden(
     assert capsys.readouterr().out == ""
     with publication_cli.RunLock(tmp_path):
         pass
+
+
+def test_unresolved_additional_graph_blocks_before_acquisition(monkeypatch, capsys, tmp_path):
+    target = "e4aa8669-82d3-4ef4-9241-47252fca23fd"
+    queried = "9a1c7c1e-2222-4333-8444-555566667777"
+    _chain_setup(monkeypatch, tmp_path)
+    root = tmp_path / "state"
+    monkeypatch.setenv("AIOPS_CONNECTION_HOME", str(root))
+    monkeypatch.setenv("AIOPS_GRAPH_REFRESH_WORKSPACE_ID", "2c1fea36-104d-4c26-86db-12e09e432b41")
+    monkeypatch.setenv("AIOPS_GRAPH_REFRESH_GRAPH_MODEL_ID", target)
+    monkeypatch.setenv("AIOPS_GRAPH_REFRESH_ADDITIONAL_GRAPH_MODEL_IDS", queried)
+    OneLakeDocumentStore(root).write(
+        f"graph-refresh/{queried}/state.json",
+        {"phase": "requested", "revision": 1, "owner": "previous-run"},
+        expected_revision=0,
+    )
+
+    def unexpected(*_args, **_kwargs):
+        pytest.fail("Unresolved graph refresh must block before producer writes")
+
+    monkeypatch.setattr(publication_cli, "run_inventory_refresh_all_connections", unexpected)
+    assert publication_cli.main() == 1
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["outcome"] == "blocked"
+    assert summary["graph_refresh"]["operator_review_required"] is True
+    assert summary["graph_refresh"]["graphs"] == [
+        {"graphModelId": queried, "status": "ambiguous",
+         "reason": "graph_refresh_unresolved_intent"},
+        {"graphModelId": target, "status": "ready"},
+    ]
+
+
+@pytest.mark.parametrize(
+    ("error", "status", "review"),
+    [(GraphRefreshError, "failed", False), (GraphRefreshAmbiguousError, "ambiguous", True)],
+)
+def test_failed_graph_refresh_reports_each_graph_and_fails_the_job(
+    monkeypatch, capsys, tmp_path, error, status, review,
+):
+    _product_environment(monkeypatch, tmp_path)
+    outcomes = [
+        {"graphModelId": "9a1c7c1e-2222-4333-8444-555566667777", "status": status,
+         "reason": "graph_refresh_failed"},
+        {"graphModelId": "e4aa8669-82d3-4ef4-9241-47252fca23fd", "status": "Completed"},
+    ]
+
+    def refresh_domain(*_args, **_kwargs):
+        raise error("graph_refresh_incomplete", outcomes=outcomes)
+
+    monkeypatch.setattr(
+        publication_cli, "run_inventory_refresh_all_connections", lambda *_a, **_k: _product_result()
+    )
+    monkeypatch.setattr(publication_cli, "run_domain_refresh_locked", refresh_domain)
+    with pytest.raises(error):
+        publication_cli.main()
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["outcome"] == "downstream_failure"
+    assert summary["graph_refresh"] == {
+        "status": status, "operator_review_required": review, "graphs": outcomes,
+    }
 
 
 def test_partial_graph_configuration_stops_before_acquisition(monkeypatch, tmp_path):

@@ -116,10 +116,16 @@ locals {
       AIOPS_DOMAIN_BOOTSTRAP_SOURCE_GENERATION = var.inventory_publication_domain_bootstrap_source_generation
     } : {},
   )
-  inventory_publication_graph_refresh_env = var.inventory_publication_graph_refresh_target == null ? {} : {
-    AIOPS_GRAPH_REFRESH_WORKSPACE_ID   = var.inventory_publication_graph_refresh_target.workspace_id
-    AIOPS_GRAPH_REFRESH_GRAPH_MODEL_ID = var.inventory_publication_graph_refresh_target.graph_model_id
-  }
+  # The graph the API queries is refreshed too, in the target's workspace.
+  inventory_publication_graph_refresh_env = var.inventory_publication_graph_refresh_target == null ? {} : merge(
+    {
+      AIOPS_GRAPH_REFRESH_WORKSPACE_ID   = var.inventory_publication_graph_refresh_target.workspace_id
+      AIOPS_GRAPH_REFRESH_GRAPH_MODEL_ID = var.inventory_publication_graph_refresh_target.graph_model_id
+    },
+    var.fabric_iq_graph_model_id != "" && lower(var.fabric_iq_graph_model_id) != lower(var.inventory_publication_graph_refresh_target.graph_model_id) ? {
+      AIOPS_GRAPH_REFRESH_ADDITIONAL_GRAPH_MODEL_IDS = var.fabric_iq_graph_model_id
+    } : {},
+  )
 }
 
 locals {

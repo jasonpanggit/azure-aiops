@@ -35,6 +35,16 @@ def test_refresh_target_is_atomic_and_validated_before_runtime():
     assert "name  = env.key" in SOURCE and "value = env.value" in SOURCE
 
 
+def test_the_api_queried_graph_is_refreshed_from_the_same_value():
+    env = SOURCE.split("inventory_publication_graph_refresh_env =", 1)[1].split("\n}\n", 1)[0]
+    assert 'var.fabric_iq_graph_model_id != ""' in env
+    assert (
+        "lower(var.fabric_iq_graph_model_id) != "
+        "lower(var.inventory_publication_graph_refresh_target.graph_model_id)"
+    ) in env
+    assert "AIOPS_GRAPH_REFRESH_ADDITIONAL_GRAPH_MODEL_IDS = var.fabric_iq_graph_model_id" in env
+
+
 def test_native_pair_opt_in_never_enables_definition_publication():
     config = SOURCE.split("inventory_publication_runtime_config =", 1)[1].split(
         "inventory_publication_graph_refresh_env =", 1,
