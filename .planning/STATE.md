@@ -68,6 +68,12 @@ session.
 - Rerun after the publish (2027-01-01): groundedness, completeness and tool correctness 0.83 each (0.91 without
   question 12). One run, so it does not show that the guidance helped. Question 4 still fails on the `vm1` link;
   question 12 now answers "No active exposure was found", which is false (the agent has no exposure table).
+- **Second round (owner, 2027-01-01, "fix the missing exposure table"):** "Add the exposure tables to the AI Ops
+  Data Agent" is implemented and reviewed (`d7ca0961f`, `931a5ea78`), **not staged or published**; it waits for
+  the owner's approval by name. Run `--exposure-tables --save-previous <new-file>`, check the draft, then again
+  with `--publish` and another new file; rerun the 12 questions.
+- **Latency (measured on the rerun, mean 42 s):** SQL about 1 s; most of the rest is the Data Agent's own model
+  steps before, between and after its queries; opening the MCP session was about 6 s in one measurement.
 - `03.8-42-SUMMARY.md` is written as `awaiting-owner-review`: the owner has not reviewed the scores or the corrected
   question 12. Next after that is `03.8-43-PLAN.md`, in a new session.
 - Revert: the first saved definition (`data-agent-revert-1.json`, in the plan-42 session's files, not in the repo)
