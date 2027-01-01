@@ -3,7 +3,14 @@
   "plan": "03.8-43",
   "run_date": "2027-01-02",
   "thresholds": "thresholds.json",
-  "scored_by": "coding agent, awaiting owner review",
+  "scored_by": "coding agent, accepted by the owner 2027-01-02",
+  "decision": {
+    "recorded_by": "owner",
+    "date": "2027-01-02",
+    "data_agent": "enable",
+    "graph": "enable, overriding the rule that a failed threshold means hold",
+    "switch_changes_for_the_decision": "none; both were already on"
+  },
   "environment": {
     "api_revision": "aiops-dev-api--0000040",
     "web_revision": "aiops-dev-web--0000043",
@@ -98,7 +105,9 @@
     }
   },
   "limits": [
-    "One run per question.",
+    "One run per question. The seven graph calls whose rows were read again are listed under deviations.",
+    "The graph and projection empty reply to dag-11 is scored as a report of nothing found. Counted as an empty answer instead: projection 0 on all three with 1.0 failed; graph 0.612, 0.558, 0.636 with 0.364 failed. No verdict changes.",
+    "The deterministic baseline asked through Copilot, which chose its own tools, not the frozen tool.",
     "The Data Agent's guidance was written from failed questions in this set and measured on it. Its scores are not evidence for other questions. The graph and projection were not tuned on the set.",
     "Only one subscription is onboarded, so the out-of-scope probes named another subscription of the account in the request.",
     "The graph arm's first two calls came shortly after the capacity became Active."

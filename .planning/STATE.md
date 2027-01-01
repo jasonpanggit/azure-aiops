@@ -71,15 +71,15 @@ are in `03.8-42-SUMMARY.md`.
 - Checked in the deployed app under the owner's sign-in: the Data Agent card is full width and linked from the section
   nav, the setting text is the final wording, and the `vm1` path question was answered correctly in 111 s (one run,
   slower than the earlier 70 s; server-side request time 109.5 s).
-- Next plan is `03.8-43-PLAN.md`, in a new session.
 
-**Plan 43 state (2027-01-02): Task 1 done, Task 2 not started.** The owner set the thresholds before any run
-(`.planning/eval/data-agent-grounding/thresholds.json`, commit `94639d85b`). No arm has run and nothing was changed.
-- Waiting: tenant automation paused the Fabric capacity at 00:36 local time; the owner chose to wait, not resume.
-  While it is paused, enterprise settings cannot be read.
-- Next, once the capacity is Active: sign in to dev, confirm the switches, run graph (MCP) and Data Agent (all 12
-  again) with no change, then projection with native graph grounding off and back on (authorized by the owner for this
-  run), and the out-of-scope check.
+**Plan 43 state (2027-01-02): done.** The owner set thresholds before the run, accepted the scores, and **enabled both**
+the Data Agent (passed) and the native graph (failed six of seven thresholds; owner override). Both switches are on in
+dev, as before; nothing was published or deployed. Detail and limits are in `03.8-43-SUMMARY.md`.
+- Next plan is `03.8-44-PLAN.md` (draft: plan it first), in a new session.
+- Owner direction (2027-01-02): the phase is to leverage the Data Agent, graph model and every Fabric feature; this is
+  wider than today's plans and not yet planned. See "Scope direction" in `03.8-CONTEXT.md`.
+- Before Phase 03.8 closes: the 2026-12-31 review-warnings and telemetry todo. Graph gaps are in
+  `todos/pending/2027-01-02-native-graph-gaps.md`.
 
 For plan 42:
 - "What does vm1 depend on?" answered correctly once (NIC `vm1791`) and wrongly once
