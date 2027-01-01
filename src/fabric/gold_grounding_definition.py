@@ -294,6 +294,62 @@ RELATIONSHIP_GUIDANCE_FEW_SHOTS = (
 )
 
 
+_EDGES = (
+    "(SELECT LOWER(subject_id) AS a, LOWER(object_id) AS b, subject_id, predicate, "
+    "object_id FROM ontology_relationships WHERE lifecycle_status = 'active' AND "
+    "subscription_id = 'example-subscription-id' UNION ALL SELECT "
+    "LOWER(object_id), LOWER(subject_id), subject_id, predicate, object_id FROM "
+    "ontology_relationships WHERE lifecycle_status = 'active' AND "
+    "subscription_id = 'example-subscription-id')"
+)
+_TARGETS = (
+    "(SELECT LOWER(resource_id) AS id FROM ontology_entities WHERE "
+    "lifecycle_status = 'active' AND entity_type = 'ExampleTargetType')"
+)
+
+PATH_GUIDANCE = """
+To trace a path or ask how two resources are connected, use the path example.
+It follows up to three links in either direction; direct links alone never show
+that no path exists. In the relationships example, keep the x.n <= 10 limit:
+without it, finding and cost records fill the row limit and hide other links.
+""".strip()
+
+PATH_FEW_SHOTS = (
+    {
+        "id": "5c1e7a9b-3d62-4f0a-8b14-9e2d6c7a1f35",
+        "question": (
+            "Trace the path from the resource named example-resource to a "
+            "resource of type ExampleTargetType."
+        ),
+        "query": (
+            "SELECT DISTINCT TOP (20) "
+            "CASE WHEN t1.id IS NOT NULL THEN 1 WHEN t2.id IS NOT NULL THEN 2 "
+            "ELSE 3 END AS links, s.name AS start_name, s.entity_type AS start_type, "
+            "h1.subject_id AS subject_1, h1.predicate AS predicate_1, "
+            "h1.object_id AS object_1, "
+            "h2.subject_id AS subject_2, h2.predicate AS predicate_2, "
+            "h2.object_id AS object_2, "
+            "h3.subject_id AS subject_3, h3.predicate AS predicate_3, "
+            "h3.object_id AS object_3 "
+            "FROM (SELECT LOWER(resource_id) AS id, name, entity_type FROM "
+            "ontology_entities WHERE LOWER(name) = 'example-resource' AND "
+            "lifecycle_status = 'active' AND "
+            "subscription_id = 'example-subscription-id') AS s "
+            f"JOIN {_EDGES} AS h1 ON h1.a = s.id "
+            f"LEFT JOIN {_TARGETS} AS t1 ON t1.id = h1.b "
+            f"LEFT JOIN {_EDGES} AS h2 ON t1.id IS NULL AND h2.a = h1.b "
+            "AND h2.b <> s.id "
+            f"LEFT JOIN {_TARGETS} AS t2 ON t2.id = h2.b "
+            f"LEFT JOIN {_EDGES} AS h3 ON t1.id IS NULL AND t2.id IS NULL "
+            "AND h3.a = h2.b AND h3.b <> h1.b AND h3.b <> s.id "
+            f"LEFT JOIN {_TARGETS} AS t3 ON t3.id = h3.b "
+            "WHERE t1.id IS NOT NULL OR t2.id IS NOT NULL OR t3.id IS NOT NULL "
+            "ORDER BY links"
+        ),
+    },
+)
+
+
 def add_relationship_guidance(live_definition: Mapping[str, Any]) -> dict[str, Any]:
     """Return the live definition with only the relationship guidance added."""
 
@@ -351,6 +407,30 @@ def add_exposure_tables(live_definition: Mapping[str, Any]) -> dict[str, Any]:
             f"{folder}/fewshots.json": _few_shots_file(
                 datasource,
                 (*(few_shots.get("fewShots") or ()), *EXPOSURE_FEW_SHOTS),
+            ),
+        }
+
+    return _change_published(live_definition, change)
+
+
+def add_path_tracing(live_definition: Mapping[str, Any]) -> dict[str, Any]:
+    """Return the live definition with path guidance and one path example added."""
+
+    def change(published, source, folder):
+        datasource = published[source]
+        instructions = str(datasource.get("dataSourceInstructions") or "")
+        few_shots = published.get(f"{folder}/fewshots.json", {})
+        if EXPOSURE_GUIDANCE not in instructions or PATH_GUIDANCE in instructions:
+            raise ValueError("Live Data Agent is not in the expected state")
+        return {
+            **published,
+            source: {
+                **datasource,
+                "dataSourceInstructions": f"{instructions}\n\n{PATH_GUIDANCE}",
+            },
+            f"{folder}/fewshots.json": _few_shots_file(
+                datasource,
+                (*(few_shots.get("fewShots") or ()), *PATH_FEW_SHOTS),
             ),
         }
 
@@ -558,9 +638,12 @@ __all__ = [
     "GOLD_GROUNDING_FEW_SHOTS",
     "GOLD_GROUNDING_INSTRUCTIONS",
     "GOLD_GROUNDING_TABLES",
+    "PATH_FEW_SHOTS",
+    "PATH_GUIDANCE",
     "RELATIONSHIP_GUIDANCE_FEW_SHOTS",
     "RELATIONSHIP_GUIDANCE_INSTRUCTIONS",
     "add_exposure_tables",
+    "add_path_tracing",
     "add_relationship_guidance",
     "build_gold_grounding_definition",
     "published_description",

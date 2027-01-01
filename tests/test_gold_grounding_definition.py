@@ -17,9 +17,12 @@ from fabric.gold_grounding_definition import (
     GOLD_GROUNDING_FEW_SHOTS,
     GOLD_GROUNDING_INSTRUCTIONS,
     GOLD_GROUNDING_TABLES,
+    PATH_FEW_SHOTS,
+    PATH_GUIDANCE,
     RELATIONSHIP_GUIDANCE_FEW_SHOTS,
     RELATIONSHIP_GUIDANCE_INSTRUCTIONS,
     add_exposure_tables,
+    add_path_tracing,
     add_relationship_guidance,
     build_gold_grounding_definition,
     restore_definition,
@@ -175,6 +178,24 @@ def test_exposure_tables_extend_only_the_guided_definition() -> None:
     assert all(after[p] == before[p] for p in before if "/published/" in p)
     # The publishing run accepts its own staged draft.
     assert _decoded_parts(add_exposure_tables(staged)) == after
+
+    # Path tracing builds only on the published exposure change.
+    with pytest.raises(ValueError, match="expected state"):
+        add_path_tracing({"parts": parts})
+    released = [p for p in staged["parts"] if "/published/" not in p["path"]]
+    released += [
+        {**p, "path": p["path"].replace("/draft/", "/published/")}
+        for p in released
+        if "/draft/" in p["path"]
+    ]
+    traced = _decoded_parts(add_path_tracing({"parts": released}))
+    fewshots = source.replace("datasource.json", "fewshots.json")
+    assert [p for p in after if "/draft/" in p and traced[p] != after[p]] == [
+        source,
+        fewshots,
+    ]
+    assert traced[source]["dataSourceInstructions"].endswith(PATH_GUIDANCE)
+    assert traced[fewshots]["fewShots"][-1:] == list(PATH_FEW_SHOTS)
 
 
 def test_staged_guidance_can_be_published_and_restored() -> None:
