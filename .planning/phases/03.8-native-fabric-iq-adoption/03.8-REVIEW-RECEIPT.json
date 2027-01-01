@@ -1,7 +1,7 @@
 {
   "reviewer": "gsd-code-reviewer",
-  "agent_id": "8d5028d4-51a9-44a3-9812-e8fcd6e567a3",
-  "review": "c37fde98ab3d664921a32ebdd8b5599cb63cb247",
+  "agent_id": "6ac67f78-f8f8-4754-b310-319eefacfba4",
+  "review": "c78a5dbdfc8ee64b0fb0ee8148685bb36459f6e1",
   "files": {
     "src/fabric/data_agent_mcp_client.py": "04ae2f904464f55537cc7eb37b15a7b53da60f50",
     "src/fabric/graph_query_client.py": "7065e26388f3a75c7e5df7d74b062c8ecfe6e9cf",
@@ -27,8 +27,8 @@
     "tests/test_fabric_data_agent_query.py": "c361a3fee74ae1068d54b7b179e1c448a60b380f",
     "web/src/components/fabric/data-agent-delegation.test.tsx": "1314cc1090601ad3f4ea16002ce70d925e65dce5",
     "web/src/components/fabric/data-agent-delegation.tsx": "24bcac0133a19321d9fc77e47e3cd3f4de5647dc",
-    "src/fabric/gold_grounding_definition.py": "6613d464a510ef5cfb17f2034c8e4e0b24414c41",
     "scripts/configure-gold-grounding-agent.py": "d91d8bd3d61d119edccc9e61fbee99559add929a",
-    "tests/test_gold_grounding_definition.py": "a462f3958f12ec351deab4930d729b9d104bfcac"
+    "src/fabric/gold_grounding_definition.py": "eb07554542992848f6c2f508b45cd5477c063f87",
+    "tests/test_gold_grounding_definition.py": "deb4787aa9cfc78fd9d5032b86bb2726ed5c189b"
   }
 }
