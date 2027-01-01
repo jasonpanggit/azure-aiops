@@ -938,7 +938,7 @@ The [delivery reconciliation](phases/03.7-fabric-publication-decoupling-and-quer
 - [x] 03.8-15-PLAN.md
 - [x] 03.8-40-PLAN.md
 - [x] 03.8-41-PLAN.md
-- [ ] 03.8-42-PLAN.md
+- [x] 03.8-42-PLAN.md
 - [ ] 03.8-43-PLAN.md
 - [ ] 03.8-44-PLAN.md (draft, added 2027-01-01 at the owner's request: relationships for all Azure resource types)
 
