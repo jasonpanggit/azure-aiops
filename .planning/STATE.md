@@ -66,8 +66,12 @@ are in `03.8-42-SUMMARY.md`.
 - Answers take about 45 s (path questions about 70 s); the data queries are about 1 s of that.
 - Rubber-duck review of scores and warnings (2027-01-01): completeness scored strictly; WR-18 and WR-19 fixed
   (`518463a71`); deferred items in `todos/pending/2027-01-01-data-agent-grounding-follow-ups.md`.
-- Left after the merge: web deploy from the main checkout (new Data Agent card and setting text). Next plan is
-  `03.8-43-PLAN.md`, in a new session.
+- Merged (#683, `4eacc49d5`) and deployed to dev, web only: `aiops-dev-web--0000043` (`sha256:38a2d7fe…`), healthy
+  with 100% traffic; rollback `sha256:0541e67b…`. The API is unchanged. The main checkout's tfvars digest matches.
+- Checked in the deployed app under the owner's sign-in: the Data Agent card is full width and linked from the section
+  nav, the setting text is the final wording, and the `vm1` path question was answered correctly in 111 s (one run,
+  slower than the earlier 70 s; server-side request time 109.5 s).
+- Next plan is `03.8-43-PLAN.md`, in a new session.
 
 For plan 42:
 - "What does vm1 depend on?" answered correctly once (NIC `vm1791`) and wrongly once
