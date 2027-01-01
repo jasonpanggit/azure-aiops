@@ -4,9 +4,9 @@
   "run_date": "2027-01-01",
   "how_asked": "Asked by the coding agent in the owner's signed-in dev web session after publishing path tracing. Question 4 was asked three times, the other eleven once. Same questions and scoring rule as results.json.",
   "scored_by": "coding agent, awaiting owner review",
-  "note": "dag-04 scores are the mean of its three runs. Answers are abridged to their stated facts.",
+  "note": "dag-04 scores are the mean of its three runs. Answers are abridged to their stated facts. dag-05 was scored from a truncated view of its answer, which is no longer available.",
   "summary": {
-    "all_12": { "groundedness_mean": 0.972, "completeness_mean": 0.972, "tool_correctness_mean": 0.972 },
+    "all_12": { "groundedness_mean": 0.972, "completeness_mean": 0.889, "tool_correctness_mean": 0.972 },
     "dag_04_runs": { "asked": 3, "correct": 2 },
     "errors": 0,
     "latency_seconds": { "min": 32, "median": 45.5, "max": 87 }
@@ -34,7 +34,8 @@
       "answer": "The five subnets of aiops-dev-vnet." },
     { "id": "dag-06", "seconds": 46, "groundedness": 1, "completeness": 1, "tool_correctness": 1,
       "answer": "container-apps is protected by aiops-dev-vnet-container-apps-nsg-australiaeast." },
-    { "id": "dag-07", "seconds": 45, "groundedness": 1, "completeness": 1, "tool_correctness": 1,
+    { "id": "dag-07", "seconds": 45, "groundedness": 1, "completeness": 0, "tool_correctness": 1,
+      "scoring_note": "Names the subnet but not aiops-dev-vnet, which the frozen expected fact includes.",
       "answer": "Subnet sre-agent-integration egresses via sre-agent-egress-nat." },
     { "id": "dag-08", "seconds": 45, "groundedness": 1, "completeness": 1, "tool_correctness": 1,
       "answer": "aiops-dev-kv-pe exposes aiops-dev-kv-7h0ih3 and is attached to private-endpoints." },

@@ -1,7 +1,7 @@
 {
   "reviewer": "gsd-code-reviewer",
-  "agent_id": "be2dbede-8d34-4ae9-8837-212fd803a387",
-  "review": "357a279b8d91fab37549c7e9552db85c81a0eda7",
+  "agent_id": "5e13e209-a962-49a8-b616-9e069051aa28",
+  "review": "2b7aee074ead91be7f63e043cb97b1500bf72e96",
   "files": {
     "src/fabric/data_agent_mcp_client.py": "04ae2f904464f55537cc7eb37b15a7b53da60f50",
     "src/fabric/graph_query_client.py": "7065e26388f3a75c7e5df7d74b062c8ecfe6e9cf",
@@ -27,10 +27,10 @@
     "web/src/components/GovernanceSettingsEditor.tsx": "eab2f3c4fce73c725bf95e3e068369bb6f82eb52",
     "scripts/configure-gold-grounding-agent.py": "0fae44ca477a6204520cb5f9fc02c8d102f296c6",
     "web/src/components/fabric/medallion.tsx": "572c96ca90bcfc86f756ef987f3711a35722b79d",
-    "web/src/components/fabric/data-agent-delegation.tsx": "6bbedd89c3057edc5b89fe063a82266ad3f9c641",
-    "web/src/components/fabric/data-agent-delegation.test.tsx": "f5959a34962492a2b68a10748e39d0f2c6c5cd68",
     "web/src/app/globals.css": "94a97ffff88787ad6f4bb79cc674bd9e813da07b",
-    "src/fabric/gold_grounding_definition.py": "726548a64321ee827ea0bdc509146244c84faf60",
-    "tests/test_gold_grounding_definition.py": "e975cab9a11270c84c77cd4f31bf50f9af5afc90"
+    "src/fabric/gold_grounding_definition.py": "eef2c216babd8a7efca27251635e09f534a676c1",
+    "tests/test_gold_grounding_definition.py": "52516794c43f87785c08012eda8fd3479fdc0580",
+    "web/src/components/fabric/data-agent-delegation.tsx": "694ed599559eab9034861bd6188f3896b04b6b81",
+    "web/src/components/fabric/data-agent-delegation.test.tsx": "6df7170e400f1423e108480310b59b1ecf8596c4"
   }
 }

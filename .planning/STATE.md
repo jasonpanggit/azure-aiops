@@ -54,38 +54,20 @@ per plan. Dev: API `aiops-dev-api--0000040` (`sha256:6b91b29a…`), web
 recognised type; the owner requires all Azure resources. Draft in `03.8-44-PLAN.md`, to be planned and run in its own
 session.
 
-**Plan 42 state (2027-01-01): tuned, published and measured; owner review of the scores pending.**
-- Measured on the frozen 12 questions (means; scored by the coding agent, owner review pending): Data Agent
-  groundedness 0.82, completeness 0.79, tool correctness 0.75; Copilot with Fabric IQ off 0.08 on all three.
-  Files in `.planning/eval/data-agent-grounding/`. Fabric IQ enrichment was restored (settings revision 15).
-- Question 12's expected answer was corrected before it was asked (it came from an old generation); the owner
-  has not confirmed the corrected one.
-- Before the publish, the agent selected only the two ontology tables, with no data source instructions or
-  examples; the eight-table definition in the code was never published.
-- **Published 2027-01-01 (owner approved by name):** "Add relationship guidance to the AI Ops Data Agent". Read back:
-  instructions and example query match the reviewed text, other instructions and tables unchanged, description
-  empty. Fabric rewrites the example file's `$schema`; the script now ignores it (`696b794d5`, reviewed).
-- Rerun after the publish (2027-01-01): groundedness, completeness and tool correctness 0.83 each (0.91 without
-  question 12). One run, so it does not show that the guidance helped. Question 4 still fails on the `vm1` link;
-  question 12 now answers "No active exposure was found", which is false (the agent has no exposure table).
-- **Second round (owner, 2027-01-01, "fix the missing exposure table"):** "Add the exposure tables to the AI Ops
-  Data Agent" was approved by name, published and read back. Rerun: 11 of 12 correct (0.92); the `vm1` network path
-  failed in all three runs; median 43 s. Revert to before this step with `data-agent-revert-3.json` (plan-42
-  session files). The reworded Data Agent setting text reaches dev with the next web deploy.
-- **Latency (measured on the rerun, mean 42 s):** SQL about 1 s; most of the rest is the Data Agent's own model
-  steps before, between and after its queries; opening the MCP session was about 6 s in one measurement.
-- **Third round (owner, 2027-01-01):** "fix the question that fail" and UI option A. "Add path tracing to the AI Ops
-  Data Agent" was approved by name, published and read back (revert: `data-agent-revert-5.json`). Retest: question 4
-  correct in 2 of 3 tries (the failed one searched for type `VirtualNetwork`, stored as `VNet`); the other 11 correct.
-  The Data Agent question box was redesigned (`6be599186`, `2f66065a1`), **not deployed**: the owner chose to deploy
-  after the merge, from the main checkout. Open review warning WR-18.
-- "Update path tracing on the AI Ops Data Agent" (`3dac78cba`) was approved by name, published and read back:
-  question 4 correct 3 of 3; the other eleven were not asked again (owner). Revert: `data-agent-revert-7.json`.
-- Left for plan 42: owner review of the scores, then push and pull request; web deploy after the merge.
-- `03.8-42-SUMMARY.md` is written as `awaiting-owner-review`: the owner has not reviewed the scores or the corrected
-  question 12. Next after that is `03.8-43-PLAN.md`, in a new session.
-- Revert: the first saved definition (`data-agent-revert-1.json`, in the plan-42 session's files, not in the repo)
-  with `--restore <file> --publish`; the script has no Azure CLI sign-in mode, so supply that credential at run time.
+**Plan 42 state (2027-01-01): tuned, published and measured; owner review of the scores pending.** Detail and
+limits are in `03.8-42-SUMMARY.md`.
+- Twelve frozen questions, groundedness / completeness / tool correctness (scored by the coding agent from abridged
+  answers, strict rule): Copilot with Fabric IQ off 0.08 / 0.08 / 0.08; Data Agent before tuning 0.82 / 0.71 / 0.75;
+  latest full run 0.97 / 0.89 / 0.97, then the `vm1` path question correct 3 of 3 after the last change.
+- Four publishes to the dev Data Agent, each approved by name: relationship guidance, exposure tables, path tracing,
+  path wording. Reverts `data-agent-revert-{1,3,5,7}.json` are in the plan-42 session files, not in the repo, used
+  with `--restore <file> --publish` (the script has no Azure CLI sign-in mode; supply it at run time).
+- Question 12's expected answer was corrected before it was asked; the owner has not confirmed it.
+- Answers take about 45 s (path questions about 70 s); the data queries are about 1 s of that.
+- Rubber-duck review of scores and warnings (2027-01-01): completeness scored strictly; WR-18 and WR-19 fixed
+  (`518463a71`); deferred items in `todos/pending/2027-01-01-data-agent-grounding-follow-ups.md`.
+- Left: owner review of the scores, push and pull request, web deploy after the merge from the main checkout (new
+  Data Agent card and setting text). Next plan is `03.8-43-PLAN.md`, in a new session.
 
 For plan 42:
 - "What does vm1 depend on?" answered correctly once (NIC `vm1791`) and wrongly once
