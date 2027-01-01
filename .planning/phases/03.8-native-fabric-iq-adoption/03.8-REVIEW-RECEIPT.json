@@ -1,7 +1,7 @@
 {
   "reviewer": "gsd-code-reviewer",
-  "agent_id": "c4845f38-737e-48f0-9f36-e8da802bd496",
-  "review": "af1a23b080719f6bb626ab4d9e80fe01ee54f279",
+  "agent_id": "9b99f43f-cf8f-4ac1-82a3-1fafef1233da",
+  "review": "6d9b605ee8bf353de30e727f66c03190d23f00ac",
   "files": {
     "src/fabric/data_agent_mcp_client.py": "04ae2f904464f55537cc7eb37b15a7b53da60f50",
     "src/fabric/graph_query_client.py": "7065e26388f3a75c7e5df7d74b062c8ecfe6e9cf",
@@ -18,7 +18,6 @@
     "tests/test_fabric_iq_governance.py": "bba9f0e00c20fa73007fccd3dee86f9e6fdf8ff4",
     "tests/test_fabric_iq_projection_fallback.py": "4d64c4887544a3dbaf21386d431031b3dc1fa143",
     "tests/test_mcp_data_agent_delegation.py": "089840f854fab619bb088f7b9cd59b6cfcc53051",
-    "web/src/components/GovernanceSettingsEditor.tsx": "1f69066a3ee747ca4ab738bb2eb927cddabba0af",
     "web/src/lib/data-agent-delegation.ts": "d6041f0eafdc7bf464cfb7a3482c1243eb25d131",
     "src/api/dependencies.py": "346989a87fbc902fe964fed732b5f3a252b2d967",
     "src/api/rbac.py": "3fde4438ea956fcaabc248f8f087f1c925021c5c",
@@ -29,6 +28,7 @@
     "web/src/components/fabric/data-agent-delegation.tsx": "24bcac0133a19321d9fc77e47e3cd3f4de5647dc",
     "scripts/configure-gold-grounding-agent.py": "4d7ca37e201710772246361194861df8fd40a777",
     "tests/test_gold_grounding_definition.py": "d490ad5442f7999e31c68dea4d2f255f6cd89e2e",
-    "src/fabric/gold_grounding_definition.py": "5c5bcfe80e3c02401e0863b36641be6b70723026"
+    "src/fabric/gold_grounding_definition.py": "5c5bcfe80e3c02401e0863b36641be6b70723026",
+    "web/src/components/GovernanceSettingsEditor.tsx": "eab2f3c4fce73c725bf95e3e068369bb6f82eb52"
   }
 }
