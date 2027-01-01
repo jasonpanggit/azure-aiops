@@ -269,7 +269,8 @@ function DataAgentAnswerView({ answer }: { answer: Answered }) {
   const returned = prose.join("\n").trim();
   // Findings are shown as fields rather than as returned, so their prose is left whole.
   const text = findings.length ? returned : shortenResourceIds(returned);
-  const changed = findings.length === 0 && (text !== answer.text.trim() || INLINE_MARKUP.test(text));
+  // Findings show only some fields of what was returned, so the original is always offered for them.
+  const changed = findings.length > 0 || text !== answer.text.trim() || INLINE_MARKUP.test(text);
 
   return (
     <section className="data-agent-answer" aria-labelledby="data-agent-answer-heading">

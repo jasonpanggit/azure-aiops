@@ -388,9 +388,12 @@ describe("Data Agent delegation diagnostic", () => {
       expect(await screen.findByText("vm1 depends on nic1.")).toBeInTheDocument();
       expect(screen.getByText("Resources: vm1")).toBeInTheDocument();
       expect(screen.getByText("Sources: ontology_relationships, as of 2026-12-31T05:47:07Z")).toBeInTheDocument();
-      expect(screen.getByText(/No scope was supplied/)).toBeInTheDocument();
+      expect(screen.getByText(/No scope was supplied/, { ignore: "pre" })).toBeInTheDocument();
       expect(screen.getByText("A file was generated.")).toBeInTheDocument();
-      expect(screen.queryByText(/resource_ids/)).not.toBeInTheDocument();
+      expect(screen.queryByText(/resource_ids/, { ignore: "pre" })).not.toBeInTheDocument();
+      // The full resource IDs and citations stay available.
+      expect(screen.getByRole("region", { name: "Answer as returned", hidden: true }).textContent)
+        .toBe(`${finding}\n\nA file was generated.`);
     });
 
     it("marks a finding the agent did not confirm as in scope", async () => {

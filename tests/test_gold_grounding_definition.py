@@ -204,7 +204,7 @@ def test_exposure_tables_extend_only_the_guided_definition() -> None:
             body = json.loads(base64.b64decode(part["payload"]))
             body["dataSourceInstructions"] = body["dataSourceInstructions"].replace(
                 "never guess a type name", "an earlier wording"
-            )
+            ) + "\n\nGuidance added later."
             part["payload"] = base64.b64encode(json.dumps(body).encode()).decode()
     earlier = [p for p in earlier if "/published/" not in p["path"]]
     earlier += [
@@ -212,7 +212,11 @@ def test_exposure_tables_extend_only_the_guided_definition() -> None:
         for p in earlier
         if "/draft/" in p["path"]
     ]
-    assert _decoded_parts(add_path_tracing({"parts": earlier}))[source] == traced[source]
+    replaced = _decoded_parts(add_path_tracing({"parts": earlier}))
+    assert replaced[source]["dataSourceInstructions"] == (
+        f"{traced[source]['dataSourceInstructions']}\n\nGuidance added later."
+    )
+    assert replaced[fewshots] == traced[fewshots]
 
 
 def test_staged_guidance_can_be_published_and_restored() -> None:

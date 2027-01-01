@@ -431,9 +431,7 @@ def add_path_tracing(live_definition: Mapping[str, Any]) -> dict[str, Any]:
         datasource = published[source]
         instructions = str(datasource.get("dataSourceInstructions") or "")
         few_shots = published.get(f"{folder}/fewshots.json", {})
-        if EXPOSURE_GUIDANCE not in instructions or instructions.endswith(
-            PATH_GUIDANCE
-        ):
+        if EXPOSURE_GUIDANCE not in instructions or PATH_GUIDANCE in instructions:
             raise ValueError("Live Data Agent is not in the expected state")
         path_ids = {example["id"] for example in PATH_FEW_SHOTS}
         others = (
@@ -441,12 +439,16 @@ def add_path_tracing(live_definition: Mapping[str, Any]) -> dict[str, Any]:
             for example in few_shots.get("fewShots") or ()
             if example["id"] not in path_ids
         )
-        head = instructions.partition(_PATH_GUIDANCE_START)[0]
+        # Replace only an earlier path paragraph; anything after it stays.
+        head, found, rest = instructions.partition(_PATH_GUIDANCE_START)
+        _, separator, tail = rest.partition("\n\n") if found else ("", "", "")
         return {
             **published,
             source: {
                 **datasource,
-                "dataSourceInstructions": f"{head}\n\n{PATH_GUIDANCE}",
+                "dataSourceInstructions": (
+                    f"{head}\n\n{PATH_GUIDANCE}{separator}{tail}"
+                ),
             },
             f"{folder}/fewshots.json": _few_shots_file(
                 datasource, (*others, *PATH_FEW_SHOTS)
