@@ -308,8 +308,9 @@ _TARGETS = (
 )
 
 PATH_GUIDANCE = """
-To trace a path or ask how two resources are connected, use the path example
-with the target's entity_type as stored in ontology_entities. It follows up to
+To trace a path or ask how two resources are connected, use the path example.
+First list the distinct entity_type values in ontology_entities and take the
+target type from that list; never guess a type name. The example follows up to
 three links in either direction: direct links alone never show that no path
 exists, and when it returns no rows, follow one more link before saying so. A
 path through a shared resource group, subscription or application shows only
@@ -317,6 +318,9 @@ shared membership, so report other paths first. In the relationships example,
 keep the x.n <= 10 limit: without it, finding and cost records fill the row
 limit and hide other links.
 """.strip()
+
+# How every version of the path paragraph starts, so a published one can be replaced.
+_PATH_GUIDANCE_START = "\n\nTo trace a path or ask how two resources are connected"
 
 PATH_FEW_SHOTS = (
     {
@@ -418,23 +422,34 @@ def add_exposure_tables(live_definition: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def add_path_tracing(live_definition: Mapping[str, Any]) -> dict[str, Any]:
-    """Return the live definition with path guidance and one path example added."""
+    """Return the live definition with the current path guidance and path example.
+
+    Adds them, or replaces an earlier published version of them.
+    """
 
     def change(published, source, folder):
         datasource = published[source]
         instructions = str(datasource.get("dataSourceInstructions") or "")
         few_shots = published.get(f"{folder}/fewshots.json", {})
-        if EXPOSURE_GUIDANCE not in instructions or PATH_GUIDANCE in instructions:
+        if EXPOSURE_GUIDANCE not in instructions or instructions.endswith(
+            PATH_GUIDANCE
+        ):
             raise ValueError("Live Data Agent is not in the expected state")
+        path_ids = {example["id"] for example in PATH_FEW_SHOTS}
+        others = (
+            example
+            for example in few_shots.get("fewShots") or ()
+            if example["id"] not in path_ids
+        )
+        head = instructions.partition(_PATH_GUIDANCE_START)[0]
         return {
             **published,
             source: {
                 **datasource,
-                "dataSourceInstructions": f"{instructions}\n\n{PATH_GUIDANCE}",
+                "dataSourceInstructions": f"{head}\n\n{PATH_GUIDANCE}",
             },
             f"{folder}/fewshots.json": _few_shots_file(
-                datasource,
-                (*(few_shots.get("fewShots") or ()), *PATH_FEW_SHOTS),
+                datasource, (*others, *PATH_FEW_SHOTS)
             ),
         }
 

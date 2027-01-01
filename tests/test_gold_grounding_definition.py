@@ -197,6 +197,23 @@ def test_exposure_tables_extend_only_the_guided_definition() -> None:
     assert traced[source]["dataSourceInstructions"].endswith(PATH_GUIDANCE)
     assert traced[fewshots]["fewShots"][-1:] == list(PATH_FEW_SHOTS)
 
+    # A published earlier paragraph is replaced, not repeated.
+    earlier = [p for p in add_path_tracing({"parts": released})["parts"]]
+    for part in earlier:
+        if part["path"].endswith("/datasource.json") and "/draft/" in part["path"]:
+            body = json.loads(base64.b64decode(part["payload"]))
+            body["dataSourceInstructions"] = body["dataSourceInstructions"].replace(
+                "never guess a type name", "an earlier wording"
+            )
+            part["payload"] = base64.b64encode(json.dumps(body).encode()).decode()
+    earlier = [p for p in earlier if "/published/" not in p["path"]]
+    earlier += [
+        {**p, "path": p["path"].replace("/draft/", "/published/")}
+        for p in earlier
+        if "/draft/" in p["path"]
+    ]
+    assert _decoded_parts(add_path_tracing({"parts": earlier}))[source] == traced[source]
+
 
 def test_staged_guidance_can_be_published_and_restored() -> None:
     saved = _live("live instructions", "live instructions")
