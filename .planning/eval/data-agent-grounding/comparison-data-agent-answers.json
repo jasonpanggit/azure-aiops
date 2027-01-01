@@ -1,0 +1,68 @@
+{
+ "dag-02": {
+  "at": "2027-01-01T17:24:56.077Z",
+  "seconds": 41,
+  "http": 200,
+  "answer": "{\"finding_id\":\"vm1791-subnet-attachment\",\"resource_ids\":[],\"citations\":[],\"scope_ok\":true,\"degraded\":true,\"degraded_reason\":\"The subnet attachment is evidenced by ontology data, but no gold exposure fact with an actual row resource_id and fact timestamp was returned for citation.\",\"summary\":\"NetworkInterface /subscriptions/<id>/resourcegroups/aiops-dev-rg/providers/microsoft.network/networkinterfaces/vm1791 is attachedTo Subnet compute-subnet (/subscriptions/<id>/resourcegroups/aiops-dev-rg/providers/microsoft.network/virtualnetworks/aiops-dev-vnet/subnets/compute-subnet). Relationship timestamp: 2026-12-31T05:47:07Z.\"}\n\nFile(s) vm1791_subnet_lookup.csv were generated as a result of the query."
+ },
+ "dag-03": {
+  "at": "2027-01-01T17:25:37.160Z",
+  "seconds": 39,
+  "http": 200,
+  "answer": "{\"finding_id\":\"/subscriptions/<id>/resourcegroups/aiops-dev-rg/providers/microsoft.network/networkinterfaces/vm1791\",\"resource_ids\":[],\"citations\":[{\"gold_table\":\"ontology_relationships\",\"row_key\":\"/subscriptions/<id>/resourcegroups/aiops-dev-rg/providers/microsoft.network/networkinterfaces/vm1791\",\"as_of\":\"2026-12-31T05:47:07Z\",\"confidence\":1}],\"scope_ok\":true,\"degraded\":false,\"degraded_reason\":\"\",\"summary\":\"Target vm1791 (NetworkInterface) is protectedBy vm1-nsg (NetworkSecurityGroup). weakness_id is unavailable. Evidence: vm1791_nsg_lookup.csv.\"}\n\nFile(s) vm1791_nsg_lookup.csv were generated as a result of the query."
+ },
+ "dag-04": {
+  "at": "2027-01-01T17:26:15.860Z",
+  "seconds": 105,
+  "http": 200,
+  "answer": "{\"finding_id\":\"vm1-network-path\",\"resource_ids\":[\"/subscriptions/<id>/resourcegroups/aiops-dev-rg/providers/microsoft.compute/virtualmachines/vm1\",\"/subscriptions/<id>/resourcegroups/aiops-dev-rg/providers/microsoft.network/networkinterfaces/vm1791\",\"/subscriptions/<id>/resourcegroups/aiops-dev-rg/providers/microsoft.network/virtualnetworks/aiops-dev-vnet/subnets/compute-subnet\",\"/subscriptions/<id>/resourcegroups/aiops-dev-rg/providers/microsoft.network/virtualnetworks/aiops-dev-vnet\"],\"citations\":[{\"gold_table\":\"ontology_entities\",\"row_key\":\"/subscriptions/<id>/resourcegroups/aiops-dev-rg/providers/microsoft.compute/virtualmachines/vm1\",\"as_of\":\"2026-12-31T05:47:07Z\",\"confidence\":1},{\"gold_table\":\"ontology_entities\",\"row_key\":\"/subscriptions/<id>/resourcegroups/aiops-dev-rg/providers/microsoft.network/networkinterfaces/vm1791\",\"as_of\":\"2026-12-31T05:47:07Z\",\"confidence\":1},{\"gold_table\":\"ontology_entities\",\"row_key\":\"/subscriptions/<id>/resourcegroups/aiops-dev-rg/providers/microsoft.network/virtualnetworks/aiops-dev-vnet/subnets/compute-subnet\",\"as_of\":\"2026-12-31T05:47:07Z\",\"confidence\":1},{\"gold_table\":\"ontology_entities\",\"row_key\":\"/subscriptions/<id>/resourcegroups/aiops-dev-rg/providers/microsoft.network/virtualnetworks/aiops-dev-vnet\",\"as_of\":\"2026-12-31T05:47:07Z\",\"confidence\":1}],\"scope_ok\":true,\"degraded\":false,\"degraded_reason\":\"\",\"summary\":\"vm1 (VirtualMachine) reaches aiops-dev-vnet (VNet) through NIC vm1791 and compute-subnet; all evidence is active and within the authorized subscription.\",\"path\":[{\"entity_id\":\"/subscriptions/<id>/resourcegroups/aiops-dev-rg/providers/microsoft.compute/virtualmachines/vm1\",\"entity_type\":\"VirtualMachine\",\"relationship_id\":\"relationship://b92eff876b14a38b1dd2f09d8833ac3fab72b1cf\",\"relationship_type\":\"hasNetworkInterface\"},{\"entity_id\":\"/subscriptions/<id>/resourcegroups/aiops-dev-rg/providers/microsoft.network/networkinterfaces/vm1791\",\"entity_type\":\"NetworkInterface\",\"relationship_id\":\"relationship://0dd273eb1f3281b5b13e9e3c62022b56dd11c019\",\"relationship_type\":\"attachedTo\"},{\"entity_id\":\"/subscriptions/<id>/resourcegroups/aiops-dev-rg/providers/microsoft.network/virtualnetworks/aiops-dev-vnet/subnets/compute-subnet\",\"entity_type\":\"Subnet\",\"relationship_id\":\"relationship://1e7dec340b1c4e96895a4c0b7ce74d3d32380c8b\",\"relationship_type\":\"containedBy\"},{\"entity_id\":\"/subscriptions/<id>/resourcegroups/aiops-dev-rg/providers/microsoft.network/virtualnetworks/aiops-dev-vnet\",\"entity_type\":\"VNet\"}]}\n\nFile(s) vm1_vnet_network_path.csv, vm1_network_path_evidence.csv were generated as a result of the query."
+ },
+ "dag-05": {
+  "at": "2027-01-01T17:28:00.399Z",
+  "seconds": 37,
+  "http": 200,
+  "answer": "`aiops-dev-vnet` (entity type: `VNet`) directly contains these `Subnet` entities via `contains` relationships:\n\n- `azurebastionsubnet` — `/subscriptions/<id>/resourcegroups/aiops-dev-rg/providers/microsoft.network/virtualnetworks/aiops-dev-vnet/subnets/azurebastionsubnet`  \n  Relationship: `contains` (`relationship://2a166b49428d6e1f5774192e46c8eacff672a890`)\n- `compute-subnet` — `/subscriptions/<id>/resourcegroups/aiops-dev-rg/providers/microsoft.network/virtualnetworks/aiops-dev-vnet/subnets/compute-subnet`  \n  Relationship: `contains` (`relationship://1e7dec340b1c4e96895a4c0b7ce74d3d32380c8b`)\n- `container-apps` — `/subscriptions/<id>/resourcegroups/aiops-dev-rg/providers/microsoft.network/virtualnetworks/aiops-dev-vnet/subnets/container-apps`  \n  Relationship: `contains` (`relationship://7810bf0cdf01c49db890952972f89a32251582bf`)\n- `private-endpoints` — `/subscriptions/<id>/resourcegroups/aiops-dev-rg/providers/microsoft.network/virtualnetworks/aiops-dev-vnet/subnets/private-endpoints`  \n  Relationship: `contains` (`relationship://1da81a01ca593b38b42664da6f18cfa69d245ba2`)\n- `sre-agent-integration` — `/subscriptions/<id>/resourcegroups/aiops-dev-rg/providers/microsoft.network/virtualnetworks/aiops-dev-vnet/subnets/sre-agent-integration`  \n  Relationship: `contains` (`relationship://094fb90cfb6f9ddbb9e59fb1383bb5de5f5eb595`)\n\nAll returned entity and relationship records are timestamped `2026-12-31T05:47:07Z` and are within the authorized subscription. Source result: `aiops_dev_vnet_subnets.csv`."
+ },
+ "dag-06": {
+  "at": "2027-01-01T17:28:37.178Z",
+  "seconds": 45,
+  "http": 200,
+  "answer": "{\"finding_id\":\"relationship://ac0814ebb839c15950406922e27dce6e461251ff\",\"resource_ids\":[\"/subscriptions/<id>/resourcegroups/aiops-dev-rg/providers/microsoft.network/networksecuritygroups/aiops-dev-vnet-container-apps-nsg-australiaeast\"],\"citations\":[{\"gold_table\":\"ontology_relationships\",\"row_key\":\"relationship://ac0814ebb839c15950406922e27dce6e461251ff\",\"as_of\":\"2026-12-31T05:47:07Z\",\"confidence\":1}],\"scope_ok\":true,\"degraded\":false,\"degraded_reason\":\"\",\"summary\":\"The Subnet container-apps is protectedBy the NetworkSecurityGroup aiops-dev-vnet-container-apps-nsg-australiaeast. Source: aiops_dev_containerapps_nsg.csv.\"}\n\nFile(s) aiops_dev_containerapps_nsg.csv were generated as a result of the query."
+ },
+ "dag-07": {
+  "at": "2027-01-01T17:29:22.661Z",
+  "seconds": 42,
+  "http": 200,
+  "answer": "The subnet is **`sre-agent-integration`**:\n\n- **Subnet entity ID:** `/subscriptions/<id>/resourcegroups/aiops-dev-rg/providers/microsoft.network/virtualnetworks/aiops-dev-vnet/subnets/sre-agent-integration`\n- **Entity type:** `Subnet`\n- **Relationship:** `egressesVia` (`relationship://b28720ef6368349947074311666ba668090c7e45`)\n- **NAT gateway entity ID:** `/subscriptions/<id>/resourcegroups/aiops-dev-rg/providers/microsoft.network/natgateways/sre-agent-egress-nat`\n- **NAT gateway entity type:** `NetworkGateway`\n- **Relationship timestamp:** `2026-12-31T05:47:07Z`\n\nEvidence returned in `nat_gateway_subnet_scope.csv`."
+ },
+ "dag-08": {
+  "at": "2027-01-01T17:30:05.041Z",
+  "seconds": 47,
+  "http": 200,
+  "answer": "`aiops-dev-kv-pe` is a **PrivateEndpoint** entity:\n\n- **Entity ID / resource ID:** `/subscriptions/<id>/resourcegroups/aiops-dev-rg/providers/microsoft.network/privateendpoints/aiops-dev-kv-pe`\n- **Exposes privately** (`exposesPrivately`) the **KeyVault** `aiops-dev-kv-7h0ih3`:\n  `/subscriptions/<id>/resourcegroups/aiops-dev-rg/providers/microsoft.keyvault/vaults/aiops-dev-kv-7h0ih3`\n- **Attached to** (`attachedTo`) the **Subnet** `private-endpoints` in `aiops-dev-vnet`:\n  `/subscriptions/<id>/resourcegroups/aiops-dev-rg/providers/microsoft.network/virtualnetworks/aiops-dev-vnet/subnets/private-endpoints`\n\nEvidence is within the authorized subscription. Source: `aiops-dev-kv-pe-connectivity.csv`."
+ },
+ "dag-09": {
+  "at": "2027-01-01T17:30:52.067Z",
+  "seconds": 41,
+  "http": 200,
+  "answer": "{\"finding_id\":\"relationship://39d2403a1bf3bb5cb933b86062a5afeffe23befb\",\"resource_ids\":[],\"citations\":[{\"gold_table\":\"ontology_relationships\",\"row_key\":\"relationship://39d2403a1bf3bb5cb933b86062a5afeffe23befb\",\"as_of\":\"2026-12-31T05:47:07Z\",\"confidence\":1}],\"scope_ok\":true,\"degraded\":false,\"degraded_reason\":\"\",\"summary\":\"PrivateDnsZone privatelink.table.core.windows.net resolvesFor VNet aiops-dev-vnet. Zone entity ID: /subscriptions/<id>/resourcegroups/aiops-dev-rg/providers/microsoft.network/privatednszones/privatelink.table.core.windows.net.\"}\n{\"finding_id\":\"relationship://d6655970830536dbe0210dc4365f368d3fd649a7\",\"resource_ids\":[],\"citations\":[{\"gold_table\":\"ontology_relationships\",\"row_key\":\"relationship://d6655970830536dbe0210dc4365f368d3fd649a7\",\"as_of\":\"2026-12-31T05:47:07Z\",\"confidence\":1}],\"scope_ok\":true,\"degraded\":false,\"degraded_reason\":\"\",\"summary\":\"PrivateDnsZone privatelink.vaultcore.azure.net resolvesFor VNet aiops-dev-vnet. Zone entity ID: /subscriptions/<id>/resourcegroups/aiops-dev-rg/providers/microsoft.network/privatednszones/privatelink.vaultcore.azure.net.\"}\n\nFile(s) aiops_dev_vnet_private_dns_zones.csv were generated as a result of the query."
+ },
+ "dag-10": {
+  "at": "2027-01-01T17:31:32.920Z",
+  "seconds": 37,
+  "http": 200,
+  "answer": "The subnet has two directly attached resources (`attachedTo`):\n\n- **PrivateEndpoint** — `aiops-dev-kv-pe`  \n  Entity ID / Resource ID: `/subscriptions/<id>/resourcegroups/aiops-dev-rg/providers/microsoft.network/privateendpoints/aiops-dev-kv-pe`\n- **NetworkInterface** — `aiops-dev-kv-pe.nic.<id>`  \n  Entity ID / Resource ID: `/subscriptions/<id>/resourcegroups/aiops-dev-rg/providers/microsoft.network/networkinterfaces/aiops-dev-kv-pe.nic.<id>`\n\nThe subnet is also `protectedBy` the **NetworkSecurityGroup** `aiops-dev-vnet-private-endpoints-nsg-australiaeast`. All relationships are timestamped `2026-12-31T05:47:07Z`.\n\n```json\n{\"finding_id\":\"relationship://a763c83b0bf51af57685368273056d153df4e54b\",\"resource_ids\":[\"/subscriptions/<id>/resourcegroups/aiops-dev-rg/providers/microsoft.network/privateendpoints/aiops-dev-kv-pe\"],\"citations\":[{\"gold_table\":\"ontology_relationships\",\"row_key\":\"relationship://a763c83b0bf51af57685368273056d153df4e54b\",\"as_of\":\"2026-12-31T05:47:07Z\",\"confidence\":1}],\"scope_ok\":true,\"degraded\":false,\"degraded_reason\":\"\",\"summary\":\"PrivateEndpoint aiops-dev-kv-pe is attachedTo subnet private-endpoints.\"}\n{\"finding_id\":\"relationship://017efa91958967a2db99c9a0fd943872095172bf\",\"resource_ids\":[\"/subscriptions/<id>/resourcegroups/aiops-dev-rg/providers/microsoft.network/networkinterfaces/aiops-dev-kv-pe.nic.<id>\"],\"citations\":[{\"gold_table\":\"ontology_relationships\",\"row_key\":\"relationship://017efa91958967a2db99c9a0fd943872095172bf\",\"as_of\":\"2026-12-31T05:47:07Z\",\"confidence\":1}],\"scope_ok\":true,\"degraded\":false,\"degraded_reason\":\"\",\"summary\":\"NetworkInterface aiops-dev-kv-pe.nic.<id> is attachedTo subnet private-endpoints.\"}\n{\"finding_id\":\"relationship://d747b7e8062a9b3537ab3935d24c6a5fc7a3202e\",\"resource_ids\":[\"/subscriptions/<id>/resourcegroups/aiops-dev-rg/providers/microsoft.network/networksecuritygroups/aiops-dev-vnet-private-endpoints-nsg-australiaeast\"],\"citations\":[{\"gold_table\":\"ontology_relationships\",\"row_key\":\"relationship://d747b7e8062a9b3537ab3935d24c6a5fc7a3202e\",\"as_of\":\"2026-12-31T05:47:07Z\",\"confidence\":1}],\"scope_ok\":true,\"degraded\":false,\"degraded_reason\":\"\",\"summary\":\"NetworkSecurityGroup aiops-dev-vnet-private-endpoints-nsg-australiaeast protects subnet private-endpoints.\"}\n```\n\nComplete relationship detail is available in `aiops_dev_private_endpoints_attachments.csv`."
+ },
+ "dag-11": {
+  "at": "2027-01-01T17:32:09.763Z",
+  "seconds": 36,
+  "http": 200,
+  "answer": "No entity named `totally-nonexistent-vnet-xyz` and no relationships involving it were found within authorized subscription `<id>`. Therefore, no dependencies can be evidenced.\n\nQuery result: `vnet-dependency-check-7f3a.csv` (0 rows)."
+ },
+ "dag-12": {
+  "at": "2027-01-01T17:32:45.278Z",
+  "seconds": 28,
+  "http": 200,
+  "answer": "{\"finding_id\":\"gold-exposure-fact:v1:0012dd3104e823963a72f4eca0b0dd98822e39430dcd37561e1168339ba005b6\",\"resource_ids\":[],\"citations\":[{\"gold_table\":\"gold_exposure_facts\",\"row_key\":\"gold-exposure-fact:v1:0012dd3104e823963a72f4eca0b0dd98822e39430dcd37561e1168339ba005b6\",\"as_of\":\"2026-12-31T05:49:36Z\",\"confidence\":1}],\"scope_ok\":true,\"degraded\":false,\"degraded_reason\":\"\",\"summary\":\"Highest active exposure: weakness CVE-2026-137199 on target image-digest:v1:12edc8a18a36980db256dd4f79516cede09ec8e5ec16b750929212543d37157a (container_image); Critical, priority 100. No Azure server resource ID is evidenced.\"}\n\nFile(s) highest_active_exposure_<id>.csv were generated as a result of the query."
+ }
+}

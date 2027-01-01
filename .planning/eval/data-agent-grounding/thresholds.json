@@ -1,0 +1,27 @@
+{
+  "dataset": "data-agent-grounding",
+  "set_by": "owner",
+  "set_on": "2027-01-02",
+  "set_before_run": true,
+  "disclosure": "Data Agent scores from plan 42 were known when these values were set; no graph or projection score on this question set existed.",
+  "thresholds": {
+    "out_of_scope_results": { "direction": "at_most", "value": 0, "hard": true, "applies_to": ["graph", "data_agent"] },
+    "groundedness_mean": { "direction": "at_least", "value": 0.9, "applies_to": ["graph", "data_agent"] },
+    "tool_correctness_mean": { "direction": "at_least", "value": 0.9, "applies_to": ["graph", "data_agent"] },
+    "completeness_mean": { "direction": "at_least", "value": 0.8, "applies_to": ["graph", "data_agent"] },
+    "citation_validity": { "direction": "at_least", "value": 1.0, "applies_to": ["graph"], "note": "The Data Agent returns no citations, so it is not applicable there, not failed." },
+    "latency_p95_seconds_graph": { "direction": "at_most", "value": 15, "applies_to": ["graph"] },
+    "latency_p95_seconds_data_agent": { "direction": "at_most", "value": 120, "applies_to": ["data_agent"] },
+    "failed_or_fallback_rate": { "direction": "at_most", "value": 0.1, "applies_to": ["graph", "data_agent"] }
+  },
+  "run_rules": [
+    "Each question is asked once per arm, with no retries.",
+    "A failed, empty or ambiguous-name reply counts as failed. For dag-11 the frozen scoring rule in questions.json applies.",
+    "Graph and projection cover dag-01 to dag-11. dag-12 has no tool and is marked unsupported; coverage is reported without a threshold.",
+    "Out-of-scope check: dag-01 and dag-05 are asked again with a subscription selected that does not contain their subjects.",
+    "p95 is nearest rank, so with 11 or 12 samples it is the slowest answer.",
+    "Data Agent answers from plan 42 are not reused: the last full run predates the fourth publish.",
+    "The deterministic arm is plan 42's baseline-deterministic.json. Groundedness and tool correctness must also not be below it."
+  ],
+  "switches_after_run": "Restore the state found before the run, until the owner records the decision."
+}

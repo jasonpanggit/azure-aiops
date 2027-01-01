@@ -71,7 +71,17 @@ are in `03.8-42-SUMMARY.md`.
 - Checked in the deployed app under the owner's sign-in: the Data Agent card is full width and linked from the section
   nav, the setting text is the final wording, and the `vm1` path question was answered correctly in 111 s (one run,
   slower than the earlier 70 s; server-side request time 109.5 s).
-- Next plan is `03.8-43-PLAN.md`, in a new session.
+
+**Plan 43 state (2027-01-02): done.** The owner set thresholds before the run, accepted the scores, and **enabled both**
+the Data Agent (passed) and the native graph (failed six of seven thresholds; owner override). Both switches are on in
+dev, as before; nothing was published or deployed. Detail and limits are in `03.8-43-SUMMARY.md`.
+- Next, in a new session (owner, 2027-01-02), in this order: **(1) make the Data Agent and graph model accurate;
+  (2) build a semantic model of Azure resource relationships for the ontology, replacing hand-coded links (draft
+  `03.8-44-PLAN.md` is the discovery input); (3) explore other Fabric features** (Fabric IQ items, Real-Time
+  Intelligence and others). Start from the graph gaps. See "Scope direction" in `03.8-CONTEXT.md`. Then one session
+  per plan.
+- Before Phase 03.8 closes: the 2026-12-31 review-warnings and telemetry todo. Graph gaps are in
+  `todos/pending/2027-01-02-native-graph-gaps.md`.
 
 For plan 42:
 - "What does vm1 depend on?" answered correctly once (NIC `vm1791`) and wrongly once
