@@ -73,6 +73,14 @@ are in `03.8-42-SUMMARY.md`.
   slower than the earlier 70 s; server-side request time 109.5 s).
 - Next plan is `03.8-43-PLAN.md`, in a new session.
 
+**Plan 43 state (2027-01-02): Task 1 done, Task 2 not started.** The owner set the thresholds before any run
+(`.planning/eval/data-agent-grounding/thresholds.json`, commit `94639d85b`). No arm has run and nothing was changed.
+- Waiting: tenant automation paused the Fabric capacity at 00:36 local time; the owner chose to wait, not resume.
+  While it is paused, enterprise settings cannot be read.
+- Next, once the capacity is Active: sign in to dev, confirm the switches, run graph (MCP) and Data Agent (all 12
+  again) with no change, then projection with native graph grounding off and back on (authorized by the owner for this
+  run), and the out-of-scope check.
+
 For plan 42:
 - "What does vm1 depend on?" answered correctly once (NIC `vm1791`) and wrongly once
   (no dependency). `vm1` is both an Azure VM and an Arc machine.
