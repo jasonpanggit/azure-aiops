@@ -11,6 +11,11 @@
     "errors": 0,
     "latency_seconds": { "min": 32, "median": 45.5, "max": 87 }
   },
+  "retest_after_type_name_fix": {
+    "published": "2027-01-01, path paragraph now says to list the stored entity_type values first",
+    "dag_04_runs": { "asked": 3, "correct": 3, "seconds": [70, 68, 74] },
+    "others": "Not asked again (owner decision); their results below are from before this change."
+  },
   "results": [
     { "id": "dag-01", "seconds": 34, "groundedness": 1, "completeness": 1, "tool_correctness": 1,
       "answer": "Two entities named vm1. The VirtualMachine uses NetworkInterface vm1791 and is member_of an Application." },
