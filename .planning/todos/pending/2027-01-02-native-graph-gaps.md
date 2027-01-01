@@ -13,3 +13,11 @@ The native graph is on in dev by owner decision although it failed the plan 43 t
 - A neighbourhood is one link, so a network path is not reached.
 - The first calls after a capacity resume took 30 to 37 seconds; one timed out.
 - The projection fallback returned no relationships for any of the 11 questions. The cause was not investigated.
+
+Causes found while planning (2027-01-02), fixed by `03.8-45-PLAN.md`:
+
+- The API queries the graph of `Operational_Context_Ontology_v2`, which has no refresh on record; the publication job
+  refreshes the `NewExperience` graph instead.
+- Queries follow one link, and `network/subnet` is matched as a literal name.
+- The projection answers "dependencies" with application topology only (review WR-01).
+- The first call on an Active capacity took 61 s and 77 s against a 30 s timeout.

@@ -933,14 +933,16 @@ The [delivery reconciliation](phases/03.7-fabric-publication-decoupling-and-quer
 **Goal:** Convert the existing Fabric IQ-ready ontology, Data Agent items, and governed specialist tools into measured native Fabric IQ consumption for topology/blast-radius and policy context, while preserving inventory authority and deterministic fallback.
 **Requirements:** FIQ-01, FIQ-02, FIQ-03, FIQ-04
 **Depends on:** Phase 03.7, Phase 11, Phase 13
-**Plans:** 03.8-01 and 03.8-15 are executed (offline only). The other 37 were replaced by slices S1-S5 and [archived](archive/unexecuted/03.8-02-39-DISPOSITION.md) on 2026-12-31. The remaining slices are 03.8-40 (S2 finish), 03.8-41 (S4), 03.8-42 (S3) and 03.8-43 (S5), in that order. 03.8-40 is done: the native graph is on in dev ([summary](phases/03.8-native-fabric-iq-adoption/03.8-40-SUMMARY.md)); its review warnings and the missing telemetry export are a [follow-up](todos/pending/2026-12-31-fabric-iq-review-warnings-and-telemetry.md) due before this phase closes. 03.8-41, 03.8-42 and 03.8-43 are done: on 2027-01-02 the owner enabled the Data Agent (its thresholds passed) and the native graph (its thresholds failed; owner override) in dev ([summary](phases/03.8-native-fabric-iq-adoption/03.8-43-SUMMARY.md)). 03.8-44 is a draft. No VERIFICATION file exists; the phase is not accepted.
+**Plans:** 03.8-01 and 03.8-15 are executed (offline only). The other 37 were replaced by slices S1-S5 and [archived](archive/unexecuted/03.8-02-39-DISPOSITION.md) on 2026-12-31. The remaining slices are 03.8-40 (S2 finish), 03.8-41 (S4), 03.8-42 (S3) and 03.8-43 (S5), in that order. 03.8-40 is done: the native graph is on in dev ([summary](phases/03.8-native-fabric-iq-adoption/03.8-40-SUMMARY.md)); its review warnings and the missing telemetry export are a [follow-up](todos/pending/2026-12-31-fabric-iq-review-warnings-and-telemetry.md) due before this phase closes. 03.8-41, 03.8-42 and 03.8-43 are done: on 2027-01-02 the owner enabled the Data Agent (its thresholds passed) and the native graph (its thresholds failed; owner override) in dev ([summary](phases/03.8-native-fabric-iq-adoption/03.8-43-SUMMARY.md)). Step 1 of the owner's order is planned: 03.8-45 (graph accuracy), then 03.8-46 (Data Agent accuracy). 03.8-44 is a draft for step 2. No VERIFICATION file exists; the phase is not accepted.
 - [x] 03.8-01-PLAN.md
 - [x] 03.8-15-PLAN.md
 - [x] 03.8-40-PLAN.md
 - [x] 03.8-41-PLAN.md
 - [x] 03.8-42-PLAN.md
 - [x] 03.8-43-PLAN.md
-- [ ] 03.8-44-PLAN.md (draft, added 2027-01-01 at the owner's request: relationships for all Azure resource types)
+- [ ] 03.8-45-PLAN.md (step 1: native graph accuracy)
+- [ ] 03.8-46-PLAN.md (step 1: Data Agent accuracy)
+- [ ] 03.8-44-PLAN.md (draft for step 2, added 2027-01-01 at the owner's request: relationships for all Azure resource types)
 
 **Dev closure decision (owner, 2026-12-31):** close for dev with the native graph and the Data Agent under user sign-in, measured, with switches on the Settings page. The observation windows, two-reviewer adjudication and the final gate stay unmet. This supersedes the final-gate and per-plan approval wording below for dev slices that change no cloud infrastructure; every live step still needs the owner's explicit authorization.
 
