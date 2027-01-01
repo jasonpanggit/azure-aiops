@@ -54,20 +54,21 @@ per plan. Dev: API `aiops-dev-api--0000040` (`sha256:6b91b29a…`), web
 recognised type; the owner requires all Azure resources. Draft in `03.8-44-PLAN.md`, to be planned and run in its own
 session.
 
-**Plan 42 state (2027-01-01): measured, not closed. Task 3 waits for the owner to approve a publish by name.**
+**Plan 42 state (2027-01-01): tuned and published, rerun pending, not closed.**
 - Measured on the frozen 12 questions (means; scored by the coding agent, owner review pending): Data Agent
   groundedness 0.82, completeness 0.79, tool correctness 0.75; Copilot with Fabric IQ off 0.08 on all three.
   Files in `.planning/eval/data-agent-grounding/`. Fabric IQ enrichment was restored (settings revision 15).
 - Question 12's expected answer was corrected before it was asked (it came from an old generation); the owner
   has not confirmed the corrected one.
-- The published agent selects only the two ontology tables, with no data source instructions or examples; the
-  eight-table definition in the code was never published.
-- Waiting: "Add relationship guidance to the AI Ops Data Agent" (dev). Implemented and reviewed (`747e1f3ef`,
-  `03.8-REVIEW.md`), **not staged or published**. If approved: run `scripts/configure-gold-grounding-agent.py`
-  with `--relationship-guidance --save-previous <new-file>`, check the draft, run again with `--publish` and
-  another new file, confirm the description is still empty, rerun the 12 questions, then write the summary.
-  The script has no Azure CLI sign-in mode; supply that credential at run time. Revert:
-  `--restore <first-saved-file> --publish`. If declined, write the summary with the current result.
+- Before the publish, the agent selected only the two ontology tables, with no data source instructions or
+  examples; the eight-table definition in the code was never published.
+- **Published 2027-01-01 (owner approved by name):** "Add relationship guidance to the AI Ops Data Agent". Read back:
+  instructions and example query match the reviewed text, other instructions and tables unchanged, description
+  empty. Fabric rewrites the example file's `$schema`; the script now ignores it (`696b794d5`, reviewed).
+- **Not run:** the 12-question rerun, which needs the owner signed in to the dev web app. Then record before and
+  after, and write `03.8-42-SUMMARY.md`.
+- Revert: the first saved definition (`data-agent-revert-1.json`, in the plan-42 session's files, not in the repo)
+  with `--restore <file> --publish`; the script has no Azure CLI sign-in mode, so supply that credential at run time.
 
 For plan 42:
 - "What does vm1 depend on?" answered correctly once (NIC `vm1791`) and wrongly once
