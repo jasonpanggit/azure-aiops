@@ -1,7 +1,6 @@
 "use client";
 
 import { type FormEvent, type KeyboardEvent, useEffect, useRef, useState } from "react";
-import { MarkdownLite } from "@/components/ui/MarkdownLite";
 import {
   DataAgentDelegationCheck,
   isDataAgentDelegationConfigured,
@@ -223,13 +222,39 @@ function finding(line: string): Finding | null {
   };
 }
 
-const ARM_ID_PREFIX = /\/subscriptions\/[^/\s`]+\/resourceGroups\/[^/\s`]+\/providers\/[^/\s`]+\//gi;
+const ARM_ID_PREFIX = /\/subscriptions\/[^/\s`]+\/resourceGroups\/([^/\s`]+)\/providers\/[^/\s`]+\//gi;
+const SUBSCRIPTION_ID = /\/subscriptions\/([^/\s`]+)/gi;
+const INLINE_MARKUP = /(\*\*[^*\n]+\*\*|`[^`\n]+`)/;
 const FILE_NOTICE = /^File\(s\) .+ (?:was|were) generated as a result of the query\.?$/;
 const OMITTED_OUTPUT = "Non-text Data Agent output was omitted.";
 
+/** Drops the subscription and provider from resource IDs, unless that could confuse two subscriptions. */
+function shortenResourceIds(text: string): string {
+  const subscriptions = new Set(Array.from(text.matchAll(SUBSCRIPTION_ID), (match) => match[1].toLowerCase()));
+  return subscriptions.size === 1 ? text.replace(ARM_ID_PREFIX, "…/$1/") : text;
+}
+
+/**
+ * The text exactly as given, keeping its lines, with only bold and inline code applied.
+ * Full markdown rendering would eat wildcards and join lines in operational answers.
+ */
+function AnswerText({ text }: { text: string }) {
+  return (
+    <div className="data-agent-text">
+      {text.split(INLINE_MARKUP).map((part, index) => {
+        // Splitting on a capture group puts the marked-up runs at the odd positions.
+        if (index % 2 === 0) return part;
+        return part.startsWith("`")
+          ? <code key={index} className="markdown-lite-code">{part.slice(1, -1)}</code>
+          : <strong key={index}>{part.slice(2, -2)}</strong>;
+      })}
+    </div>
+  );
+}
+
 /**
  * The agent answers with one JSON finding per line or with markdown-like prose.
- * Long resource IDs are shortened for reading; the text as returned stays under Details.
+ * Long resource IDs in prose are shortened for reading; the text as returned stays under Details.
  */
 function DataAgentAnswerView({ answer }: { answer: Answered }) {
   const findings: Finding[] = [];
@@ -242,8 +267,9 @@ function DataAgentAnswerView({ answer }: { answer: Answered }) {
     else prose.push(line);
   }
   const returned = prose.join("\n").trim();
-  const text = returned.replace(ARM_ID_PREFIX, "…/");
-  const changed = text !== answer.text.trim() && findings.length === 0;
+  // Findings are shown as fields rather than as returned, so their prose is left whole.
+  const text = findings.length ? returned : shortenResourceIds(returned);
+  const changed = findings.length === 0 && (text !== answer.text.trim() || INLINE_MARKUP.test(text));
 
   return (
     <section className="data-agent-answer" aria-labelledby="data-agent-answer-heading">
@@ -260,12 +286,12 @@ function DataAgentAnswerView({ answer }: { answer: Answered }) {
           {item.limited && <p className="data-agent-caveat">Limited answer: {item.limited}</p>}
         </div>
       ))}
-      {text && <MarkdownLite text={text} />}
+      {text && <AnswerText text={text} />}
       {(notices.length > 0 || changed) && (
         <details>
           <summary>Details</summary>
           {notices.map((notice, index) => <p key={index} className="data-agent-meta">{notice}</p>)}
-          {changed && <pre tabIndex={0} aria-label="Answer as returned">{answer.text}</pre>}
+          {changed && <pre role="region" tabIndex={0} aria-label="Answer as returned">{answer.text}</pre>}
         </details>
       )}
     </section>

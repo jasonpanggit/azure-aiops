@@ -424,13 +424,28 @@ describe("Data Agent delegation diagnostic", () => {
       mocks.fetch.mockResolvedValue(result);
       renderDiagnostic();
       ask();
-      expect(await screen.findByText("…/virtualNetworks/net/subnets/app")).toBeInTheDocument();
+      expect(await screen.findByText("…/rg/virtualNetworks/net/subnets/app")).toBeInTheDocument();
       expect(screen.getByText(warning)).toBeInTheDocument();
       const details = screen.getByText("Details").closest("details")!;
       expect(details).not.toHaveAttribute("open");
       expect(details).toHaveTextContent("path.csv");
       expect(details).toHaveTextContent("Non-text Data Agent output was omitted.");
       expect(details.querySelector("pre")!.textContent).toBe(text);
+    });
+
+    it("keeps wildcards, lines and IDs from two subscriptions as returned", async () => {
+      const vm = (subscription: string) =>
+        `/subscriptions/${subscription}/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/vm1`;
+      const text = `allows * to * on *.contoso.com and *.fabrikam.com\n${vm("one")}\n${vm("two")}`;
+      const result = new Response(
+        JSON.stringify({ data: { answer: text, source: "Fabric Data Agent" }, warnings: [warning] }),
+      );
+      Object.defineProperty(result, "url", { value: queryEndpoint });
+      mocks.fetch.mockResolvedValue(result);
+      renderDiagnostic();
+      ask();
+      await screen.findByText(warning);
+      expect(document.querySelector(".data-agent-text")!.textContent).toBe(text);
     });
 
     it("cannot send a blank question", () => {

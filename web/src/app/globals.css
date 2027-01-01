@@ -12080,7 +12080,6 @@ body.topology-fullscreen-open {
 .data-agent textarea {
   box-sizing: border-box;
   width: 100%;
-  max-width: 80ch;
   padding: 10px;
   color: var(--color-text);
   background: var(--color-surface);
@@ -12104,8 +12103,9 @@ body.topology-fullscreen-open {
   margin: 0 0 8px;
 }
 
-.data-agent-status:empty {
-  display: none;
+/* Hiding the empty live region would stop screen readers announcing its first message. */
+.data-agent .data-agent-status:empty {
+  margin: 0;
 }
 
 .data-agent-status,
@@ -12120,7 +12120,6 @@ body.topology-fullscreen-open {
 }
 
 .data-agent-answer {
-  max-width: 80ch;
   margin-top: 16px;
   padding-top: 16px;
   border-top: 1px solid var(--color-border);
@@ -12131,10 +12130,10 @@ body.topology-fullscreen-open {
   margin: 0 0 4px;
 }
 
-.data-agent-answer .markdown-lite {
+.data-agent-text {
   margin: 12px 0;
-  padding: 0;
-  border: 0;
+  line-height: 1.55;
+  white-space: pre-wrap;
 }
 
 .data-agent .data-agent-caveat {
