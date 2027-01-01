@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from pathlib import Path
 
@@ -20,7 +21,12 @@ from fabric.fabric_client import FabricClient
 from fabric.gold_grounding_definition import (
     GOLD_GROUNDING_FEW_SHOTS,
     GOLD_GROUNDING_TABLES,
+    add_exposure_tables,
+    add_path_tracing,
+    add_relationship_guidance,
     build_gold_grounding_definition,
+    published_description,
+    restore_definition,
 )
 from fabric.lakehouse_manager import LakehouseManager
 
@@ -39,7 +45,47 @@ def main() -> int:
         action="store_true",
         help="Publish only after the staged definition has been reviewed.",
     )
+    # No default: a bare --publish must not replace the live agent.
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument(
+        "--full-definition",
+        action="store_true",
+        help="Replace the agent with the repository's full Gold definition.",
+    )
+    mode.add_argument(
+        "--relationship-guidance",
+        action="store_true",
+        help="Add only the relationship guidance to the live definition.",
+    )
+    mode.add_argument(
+        "--exposure-tables",
+        action="store_true",
+        help="Add the two exposure tables to the guided two-table definition.",
+    )
+    mode.add_argument(
+        "--path-tracing",
+        action="store_true",
+        help="Add path guidance and one path example to the definition.",
+    )
+    mode.add_argument(
+        "--restore",
+        type=Path,
+        help="Return to what was published in a --save-previous file.",
+    )
+    parser.add_argument(
+        "--save-previous",
+        type=Path,
+        help="Write the live definition here before changing it (required "
+        "with --relationship-guidance).",
+    )
     args = parser.parse_args()
+    changing_published = (
+        args.relationship_guidance or args.exposure_tables or args.path_tracing
+    )
+    if changing_published and not args.save_previous:
+        parser.error("this change requires --save-previous")
+    if args.save_previous and args.save_previous.exists():
+        parser.error(f"{args.save_previous} already exists; it is a revert point")
 
     config_path = Path(args.fabric_config)
     if not config_path.exists():
@@ -96,23 +142,49 @@ def main() -> int:
 
     agent_id = str(item["id"])
     existing_definition = manager.get_definition(agent_id)
-    definition = hydrate_data_agent_table_selection(
-        definition,
-        existing_definition,
-        GOLD_GROUNDING_TABLES,
-    )
+    description = DESCRIPTION
+    if args.restore:
+        saved = json.loads(args.restore.read_text())
+        definition = restore_definition(saved)
+        description = published_description(saved)
+    elif args.relationship_guidance:
+        definition = add_relationship_guidance(existing_definition)
+        description = published_description(existing_definition)
+    elif args.exposure_tables:
+        definition = add_exposure_tables(existing_definition)
+        description = published_description(existing_definition)
+    elif args.path_tracing:
+        definition = add_path_tracing(existing_definition)
+        description = published_description(existing_definition)
+    else:
+        definition = hydrate_data_agent_table_selection(
+            definition,
+            existing_definition,
+            GOLD_GROUNDING_TABLES,
+        )
+    if args.save_previous:
+        args.save_previous.write_text(json.dumps(existing_definition, indent=1))
     manager.update_definition(
         agent_id,
         definition,
         existing_definition=existing_definition,
     )
     print(f"Data Agent updated: id={agent_id} displayName={display_name}")
-    print(f"Selected tables: {', '.join(GOLD_GROUNDING_TABLES)}")
-    print(f"Few-shot queries: {len(GOLD_GROUNDING_FEW_SHOTS)}")
+    if args.restore:
+        print(f"Restored the draft from {args.restore}")
+    elif args.relationship_guidance:
+        print("Added relationship guidance; tables and instructions unchanged.")
+    elif args.exposure_tables:
+        print("Added the exposure tables and their guidance.")
+    elif args.path_tracing:
+        print("Added path guidance and one example; tables unchanged.")
+    else:
+        print(f"Selected tables: {', '.join(GOLD_GROUNDING_TABLES)}")
+        print(f"Few-shot queries: {len(GOLD_GROUNDING_FEW_SHOTS)}")
     if args.publish:
         manager.publish(
             agent_id,
-            published_description=DESCRIPTION,
+            published_description=description,
         )
         print("Published reviewed Data Agent definition.")
     else:

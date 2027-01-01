@@ -50,6 +50,25 @@ user sign-in) are done and on in dev; see their summaries. Next is `03.8-42-PLAN
 per plan. Dev: API `aiops-dev-api--0000040` (`sha256:6b91b29a…`), web
 `aiops-dev-web--0000042` (`sha256:0541e67b…`); the main checkout's tfvars digests match.
 
+**Plan 44 added (owner, 2027-01-01):** relationships are hand-written per type and only 38 of 151 dev resources have a
+recognised type; the owner requires all Azure resources. Draft in `03.8-44-PLAN.md`, to be planned and run in its own
+session.
+
+**Plan 42 state (2027-01-01): done.** The owner accepted the scores and deferred the follow-ups. Detail and limits
+are in `03.8-42-SUMMARY.md`.
+- Twelve frozen questions, groundedness / completeness / tool correctness (scored by the coding agent from abridged
+  answers, strict rule): Copilot with Fabric IQ off 0.08 / 0.08 / 0.08; Data Agent before tuning 0.82 / 0.71 / 0.75;
+  latest full run 0.97 / 0.89 / 0.97, then the `vm1` path question correct 3 of 3 after the last change.
+- Four publishes to the dev Data Agent, each approved by name: relationship guidance, exposure tables, path tracing,
+  path wording. Reverts `data-agent-revert-{1,3,5,7}.json` are in the plan-42 session files, not in the repo, used
+  with `--restore <file> --publish` (the script has no Azure CLI sign-in mode; supply it at run time).
+- Question 12's expected answer was corrected before it was asked; the owner accepted it.
+- Answers take about 45 s (path questions about 70 s); the data queries are about 1 s of that.
+- Rubber-duck review of scores and warnings (2027-01-01): completeness scored strictly; WR-18 and WR-19 fixed
+  (`518463a71`); deferred items in `todos/pending/2027-01-01-data-agent-grounding-follow-ups.md`.
+- Left after the merge: web deploy from the main checkout (new Data Agent card and setting text). Next plan is
+  `03.8-43-PLAN.md`, in a new session.
+
 For plan 42:
 - "What does vm1 depend on?" answered correctly once (NIC `vm1791`) and wrongly once
   (no dependency). `vm1` is both an Azure VM and an Arc machine.

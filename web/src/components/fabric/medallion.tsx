@@ -2,6 +2,7 @@
 
 import { useMemo, useRef, useState } from "react";
 import { DataAgentDelegationDiagnostic } from "@/components/fabric/data-agent-delegation";
+import { isDataAgentDelegationConfigured } from "@/lib/data-agent-delegation";
 import { FabricFreshnessBudget } from "@/components/fabric/FabricFreshnessBudget";
 import { FabricDatasetContract } from "@/components/fabric/FabricDatasetContract";
 import { FabricRecordedEvidence } from "@/components/fabric/FabricRecordedEvidence";
@@ -134,6 +135,7 @@ function FabricMedallionPanelContent({
         <a href="#fabric-governance">Governance gaps</a>
         <a href="#fabric-ingestion">Ingestion history</a>
         <a href="#fabric-readiness">Readiness</a>
+        {isDataAgentDelegationConfigured() && <a href="#ask-data-agent">Ask the Data Agent</a>}
       </nav>
 
       <div className="metric-grid">
@@ -158,6 +160,8 @@ function FabricMedallionPanelContent({
         />
       </div>
       <p>Counts describe registered datasets, not rows or physical table inventory. Zero healthy does not mean empty; stale datasets can contain records. Gold registration counts do not establish physical absence or downstream readiness.</p>
+
+      <DataAgentDelegationDiagnostic />
 
       <section className="card" aria-label="Fabric section evidence">
         <div className="card-header"><div><h2>Reported evidence freshness</h2><p>A successful request does not prove fresh datasets or downstream readiness.</p></div></div>
@@ -213,7 +217,6 @@ function FabricMedallionPanelContent({
         </div>
         <div className="card-body">
           <FabricReadinessPanel capabilities={capabilities} />
-          <DataAgentDelegationDiagnostic />
         </div>
       </section>
     </section>
