@@ -308,10 +308,14 @@ _TARGETS = (
 )
 
 PATH_GUIDANCE = """
-To trace a path or ask how two resources are connected, use the path example.
-It follows up to three links in either direction; direct links alone never show
-that no path exists. In the relationships example, keep the x.n <= 10 limit:
-without it, finding and cost records fill the row limit and hide other links.
+To trace a path or ask how two resources are connected, use the path example
+with the target's entity_type as stored in ontology_entities. It follows up to
+three links in either direction: direct links alone never show that no path
+exists, and when it returns no rows, follow one more link before saying so. A
+path through a shared resource group, subscription or application shows only
+shared membership, so report other paths first. In the relationships example,
+keep the x.n <= 10 limit: without it, finding and cost records fill the row
+limit and hide other links.
 """.strip()
 
 PATH_FEW_SHOTS = (
