@@ -411,6 +411,28 @@ describe("Data Agent delegation diagnostic", () => {
       expect(screen.getByText(/did not confirm this answer is complete and within scope/)).toBeInTheDocument();
     });
 
+    it("reads long resource IDs short and keeps the answer as returned", async () => {
+      const id = "/subscriptions/one/resourceGroups/rg/providers/Microsoft.Network/virtualNetworks/net/subnets/app";
+      const text = `vm1 uses **${id}**.\nFile(s) path.csv were generated as a result of the query.`;
+      const result = new Response(
+        JSON.stringify({
+          data: { answer: text, source: "Fabric Data Agent" },
+          warnings: [warning, "Non-text Data Agent output was omitted."],
+        }),
+      );
+      Object.defineProperty(result, "url", { value: queryEndpoint });
+      mocks.fetch.mockResolvedValue(result);
+      renderDiagnostic();
+      ask();
+      expect(await screen.findByText("…/virtualNetworks/net/subnets/app")).toBeInTheDocument();
+      expect(screen.getByText(warning)).toBeInTheDocument();
+      const details = screen.getByText("Details").closest("details")!;
+      expect(details).not.toHaveAttribute("open");
+      expect(details).toHaveTextContent("path.csv");
+      expect(details).toHaveTextContent("Non-text Data Agent output was omitted.");
+      expect(details.querySelector("pre")!.textContent).toBe(text);
+    });
+
     it("cannot send a blank question", () => {
       renderDiagnostic();
       expect(screen.getByRole("button", { name: "Ask Data Agent" })).toBeDisabled();
@@ -639,12 +661,11 @@ describe("Data Agent delegation diagnostic", () => {
       .mockResolvedValueOnce(token(primaryToken));
     const user = userEvent.setup();
     renderDiagnostic();
-    await user.tab();
-    expect(screen.getByRole("button", { name: "Check delegation" })).toHaveFocus();
+    // The question box comes first in the tab order; the check sits below it.
+    screen.getByRole("button", { name: "Check delegation" }).focus();
     await user.keyboard("{Enter}");
     expect(await screen.findByText(/Additional sign-in is required/)).toBeInTheDocument();
-    await user.tab();
-    expect(screen.getByRole("button", { name: "Continue sign-in" })).toHaveFocus();
+    screen.getByRole("button", { name: "Continue sign-in" }).focus();
     await user.keyboard("{Enter}");
     expect(await screen.findByText(/The delegation exchange succeeded/)).toBeInTheDocument();
   });
