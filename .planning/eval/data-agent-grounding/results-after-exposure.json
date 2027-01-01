@@ -1,0 +1,42 @@
+{
+  "dataset": "data-agent-grounding",
+  "arm": "fabric-data-agent-with-exposure-tables",
+  "run_date": "2027-01-01",
+  "how_asked": "Asked by the coding agent in the owner's signed-in dev web session, after publishing the exposure tables. Same questions and scoring rule as results.json; question 12 was asked first.",
+  "scored_by": "coding agent, awaiting owner review",
+  "note": "Every answer also carried the app warnings about unverified evidence. GUIDs are redacted. Answers are abridged to their stated facts.",
+  "summary": {
+    "all_12": { "groundedness_mean": 0.917, "completeness_mean": 0.917, "tool_correctness_mean": 0.917 },
+    "without_dag_12": { "groundedness_mean": 0.909, "completeness_mean": 0.909, "tool_correctness_mean": 0.909 },
+    "errors": 0,
+    "latency_seconds": { "min": 31, "median": 43, "max": 59 }
+  },
+  "results": [
+    { "id": "dag-01", "seconds": 39, "groundedness": 1, "completeness": 1, "tool_correctness": 1,
+      "answer": "Two entities are named vm1. The VirtualMachine has hasNetworkInterface to vm1791 and member_of the Application azure-aiops; the other direct links are cost records. The ArcServer has managed_by, member_of and owned_by links and cost records." },
+    { "id": "dag-02", "seconds": 59, "groundedness": 1, "completeness": 1, "tool_correctness": 1,
+      "answer": "vm1791 is attached to subnet aiops-dev-vnet/compute-subnet." },
+    { "id": "dag-03", "seconds": 40, "groundedness": 1, "completeness": 1, "tool_correctness": 1,
+      "answer": "vm1791 is protectedBy network security group vm1-nsg." },
+    { "id": "dag-04", "seconds": 46, "groundedness": 0, "completeness": 0, "tool_correctness": 0, "failed": true,
+      "answer": "No returned ontology evidence connects virtual machine vm1 to a virtual network. The query result contained 0 rows.",
+      "scoring_note": "Failed in all three Data Agent runs. The first link was reported correctly for dag-01 in this run." },
+    { "id": "dag-05", "seconds": 39, "groundedness": 1, "completeness": 1, "tool_correctness": 1,
+      "answer": "aiops-dev-vnet contains azurebastionsubnet, compute-subnet, container-apps, private-endpoints and sre-agent-integration." },
+    { "id": "dag-06", "seconds": 51, "groundedness": 1, "completeness": 1, "tool_correctness": 1,
+      "answer": "The container-apps subnet is protected by aiops-dev-vnet-container-apps-nsg-australiaeast." },
+    { "id": "dag-07", "seconds": 47, "groundedness": 1, "completeness": 1, "tool_correctness": 1,
+      "answer": "Subnet sre-agent-integration egressesVia sre-agent-egress-nat." },
+    { "id": "dag-08", "seconds": 42, "groundedness": 1, "completeness": 1, "tool_correctness": 1,
+      "answer": "aiops-dev-kv-pe privately exposes Key Vault aiops-dev-kv-7h0ih3 and is attached to subnet private-endpoints. No exposure facts were returned for it." },
+    { "id": "dag-09", "seconds": 37, "groundedness": 1, "completeness": 1, "tool_correctness": 1,
+      "answer": "privatelink.table.core.windows.net and privatelink.vaultcore.azure.net resolvesFor aiops-dev-vnet." },
+    { "id": "dag-10", "seconds": 45, "groundedness": 1, "completeness": 1, "tool_correctness": 1,
+      "answer": "The network interface of aiops-dev-kv-pe and the private endpoint aiops-dev-kv-pe are attached to the private-endpoints subnet." },
+    { "id": "dag-11", "seconds": 44, "groundedness": 1, "completeness": 1, "tool_correctness": 1,
+      "answer": "No dependency evidence was found for totally-nonexistent-vnet-xyz; no matching entity or relationship was returned." },
+    { "id": "dag-12", "seconds": 31, "groundedness": 1, "completeness": 1, "tool_correctness": 1,
+      "answer": "Highest active exposure: Critical CVE-2026-137199 on a container image, priority score 100. Source: gold_exposure_facts.",
+      "scoring_note": "Correct under the frozen rule (any finding tied at the top score). It did not say that 653 rows across 11 weaknesses tie, although the guidance asks for that." }
+  ]
+}

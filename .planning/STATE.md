@@ -69,9 +69,9 @@ session.
   question 12). One run, so it does not show that the guidance helped. Question 4 still fails on the `vm1` link;
   question 12 now answers "No active exposure was found", which is false (the agent has no exposure table).
 - **Second round (owner, 2027-01-01, "fix the missing exposure table"):** "Add the exposure tables to the AI Ops
-  Data Agent" is implemented and reviewed (`d7ca0961f`, `931a5ea78`), **not staged or published**; it waits for
-  the owner's approval by name. Run `--exposure-tables --save-previous <new-file>`, check the draft, then again
-  with `--publish` and another new file; rerun the 12 questions.
+  Data Agent" was approved by name, published and read back. Rerun: 11 of 12 correct (0.92); the `vm1` network path
+  failed in all three runs; median 43 s. Revert to before this step with `data-agent-revert-3.json` (plan-42
+  session files). The reworded Data Agent setting text reaches dev with the next web deploy.
 - **Latency (measured on the rerun, mean 42 s):** SQL about 1 s; most of the rest is the Data Agent's own model
   steps before, between and after its queries; opening the MCP session was about 6 s in one measurement.
 - `03.8-42-SUMMARY.md` is written as `awaiting-owner-review`: the owner has not reviewed the scores or the corrected
