@@ -75,10 +75,11 @@ are in `03.8-42-SUMMARY.md`.
 **Plan 43 state (2027-01-02): done.** The owner set thresholds before the run, accepted the scores, and **enabled both**
 the Data Agent (passed) and the native graph (failed six of seven thresholds; owner override). Both switches are on in
 dev, as before; nothing was published or deployed. Detail and limits are in `03.8-43-SUMMARY.md`.
-- Next, in a new session (owner, 2027-01-02): **first make the Data Agent and graph model accurate, then explore the
-  other Fabric features** (Fabric IQ items, Real-Time Intelligence and others). Plan the first part, starting from the
-  graph gaps and placing the draft `03.8-44-PLAN.md`. See "Scope direction" in `03.8-CONTEXT.md`. Then one session per
-  plan.
+- Next, in a new session (owner, 2027-01-02), in this order: **(1) make the Data Agent and graph model accurate;
+  (2) build a semantic model of Azure resource relationships for the ontology, replacing hand-coded links (draft
+  `03.8-44-PLAN.md` is the discovery input); (3) explore other Fabric features** (Fabric IQ items, Real-Time
+  Intelligence and others). Start from the graph gaps. See "Scope direction" in `03.8-CONTEXT.md`. Then one session
+  per plan.
 - Before Phase 03.8 closes: the 2026-12-31 review-warnings and telemetry todo. Graph gaps are in
   `todos/pending/2027-01-02-native-graph-gaps.md`.
 
