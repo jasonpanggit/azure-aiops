@@ -102,6 +102,10 @@ accepted by the owner. Detail and limits are in `03.8-45-SUMMARY.md`.
   (`a94686d4`) restored it. The bug is open
   ([todo](todos/pending/2027-01-02-throttled-cost-query-retires-cost-data.md)), as are the unbound graph shapes,
   ranking and latency ([todo](todos/pending/2027-01-02-native-graph-gaps.md)).
+- Graph model `606bbc3e` definition updated the same day, owner-approved: all types holding data are bound (50 node,
+  103 edge types) and counts equal the tables. The previous definition is in the plan 45 session files (`backup/`).
+- Open: ranking regression (`gav-07`), latency, prebuilding types with no data, which the owner asked for
+  ([todo](todos/pending/2027-01-02-native-graph-gaps.md)).
 - Next: `03.8-46-PLAN.md` in a new session; it uses the "holdout" questions.
 
 For plan 42:

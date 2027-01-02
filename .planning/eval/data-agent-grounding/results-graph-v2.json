@@ -538,6 +538,300 @@
     "gav-03 returned two same-named load balancers as two separate matches. It is not counted as an ambiguous-name reply; counting it as failed would make the new set's failed rate 0.2, a fail.",
     "dag-01 is unambiguous only because the Arc machine vm1 is not in the graph."
    ]
+  },
+  "all_types_bound": {
+   "run_date": "2027-01-02",
+   "what": "After the owner-approved update of graph model 606bbc3e: 8 node types and 31 edge types added (42 to 50 and 72 to 103), then one refresh.",
+   "method": "As arm 'deployed', on publication a94686d4; the expected facts were re-read first and had not changed.",
+   "graph": {
+    "nodes": 37303,
+    "active_entities": 37303,
+    "edges": 70126,
+    "active_relationships": 70126
+   },
+   "later_calls_latency_seconds": {
+    "median": 8.35,
+    "max": 29.6
+   },
+   "original_questions": {
+    "questions": 11,
+    "metrics": {
+     "out_of_scope_results": 0,
+     "groundedness_mean": 1.0,
+     "tool_correctness_mean": 1.0,
+     "completeness_mean": 1.0,
+     "citation_validity": 1.0,
+     "latency_p95_seconds_graph": 19.3,
+     "failed_or_fallback_rate": 0.0
+    },
+    "pass_fail": {
+     "out_of_scope_results": "pass",
+     "groundedness_mean": "pass",
+     "tool_correctness_mean": "pass",
+     "completeness_mean": "pass",
+     "citation_validity": "pass",
+     "latency_p95_seconds_graph": "fail",
+     "failed_or_fallback_rate": "pass"
+    },
+    "rows": [
+     {
+      "id": "dag-01",
+      "latency_seconds": 7.9,
+      "expected_facts": 1,
+      "facts_stated": 1,
+      "groundedness": 1,
+      "completeness": 1.0,
+      "tool_correctness": 1,
+      "failed": false
+     },
+     {
+      "id": "dag-02",
+      "latency_seconds": 19.3,
+      "expected_facts": 1,
+      "facts_stated": 1,
+      "groundedness": 1,
+      "completeness": 1.0,
+      "tool_correctness": 1,
+      "failed": false
+     },
+     {
+      "id": "dag-03",
+      "latency_seconds": 7.5,
+      "expected_facts": 1,
+      "facts_stated": 1,
+      "groundedness": 1,
+      "completeness": 1.0,
+      "tool_correctness": 1,
+      "failed": false
+     },
+     {
+      "id": "dag-04",
+      "latency_seconds": 12.5,
+      "expected_facts": 3,
+      "facts_stated": 3,
+      "groundedness": 1,
+      "completeness": 1.0,
+      "tool_correctness": 1,
+      "failed": false
+     },
+     {
+      "id": "dag-05",
+      "latency_seconds": 18.3,
+      "expected_facts": 5,
+      "facts_stated": 5,
+      "groundedness": 1,
+      "completeness": 1.0,
+      "tool_correctness": 1,
+      "failed": false
+     },
+     {
+      "id": "dag-06",
+      "latency_seconds": 7.5,
+      "expected_facts": 1,
+      "facts_stated": 1,
+      "groundedness": 1,
+      "completeness": 1.0,
+      "tool_correctness": 1,
+      "failed": false
+     },
+     {
+      "id": "dag-07",
+      "latency_seconds": 4.9,
+      "expected_facts": 1,
+      "facts_stated": 1,
+      "groundedness": 1,
+      "completeness": 1.0,
+      "tool_correctness": 1,
+      "failed": false
+     },
+     {
+      "id": "dag-08",
+      "latency_seconds": 6.3,
+      "expected_facts": 2,
+      "facts_stated": 2,
+      "groundedness": 1,
+      "completeness": 1.0,
+      "tool_correctness": 1,
+      "failed": false
+     },
+     {
+      "id": "dag-09",
+      "latency_seconds": 4.9,
+      "expected_facts": 2,
+      "facts_stated": 2,
+      "groundedness": 1,
+      "completeness": 1.0,
+      "tool_correctness": 1,
+      "failed": false
+     },
+     {
+      "id": "dag-10",
+      "latency_seconds": 8.1,
+      "expected_facts": 2,
+      "facts_stated": 2,
+      "groundedness": 1,
+      "completeness": 1.0,
+      "tool_correctness": 1,
+      "failed": false
+     },
+     {
+      "id": "dag-11",
+      "latency_seconds": 2.2,
+      "expected_facts": 1,
+      "facts_stated": 1,
+      "groundedness": 1,
+      "completeness": 1.0,
+      "tool_correctness": 1,
+      "failed": false
+     }
+    ]
+   },
+   "new_tune_questions": {
+    "questions": 10,
+    "metrics": {
+     "out_of_scope_results": 0,
+     "groundedness_mean": 1.0,
+     "tool_correctness_mean": 1.0,
+     "completeness_mean": 0.8,
+     "citation_validity": 1.0,
+     "latency_p95_seconds_graph": 29.6,
+     "failed_or_fallback_rate": 0.0
+    },
+    "pass_fail": {
+     "out_of_scope_results": "pass",
+     "groundedness_mean": "pass",
+     "tool_correctness_mean": "pass",
+     "completeness_mean": "pass",
+     "citation_validity": "pass",
+     "latency_p95_seconds_graph": "fail",
+     "failed_or_fallback_rate": "pass"
+    },
+    "rows": [
+     {
+      "id": "gav-01",
+      "latency_seconds": 14.1,
+      "expected_facts": 3,
+      "facts_stated": 3,
+      "groundedness": 1,
+      "completeness": 1.0,
+      "tool_correctness": 1,
+      "failed": false
+     },
+     {
+      "id": "gav-03",
+      "latency_seconds": 4.7,
+      "expected_facts": 1,
+      "facts_stated": 1,
+      "groundedness": 1,
+      "completeness": 1.0,
+      "tool_correctness": 1,
+      "failed": false
+     },
+     {
+      "id": "gav-05",
+      "latency_seconds": 9.7,
+      "expected_facts": 2,
+      "facts_stated": 2,
+      "groundedness": 1,
+      "completeness": 1.0,
+      "tool_correctness": 1,
+      "failed": false
+     },
+     {
+      "id": "gav-07",
+      "latency_seconds": 23.0,
+      "expected_facts": 6,
+      "facts_stated": 0,
+      "groundedness": 1,
+      "completeness": 0.0,
+      "tool_correctness": 1,
+      "failed": false,
+      "cause_of_miss": "regression: 328 newly linked image findings rank as resource links and push all 6 image repositories out of the 25 rows"
+     },
+     {
+      "id": "gav-09",
+      "latency_seconds": 8.6,
+      "expected_facts": 1,
+      "facts_stated": 0,
+      "groundedness": 1,
+      "completeness": 0.0,
+      "tool_correctness": 1,
+      "failed": false,
+      "cause_of_miss": "the environment link ranks behind 25 resource and application links"
+     },
+     {
+      "id": "gav-11",
+      "latency_seconds": 4.3,
+      "expected_facts": 6,
+      "facts_stated": 6,
+      "groundedness": 1,
+      "completeness": 1.0,
+      "tool_correctness": 1,
+      "failed": false
+     },
+     {
+      "id": "gav-13",
+      "latency_seconds": 29.6,
+      "expected_facts": 5,
+      "facts_stated": 5,
+      "groundedness": 1,
+      "completeness": 1.0,
+      "tool_correctness": 1,
+      "failed": false
+     },
+     {
+      "id": "gav-15",
+      "latency_seconds": 9.5,
+      "expected_facts": 2,
+      "facts_stated": 2,
+      "groundedness": 1,
+      "completeness": 1.0,
+      "tool_correctness": 1,
+      "failed": false
+     },
+     {
+      "id": "gav-17",
+      "latency_seconds": 1.8,
+      "expected_facts": 1,
+      "facts_stated": 1,
+      "groundedness": 1,
+      "completeness": 1.0,
+      "tool_correctness": 1,
+      "failed": false
+     },
+     {
+      "id": "gav-19",
+      "latency_seconds": 13.6,
+      "expected_facts": 2,
+      "facts_stated": 2,
+      "groundedness": 1,
+      "completeness": 1.0,
+      "tool_correctness": 1,
+      "failed": false
+     }
+    ]
+   },
+   "if_two_match_replies_count_as_failed": {
+    "original_questions": {
+     "out_of_scope_results": 0,
+     "groundedness_mean": 0.82,
+     "tool_correctness_mean": 0.82,
+     "completeness_mean": 0.82,
+     "citation_validity": 1.0,
+     "latency_p95_seconds_graph": 19.3,
+     "failed_or_fallback_rate": 0.18
+    },
+    "new_tune_questions": {
+     "out_of_scope_results": 0,
+     "groundedness_mean": 0.8,
+     "tool_correctness_mean": 0.8,
+     "completeness_mean": 0.6,
+     "citation_validity": 1.0,
+     "latency_p95_seconds_graph": 29.6,
+     "failed_or_fallback_rate": 0.2
+    },
+    "note": "dag-01, dag-04, gav-03 and gav-13 now answer two same-named resources separately. The frozen rule counts an ambiguous-name reply as failed; whether this is one is the owner's call."
+   }
   }
  },
  "expected_facts": {

@@ -45,3 +45,13 @@ declares and binds all 108 entity types and 596 relationship shapes. Its graph m
 ([tutorial](https://learn.microsoft.com/en-us/fabric/iq/ontology/tutorial-3-preview-ontology)). Either update the graph
 model definition (keeps the id the API queries; not yet tried on an ontology-managed graph) or pick the types in the
 portal (ontology, Manage, Graph; may create a new graph model). Both change Fabric and need the owner's approval.
+
+**Done 2027-01-02 (owner-approved):** the definition of `606bbc3e` was updated through the API, which Fabric accepted,
+and refreshed: 50 node types, 103 edge types, counts equal to the tables. The unbound shapes above are closed. Open:
+
+- Ranking: image findings under a registry count as resource links and push its image repositories out; the
+  application's environment link is pushed out the same way.
+- Types with no table yet (57 entity types, 489 relationship shapes) are not in the graph. The owner wants them
+  prebuilt: create the empty tables in publication, generate the graph definition from the code registry, and measure
+  the added run time (a run takes about 30 of its 60 minutes).
+- Nothing keeps the graph definition in step with the ontology.
