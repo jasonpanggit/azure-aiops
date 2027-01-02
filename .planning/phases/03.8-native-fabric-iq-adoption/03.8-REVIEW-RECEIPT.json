@@ -1,7 +1,7 @@
 {
   "reviewer": "gsd-code-reviewer",
-  "agent_id": "f2963674-70ee-4142-a6c0-0fd7ca9df942",
-  "review": "79d691b7fbce36251454e9a003e888b55216ef5f",
+  "agent_id": "5ee3fd94-bac8-44ff-baf5-215dabc58dff",
+  "review": "98fa087a8c16259b718a03fb28efed151e3938df",
   "files": {
     "src/fabric/data_agent_mcp_client.py": "04ae2f904464f55537cc7eb37b15a7b53da60f50",
     "src/operations/fabric_iq_metrics.py": "506ea827e91a38fd37c03424b4003bf891e489ad",
@@ -28,7 +28,6 @@
     "src/api/runtime.py": "ce20e4848f879cd01e9403f2b831e45d380a1b6b",
     "src/fabric/dataset_mapper.py": "dda02a58e071c2006b70eb0459f30b6b8cd79026",
     "src/fabric/domain_refresh.py": "b310458922d65af6d53881aa018b227bb402cf6f",
-    "src/fabric/graph_query_client.py": "678dbbefccbbe558b6fc98526b7b538ce3e08ba8",
     "src/fabric/graph_refresh.py": "0e20ee35f717aa8bd2007c751b1d9e471ccad4e9",
     "src/fabric/sync_service.py": "c9a3c3c09b7c7fecb8601f63c82995e6ce18d9cd",
     "src/intelligence/inventory/publication_cli.py": "f083a774de59b3c652700e5c1a51df10263d3052",
@@ -36,17 +35,18 @@
     "src/ontology/graph_queries.py": "8778af9b362c563648a49b4ed2b47cc96896419c",
     "src/ontology/native_publication.py": "aa918a820d63b3737f85eccc9ed242968b80f27b",
     "src/operations/tools.py": "40d94672e6e05307526bb8139788c49a7696885d",
-    "src/storage/delta_writer.py": "4041a0bdc3b00f2ca10f6a6afd903513b1567d56",
     "infra/terraform/inventory_publication_job.tf": "8046de3295e7f973f986d2904215d99776df6fc9",
     "docs/ontology-discovery-operations.md": "f57348eb6f8df0f852487e63e6e23bdf255d2944",
     "tests/test_delta_writer_deletion_vectors.py": "20ca708e28614adba4314ff1ca7ee78c1bbbfa98",
     "tests/test_fabric_iq_governance.py": "7c3fce9a145ac297ea8fe8d3562f0dde296fff5c",
-    "tests/test_fabric_iq_graph_query.py": "451ffc087bdd98d96b6404c0bf803a778866ac4d",
     "tests/test_fabric_iq_projection_fallback.py": "1e3d7717c4739132db37b2515df35796cb49f8b4",
     "tests/test_graph_refresh.py": "50614496041330d26ca5b8fa5454bda405e4afdc",
     "tests/test_inventory_publication_cli.py": "3cd3fb702632c3f0aee30ad43a3cb4bd2113c28c",
     "tests/test_inventory_publication_infra.py": "0cdcd901f4d1488a3a55dead14cade0d16f52634",
     "tests/test_mcp_server_credentials.py": "a7f48f1d5354fa082ca81f7fdaee9c221d12e17a",
-    "tests/test_native_ontology_publication.py": "bfafb93ae750adc5061f65522d32da3978dcef06"
+    "tests/test_native_ontology_publication.py": "bfafb93ae750adc5061f65522d32da3978dcef06",
+    "src/fabric/graph_query_client.py": "4bebba1bf7142fe4c722bfb8c4297db708ec0de5",
+    "src/storage/delta_writer.py": "62c6820b71e435a2463ab95b716776a23a0699b5",
+    "tests/test_fabric_iq_graph_query.py": "39e0da3ce5b4fd114090169a9f47be31da191bcf"
   }
 }
