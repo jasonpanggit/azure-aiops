@@ -113,6 +113,23 @@ def test_overwrite_still_skips_identical_rows_on_readable_tables(
     assert DeltaTable(uri).version() == 0
 
 
+def test_overwrite_replaces_a_value_the_graph_cannot_hold_despite_equal_versions(
+    tmp_path: Path,
+) -> None:
+    uri = str(tmp_path / "typed")
+    writer = DeltaWriter()
+    long = {**_row("r1"), "lineage_json": "x" * (delta_writer_module.GRAPH_STRING_MAX_BYTES + 1)}
+    short = {**_row("r1"), "lineage_json": "{}"}
+    writer.write(uri, [long], mode=DeltaWriteMode.OVERWRITE)
+
+    rewritten = writer.write(uri, [short], mode=DeltaWriteMode.OVERWRITE)
+    again = writer.write(uri, [short], mode=DeltaWriteMode.OVERWRITE)
+
+    assert not rewritten.skipped
+    assert again.skipped
+    assert DeltaTable(uri).to_pyarrow_table().column("lineage_json").to_pylist() == ["{}"]
+
+
 def test_non_reader_feature_protocol_errors_are_not_swallowed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

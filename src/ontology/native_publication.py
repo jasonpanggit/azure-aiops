@@ -9,6 +9,7 @@ from typing import Any
 
 from fabric.dataset_mapper import (
     ONTOLOGY_ENTITY_TYPES,
+    graph_entity_rows,
     ontology_entity_table,
     ontology_relationship_table,
 )
@@ -92,7 +93,7 @@ class NativeOntologyPublication:
         relationships: dict[tuple[str, str, str], list[dict[str, Any]]] = defaultdict(list)
         for row in canonical["entities"]:
             if row.get("lifecycle_status") == "active":
-                entities[row["entity_type"]].append(row)
+                entities[row["entity_type"]].extend(graph_entity_rows([row]))
         for row in canonical["relationships"]:
             if row.get("lifecycle_status") == "active":
                 key = (row["subject_type"], row["predicate"], row["object_type"])
@@ -153,7 +154,9 @@ class NativeOntologyPublication:
                                 self.onelake.table_uri("ontology", kind),
                                 version=_version(previous[f"ontology_{'entity' if kind == 'entities' else 'relationship'}_version"]),
                             )
-                            historical_rows[kind].update(_rows(prior))
+                            historical_rows[kind].update(
+                                _rows(graph_entity_rows(prior) if kind == "entities" else prior)
+                            )
                     if not set(_rows(actual)) <= historical_rows[kind]:
                         raise ValueError(f"Typed binding metadata has no completed generation provenance: {table_name}")
                     retained_rows = sum((_rows(actual) - _rows(groups[key])).values())

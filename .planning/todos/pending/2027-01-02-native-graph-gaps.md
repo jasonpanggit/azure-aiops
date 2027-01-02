@@ -30,3 +30,5 @@ Found while running `03.8-45` (2027-01-02), after one refresh of the queried gra
 - Fabric graph caps a string property at 65,535 bytes
   ([limitations](https://learn.microsoft.com/en-us/fabric/graph/limitations)). Three nodes have a longer
   `lineage_json` and are missing: the subscription, the tenant and resource group `aiops-dev-rg`, with their links.
+  Fixed in `03.8-45` (owner, 2027-01-02): the per-type tables keep the source ids that fit; `ontology_entities`
+  keeps them all. The unbound relationship shapes above are deferred to a follow-up plan (owner, same day).
