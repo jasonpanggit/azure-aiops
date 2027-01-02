@@ -171,5 +171,435 @@
     }
    ]
   }
+ },
+ "expected_facts": {
+  "publication_run": "94153daf-d295-45c9-8bfb-b738f67780e9",
+  "job_execution": "aiops-dev-inventory-publication-hhvbsmi",
+  "table_versions": {
+   "ontology_relationships": 55,
+   "ontology_entities": 55
+  },
+  "frozen_before": "any graph question of this run was asked",
+  "resource_graph_scope": "the onboarded subscription",
+  "resource_graph_comparison": {
+   "contradicted": [],
+   "not_expressible": [
+    "gav-02: environment hosts load balancer",
+    "gav-07: registry holds image repositories",
+    "gav-08: resource is a member of an application",
+    "gav-09: application is deployed in an environment"
+   ],
+   "notes": [
+    "gav-13: Resource Graph formats update names differently and holds several records per update."
+   ]
+  },
+  "questions_v2": [
+   {
+    "id": "gav-01",
+    "set": "tune",
+    "tables": [
+     [
+      "capp-svc-lb",
+      "broker-hosting",
+      "aiops-pub-dev-vnet"
+     ]
+    ],
+    "resource_graph": [
+     {
+      "subnet": "broker-hosting",
+      "vnet": "aiops-pub-dev-vnet"
+     }
+    ]
+   },
+   {
+    "id": "gav-02",
+    "set": "holdout",
+    "tables": [
+     [
+      "capp-svc-lb"
+     ]
+    ],
+    "resource_graph": null
+   },
+   {
+    "id": "gav-03",
+    "set": "tune",
+    "tables": [
+     [
+      "capp-svc-lb",
+      "broker-hosting"
+     ]
+    ],
+    "resource_graph": [
+     {
+      "id": "capp-svc-lb",
+      "resourceGroup": "ME_aiops-dev-cae_aiops-dev-rg_australiaeast",
+      "subnet": ""
+     },
+     {
+      "id": "capp-svc-lb",
+      "resourceGroup": "ME_aiops-pub-dev-cae_aiops-pub-dev-rg_australiaeast",
+      "subnet": "broker-hosting"
+     }
+    ]
+   },
+   {
+    "id": "gav-04",
+    "set": "holdout",
+    "tables": [
+     [
+      "aks-subnet"
+     ]
+    ],
+    "resource_graph": [
+     {
+      "subnet": "aks-subnet"
+     }
+    ]
+   },
+   {
+    "id": "gav-05",
+    "set": "tune",
+    "tables": [
+     [
+      "AzureBastionSubnet",
+      "aiops-dev-vnet"
+     ]
+    ],
+    "resource_graph": [
+     {
+      "subnet": "AzureBastionSubnet",
+      "vnet": "aiops-dev-vnet"
+     }
+    ]
+   },
+   {
+    "id": "gav-06",
+    "set": "holdout",
+    "tables": [
+     [
+      "aiops-pub-dev-blob-pe.nic.8602296d-05d1-436d-86b3-8f1e540eb50f"
+     ]
+    ],
+    "resource_graph": [
+     {
+      "nic": "aiops-pub-dev-blob-pe.nic.8602296d-05d1-436d-86b3-8f1e540eb50f"
+     }
+    ]
+   },
+   {
+    "id": "gav-07",
+    "set": "tune",
+    "tables": [
+     [
+      "aiops-api"
+     ],
+     [
+      "aiops-publication-broker"
+     ],
+     [
+      "aiops-publication-v4-proof"
+     ],
+     [
+      "aiops-web"
+     ],
+     [
+      "azure-mcp"
+     ],
+     [
+      "mcp-server"
+     ]
+    ],
+    "resource_graph": null
+   },
+   {
+    "id": "gav-08",
+    "set": "holdout",
+    "tables": [
+     [
+      "azure-aiops"
+     ]
+    ],
+    "resource_graph": null
+   },
+   {
+    "id": "gav-09",
+    "set": "tune",
+    "tables": [
+     [
+      "dev"
+     ]
+    ],
+    "resource_graph": null
+   },
+   {
+    "id": "gav-10",
+    "set": "holdout",
+    "tables": [
+     [
+      "aiops-dev-rg"
+     ]
+    ],
+    "resource_graph": [
+     {
+      "resourceGroup": "aiops-dev-rg"
+     }
+    ]
+   },
+   {
+    "id": "gav-11",
+    "set": "tune",
+    "tables": [
+     [
+      "AllowAzureLoadBalancerInBound"
+     ],
+     [
+      "AllowInternetOutBound"
+     ],
+     [
+      "AllowVnetInBound"
+     ],
+     [
+      "AllowVnetOutBound"
+     ],
+     [
+      "DenyAllInBound"
+     ],
+     [
+      "DenyAllOutBound"
+     ]
+    ],
+    "resource_graph": [
+     {
+      "rule": "AllowAzureLoadBalancerInBound"
+     },
+     {
+      "rule": "AllowInternetOutBound"
+     },
+     {
+      "rule": "AllowVnetInBound"
+     },
+     {
+      "rule": "AllowVnetOutBound"
+     },
+     {
+      "rule": "DenyAllInBound"
+     },
+     {
+      "rule": "DenyAllOutBound"
+     }
+    ]
+   },
+   {
+    "id": "gav-12",
+    "set": "holdout",
+    "tables": [
+     [
+      "aks-virtualkubelet",
+      "aks-vnet-19182039"
+     ]
+    ],
+    "resource_graph": [
+     {
+      "subnet": "aks-virtualkubelet",
+      "vnet": "aks-vnet-19182039"
+     }
+    ]
+   },
+   {
+    "id": "gav-13",
+    "set": "tune",
+    "tables": [
+     [
+      "2026-12 .NET Framework Security Update _KB5137282_"
+     ],
+     [
+      "2026-12 Security Update _KB5143580_ _26100.34034_"
+     ],
+     [
+      "Security Intelligence Update for Microsoft Defender Antivirus - KB2267602 _Version 1.467.136.0_ - Current Channel _Broad_"
+     ],
+     [
+      "Update for Windows Security platform - KB5007651 _Version 10.0.29700.1004_ - Current Channel _Broad_"
+     ],
+     [
+      "Windows Malicious Software Removal Tool x64 - v5.148 _KB890830_"
+     ]
+    ],
+    "resource_graph": [
+     {
+      "name": "2026-12 .NET Framework Security Update (KB5137282)"
+     },
+     {
+      "name": "2026-12 .NET Framework Security Update (KB5137282)"
+     },
+     {
+      "name": "2026-12 .NET Framework Security Update (KB5137282)"
+     },
+     {
+      "name": "2026-12 Security Update (KB5143580) (26100.34034)"
+     },
+     {
+      "name": "2026-12 Security Update (KB5143580) (26100.34034)"
+     },
+     {
+      "name": "2026-12 Security Update (KB5143580) (26100.34034)"
+     },
+     {
+      "name": "Security Intelligence Update for Microsoft Defender Antivirus - KB2267602 (Version 1.467.136.0) - Current Channel (Broad)"
+     },
+     {
+      "name": "Update for Windows Security platform - KB5007651 (Version 10.0.29700.1004) - Current Channel (Broad)"
+     },
+     {
+      "name": "Update for Windows Security platform - KB5007651 (Version 10.0.29700.1004) - Current Channel (Broad)"
+     },
+     {
+      "name": "Update for Windows Security platform - KB5007651 (Version 10.0.29700.1004) - Current Channel (Broad)"
+     },
+     {
+      "name": "Windows Malicious Software Removal Tool x64 - v5.148 (KB890830)"
+     },
+     {
+      "name": "Windows Malicious Software Removal Tool x64 - v5.148 (KB890830)"
+     }
+    ]
+   },
+   {
+    "id": "gav-14",
+    "set": "holdout",
+    "tables": [
+     [
+      "NetworkWatcher_australiaeast"
+     ]
+    ],
+    "resource_graph": [
+     {
+      "id": "NetworkWatcher_australiaeast",
+      "resourceGroup": "NetworkWatcherRG"
+     }
+    ]
+   },
+   {
+    "id": "gav-15",
+    "set": "tune",
+    "tables": [
+     [
+      "aiops-dev-validation-aks"
+     ],
+     [
+      "aiops-dev-validation-aks-inventory"
+     ]
+    ],
+    "resource_graph": [
+     {
+      "id": "aiops-dev-validation-aks",
+      "resourceGroup": "aiops-dev-aks-validation-rg"
+     },
+     {
+      "id": "aiops-dev-validation-aks-inventory",
+      "resourceGroup": "aiops-dev-aks-validation-rg"
+     }
+    ]
+   },
+   {
+    "id": "gav-16",
+    "set": "holdout",
+    "tables": [
+     [
+      "mcaps41439ce5465e75e3eecc-la"
+     ]
+    ],
+    "resource_graph": [
+     {
+      "name": "mcaps41439ce5465e75e3eecc-la"
+     }
+    ]
+   },
+   {
+    "id": "gav-17",
+    "set": "tune",
+    "tables": [],
+    "resource_graph": []
+   },
+   {
+    "id": "gav-18",
+    "set": "holdout",
+    "tables": [],
+    "resource_graph": []
+   },
+   {
+    "id": "gav-19",
+    "set": "tune",
+    "tables": [
+     [
+      "broker-hosting",
+      "aiops-pub-dev-vnet-broker-hosting-nsg-australiaeast"
+     ],
+     [
+      "private-endpoints",
+      "aiops-pub-dev-vnet-private-endpoints-nsg-australiaeast"
+     ]
+    ],
+    "resource_graph": [
+     {
+      "nsg": "aiops-pub-dev-vnet-broker-hosting-nsg-australiaeast",
+      "subnet": "broker-hosting"
+     },
+     {
+      "nsg": "aiops-pub-dev-vnet-private-endpoints-nsg-australiaeast",
+      "subnet": "private-endpoints"
+     }
+    ]
+   },
+   {
+    "id": "gav-20",
+    "set": "holdout",
+    "tables": [
+     [
+      "aks-vnet-19182039-aks-appgateway-nsg-australiaeast"
+     ]
+    ],
+    "resource_graph": [
+     {
+      "nsg": "aks-vnet-19182039-aks-appgateway-nsg-australiaeast"
+     }
+    ]
+   },
+   {
+    "id": "gav-21",
+    "set": "tune",
+    "tables": [
+     [
+      "aiops-dev-rg"
+     ],
+     [
+      "aiops-pub-dev-rg"
+     ]
+    ],
+    "resource_graph": [
+     {
+      "resourceGroup": "aiops-dev-rg"
+     },
+     {
+      "resourceGroup": "aiops-pub-dev-rg"
+     }
+    ]
+   },
+   {
+    "id": "gav-22",
+    "set": "holdout",
+    "tables": [
+     [
+      "19"
+     ]
+    ],
+    "resource_graph": [
+     {
+      "Count": 19
+     }
+    ]
+   }
+  ]
  }
 }
