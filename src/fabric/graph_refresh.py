@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import math
+import os
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from typing import Any, Protocol
@@ -13,7 +14,7 @@ from urllib.parse import urlparse
 
 import httpx
 
-from storage.onelake_documents import DocumentConflictError
+from storage.onelake_documents import DocumentConflictError, OneLakeDocumentStore
 
 from .fabric_client import TokenCredential
 
@@ -36,6 +37,10 @@ class StateStore(Protocol):
 
 class GraphRefreshError(RuntimeError):
     """Refresh failed; messages never include tokens or service response text."""
+
+    def __init__(self, reason: str, *, outcomes: list[dict[str, str]] | None = None) -> None:
+        super().__init__(reason)
+        self.outcomes = outcomes or []
 
 
 class GraphRefreshAmbiguousError(GraphRefreshError):
@@ -70,6 +75,7 @@ class GraphRefresher:
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
         wall_clock: Callable[[], float] = time.time,
+        state_name: str = _STATE,
     ) -> None:
         if (
             isinstance(timeout_seconds, bool)
@@ -94,8 +100,13 @@ class GraphRefresher:
         self._clock = clock
         self._sleep = sleep
         self._wall = wall_clock
+        self._state = state_name
         self._owner = uuid.uuid4().hex
         self._revision = 0
+
+    @property
+    def graph_model_id(self) -> str:
+        return self._graph
 
     def assert_ready(self) -> None:
         """Reject unresolved intent before acquisition, without tokens or writes.
@@ -107,7 +118,7 @@ class GraphRefresher:
 
     def _read_ready(self) -> dict[str, Any]:
         self._guard()
-        current = self._store.read(_STATE)
+        current = self._store.read(self._state)
         self._guard()
         if current.get("phase") == "requested":
             raise GraphRefreshAmbiguousError("graph_refresh_unresolved_intent")
@@ -190,7 +201,7 @@ class GraphRefresher:
     def _commit(self, payload: dict[str, Any], *, expect_requested: bool = True) -> dict[str, Any]:
         self._guard()
         if expect_requested:
-            current = self._store.read(_STATE)
+            current = self._store.read(self._state)
             if (
                 current.get("phase") != "requested"
                 or current.get("owner") != self._owner
@@ -200,7 +211,7 @@ class GraphRefresher:
         record = {**payload, "owner": self._owner, "at": self._wall(),
                   "revision": self._revision + 1}
         try:
-            self._store.write(_STATE, record, expected_revision=self._revision)
+            self._store.write(self._state, record, expected_revision=self._revision)
         except DocumentConflictError:
             raise GraphRefreshAmbiguousError("graph_refresh_state_conflict") from None
         self._revision += 1
@@ -246,3 +257,98 @@ class GraphRefresher:
             except (TypeError, ValueError, IndexError):
                 return _DEFAULT_RETRY_AFTER
         return max(value, 1.0) if math.isfinite(value) else _DEFAULT_RETRY_AFTER
+
+
+class GraphRefreshChain:
+    """Refresh several graphs in order, each under its own single-shot state record.
+
+    Every graph is attempted even when an earlier one fails; the raised error
+    carries each graph's outcome. Lease and storage errors still stop at once.
+    """
+
+    def __init__(self, refreshers: Sequence[GraphRefresher]) -> None:
+        self._refreshers = tuple(refreshers)
+
+    def assert_ready(self) -> None:
+        """Check every record for unresolved intent without tokens or writes."""
+        outcomes = []
+        blocked = False
+        for refresher in self._refreshers:
+            outcome = {"graphModelId": refresher.graph_model_id, "status": "ready"}
+            try:
+                refresher.assert_ready()
+            except GraphRefreshAmbiguousError as exc:
+                blocked = True
+                outcome.update(status="ambiguous", reason=str(exc))
+            outcomes.append(outcome)
+        if blocked:
+            raise GraphRefreshAmbiguousError(
+                "graph_refresh_unresolved_intent", outcomes=outcomes
+            )
+
+    def refresh(self, *, source_run_id: str) -> dict[str, Any]:
+        records = []
+        outcomes = []
+        failure: type[GraphRefreshError] | None = None
+        for refresher in self._refreshers:
+            outcome = {"graphModelId": refresher.graph_model_id}
+            try:
+                records.append(refresher.refresh(source_run_id=source_run_id))
+                outcome["status"] = records[-1]["status"]
+            except GraphRefreshAmbiguousError as exc:
+                failure = GraphRefreshAmbiguousError
+                outcome.update(status="ambiguous", reason=str(exc))
+            except GraphRefreshError as exc:
+                failure = failure or GraphRefreshError
+                outcome.update(status="failed", reason=str(exc))
+            outcomes.append(outcome)
+        if failure is not None:
+            summary = ",".join(
+                f"{item['graphModelId']}={item.get('reason', item['status'])}"
+                for item in outcomes
+            )
+            raise failure(f"graph_refresh_incomplete:{summary}", outcomes=outcomes)
+        return {"status": "Completed", "graphs": records}
+
+
+def graph_refresher_from_env(
+    state_root: str, guard: Callable[[], None] = lambda: None
+) -> GraphRefresher | GraphRefreshChain | None:
+    """Build the post-publication refresher from the job environment.
+
+    Additional graph ids (the ones readers query) are refreshed before the
+    configured target. The target keeps the original state record name.
+    """
+    workspace = os.environ.get("AIOPS_GRAPH_REFRESH_WORKSPACE_ID", "").strip()
+    target = os.environ.get("AIOPS_GRAPH_REFRESH_GRAPH_MODEL_ID", "").strip()
+    additional = [
+        item.strip()
+        for item in os.environ.get(
+            "AIOPS_GRAPH_REFRESH_ADDITIONAL_GRAPH_MODEL_IDS", ""
+        ).split(",")
+        if item.strip()
+    ]
+    if not workspace and not target and not additional:
+        return None
+    if not workspace or not target:
+        raise ValueError("Graph refresh requires both workspace and graph model ids")
+    from azure.identity import DefaultAzureCredential
+
+    target = str(uuid.UUID(target))
+    graphs = dict.fromkeys([str(uuid.UUID(item)) for item in additional] + [target])
+    credential = DefaultAzureCredential()
+    store = OneLakeDocumentStore(state_root)
+    client = httpx.Client()
+    refreshers = [
+        GraphRefresher(
+            credential,
+            workspace_id=workspace,
+            graph_model_id=graph,
+            state_store=store,
+            guard=guard,
+            http_client=client,
+            state_name=_STATE if graph == target else f"graph-refresh/{graph}/state.json",
+        )
+        for graph in graphs
+    ]
+    return refreshers[0] if len(refreshers) == 1 else GraphRefreshChain(refreshers)

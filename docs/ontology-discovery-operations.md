@@ -36,7 +36,11 @@ The API, coordinator and dedicated ontology publisher configurations are not
 changed. `inventory_publication_graph_refresh_target` is either null (no refresh
 environment variables) or one object containing both `workspace_id` and
 `graph_model_id` UUIDs. Refresh remains ordered after completed publication under
-the source lease; do not add an independent Fabric refresh schedule.
+the source lease; do not add an independent Fabric refresh schedule. When the API
+queries a different graph (`fabric_iq_graph_model_id`, same workspace), the Job
+also refreshes it, before the target, with its own receipt at
+`graph-refresh/<graphModelId>/state.json`. Each graph is attempted and reported by
+ID; any failure fails the Job, and any unresolved receipt blocks the next run.
 
 The durable `graph-refresh/state.json` receipt is not a freshness or GQL
 queryability verdict. A valid accepted job is CAS-recorded with workspace,

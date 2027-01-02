@@ -57,6 +57,7 @@ from .dataset_mapper import (
     container_exposure_ontology_rows,
     exposure_gold_products_from_datasets,
     filter_legacy_granular_exposure_graph,
+    graph_entity_rows,
     ontology_entity_table,
     ontology_relationship_table,
 )
@@ -3366,12 +3367,12 @@ class FabricSyncService:
             ):
                 del datasets[table_name]
         for entity_type in ONTOLOGY_ENTITY_TYPES:
-            datasets[ontology_entity_table(entity_type)] = [
+            datasets[ontology_entity_table(entity_type)] = graph_entity_rows(
                 row
                 for row in result.entities
                 if row["entity_type"] == entity_type
                 and row["lifecycle_status"] == "active"
-            ]
+            )
         exposure_table = ontology_entity_table("ContainerImageExposure")
         datasets[exposure_table] = container_exposure_ontology_rows(
             datasets[exposure_table],
@@ -4459,12 +4460,12 @@ def ontology_generation_products(
         "ontology_relationships": relationship_rows,
     }
     for entity_type in ONTOLOGY_ENTITY_TYPES:
-        products[ontology_entity_table(entity_type)] = [
+        products[ontology_entity_table(entity_type)] = graph_entity_rows(
             row
             for row in entity_rows
             if row.get("entity_type") == entity_type
             and row.get("lifecycle_status") == "active"
-        ]
+        )
     exposure_table = ontology_entity_table("ContainerImageExposure")
     products[exposure_table] = container_exposure_ontology_rows(
         products[exposure_table],

@@ -3,7 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -36,6 +36,7 @@ from ontology.ontology_sync import (
 )
 from ontology.ontology_validator import OntologyValidator
 from ontology.relationship_builder import RelationshipBuilder
+from storage.delta_writer import GRAPH_STRING_MAX_BYTES
 
 #: The generic bucket the connector writes every unclassified ARM resource to.
 #: A resource that also lands in a typed file (a Bastion in ``NetworkGateway``,
@@ -2032,9 +2033,9 @@ class InventoryDatasetMapper:
             ],
         }
         for entity_type in ONTOLOGY_ENTITY_TYPES:
-            datasets[ontology_entity_table(entity_type)] = [
+            datasets[ontology_entity_table(entity_type)] = graph_entity_rows(
                 row for row in graph.entities if row["entity_type"] == entity_type
-            ]
+            )
         exposure_table = ontology_entity_table("ContainerImageExposure")
         datasets[exposure_table] = container_exposure_ontology_rows(
             datasets[exposure_table], entities["ContainerImageExposure"],
@@ -3444,6 +3445,31 @@ def _remediation_ontology_relationship(
     }
 def _version(value: Any) -> str:
     return hashlib.sha256(_canonical(value).encode()).hexdigest()
+
+
+def graph_entity_rows(rows: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """Rows for a per-type entity table, which the native graph binds.
+
+    Fabric graph drops a node with a string property over 65,535 bytes, so a longer
+    ``lineage_json`` keeps the source ids that fit and records how many there are.
+    ``ontology_entities`` keeps them all.
+    """
+    return [_with_bounded_lineage(row) for row in rows]
+
+
+def _with_bounded_lineage(row: Mapping[str, Any]) -> dict[str, Any]:
+    text = str(row.get("lineage_json") or "")
+    if len(text.encode()) <= GRAPH_STRING_MAX_BYTES:
+        return dict(row)
+    ids = json.loads(text).get("source_resource_ids") or []
+    bounded: dict[str, Any] = {"source_resource_ids": [], "source_resource_ids_total": len(ids)}
+    size = len(_canonical(bounded).encode())
+    for value in ids:
+        size += len(_canonical(value).encode()) + 1
+        if size > GRAPH_STRING_MAX_BYTES:
+            break
+        bounded["source_resource_ids"].append(value)
+    return {**row, "lineage_json": _canonical(bounded)}
 
 
 def _canonical(value: Any) -> str:

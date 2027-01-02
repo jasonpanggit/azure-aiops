@@ -21,3 +21,14 @@ Causes found while planning (2027-01-02), fixed by `03.8-45-PLAN.md`:
 - Queries follow one link, and `network/subnet` is matched as a literal name.
 - The projection answers "dependencies" with application topology only (review WR-01).
 - The first call on an Active capacity took 61 s and 77 s against a 30 s timeout.
+
+Found while running `03.8-45` (2027-01-02), after one refresh of the queried graph. A refresh cannot fix these:
+
+- The graph definition binds no node type for cost, Arc server, AKS cluster, patch installation, owner, role
+  definition, security alert or risk pattern, and no edge for `loadBalances` or `incurs_cost`: 31 of the 102 active
+  relationship shapes (2,523 rows) are unbound. The plan's "all 102 are bound" was wrong.
+- Fabric graph caps a string property at 65,535 bytes
+  ([limitations](https://learn.microsoft.com/en-us/fabric/graph/limitations)). Three nodes have a longer
+  `lineage_json` and are missing: the subscription, the tenant and resource group `aiops-dev-rg`, with their links.
+  Fixed in `03.8-45` (owner, 2027-01-02): the per-type tables keep the source ids that fit; `ontology_entities`
+  keeps them all. The unbound relationship shapes above are deferred to a follow-up plan (owner, same day).

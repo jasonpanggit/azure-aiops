@@ -11,6 +11,7 @@ from deltalake import write_deltalake
 from test_ontology_publisher_runtime import _candidate
 
 from fabric.dataset_mapper import ontology_entity_table, ontology_relationship_table
+from fabric.sync_service import ontology_generation_products
 from ontology.native_publication import NativeOntologyPublication
 from ontology.ontology_publisher import (
     OntologyPublisher,
@@ -18,7 +19,7 @@ from ontology.ontology_publisher import (
     definition_parts,
 )
 from ontology_discovery import publisher_cli
-from storage.delta_writer import DeltaWriter
+from storage.delta_writer import GRAPH_STRING_MAX_BYTES, DeltaWriter
 from storage.onelake_writer import OneLakeWriter
 
 
@@ -87,6 +88,40 @@ def native(tmp_path):
         publication=publication, delta=delta, lake=lake, manager=manager,
         catalog=catalog, candidate=candidate, marker=marker,
     )
+
+
+def test_preview_accepts_bounded_lineage_in_the_typed_tables(native, monkeypatch):
+    ids = [f"ontology://vulnerability/{index:05}" for index in range(3_000)]
+    entity = native.candidate["entities"][0]
+    entity["lineage_json"] = json.dumps({"source_resource_ids": ids})
+    write_deltalake(
+        native.lake.table_uri("ontology", "entities"),
+        pa.Table.from_pylist(native.candidate["entities"]), mode="overwrite",
+    )
+    products = ontology_generation_products(
+        native.candidate["entities"], native.candidate["relationships"],
+        generation_id="g", source_generation="run-17", content_hash="c",
+        authorization_digest="a", attestation_digest="t", validation={},
+    )
+    assert products["ontology_entities"][0]["lineage_json"] == entity["lineage_json"]
+    name = ontology_entity_table(entity["entity_type"])
+    bound = products[name][0]["lineage_json"]
+    assert len(bound.encode()) <= GRAPH_STRING_MAX_BYTES
+    assert json.loads(bound)["source_resource_ids"] == ids[:len(json.loads(bound)["source_resource_ids"])]
+    assert json.loads(bound)["source_resource_ids_total"] == 3_000
+    write_deltalake(
+        native.lake.table_uri("ontology", name.removeprefix("ontology_")),
+        pa.Table.from_pylist(products[name]), mode="overwrite",
+    )
+    marker = {**native.marker, "ontology_entity_version": 1}
+    native.delta.write(
+        native.lake.table_uri("metadata", "ingestion_state"), [marker],
+        mode="overwrite", required_columns=None,
+    )
+
+    preview = native.publication.preview(source_generation="run-17")
+
+    assert preview["binding_count"] == 3
 
 
 def test_preview_and_publish_only_native_item_with_exact_definition(native):

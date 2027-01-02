@@ -301,7 +301,8 @@ async def _post_upstream(
     url: str, body: bytes, headers: dict[str, str]
 ) -> httpx.Response:
     """Send one MCP request to the governed Operations MCP executor."""
-    async with httpx.AsyncClient(timeout=30.0) as client:
+    # Outlasts the API's 100 s budget for one graph answer.
+    async with httpx.AsyncClient(timeout=110.0) as client:
         return await client.post(url, content=body, headers=headers)
 
 

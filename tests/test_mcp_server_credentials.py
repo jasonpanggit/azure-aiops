@@ -1,5 +1,6 @@
 """Unit tests for MCP server credential resolution and registry lookup."""
 
+import asyncio
 import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -8,6 +9,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from fabric.graph_query_client import GRAPH_ANSWER_TIMEOUT_SECONDS
 from mcp_server.app import (
     MCPServerState,
     MpcServerConfig,
@@ -267,3 +269,23 @@ class TestMCPServerStateConnectionLoading:
             "x-aiops-workload-authorization": "Bearer relay-workload-token",
             "Content-Type": "application/json",
         }
+
+    def test_the_relay_waits_longer_than_one_graph_answer(self, monkeypatch):
+        """A cold graph answer may use its whole budget before the API replies."""
+        import mcp_server.app as mcp_app
+
+        seen: dict[str, float] = {}
+        real_client = httpx.AsyncClient
+
+        def client(*, timeout):
+            seen["timeout"] = timeout
+            return real_client(
+                timeout=timeout,
+                transport=httpx.MockTransport(lambda _request: httpx.Response(200)),
+            )
+
+        monkeypatch.setattr(mcp_app.httpx, "AsyncClient", client)
+
+        asyncio.run(mcp_app._post_upstream("https://api.test/api/v1/mcp", b"{}", {}))
+
+        assert seen["timeout"] > GRAPH_ANSWER_TIMEOUT_SECONDS

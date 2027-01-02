@@ -30,6 +30,12 @@ _PUBLICATION_HISTORY_LIMIT = 128
 _TIMESTAMP_HISTORY_LIMIT = 1_000
 _LOGGER = logging.getLogger(__name__)
 _NO_EXPECTED_VERSION = object()
+#: Fabric graph leaves out a node whose string property is longer than this.
+GRAPH_STRING_MAX_BYTES = 65_535
+
+
+def _longest_bytes(values: Iterable[object]) -> int:
+    return max((len(str(value or "").encode()) for value in values), default=0)
 
 
 class DeltaVersionConflictError(RuntimeError):
@@ -1170,11 +1176,14 @@ class DeltaWriter:
         ``deltalake``) the comparison is skipped and the overwrite proceeds.
         """
 
+        columns = ["resource_id", "change_version"]
+        if "lineage_json" in rows[0] and "lineage_json" in table.schema().to_arrow().names:
+            columns.append("lineage_json")
         try:
             # A synchronous scan prevents Arrow workers from outliving short-lived
             # publication processes during interpreter shutdown.
             current = table.to_pyarrow_dataset().to_table(
-                columns=["resource_id", "change_version"],
+                columns=columns,
                 use_threads=False,
             )
         except DeltaProtocolError as exc:
@@ -1200,7 +1209,13 @@ class DeltaWriter:
         schema_unchanged = schema is None or schema.equals(
             pa.schema(table.schema().to_arrow())
         )
-        if current_versions == incoming_versions and schema_unchanged:
+        # Same versions, but the stored lineage was since bounded for the graph.
+        newly_bounded = "lineage_json" in columns and (
+            _longest_bytes(current.column("lineage_json").to_pylist())
+            > GRAPH_STRING_MAX_BYTES
+            >= _longest_bytes(row.get("lineage_json") for row in rows)
+        )
+        if current_versions == incoming_versions and schema_unchanged and not newly_bounded:
             return DeltaWriteResult(
                 rows_processed=len(rows),
                 skipped=True,

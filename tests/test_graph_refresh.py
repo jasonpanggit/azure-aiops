@@ -1,16 +1,18 @@
 from __future__ import annotations
 
+from functools import partial
 from types import SimpleNamespace
 
 import httpx
 import pytest
 
+from fabric import graph_refresh
 from fabric.graph_refresh import (
     GraphRefreshAmbiguousError,
     GraphRefresher,
     GraphRefreshError,
 )
-from storage.onelake_documents import DocumentConflictError
+from storage.onelake_documents import DocumentConflictError, OneLakeDocumentStore
 
 WORKSPACE = "2c1fea36-104d-4c26-86db-12e09e432b41"
 GRAPH = "e4aa8669-82d3-4ef4-9241-47252fca23fd"
@@ -63,6 +65,103 @@ def flow(statuses, post_status=202, retry="1", extra=None):
         return httpx.Response(200, json={"id": JOB, "status": queue.pop(0), **(extra or {})})
 
     return handler, calls
+
+
+QUERIED = "9a1c7c1e-2222-4333-8444-555566667777"
+TARGET_STATE = "graph-refresh/state.json"
+QUERIED_STATE = f"graph-refresh/{QUERIED}/state.json"
+
+
+def env_refresher(monkeypatch, tmp_path, additional, outcomes=None):
+    """Build from the job environment; ``outcomes`` maps a graph id to its terminal status."""
+    posted = []
+    real_client = httpx.Client
+
+    def handler(request):
+        parts = request.url.path.split("/")
+        graph = parts[5]
+        if request.method == "POST":
+            posted.append(graph)
+            location = LOCATION.replace(GRAPH, graph)
+            return httpx.Response(202, headers={"Location": location, "Retry-After": "1"})
+        status = (outcomes or {}).get(graph, "Completed")
+        if status == "timeout":
+            raise httpx.ReadTimeout("private-provider-detail")
+        return httpx.Response(200, json={"id": JOB, "status": status})
+
+    monkeypatch.setenv("AIOPS_GRAPH_REFRESH_WORKSPACE_ID", WORKSPACE)
+    monkeypatch.setenv("AIOPS_GRAPH_REFRESH_GRAPH_MODEL_ID", GRAPH)
+    monkeypatch.setenv("AIOPS_GRAPH_REFRESH_ADDITIONAL_GRAPH_MODEL_IDS", additional)
+    monkeypatch.setattr("azure.identity.DefaultAzureCredential", Credential)
+    monkeypatch.setattr(
+        graph_refresh.httpx, "Client",
+        lambda: real_client(transport=httpx.MockTransport(handler)),
+    )
+    monkeypatch.setattr(
+        graph_refresh, "GraphRefresher", partial(GraphRefresher, sleep=lambda _: None)
+    )
+    return graph_refresh.graph_refresher_from_env(str(tmp_path)), posted
+
+
+def test_queried_graph_is_refreshed_first_with_its_own_state_record(monkeypatch, tmp_path):
+    instance, posted = env_refresher(monkeypatch, tmp_path, QUERIED)
+    instance.assert_ready()
+    result = instance.refresh(source_run_id="activation-1")
+    assert posted == [QUERIED, GRAPH]
+    assert result["status"] == "Completed"
+    assert [item["graphModelId"] for item in result["graphs"]] == [QUERIED, GRAPH]
+    store = OneLakeDocumentStore(tmp_path)
+    for name, graph in ((QUERIED_STATE, QUERIED), (TARGET_STATE, GRAPH)):
+        record = store.read(name)
+        assert (record["graphModelId"], record["phase"]) == (graph, "completed")
+        assert record["sourceRunId"] == "activation-1"
+
+
+def test_additional_id_equal_to_target_is_refreshed_once(monkeypatch, tmp_path):
+    instance, posted = env_refresher(monkeypatch, tmp_path, f" {GRAPH.upper()} ,")
+    result = instance.refresh(source_run_id="activation-1")
+    assert posted == [GRAPH]
+    assert result["graphModelId"] == GRAPH
+    assert OneLakeDocumentStore(tmp_path).read(TARGET_STATE)["phase"] == "completed"
+
+
+def test_one_failed_graph_fails_the_job_but_not_the_other_or_a_later_run(monkeypatch, tmp_path):
+    instance, posted = env_refresher(monkeypatch, tmp_path, QUERIED, {QUERIED: "Failed"})
+    with pytest.raises(GraphRefreshError) as caught:
+        instance.refresh(source_run_id="activation-1")
+    assert not isinstance(caught.value, GraphRefreshAmbiguousError)
+    assert posted == [QUERIED, GRAPH]
+    assert caught.value.outcomes == [
+        {"graphModelId": QUERIED, "status": "failed", "reason": "graph_refresh_failed"},
+        {"graphModelId": GRAPH, "status": "Completed"},
+    ]
+    assert QUERIED in str(caught.value) and GRAPH in str(caught.value)
+    instance.assert_ready()
+
+
+def test_ambiguous_graph_blocks_the_next_run_from_its_own_record(monkeypatch, tmp_path):
+    instance, posted = env_refresher(monkeypatch, tmp_path, QUERIED, {QUERIED: "timeout"})
+    with pytest.raises(GraphRefreshAmbiguousError):
+        instance.refresh(source_run_id="activation-1")
+    assert posted == [QUERIED, GRAPH]
+    store = OneLakeDocumentStore(tmp_path)
+    assert store.read(QUERIED_STATE)["phase"] == "requested"
+    assert store.read(TARGET_STATE)["phase"] == "completed"
+    with pytest.raises(GraphRefreshAmbiguousError, match="unresolved_intent") as caught:
+        instance.assert_ready()
+    assert caught.value.outcomes == [
+        {"graphModelId": QUERIED, "status": "ambiguous",
+         "reason": "graph_refresh_unresolved_intent"},
+        {"graphModelId": GRAPH, "status": "ready"},
+    ]
+
+
+def test_additional_ids_without_a_target_are_a_partial_configuration(monkeypatch, tmp_path):
+    monkeypatch.delenv("AIOPS_GRAPH_REFRESH_WORKSPACE_ID", raising=False)
+    monkeypatch.delenv("AIOPS_GRAPH_REFRESH_GRAPH_MODEL_ID", raising=False)
+    monkeypatch.setenv("AIOPS_GRAPH_REFRESH_ADDITIONAL_GRAPH_MODEL_IDS", QUERIED)
+    with pytest.raises(ValueError, match="requires both"):
+        graph_refresh.graph_refresher_from_env(str(tmp_path))
 
 
 def test_success_polls_until_completed_and_persists_outcome():

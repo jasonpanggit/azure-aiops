@@ -205,6 +205,7 @@ class OntologyQueryService:
         self._traversal_truncated = False
         normalized = " ".join(question.strip().rstrip(".?!").casefold().split())
         roots = self._find(entity or _extract_subject(question), exact=exact)
+        outside_application_topology = False
         if exact and len(roots) > 1:
             raise LookupError("more than one resource has that name; ask with the resource id")
         if "cve" in normalized and "workload" in normalized:
@@ -241,6 +242,8 @@ class OntologyQueryService:
             items = self._resources_for_context(roots)
         elif "dependencies" in normalized or "topology" in normalized:
             items = self._application_topology(roots)
+            # Empty here says nothing about the subject's other relationships.
+            outside_application_topology = bool(roots) and not self._application_ids(roots)
         elif "network exposure" in normalized or "internet reachable" in normalized:
             items = self._network_exposure(roots)
         elif "network reachable" in normalized or "network blast radius" in normalized:
@@ -257,13 +260,16 @@ class OntologyQueryService:
                 "network exposure"
             )
         returned = items[: self.max_results]
-        return {
+        result: dict[str, Any] = {
             "question": question,
             "count": len(items),
             "returned": len(returned),
             "truncated": self._traversal_truncated or len(returned) < len(items),
             "items": returned,
         }
+        if outside_application_topology:
+            result["outside_application_topology"] = True
+        return result
 
     def image_vulnerability_impact(self, cve_id: str) -> dict[str, Any]:
         """Return exact CVE-to-workload paths with explicit coverage metadata.

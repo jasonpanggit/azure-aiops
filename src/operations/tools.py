@@ -236,7 +236,11 @@ class FabricIQToolAdapter:
         if not isinstance(raw, Mapping):
             return ToolResult(status=STATUS_UNAVAILABLE, warning="Fabric IQ returned an invalid result")
         payload = _filter_scoped(dict(raw.get("data") or {}), scope)
-        if payload is _HIDDEN or not payload:
+        failed = {
+            key: str(raw[key]) for key in ("fallback_from", "fallback_reason") if raw.get(key)
+        }
+        empty = payload is _HIDDEN or not payload
+        if empty and not failed:
             return ToolResult(status=STATUS_EMPTY)
         metadata = {
             "source": str(raw.get("source") or self.source),
@@ -244,11 +248,30 @@ class FabricIQToolAdapter:
             "authorization": str(raw.get("authorization") or "scope-checked"),
             "provenance": str(raw.get("provenance") or self.source),
             "identity_authority": False,
+            **failed,
         }
+        warning = ""
+        if failed:
+            warning = (
+                f"Fabric IQ {failed.get('fallback_from', 'native')} query failed "
+                f"({failed.get('fallback_reason', 'unknown reason')}); "
+                f"answered by {metadata['source']}"
+            )
+        if empty:
+            # Nothing after a failed query is not an observed "nothing".
+            return ToolResult(
+                status=STATUS_PARTIAL,
+                data={"enrichment": {}, "metadata": metadata},
+                warning=warning,
+            )
         bounded = _bound(payload)
         if "truncated" in bounded and _bound_disclosure(payload):
             bounded["truncated"] = True
-        return ToolResult(status=STATUS_OK, data={"enrichment": bounded, "metadata": metadata})
+        return ToolResult(
+            status=STATUS_OK,
+            data={"enrichment": bounded, "metadata": metadata},
+            warning=warning,
+        )
 
 
 def _fabric_iq_result(tool_context: ToolContext, kind: str, args: Mapping[str, Any]) -> ToolResult:

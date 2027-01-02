@@ -8,17 +8,13 @@ import os
 import re
 from typing import Any
 
-import httpx
-
 from api.inventory_orchestration import (
     run_inventory_refresh_all_connections,
     validate_inventory_product_receipt,
 )
 from fabric.domain_refresh import hashed_connections, run_domain_refresh_locked
-from fabric.graph_refresh import (
-    GraphRefreshAmbiguousError,
-    GraphRefresher,
-)
+from fabric.graph_refresh import GraphRefreshAmbiguousError, GraphRefreshError
+from fabric.graph_refresh import graph_refresher_from_env as _graph_refresher
 from fabric.product_publisher import (
     PreCasRejectionError,
     ProductPublicationSafetyError,
@@ -27,7 +23,6 @@ from fabric.product_publisher import (
 from onboarding.config import ConnectorConfig
 from onboarding.log_redaction import install_log_redaction, log_ref
 from storage.locking import RunLock
-from storage.onelake_documents import OneLakeDocumentStore
 from storage.renewing_run import renewing_run_lock
 
 _LOGGER = logging.getLogger(__name__)
@@ -57,25 +52,6 @@ def _emit(summary: dict[str, Any], outcome: str, *, generation: object = None, p
     log(
         "inventory_publication_outcome outcome=%s generation=%s probe=%s",
         outcome, generation_id or "none", probe_id or "none",
-    )
-
-
-def _graph_refresher(state_root: str, guard=lambda: None) -> GraphRefresher | None:
-    workspace = os.environ.get("AIOPS_GRAPH_REFRESH_WORKSPACE_ID", "").strip()
-    graph = os.environ.get("AIOPS_GRAPH_REFRESH_GRAPH_MODEL_ID", "").strip()
-    if not workspace and not graph:
-        return None
-    if not workspace or not graph:
-        raise ValueError("Graph refresh requires both workspace and graph model ids")
-    from azure.identity import DefaultAzureCredential
-
-    return GraphRefresher(
-        DefaultAzureCredential(),
-        workspace_id=workspace,
-        graph_model_id=graph,
-        state_store=OneLakeDocumentStore(state_root),
-        guard=guard,
-        http_client=httpx.Client(),
     )
 
 
@@ -112,6 +88,7 @@ def main() -> int:
                         "status": "ambiguous",
                         "operator_review_required": True,
                         "reason": str(exc),
+                        **({"graphs": exc.outcomes} if exc.outcomes else {}),
                     },
                 }, "blocked")
                 return 1
@@ -159,7 +136,14 @@ def main() -> int:
                 )
                 lock.assert_held()
                 graph_refresh = domain_refresh.get("graph_refresh")
-            except Exception:
+            except Exception as exc:
+                if isinstance(exc, GraphRefreshError) and exc.outcomes:
+                    ambiguous = isinstance(exc, GraphRefreshAmbiguousError)
+                    failed["graph_refresh"] = {
+                        "status": "ambiguous" if ambiguous else "failed",
+                        "operator_review_required": ambiguous,
+                        "graphs": exc.outcomes,
+                    }
                 _emit(failed, "downstream_failure", generation=promoted_generation)
                 raise
     summary = {
