@@ -336,6 +336,31 @@ def test_findings_with_arm_ids_rank_after_resource_links_and_are_not_expanded(
     assert not any("/assessments/" in query for query in fake.queries[1:])
 
 
+def test_a_node_whose_links_cannot_be_read_is_not_answered_as_having_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake = _Graph()
+    fake.link(_arm("compute/virtualmachines/vm1", group="rg-app(prod)"), "uses", _NIC)
+
+    unqueryable = _ask(monkeypatch, fake, "vm1").data
+
+    assert unqueryable["metadata"]["provenance"] == "onelake-ontology-projection"
+    assert unqueryable["metadata"]["fallback_reason"] == (
+        "the resource id cannot be queried, so its links were not read"
+    )
+
+    half = _Graph()
+    half.node(_VM)
+
+    def one_direction_fails(query: str, timeout: float = 0.0) -> dict[str, Any]:
+        if "<-[e]-" in query:
+            raise GraphQueryUnavailable("Fabric graph request timed out")
+        return half.run(query)
+
+    with pytest.raises(GraphQueryUnavailable, match="timed out"):
+        read_neighbourhood("vm1", run=one_direction_fails)
+
+
 def _busy(costs: int) -> _Graph:
     fake = _Graph()
     for index in range(costs):

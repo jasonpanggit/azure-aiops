@@ -272,6 +272,8 @@ def _traverse(
         skipped.update(value for value in frontier if not _SUBJECT.fullmatch(value))
         ids = [value for value in frontier if value not in skipped][:MAX_HOP_NODES]
         if not ids:
+            if hop == 1:
+                incomplete = "the resource id cannot be queried, so its links were not read"
             break
 
         def read(
@@ -343,6 +345,10 @@ def _traverse(
         skipped.update(value for value in reached.values() if not _SUBJECT.fullmatch(value))
         frontier = [value for value in reached.values() if value not in skipped]
         unexpanded += max(0, len(frontier) - MAX_HOP_NODES)
+
+    # Nothing read and something failed: this is not "no relationships".
+    if incomplete and not edges:
+        raise GraphQueryUnavailable(incomplete)
 
     ranked = _ranked(list(edges.values()))
     omitted = Counter(entry["relationship"] for entry in ranked[MAX_RELATIONSHIPS:])

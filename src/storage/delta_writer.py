@@ -1213,7 +1213,7 @@ class DeltaWriter:
         newly_bounded = "lineage_json" in columns and (
             _longest_bytes(current.column("lineage_json").to_pylist())
             > GRAPH_STRING_MAX_BYTES
-            >= _longest_bytes(row["lineage_json"] for row in rows)
+            >= _longest_bytes(row.get("lineage_json") for row in rows)
         )
         if current_versions == incoming_versions and schema_unchanged and not newly_bounded:
             return DeltaWriteResult(
