@@ -32,3 +32,10 @@ Found while running `03.8-45` (2027-01-02), after one refresh of the queried gra
   `lineage_json` and are missing: the subscription, the tenant and resource group `aiops-dev-rg`, with their links.
   Fixed in `03.8-45` (owner, 2027-01-02): the per-type tables keep the source ids that fit; `ontology_entities`
   keeps them all. The unbound relationship shapes above are deferred to a follow-up plan (owner, same day).
+
+Measured after deploying `03.8-45` (2027-01-02, `results-graph-v2.json`):
+
+- Completeness on the new questions is 0.48 against 0.80: five of the six incomplete answers need the unbound shapes
+  above.
+- The environment an application is deployed in ranks behind 25 resource links and is never returned.
+- Three-hop topology answers take 21 to 25 s against a 15 s limit.
