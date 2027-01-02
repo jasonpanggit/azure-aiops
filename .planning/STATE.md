@@ -98,9 +98,10 @@ accepted by the owner. Detail and limits are in `03.8-45-SUMMARY.md`.
   in both `terraform.tfvars` and `gateway-mi.auto.tfvars`) and `deployment_source_revision`, or it rolls back.
 - Do not apply Terraform untargeted without reading the plan: it also moves the patch and both exposure jobs and
   rewrites APIM MCP objects.
-- Open: the run retired all dev cost data after a throttled cost query
-  ([todo](todos/pending/2027-01-02-throttled-cost-query-retires-cost-data.md)); the unbound graph shapes, ranking
-  and latency ([todo](todos/pending/2027-01-02-native-graph-gaps.md)).
+- The first publication run retired all dev cost data after a throttled cost query; a second owner-authorized run
+  (`a94686d4`) restored it. The bug is open
+  ([todo](todos/pending/2027-01-02-throttled-cost-query-retires-cost-data.md)), as are the unbound graph shapes,
+  ranking and latency ([todo](todos/pending/2027-01-02-native-graph-gaps.md)).
 - Next: `03.8-46-PLAN.md` in a new session; it uses the "holdout" questions.
 
 For plan 42:

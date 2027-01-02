@@ -9,5 +9,5 @@ Azure Cost Management returned HTTP 429 on all retries. `_fetch_cost_actuals` in
 `src/onboarding/ingestion_service.py` continues with no rows, and publication then treats the empty result as observed:
 `silver_cost_actuals` is reported `succeeded` with 0 rows. Its docstring says publication must distinguish the two.
 
-Predates plan 45. Until a publication run succeeds in reading cost, cost pages and answers in dev have no active data.
-Rerunning the publication job is a live change and needs the owner's approval.
+Predates plan 45. A second run the same day (`a94686d4`, owner-authorized) read cost and restored 2,179 entities and
+2,013 links, so dev data is whole. The next throttled query will retire them again until this is fixed.

@@ -39,3 +39,9 @@ Measured after deploying `03.8-45` (2027-01-02, `results-graph-v2.json`):
   above.
 - The environment an application is deployed in ranks behind 25 resource links and is never returned.
 - Three-hop topology answers take 21 to 25 s against a 15 s limit.
+
+How to add the missing shapes (read-only check, 2027-01-02): the ontology `Operational_Context_Ontology_v2` already
+declares and binds all 108 entity types and 596 relationship shapes. Its graph model `606bbc3e` is a chosen subset
+([tutorial](https://learn.microsoft.com/en-us/fabric/iq/ontology/tutorial-3-preview-ontology)). Either update the graph
+model definition (keeps the id the API queries; not yet tried on an ontology-managed graph) or pick the types in the
+portal (ontology, Manage, Graph; may create a new graph model). Both change Fabric and need the owner's approval.
