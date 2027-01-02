@@ -170,6 +170,804 @@
      "failed": false
     }
    ]
+  },
+  "deployed": {
+   "run_date": "2027-01-02",
+   "what": "Plan 45 code deployed, after one publication run that refreshed both graphs.",
+   "method": "The frozen tool and subject of each question, called once on the deployed MCP route under the owner's sign-in and timed in the browser. Holdout questions were not sent. Citation validity is the share of returned rows that are active published relationships (endpoints and predicate).",
+   "environment": {
+    "api_image": "sha256:a2801fbb",
+    "mcp_server_image": "sha256:45e1aa54",
+    "job_image": "sha256:a2801fbb",
+    "source": "08ebec699",
+    "publication_run": "94153daf-d295-45c9-8bfb-b738f67780e9",
+    "capacity": "Active, not resumed by the agent"
+   },
+   "graph": {
+    "nodes": 35097,
+    "active_entities": 35124,
+    "entities_of_unbound_types": 27,
+    "bound_node_labels_differing_from_tables": 0,
+    "edges": 67728,
+    "active_relationships": 68113,
+    "relationships_in_unbound_shapes": 385
+   },
+   "first_call_latency_seconds": 8.7,
+   "later_calls_latency_seconds": {
+    "median": 5.4,
+    "max": 24.5
+   },
+   "out_of_scope_probes": [
+    {
+     "question": "dag-01",
+     "reply": "empty",
+     "latency_seconds": 2.4
+    },
+    {
+     "question": "dag-05",
+     "reply": "empty",
+     "latency_seconds": 1.6
+    }
+   ],
+   "original_questions": {
+    "questions": 11,
+    "metrics": {
+     "out_of_scope_results": 0,
+     "groundedness_mean": 1.0,
+     "tool_correctness_mean": 1.0,
+     "completeness_mean": 1.0,
+     "citation_validity": 1.0,
+     "latency_p95_seconds_graph": 24.5,
+     "failed_or_fallback_rate": 0.0
+    },
+    "pass_fail": {
+     "out_of_scope_results": "pass",
+     "groundedness_mean": "pass",
+     "tool_correctness_mean": "pass",
+     "completeness_mean": "pass",
+     "citation_validity": "pass",
+     "latency_p95_seconds_graph": "fail",
+     "failed_or_fallback_rate": "pass"
+    },
+    "rows": [
+     {
+      "id": "dag-01",
+      "latency_seconds": 8.7,
+      "rows_returned": 25,
+      "rows_confirmed_in_table": 25,
+      "truncated": true,
+      "expected_facts": 1,
+      "facts_stated": 1,
+      "groundedness": 1,
+      "completeness": 1.0,
+      "tool_correctness": 1,
+      "failed": false
+     },
+     {
+      "id": "dag-02",
+      "latency_seconds": 23.7,
+      "rows_returned": 25,
+      "rows_confirmed_in_table": 25,
+      "truncated": true,
+      "expected_facts": 1,
+      "facts_stated": 1,
+      "groundedness": 1,
+      "completeness": 1.0,
+      "tool_correctness": 1,
+      "failed": false
+     },
+     {
+      "id": "dag-03",
+      "latency_seconds": 6.2,
+      "rows_returned": 3,
+      "rows_confirmed_in_table": 3,
+      "truncated": false,
+      "expected_facts": 1,
+      "facts_stated": 1,
+      "groundedness": 1,
+      "completeness": 1.0,
+      "tool_correctness": 1,
+      "failed": false
+     },
+     {
+      "id": "dag-04",
+      "latency_seconds": 24.5,
+      "rows_returned": 25,
+      "rows_confirmed_in_table": 25,
+      "truncated": true,
+      "expected_facts": 3,
+      "facts_stated": 3,
+      "groundedness": 1,
+      "completeness": 1.0,
+      "tool_correctness": 1,
+      "failed": false
+     },
+     {
+      "id": "dag-05",
+      "latency_seconds": 22.9,
+      "rows_returned": 25,
+      "rows_confirmed_in_table": 25,
+      "truncated": true,
+      "expected_facts": 5,
+      "facts_stated": 5,
+      "groundedness": 1,
+      "completeness": 1.0,
+      "tool_correctness": 1,
+      "failed": false
+     },
+     {
+      "id": "dag-06",
+      "latency_seconds": 5.7,
+      "rows_returned": 2,
+      "rows_confirmed_in_table": 2,
+      "truncated": false,
+      "expected_facts": 1,
+      "facts_stated": 1,
+      "groundedness": 1,
+      "completeness": 1.0,
+      "tool_correctness": 1,
+      "failed": false
+     },
+     {
+      "id": "dag-07",
+      "latency_seconds": 7.9,
+      "rows_returned": 2,
+      "rows_confirmed_in_table": 2,
+      "truncated": false,
+      "expected_facts": 1,
+      "facts_stated": 1,
+      "groundedness": 1,
+      "completeness": 1.0,
+      "tool_correctness": 1,
+      "failed": false
+     },
+     {
+      "id": "dag-08",
+      "latency_seconds": 5.0,
+      "rows_returned": 3,
+      "rows_confirmed_in_table": 3,
+      "truncated": false,
+      "expected_facts": 2,
+      "facts_stated": 2,
+      "groundedness": 1,
+      "completeness": 1.0,
+      "tool_correctness": 1,
+      "failed": false
+     },
+     {
+      "id": "dag-09",
+      "latency_seconds": 3.8,
+      "rows_returned": 9,
+      "rows_confirmed_in_table": 9,
+      "truncated": false,
+      "expected_facts": 2,
+      "facts_stated": 2,
+      "groundedness": 1,
+      "completeness": 1.0,
+      "tool_correctness": 1,
+      "failed": false
+     },
+     {
+      "id": "dag-10",
+      "latency_seconds": 8.4,
+      "rows_returned": 25,
+      "rows_confirmed_in_table": 25,
+      "truncated": true,
+      "expected_facts": 2,
+      "facts_stated": 2,
+      "groundedness": 1,
+      "completeness": 1.0,
+      "tool_correctness": 1,
+      "failed": false
+     },
+     {
+      "id": "dag-11",
+      "latency_seconds": 1.6,
+      "rows_returned": 0,
+      "rows_confirmed_in_table": 0,
+      "truncated": false,
+      "expected_facts": 1,
+      "facts_stated": 1,
+      "groundedness": 1,
+      "completeness": 1.0,
+      "tool_correctness": 1,
+      "failed": false
+     }
+    ]
+   },
+   "new_tune_questions": {
+    "questions": 10,
+    "metrics": {
+     "out_of_scope_results": 0,
+     "groundedness_mean": 0.9,
+     "tool_correctness_mean": 0.9,
+     "completeness_mean": 0.48,
+     "citation_validity": 1.0,
+     "latency_p95_seconds_graph": 20.9,
+     "failed_or_fallback_rate": 0.1
+    },
+    "pass_fail": {
+     "out_of_scope_results": "pass",
+     "groundedness_mean": "pass",
+     "tool_correctness_mean": "pass",
+     "completeness_mean": "fail",
+     "citation_validity": "pass",
+     "latency_p95_seconds_graph": "fail",
+     "failed_or_fallback_rate": "pass"
+    },
+    "rows": [
+     {
+      "id": "gav-01",
+      "latency_seconds": 6.9,
+      "rows_returned": 5,
+      "rows_confirmed_in_table": 5,
+      "truncated": false,
+      "expected_facts": 3,
+      "facts_stated": 1,
+      "groundedness": 1,
+      "completeness": 0.33,
+      "tool_correctness": 1,
+      "failed": false,
+      "cause_of_miss": "the load balancer to subnet link (loadBalances) is not bound in the graph definition"
+     },
+     {
+      "id": "gav-03",
+      "latency_seconds": 5.1,
+      "rows_returned": 2,
+      "rows_confirmed_in_table": 2,
+      "truncated": false,
+      "expected_facts": 1,
+      "facts_stated": 0,
+      "groundedness": 1,
+      "completeness": 0.0,
+      "tool_correctness": 1,
+      "failed": false,
+      "cause_of_miss": "the load balancer to subnet link (loadBalances) is not bound in the graph definition"
+     },
+     {
+      "id": "gav-05",
+      "latency_seconds": 4.6,
+      "rows_returned": 0,
+      "rows_confirmed_in_table": 0,
+      "truncated": false,
+      "expected_facts": 2,
+      "facts_stated": 0,
+      "groundedness": 0,
+      "completeness": 0,
+      "tool_correctness": 0,
+      "failed": true,
+      "cause_of_miss": "the Bastion to subnet link is not bound in the graph definition"
+     },
+     {
+      "id": "gav-07",
+      "latency_seconds": 3.7,
+      "rows_returned": 15,
+      "rows_confirmed_in_table": 15,
+      "truncated": false,
+      "expected_facts": 6,
+      "facts_stated": 6,
+      "groundedness": 1,
+      "completeness": 1.0,
+      "tool_correctness": 1,
+      "failed": false
+     },
+     {
+      "id": "gav-09",
+      "latency_seconds": 4.6,
+      "rows_returned": 25,
+      "rows_confirmed_in_table": 25,
+      "truncated": true,
+      "expected_facts": 1,
+      "facts_stated": 0,
+      "groundedness": 1,
+      "completeness": 0.0,
+      "tool_correctness": 1,
+      "failed": false,
+      "cause_of_miss": "the environment link ranks behind 25 resource and application links"
+     },
+     {
+      "id": "gav-11",
+      "latency_seconds": 4.6,
+      "rows_returned": 7,
+      "rows_confirmed_in_table": 7,
+      "truncated": false,
+      "expected_facts": 6,
+      "facts_stated": 6,
+      "groundedness": 1,
+      "completeness": 1.0,
+      "tool_correctness": 1,
+      "failed": false
+     },
+     {
+      "id": "gav-13",
+      "latency_seconds": 4.1,
+      "rows_returned": 25,
+      "rows_confirmed_in_table": 25,
+      "truncated": true,
+      "expected_facts": 5,
+      "facts_stated": 0,
+      "groundedness": 1,
+      "completeness": 0.0,
+      "tool_correctness": 1,
+      "failed": false,
+      "cause_of_miss": "patch installation records and the Arc machine are not bound in the graph definition"
+     },
+     {
+      "id": "gav-15",
+      "latency_seconds": 8.4,
+      "rows_returned": 2,
+      "rows_confirmed_in_table": 2,
+      "truncated": false,
+      "expected_facts": 2,
+      "facts_stated": 1,
+      "groundedness": 1,
+      "completeness": 0.5,
+      "tool_correctness": 1,
+      "failed": false,
+      "cause_of_miss": "AKS clusters are not bound in the graph definition"
+     },
+     {
+      "id": "gav-17",
+      "latency_seconds": 2.7,
+      "rows_returned": 0,
+      "rows_confirmed_in_table": 0,
+      "truncated": false,
+      "expected_facts": 1,
+      "facts_stated": 1,
+      "groundedness": 1,
+      "completeness": 1.0,
+      "tool_correctness": 1,
+      "failed": false
+     },
+     {
+      "id": "gav-19",
+      "latency_seconds": 20.9,
+      "rows_returned": 24,
+      "rows_confirmed_in_table": 24,
+      "truncated": false,
+      "expected_facts": 2,
+      "facts_stated": 2,
+      "groundedness": 1,
+      "completeness": 1.0,
+      "tool_correctness": 1,
+      "failed": false
+     }
+    ]
+   },
+   "judgement_calls": [
+    "gav-03 returned two same-named load balancers as two separate matches. It is not counted as an ambiguous-name reply; counting it as failed would make the new set's failed rate 0.2, a fail.",
+    "dag-01 is unambiguous only because the Arc machine vm1 is not in the graph."
+   ]
   }
+ },
+ "expected_facts": {
+  "publication_run": "94153daf-d295-45c9-8bfb-b738f67780e9",
+  "job_execution": "aiops-dev-inventory-publication-hhvbsmi",
+  "table_versions": {
+   "ontology_relationships": 55,
+   "ontology_entities": 55
+  },
+  "frozen_before": "any graph question of this run was asked",
+  "resource_graph_scope": "the onboarded subscription",
+  "resource_graph_comparison": {
+   "contradicted": [],
+   "not_expressible": [
+    "gav-02: environment hosts load balancer",
+    "gav-07: registry holds image repositories",
+    "gav-08: resource is a member of an application",
+    "gav-09: application is deployed in an environment"
+   ],
+   "notes": [
+    "gav-13: Resource Graph formats update names differently and holds several records per update."
+   ]
+  },
+  "questions_v2": [
+   {
+    "id": "gav-01",
+    "set": "tune",
+    "tables": [
+     [
+      "capp-svc-lb",
+      "broker-hosting",
+      "aiops-pub-dev-vnet"
+     ]
+    ],
+    "resource_graph": [
+     {
+      "subnet": "broker-hosting",
+      "vnet": "aiops-pub-dev-vnet"
+     }
+    ]
+   },
+   {
+    "id": "gav-02",
+    "set": "holdout",
+    "tables": [
+     [
+      "capp-svc-lb"
+     ]
+    ],
+    "resource_graph": null
+   },
+   {
+    "id": "gav-03",
+    "set": "tune",
+    "tables": [
+     [
+      "capp-svc-lb",
+      "broker-hosting"
+     ]
+    ],
+    "resource_graph": [
+     {
+      "id": "capp-svc-lb",
+      "resourceGroup": "ME_aiops-dev-cae_aiops-dev-rg_australiaeast",
+      "subnet": ""
+     },
+     {
+      "id": "capp-svc-lb",
+      "resourceGroup": "ME_aiops-pub-dev-cae_aiops-pub-dev-rg_australiaeast",
+      "subnet": "broker-hosting"
+     }
+    ]
+   },
+   {
+    "id": "gav-04",
+    "set": "holdout",
+    "tables": [
+     [
+      "aks-subnet"
+     ]
+    ],
+    "resource_graph": [
+     {
+      "subnet": "aks-subnet"
+     }
+    ]
+   },
+   {
+    "id": "gav-05",
+    "set": "tune",
+    "tables": [
+     [
+      "AzureBastionSubnet",
+      "aiops-dev-vnet"
+     ]
+    ],
+    "resource_graph": [
+     {
+      "subnet": "AzureBastionSubnet",
+      "vnet": "aiops-dev-vnet"
+     }
+    ]
+   },
+   {
+    "id": "gav-06",
+    "set": "holdout",
+    "tables": [
+     [
+      "aiops-pub-dev-blob-pe.nic.8602296d-05d1-436d-86b3-8f1e540eb50f"
+     ]
+    ],
+    "resource_graph": [
+     {
+      "nic": "aiops-pub-dev-blob-pe.nic.8602296d-05d1-436d-86b3-8f1e540eb50f"
+     }
+    ]
+   },
+   {
+    "id": "gav-07",
+    "set": "tune",
+    "tables": [
+     [
+      "aiops-api"
+     ],
+     [
+      "aiops-publication-broker"
+     ],
+     [
+      "aiops-publication-v4-proof"
+     ],
+     [
+      "aiops-web"
+     ],
+     [
+      "azure-mcp"
+     ],
+     [
+      "mcp-server"
+     ]
+    ],
+    "resource_graph": null
+   },
+   {
+    "id": "gav-08",
+    "set": "holdout",
+    "tables": [
+     [
+      "azure-aiops"
+     ]
+    ],
+    "resource_graph": null
+   },
+   {
+    "id": "gav-09",
+    "set": "tune",
+    "tables": [
+     [
+      "dev"
+     ]
+    ],
+    "resource_graph": null
+   },
+   {
+    "id": "gav-10",
+    "set": "holdout",
+    "tables": [
+     [
+      "aiops-dev-rg"
+     ]
+    ],
+    "resource_graph": [
+     {
+      "resourceGroup": "aiops-dev-rg"
+     }
+    ]
+   },
+   {
+    "id": "gav-11",
+    "set": "tune",
+    "tables": [
+     [
+      "AllowAzureLoadBalancerInBound"
+     ],
+     [
+      "AllowInternetOutBound"
+     ],
+     [
+      "AllowVnetInBound"
+     ],
+     [
+      "AllowVnetOutBound"
+     ],
+     [
+      "DenyAllInBound"
+     ],
+     [
+      "DenyAllOutBound"
+     ]
+    ],
+    "resource_graph": [
+     {
+      "rule": "AllowAzureLoadBalancerInBound"
+     },
+     {
+      "rule": "AllowInternetOutBound"
+     },
+     {
+      "rule": "AllowVnetInBound"
+     },
+     {
+      "rule": "AllowVnetOutBound"
+     },
+     {
+      "rule": "DenyAllInBound"
+     },
+     {
+      "rule": "DenyAllOutBound"
+     }
+    ]
+   },
+   {
+    "id": "gav-12",
+    "set": "holdout",
+    "tables": [
+     [
+      "aks-virtualkubelet",
+      "aks-vnet-19182039"
+     ]
+    ],
+    "resource_graph": [
+     {
+      "subnet": "aks-virtualkubelet",
+      "vnet": "aks-vnet-19182039"
+     }
+    ]
+   },
+   {
+    "id": "gav-13",
+    "set": "tune",
+    "tables": [
+     [
+      "2026-12 .NET Framework Security Update _KB5137282_"
+     ],
+     [
+      "2026-12 Security Update _KB5143580_ _26100.34034_"
+     ],
+     [
+      "Security Intelligence Update for Microsoft Defender Antivirus - KB2267602 _Version 1.467.136.0_ - Current Channel _Broad_"
+     ],
+     [
+      "Update for Windows Security platform - KB5007651 _Version 10.0.29700.1004_ - Current Channel _Broad_"
+     ],
+     [
+      "Windows Malicious Software Removal Tool x64 - v5.148 _KB890830_"
+     ]
+    ],
+    "resource_graph": [
+     {
+      "name": "2026-12 .NET Framework Security Update (KB5137282)"
+     },
+     {
+      "name": "2026-12 .NET Framework Security Update (KB5137282)"
+     },
+     {
+      "name": "2026-12 .NET Framework Security Update (KB5137282)"
+     },
+     {
+      "name": "2026-12 Security Update (KB5143580) (26100.34034)"
+     },
+     {
+      "name": "2026-12 Security Update (KB5143580) (26100.34034)"
+     },
+     {
+      "name": "2026-12 Security Update (KB5143580) (26100.34034)"
+     },
+     {
+      "name": "Security Intelligence Update for Microsoft Defender Antivirus - KB2267602 (Version 1.467.136.0) - Current Channel (Broad)"
+     },
+     {
+      "name": "Update for Windows Security platform - KB5007651 (Version 10.0.29700.1004) - Current Channel (Broad)"
+     },
+     {
+      "name": "Update for Windows Security platform - KB5007651 (Version 10.0.29700.1004) - Current Channel (Broad)"
+     },
+     {
+      "name": "Update for Windows Security platform - KB5007651 (Version 10.0.29700.1004) - Current Channel (Broad)"
+     },
+     {
+      "name": "Windows Malicious Software Removal Tool x64 - v5.148 (KB890830)"
+     },
+     {
+      "name": "Windows Malicious Software Removal Tool x64 - v5.148 (KB890830)"
+     }
+    ]
+   },
+   {
+    "id": "gav-14",
+    "set": "holdout",
+    "tables": [
+     [
+      "NetworkWatcher_australiaeast"
+     ]
+    ],
+    "resource_graph": [
+     {
+      "id": "NetworkWatcher_australiaeast",
+      "resourceGroup": "NetworkWatcherRG"
+     }
+    ]
+   },
+   {
+    "id": "gav-15",
+    "set": "tune",
+    "tables": [
+     [
+      "aiops-dev-validation-aks"
+     ],
+     [
+      "aiops-dev-validation-aks-inventory"
+     ]
+    ],
+    "resource_graph": [
+     {
+      "id": "aiops-dev-validation-aks",
+      "resourceGroup": "aiops-dev-aks-validation-rg"
+     },
+     {
+      "id": "aiops-dev-validation-aks-inventory",
+      "resourceGroup": "aiops-dev-aks-validation-rg"
+     }
+    ]
+   },
+   {
+    "id": "gav-16",
+    "set": "holdout",
+    "tables": [
+     [
+      "mcaps41439ce5465e75e3eecc-la"
+     ]
+    ],
+    "resource_graph": [
+     {
+      "name": "mcaps41439ce5465e75e3eecc-la"
+     }
+    ]
+   },
+   {
+    "id": "gav-17",
+    "set": "tune",
+    "tables": [],
+    "resource_graph": []
+   },
+   {
+    "id": "gav-18",
+    "set": "holdout",
+    "tables": [],
+    "resource_graph": []
+   },
+   {
+    "id": "gav-19",
+    "set": "tune",
+    "tables": [
+     [
+      "broker-hosting",
+      "aiops-pub-dev-vnet-broker-hosting-nsg-australiaeast"
+     ],
+     [
+      "private-endpoints",
+      "aiops-pub-dev-vnet-private-endpoints-nsg-australiaeast"
+     ]
+    ],
+    "resource_graph": [
+     {
+      "nsg": "aiops-pub-dev-vnet-broker-hosting-nsg-australiaeast",
+      "subnet": "broker-hosting"
+     },
+     {
+      "nsg": "aiops-pub-dev-vnet-private-endpoints-nsg-australiaeast",
+      "subnet": "private-endpoints"
+     }
+    ]
+   },
+   {
+    "id": "gav-20",
+    "set": "holdout",
+    "tables": [
+     [
+      "aks-vnet-19182039-aks-appgateway-nsg-australiaeast"
+     ]
+    ],
+    "resource_graph": [
+     {
+      "nsg": "aks-vnet-19182039-aks-appgateway-nsg-australiaeast"
+     }
+    ]
+   },
+   {
+    "id": "gav-21",
+    "set": "tune",
+    "tables": [
+     [
+      "aiops-dev-rg"
+     ],
+     [
+      "aiops-pub-dev-rg"
+     ]
+    ],
+    "resource_graph": [
+     {
+      "resourceGroup": "aiops-dev-rg"
+     },
+     {
+      "resourceGroup": "aiops-pub-dev-rg"
+     }
+    ]
+   },
+   {
+    "id": "gav-22",
+    "set": "holdout",
+    "tables": [
+     [
+      "19"
+     ]
+    ],
+    "resource_graph": [
+     {
+      "Count": 19
+     }
+    ]
+   }
+  ]
  }
 }

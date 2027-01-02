@@ -88,6 +88,22 @@ Agent) in another; `03.8-44-PLAN.md` follows as step 2. Nothing was changed in A
 dev): the API queries a graph model that is never refreshed (subnets 4 of 10, resources 26 of 94); the publication job
 refreshes a different one. Owner: no run schedule in development; Copilot chat integration later; no new code flags.
 
+**Plan 45 state (2027-01-02): done.** The native graph is accurate on the original 11 questions but **still fails
+latency on both sets and completeness on the new questions** (0.48 against 0.80). Scores are agent-scored, not yet
+accepted by the owner. Detail and limits are in `03.8-45-SUMMARY.md`.
+- Code merged in #687 (`08ebec699`). Dev: API and job `sha256:a2801fbb…`, MCP server `sha256:45e1aa54…`, deployed
+  from a targeted saved plan the owner approved; one publication run (`94153daf`).
+- The main checkout's tfvars still carry the previous digests. Before a deploy from there, set
+  `api_image_digest`, `inventory_publication_image_digest` (both `a2801fbb`), `mcp_server_image_digest` (`45e1aa54`,
+  in both `terraform.tfvars` and `gateway-mi.auto.tfvars`) and `deployment_source_revision`, or it rolls back.
+- Do not apply Terraform untargeted without reading the plan: it also moves the patch and both exposure jobs and
+  rewrites APIM MCP objects.
+- The first publication run retired all dev cost data after a throttled cost query; a second owner-authorized run
+  (`a94686d4`) restored it. The bug is open
+  ([todo](todos/pending/2027-01-02-throttled-cost-query-retires-cost-data.md)), as are the unbound graph shapes,
+  ranking and latency ([todo](todos/pending/2027-01-02-native-graph-gaps.md)).
+- Next: `03.8-46-PLAN.md` in a new session; it uses the "holdout" questions.
+
 For plan 42:
 - "What does vm1 depend on?" answered correctly once (NIC `vm1791`) and wrongly once
   (no dependency). `vm1` is both an Azure VM and an Arc machine.
