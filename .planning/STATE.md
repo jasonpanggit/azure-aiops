@@ -88,6 +88,27 @@ Agent) in another; `03.8-44-PLAN.md` follows as step 2. Nothing was changed in A
 dev): the API queries a graph model that is never refreshed (subnets 4 of 10, resources 26 of 94); the publication job
 refreshes a different one. Owner: no run schedule in development; Copilot chat integration later; no new code flags.
 
+**Plan 45 state (2027-01-02): Tasks 1 to 5 done and merged (#687, `08ebec699`); Task 6 waits for the owner.** No
+`03.8-45-SUMMARY.md` yet: the plan is not complete. Nothing was built, deployed or published.
+- Owner-authorized at Task 2: one refresh of the queried graph (699 to 33,935 nodes). Arm `refresh_only` in
+  `results-graph-v2.json` is agent-scored, not yet accepted by the owner.
+- Owner decisions: the `lineage_json` fix is in this plan; the 31 unbound relationship shapes (cost links among
+  them) are deferred ([todo](todos/pending/2027-01-02-native-graph-gaps.md)).
+- Needs the owner's approval by name: (1) `build-and-push.sh --only api,mcp-server`, then set
+  `inventory_publication_image_digest` to the new API digest in the local tfvars; (2) `deploy.sh` apply of a saved
+  plan targeted at `azurerm_container_app.api`, `azurerm_container_app.mcp_server` and
+  `azurerm_container_app_job.inventory_publication`, which is also the execution-hold exception for that plan; (3)
+  one manual run of `aiops-dev-inventory-publication`. Also open: ask the graph questions through the deployed app
+  under the owner's sign-in (recommended) or from a session with the CLI sign-in.
+- Baseline read-only plan with the current images: the targeted plan changes only the API source revision and the
+  job's graph settings. A full plan would also move the patch and both exposure jobs to another image and rewrite
+  APIM MCP objects, so do not apply it untargeted.
+- Before deploying: copy the tfvars afresh from the main checkout, set
+  `AIOPS_TF_STATE_PATH=~/.aiops/terraform/dev/terraform.tfstate` and `AIOPS_ENV_FILE` to its `web/.env.local`, and
+  carry new digests back. Rollback: API `sha256:6b91b29a…`, MCP server `sha256:5dc52e0a…`, job `sha256:53ffe666…`.
+- After the publication: check both graph refreshes and the node counts, commit the expected facts with the run id,
+  then run the 11 old and the graph-routed "tune" questions; leave "holdout" for plan 46.
+
 For plan 42:
 - "What does vm1 depend on?" answered correctly once (NIC `vm1791`) and wrongly once
   (no dependency). `vm1` is both an Azure VM and an Arc machine.
